@@ -125,6 +125,8 @@ public class AiConfigController {
                               Authentication auth, HttpServletRequest httpRequest) {
         Long userId = (Long) auth.getPrincipal();
 
+        com.easyshell.server.ai.config.AiSettingsRequestPolicy.validate(request, systemConfigRepository);
+
         saveConfigValue("ai.enabled", String.valueOf(request.getEnabled()));
         if (request.getDefaultProvider() != null) {
             saveConfigValue("ai.default.provider", request.getDefaultProvider());
@@ -134,8 +136,10 @@ public class AiConfigController {
             request.getProviders().forEach((provider, config) -> {
                 String prefix = "ai." + provider;
 
-                if (config.getApiKey() != null && !config.getApiKey().contains(MASKED_KEY_PATTERN)) {
-                    saveConfigValue(prefix + ".api-key", cryptoUtils.encrypt(config.getApiKey()));
+                if (config.getApiKey() != null && !config.getApiKey().equals(MASKED_KEY_PATTERN)) {
+                    if (!com.easyshell.server.service.SettingCatalog.readOnly(prefix + ".api-key")) {
+                        saveConfigValue(prefix + ".api-key", cryptoUtils.encrypt(config.getApiKey()));
+                    }
                 }
                 if (config.getBaseUrl() != null) {
                     saveConfigValue(prefix + ".base-url", config.getBaseUrl());
@@ -143,10 +147,13 @@ public class AiConfigController {
                 if (config.getModel() != null) {
                     saveConfigValue(prefix + ".model", config.getModel());
                 }
-                if (config.getTemperature() != null) {
+                String selectedModel = config.getModel() != null ? config.getModel() : getConfigValue(prefix + ".model");
+                boolean samplingSupported = !provider.equals("github-copilot")
+                        || !(ChatModelFactory.requiresResponsesApi(selectedModel) || ChatModelFactory.isCopilotReasoningModel(selectedModel));
+                if (config.getTemperature() != null && samplingSupported) {
                     saveConfigValue(prefix + ".temperature", String.valueOf(config.getTemperature()));
                 }
-                if (config.getTopP() != null) {
+                if (config.getTopP() != null && samplingSupported) {
                     saveConfigValue(prefix + ".top-p", String.valueOf(config.getTopP()));
                 }
                 if (config.getMaxTokens() != null) {
@@ -163,9 +170,7 @@ public class AiConfigController {
             if (emb.getModel() != null) {
                 saveConfigValue("ai.memory.embedding-model", emb.getModel());
             }
-            if (emb.getApiKey() != null && !emb.getApiKey().contains(MASKED_KEY_PATTERN)) {
-                saveConfigValue("ai.memory.embedding-api-key", cryptoUtils.encrypt(emb.getApiKey()));
-            }
+            // Dedicated embedding credentials are read-only: runtime uses provider credentials.
             if (emb.getBaseUrl() != null) {
                 saveConfigValue("ai.memory.embedding-base-url", emb.getBaseUrl());
             }
@@ -215,9 +220,9 @@ public class AiConfigController {
                     channelConfig.getSettings().forEach((settingKey, settingValue) -> {
                         String configKey = prefix + "." + settingKey;
                         if (CHANNEL_SENSITIVE_KEYS.contains(settingKey)
-                                && settingValue != null && !settingValue.contains(MASKED_KEY_PATTERN)) {
+                                && settingValue != null && !settingValue.equals(MASKED_KEY_PATTERN)) {
                             saveConfigValue(configKey, cryptoUtils.encrypt(settingValue));
-                        } else if (settingValue != null && !settingValue.contains(MASKED_KEY_PATTERN)) {
+                        } else if (settingValue != null && !CHANNEL_SENSITIVE_KEYS.contains(settingKey)) {
                             saveConfigValue(configKey, settingValue);
                         }
                     });
@@ -269,10 +274,12 @@ public class AiConfigController {
 
     @PostMapping("/test")
     public R<AiTestResult> testConnection(@Valid @RequestBody AiTestRequest request) {
+        new com.easyshell.server.ai.service.AiCallAdmission(systemConfigRepository).requireEnabled();
         long startTime = System.currentTimeMillis();
         try {
             ChatModel chatModel = createTestModel(request);
-            ChatResponse response = chatModel.call(new Prompt("Say hello in one short sentence."));
+            ChatResponse response = new com.easyshell.server.ai.service.AiCallAdmission(systemConfigRepository)
+                    .guard(chatModel).call(new Prompt("Say hello in one short sentence."));
             long elapsed = System.currentTimeMillis() - startTime;
 
             String content = response.getResult().getOutput().getText();
@@ -437,7 +444,8 @@ public class AiConfigController {
         return AiConfigVO.EmbeddingConfigVO.builder()
                 .provider(provider != null ? provider : "openai")
                 .model(getConfigValue("ai.memory.embedding-model"))
-                .apiKey(maskApiKey(getConfigValue("ai.memory.embedding-api-key")))
+                .apiKey(getConfigValue("ai.memory.embedding-api-key") == null
+                        || getConfigValue("ai.memory.embedding-api-key").isBlank() ? "" : "***")
                 .baseUrl(getConfigValue("ai.memory.embedding-base-url"))
                 .build();
     }
@@ -454,50 +462,56 @@ public class AiConfigController {
     }
 
     private ChatModel createTestModel(AiTestRequest request) {
+        var options = chatModelFactory.resolveOptions(request.getProvider(), null);
+        if (request.getBaseUrl() != null) {
+            String key = "ai." + request.getProvider() + ".base-url";
+            com.easyshell.server.service.SettingCatalog.validateDedicated(key, request.getBaseUrl(), getConfigValue(key));
+        }
         String apiKey = resolveTestApiKey(request);
 
         return switch (request.getProvider()) {
             case "openai" -> {
-                String baseUrl = request.getBaseUrl() != null ? request.getBaseUrl() : "https://api.openai.com";
-                String model = request.getModel() != null ? request.getModel() : "gpt-4o";
+                String baseUrl = testValue(request.getBaseUrl(), "ai.openai.base-url", "https://api.openai.com");
+                String model = testValue(request.getModel(), "ai.openai.model", "gpt-4o");
                 var api = OpenAiApi.builder().apiKey(apiKey).baseUrl(baseUrl).build();
                 yield OpenAiChatModel.builder()
                         .openAiApi(api)
-                        .defaultOptions(OpenAiChatOptions.builder().model(model).build())
+                        .defaultOptions(OpenAiChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens()).build())
                         .build();
             }
             case "anthropic" -> {
-                String model = request.getModel() != null ? request.getModel() : "claude-sonnet-4-20250514";
+                String model = testValue(request.getModel(), "ai.anthropic.model", "claude-sonnet-4-20250514");
                 var api = AnthropicApi.builder().apiKey(apiKey).build();
                 yield AnthropicChatModel.builder()
                         .anthropicApi(api)
-                        .defaultOptions(AnthropicChatOptions.builder().model(model).build())
+                        .defaultOptions(AnthropicChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens()).build())
                         .build();
             }
             case "ollama" -> {
-                String baseUrl = request.getBaseUrl() != null ? request.getBaseUrl() : "http://localhost:11434";
-                String model = request.getModel() != null ? request.getModel() : "llama3";
+                String baseUrl = testValue(request.getBaseUrl(), "ai.ollama.base-url", "http://localhost:11434");
+                String model = testValue(request.getModel(), "ai.ollama.model", "llama3");
                 var api = OllamaApi.builder().baseUrl(baseUrl).build();
                 yield OllamaChatModel.builder()
                         .ollamaApi(api)
-                        .defaultOptions(OllamaChatOptions.builder().model(model).build())
+                        .defaultOptions(OllamaChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).numPredict(options.maxTokens()).build())
                         .build();
             }
             case "gemini" -> {
-                String baseUrl = request.getBaseUrl() != null ? request.getBaseUrl()
-                        : "https://generativelanguage.googleapis.com/v1beta/openai/";
-                String model = request.getModel() != null ? request.getModel() : "gemini-2.0-flash";
+                String baseUrl = testValue(request.getBaseUrl(), "ai.gemini.base-url", "https://generativelanguage.googleapis.com/v1beta/openai/");
+                String model = testValue(request.getModel(), "ai.gemini.model", "gemini-2.0-flash");
                 var api = OpenAiApi.builder().apiKey(apiKey).baseUrl(baseUrl).build();
                 yield OpenAiChatModel.builder()
                         .openAiApi(api)
-                        .defaultOptions(OpenAiChatOptions.builder().model(model).build())
+                        .defaultOptions(OpenAiChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens()).build())
                         .build();
             }
             case "github-copilot" -> {
                 String bearerToken = copilotAuthService.getCopilotBearerToken();
-                String baseUrl = request.getBaseUrl() != null ? request.getBaseUrl()
-                        : "https://api.githubcopilot.com";
-                String model = request.getModel() != null ? request.getModel() : "gpt-4o";
+                String baseUrl = copilotAuthService.getCopilotApiBaseUrl();
+                String model = testValue(request.getModel(), "ai.github-copilot.model", "gpt-4o");
+                if (ChatModelFactory.requiresResponsesApi(model)) {
+                    yield new com.easyshell.server.ai.service.CopilotResponsesChatModel(baseUrl, bearerToken, model, options.maxTokens());
+                }
                 var copilotHeaders = new LinkedMultiValueMap<String, String>();
                 copilotHeaders.add("Editor-Version", "vscode/1.80.1");
                 copilotHeaders.add("Editor-Plugin-Version", "copilot.vim/1.16.0");
@@ -506,7 +520,7 @@ public class AiConfigController {
                 var api = OpenAiApi.builder().apiKey(bearerToken).baseUrl(baseUrl).completionsPath("/chat/completions").headers(copilotHeaders).build();
                 yield OpenAiChatModel.builder()
                         .openAiApi(api)
-                        .defaultOptions(ChatModelFactory.buildCopilotChatOptions(model))
+                        .defaultOptions(ChatModelFactory.copilotOptions(model, options))
                         .build();
             }
             default -> throw new IllegalArgumentException("不支持的 Provider: " + request.getProvider());
@@ -515,7 +529,7 @@ public class AiConfigController {
 
     private String resolveTestApiKey(AiTestRequest request) {
         if (request.getApiKey() != null && !request.getApiKey().isBlank()
-                && !request.getApiKey().contains(MASKED_KEY_PATTERN)) {
+                && !request.getApiKey().equals(MASKED_KEY_PATTERN)) {
             return request.getApiKey();
         }
         String prefix = "ai." + request.getProvider();
@@ -528,6 +542,10 @@ public class AiConfigController {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    private String testValue(String override, String key, String fallback) {
+        return override != null && !override.isBlank() ? override : chatModelFactory.getConfigValue(key, fallback);
     }
 
     private Map<String, AiConfigVO.ChannelConfigVO> buildChannelConfigs() {
@@ -566,15 +584,7 @@ public class AiConfigController {
         if (encryptedValue == null || encryptedValue.isBlank()) {
             return "";
         }
-        try {
-            String decrypted = cryptoUtils.decrypt(encryptedValue);
-            if (decrypted.length() <= 7) {
-                return "***";
-            }
-            return decrypted.substring(0, 4) + "***" + decrypted.substring(decrypted.length() - 3);
-        } catch (Exception e) {
-            return "***";
-        }
+        return "***";
     }
 
     private String getConfigValue(String key) {
@@ -620,6 +630,7 @@ public class AiConfigController {
     }
 
     private void saveConfigValue(String key, String value) {
+        if (com.easyshell.server.service.SettingCatalog.readOnly(key)) return;
         SystemConfig config = systemConfigRepository.findByConfigKey(key).orElse(null);
         if (config != null) {
             config.setConfigValue(value);

@@ -6,7 +6,7 @@ import lombok.Data;
 import java.util.Map;
 
 @Data
-public class AiConfigSaveRequest {
+public class AiConfigSaveRequest extends StrictSettingsFields {
 
     @NotNull(message = "enabled 不能为空")
     private Boolean enabled;
@@ -25,7 +25,7 @@ public class AiConfigSaveRequest {
     private Map<String, ChannelConfig> channels;
 
     @Data
-    public static class ProviderConfig {
+    public static class ProviderConfig extends StrictSettingsFields {
         private String apiKey;
         private String baseUrl;
         private String model;
@@ -35,7 +35,7 @@ public class AiConfigSaveRequest {
     }
 
     @Data
-    public static class EmbeddingConfig {
+    public static class EmbeddingConfig extends StrictSettingsFields {
         private String provider;
         private String model;
         private String apiKey;
@@ -43,7 +43,7 @@ public class AiConfigSaveRequest {
     }
 
     @Data
-    public static class OrchestratorConfig {
+    public static class OrchestratorConfig extends StrictSettingsFields {
         private Integer maxIterations;
         private Integer maxToolCalls;
         private Integer maxConsecutiveErrors;
@@ -53,20 +53,20 @@ public class AiConfigSaveRequest {
     }
 
     @Data
-    public static class QuotaConfig {
+    public static class QuotaConfig extends StrictSettingsFields {
         private Integer dailyLimit;
         private Integer maxTokens;
         private Integer chatTimeout;
     }
 
     @Data
-    public static class ChannelConfig {
+    public static class ChannelConfig extends StrictSettingsFields {
         private Boolean enabled;
         private Map<String, String> settings;
     }
 
     @Data
-    public static class ChannelContextConfig {
+    public static class ChannelContextConfig extends StrictSettingsFields {
         private String contextMode;
         private Integer sessionTimeout;
         private String defaultProvider;

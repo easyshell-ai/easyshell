@@ -32,8 +32,14 @@ public class CopilotResponsesChatModel implements ChatModel {
     private final String model;
     private final ObjectMapper objectMapper;
     private final WebClient webClient;
+    private final Integer maxOutputTokens;
 
     public CopilotResponsesChatModel(String baseUrl, String bearerToken, String model) {
+        this(baseUrl, bearerToken, model, null);
+    }
+
+    public CopilotResponsesChatModel(String baseUrl, String bearerToken, String model, Integer maxOutputTokens) {
+        this.maxOutputTokens = maxOutputTokens;
         this.baseUrl = baseUrl;
         this.bearerToken = bearerToken;
         this.model = model;
@@ -170,6 +176,7 @@ public class CopilotResponsesChatModel implements ChatModel {
         body.put("model", model);
         body.put("stream", true);
         body.put("store", false);
+        if (maxOutputTokens != null) body.put("max_output_tokens", maxOutputTokens);
 
         ArrayNode input = objectMapper.createArrayNode();
         List<Message> messages = prompt.getInstructions();

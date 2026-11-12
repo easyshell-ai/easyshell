@@ -1,0 +1,141 @@
+package com.easyshell.server.service;
+
+import com.easyshell.server.ai.config.AiConfigRefreshService;
+import com.easyshell.server.ai.config.AiSettingsRequestPolicy;
+import com.easyshell.server.ai.model.dto.AiConfigSaveRequest;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.SystemConfigRequest;
+import com.easyshell.server.model.entity.SystemConfig;
+import com.easyshell.server.repository.SystemConfigRepository;
+import com.easyshell.server.service.impl.SystemConfigServiceImpl;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+class SettingsPolicyTest {
+    static Stream<String> protectedKeys() {
+        return SettingCatalog.definitions().stream().filter(d -> !d.writeSurfaces().contains("GENERIC"))
+                .map(d -> d.key());
+    }
+
+    @ParameterizedTest @MethodSource("protectedKeys")
+    void genericMutationsCannotTouchProtectedKeysRegardlessOfGroup(String key) {
+        var repository = mock(SystemConfigRepository.class);
+        var refresh = mock(AiConfigRefreshService.class);
+        var service = new SystemConfigServiceImpl(repository, refresh);
+        var row = row(key, "synthetic-stored-value");
+        row.setConfigGroup("agent");
+        when(repository.findById(1L)).thenReturn(Optional.of(row));
+        assertThrows(BusinessException.class, () -> service.save(request(key, "synthetic-input")));
+        assertThrows(BusinessException.class, () -> service.update(1L, request("agent.heartbeat.interval", "30")));
+        assertThrows(BusinessException.class, () -> service.delete(1L));
+        var ordinary = row("agent.heartbeat.interval", "30");
+        when(repository.findById(2L)).thenReturn(Optional.of(ordinary));
+        assertThrows(BusinessException.class, () -> service.update(2L, request(key, "synthetic-input")));
+        assertEquals(key, row.getConfigKey());
+        assertEquals("synthetic-stored-value", row.getConfigValue());
+        verify(repository, never()).save(any());
+        verify(repository, never()).deleteById(any());
+        verifyNoInteractions(refresh);
+    }
+
+    @Test void agentExportIsExactAllowlistNotGroupBased() {
+        var repository = mock(SystemConfigRepository.class);
+        when(repository.findByConfigKey("agent.heartbeat.interval")).thenReturn(Optional.of(row("agent.heartbeat.interval", "42")));
+        var service = new SystemConfigServiceImpl(repository, mock(AiConfigRefreshService.class));
+        assertEquals(Map.of("agent.heartbeat.interval", "42"), service.getAgentConfig());
+        verify(repository, never()).findByConfigGroup(any());
+    }
+
+    @Test void fullFormReadOnlyEchoIsAcceptedButAttemptedChangeRejectsWholeForm() throws Exception {
+        var repository = mock(SystemConfigRepository.class);
+        var request = new ObjectMapper().readValue("""
+                {"enabled":true,"quota":{"dailyLimit":20,"maxTokens":4096,"chatTimeout":120},
+                 "embedding":{"provider":"openai","model":"","baseUrl":""},
+                 "orchestrator":{"sopEnabled":true,"systemPromptOverride":""},
+                 "channelContext":{"contextMode":"persistent","sessionTimeout":30,"defaultProvider":"","defaultModel":""}}
+                """, AiConfigSaveRequest.class);
+        AiSettingsRequestPolicy.validate(request, repository);
+        request.getQuota().setChatTimeout(121);
+        assertTrue(assertThrows(BusinessException.class,
+                () -> AiSettingsRequestPolicy.validate(request, repository)).getMessage().contains("ai.chat.timeout"));
+        verify(repository, never()).save(any());
+    }
+
+    @Test void unknownJsonAndMapFieldsAreRejected() {
+        var json = new ObjectMapper();
+        assertThrows(Exception.class, () -> json.readValue("{\"enabled\":true,\"quota\":{\"typo\":2}}", AiConfigSaveRequest.class));
+        var request = new AiConfigSaveRequest();
+        request.setEnabled(true);
+        request.setProviders(Map.of("unknown", new AiConfigSaveRequest.ProviderConfig()));
+        assertThrows(BusinessException.class, () -> AiSettingsRequestPolicy.validate(request, mock(SystemConfigRepository.class)));
+    }
+
+    @Test void nonfiniteAndOutOfRangeOptionsAreRejected() {
+        for (String value : List.of("NaN", "Infinity", "-0.1", "2.1")) {
+            assertThrows(BusinessException.class, () -> SettingCatalog.validate("ai.openai.temperature", value));
+        }
+        assertThrows(BusinessException.class, () -> SettingCatalog.validate("ai.anthropic.temperature", "1.1"));
+        assertThrows(BusinessException.class, () -> SettingCatalog.validate("ai.openai.top-p", "1.1"));
+        assertThrows(BusinessException.class, () -> SettingCatalog.validate("ai.openai.max-tokens", "1.5"));
+    }
+
+    @Test void refreshOnlyOccursAfterCommitAndNeverOnRollback() {
+        var repository = mock(SystemConfigRepository.class);
+        when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+        var refresh = mock(AiConfigRefreshService.class);
+        var service = new SystemConfigServiceImpl(repository, refresh);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.save(request("ai.openai.model", "synthetic-model"));
+            verifyNoInteractions(refresh);
+            var callbacks = TransactionSynchronizationManager.getSynchronizations();
+            callbacks.forEach(callback -> callback.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+            verifyNoInteractions(refresh);
+        } finally { TransactionSynchronizationManager.clearSynchronization(); }
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.save(request("ai.openai.model", "synthetic-model"));
+            verifyNoInteractions(refresh);
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            verify(refresh).onConfigChanged("ai.openai.model");
+        } finally { TransactionSynchronizationManager.clearSynchronization(); }
+    }
+
+    @Test void catalogHasUniqueKeysAndNoPersistedValues() throws Exception {
+        var definitions = SettingCatalog.definitions();
+        assertEquals(definitions.size(), definitions.stream().map(d -> d.key()).distinct().count());
+        String json = new ObjectMapper().writeValueAsString(definitions);
+        assertFalse(json.contains("configValue"));
+        assertTrue(SettingCatalog.definition("ai.orchestrator.max-iterations").writeSurfaces().contains("AI_CONFIG"));
+        assertEquals("UNSUPPORTED", SettingCatalog.definition("task.default.timeout").supportStatus());
+        assertEquals("SERVER_RESTART", SettingCatalog.definition("ai.dag.max-concurrent-steps").applicationTiming());
+        var applicability = SettingCatalog.definition("ai.github-copilot.temperature").applicability();
+        assertEquals("ai.github-copilot.model", applicability.modelKey());
+        assertTrue(applicability.excludedModels().contains("gpt-5.4"));
+        assertTrue(applicability.excludedModelPrefixes().contains("o3-"));
+        for (String model : applicability.excludedModels()) {
+            assertTrue(com.easyshell.server.ai.service.ChatModelFactory.requiresResponsesApi(model)
+                    || com.easyshell.server.ai.service.ChatModelFactory.isCopilotReasoningModel(model));
+        }
+    }
+
+    static SystemConfig row(String key, String value) {
+        var row = new SystemConfig(); row.setConfigKey(key); row.setConfigValue(value); return row;
+    }
+    static SystemConfigRequest request(String key, String value) {
+        var request = new SystemConfigRequest(); request.setConfigKey(key); request.setConfigValue(value); return request;
+    }
+}

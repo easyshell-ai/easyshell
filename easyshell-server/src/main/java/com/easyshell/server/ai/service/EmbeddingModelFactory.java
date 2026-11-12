@@ -68,14 +68,14 @@ public class EmbeddingModelFactory {
 
     private EmbeddingModel createEmbeddingModel(String provider, String model) {
         log.info("Creating embedding model: provider={}, model={}", provider, model);
-        return switch (provider) {
+        return new AiCallAdmission(systemConfigRepository).guard(switch (provider) {
             case "openai" -> createOpenAiEmbeddingModel(model);
             case "dashscope", "aliyun", "qwen" -> createDashScopeEmbeddingModel(model);
             case "ollama" -> createOllamaEmbeddingModel(model);
             case "gemini" -> createGeminiEmbeddingModel(model);
             default -> throw new BusinessException(400, "不支持的 Embedding Provider: " + provider + 
                     "。支持的 provider: openai, dashscope, ollama, gemini");
-        };
+        });
     }
 
     private OpenAiEmbeddingModel createOpenAiEmbeddingModel(String model) {

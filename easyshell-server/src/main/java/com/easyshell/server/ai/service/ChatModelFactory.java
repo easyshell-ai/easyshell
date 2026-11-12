@@ -115,14 +115,14 @@ public class ChatModelFactory {
 
     private ChatModel createChatModel(String provider, @Nullable String modelOverride,
                                       @Nullable Double temperature) {
-        return switch (provider) {
+        return new AiCallAdmission(systemConfigRepository).guard(switch (provider) {
             case "openai" -> createOpenAiModel(modelOverride, temperature);
             case "anthropic" -> createAnthropicModel(modelOverride, temperature);
             case "ollama" -> createOllamaModel(modelOverride, temperature);
             case "gemini" -> createGeminiModel(modelOverride, temperature);
             case "github-copilot" -> createGithubCopilotModel(modelOverride, temperature);
             default -> throw new BusinessException(400, "不支持的 AI Provider: " + provider);
-        };
+        });
     }
 
     /** temperature 缺省 0.7，与既有各 Provider 默认值一致 */
@@ -131,6 +131,7 @@ public class ChatModelFactory {
     }
 
     private OpenAiChatModel createOpenAiModel(@Nullable String modelOverride, @Nullable Double temperature) {
+        var options = resolveOptions("openai", temperature);
         String apiKey = decryptConfig("ai.openai.api-key");
         String baseUrl = getConfigValue("ai.openai.base-url", "https://api.openai.com");
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.openai.model", "gpt-4o");
@@ -145,12 +146,13 @@ public class ChatModelFactory {
                 .openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(model)
-                        .temperature(temperatureOr(temperature))
+                        .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
                         .build())
                 .build();
     }
 
     private AnthropicChatModel createAnthropicModel(@Nullable String modelOverride, @Nullable Double temperature) {
+        var options = resolveOptions("anthropic", temperature);
         String apiKey = decryptConfig("ai.anthropic.api-key");
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.anthropic.model", "claude-sonnet-4-20250514");
 
@@ -162,12 +164,13 @@ public class ChatModelFactory {
                 .anthropicApi(api)
                 .defaultOptions(AnthropicChatOptions.builder()
                         .model(model)
-                        .temperature(temperatureOr(temperature))
+                        .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
                         .build())
                 .build();
     }
 
     private OllamaChatModel createOllamaModel(@Nullable String modelOverride, @Nullable Double temperature) {
+        var options = resolveOptions("ollama", temperature);
         String baseUrl = getConfigValue("ai.ollama.base-url", "http://localhost:11434");
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.ollama.model", "llama3");
 
@@ -179,12 +182,13 @@ public class ChatModelFactory {
                 .ollamaApi(api)
                 .defaultOptions(OllamaChatOptions.builder()
                         .model(model)
-                        .temperature(temperatureOr(temperature))
+                        .temperature(options.temperature()).topP(options.topP()).numPredict(options.maxTokens())
                         .build())
                 .build();
     }
 
     private OpenAiChatModel createGeminiModel(@Nullable String modelOverride, @Nullable Double temperature) {
+        var options = resolveOptions("gemini", temperature);
         String apiKey = decryptConfig("ai.gemini.api-key");
         String baseUrl = getConfigValue("ai.gemini.base-url",
                 "https://generativelanguage.googleapis.com/v1beta/openai/");
@@ -200,20 +204,21 @@ public class ChatModelFactory {
                 .openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(model)
-                        .temperature(temperatureOr(temperature))
+                        .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
                         .build())
                 .build();
     }
 
     private ChatModel createGithubCopilotModel(@Nullable String modelOverride,
                                                @Nullable Double temperature) {
+        var options = resolveOptions("github-copilot", temperature);
         String bearerToken = copilotAuthService.getCopilotBearerToken();
         String baseUrl = copilotAuthService.getCopilotApiBaseUrl();
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.github-copilot.model", "gpt-4o");
 
         if (requiresResponsesApi(model)) {
             log.info("Using Copilot Responses API (/responses) for model: {}", model);
-            return new CopilotResponsesChatModel(baseUrl, bearerToken, model);
+            return new CopilotResponsesChatModel(baseUrl, bearerToken, model, options.maxTokens());
         }
 
         log.debug("Using Copilot Chat Completions API (/chat/completions) for model: {}", model);
@@ -227,7 +232,7 @@ public class ChatModelFactory {
 
         return OpenAiChatModel.builder()
                 .openAiApi(api)
-                .defaultOptions(buildCopilotChatOptions(model, temperature))
+                .defaultOptions(copilotOptions(model, options))
                 .build();
     }
 
@@ -236,6 +241,40 @@ public class ChatModelFactory {
                 .map(SystemConfig::getConfigValue)
                 .filter(v -> !v.isBlank())
                 .orElse(defaultValue);
+    }
+
+    public record ResolvedOptions(Double temperature, Double topP, Integer maxTokens) { }
+
+    /** Explicit node temperature wins; other options inherit provider defaults, then SDK fallback. */
+    public ResolvedOptions resolveOptions(String provider, @Nullable Double temperature) {
+        if (!com.easyshell.server.service.SettingCatalog.PROVIDERS.contains(provider)) {
+            throw new BusinessException(400, "Unsupported AI provider");
+        }
+        String prefix = "ai." + provider + ".";
+        if (temperature != null) com.easyshell.server.service.SettingCatalog.validate(prefix + "temperature", temperature.toString());
+        Double configuredTemperature = optionalDouble(prefix + "temperature");
+        Double topP = optionalDouble(prefix + "top-p");
+        String tokens = getConfigValue(prefix + "max-tokens", null);
+        Integer maxTokens = null;
+        if (tokens != null) {
+            com.easyshell.server.service.SettingCatalog.validate(prefix + "max-tokens", tokens);
+            maxTokens = Integer.valueOf(tokens);
+        }
+        return new ResolvedOptions(temperature != null ? temperature : configuredTemperature != null ? configuredTemperature : 0.7, topP, maxTokens);
+    }
+
+    private Double optionalDouble(String key) {
+        String value = getConfigValue(key, null);
+        if (value == null) return null;
+        com.easyshell.server.service.SettingCatalog.validate(key, value);
+        return Double.valueOf(value);
+    }
+
+    public static OpenAiChatOptions copilotOptions(String model, ResolvedOptions options) {
+        var builder = OpenAiChatOptions.builder().model(model);
+        if (isCopilotReasoningModel(model)) builder.maxCompletionTokens(options.maxTokens() == null ? 16384 : options.maxTokens());
+        else builder.temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens());
+        return builder.build();
     }
 
     private String decryptConfig(String key) {
@@ -285,7 +324,7 @@ public class ChatModelFactory {
             "gpt-5.1", "gpt-5.1-codex", "gpt-5.1-codex-max"
     );
 
-    static boolean requiresResponsesApi(String model) {
+    public static boolean requiresResponsesApi(String model) {
         if (model == null) return false;
         return COPILOT_RESPONSES_MODELS.contains(model.toLowerCase());
     }
@@ -297,11 +336,20 @@ public class ChatModelFactory {
             "o4-mini"
     );
 
-    static boolean isCopilotReasoningModel(String model) {
+    private static final java.util.List<String> COPILOT_REASONING_PREFIXES = java.util.List.of("o1-", "o3-", "o4-");
+
+    public static com.easyshell.server.model.vo.SettingDefinitionVO.Applicability copilotSamplingApplicability() {
+        var excluded = new java.util.TreeSet<>(COPILOT_RESPONSES_MODELS);
+        excluded.addAll(COPILOT_REASONING_MODELS);
+        return new com.easyshell.server.model.vo.SettingDefinitionVO.Applicability("ai.github-copilot.model",
+                java.util.List.copyOf(excluded), COPILOT_REASONING_PREFIXES, "READ_ONLY_UNCHANGED_ECHO_ONLY");
+    }
+
+    public static boolean isCopilotReasoningModel(String model) {
         if (model == null) return false;
         String lowerModel = model.toLowerCase();
         if (COPILOT_REASONING_MODELS.contains(lowerModel)) return true;
-        return lowerModel.startsWith("o1-") || lowerModel.startsWith("o3-") || lowerModel.startsWith("o4-");
+        return COPILOT_REASONING_PREFIXES.stream().anyMatch(lowerModel::startsWith);
     }
 
     /**

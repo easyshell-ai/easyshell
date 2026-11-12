@@ -25,6 +25,12 @@ public class SystemConfigController {
     private final AuditLogService auditLogService;
     private final AiConfigRefreshService aiConfigRefreshService;
 
+    @GetMapping("/catalog")
+    @PreAuthorize("hasRole('USER')")
+    public R<List<com.easyshell.server.model.vo.SettingDefinitionVO>> catalog() {
+        return R.ok(com.easyshell.server.service.SettingCatalog.definitions());
+    }
+
     @GetMapping
     @PreAuthorize("hasRole('USER')")
     public R<List<SystemConfigVO>> list(@RequestParam(required = false) String group) {

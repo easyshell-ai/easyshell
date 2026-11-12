@@ -7,6 +7,7 @@ import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.model.vo.SystemConfigVO;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.service.SystemConfigService;
+import com.easyshell.server.service.SettingCatalog;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,6 +49,8 @@ public class SystemConfigServiceImpl implements SystemConfigService {
     @Override
     @Transactional
     public SystemConfigVO save(SystemConfigRequest request) {
+        SettingCatalog.requireGenericWrite(request.getConfigKey(), request.getConfigValue());
+        rejectUnsupportedModelOption(request.getConfigKey());
         rejectMaskedSecret(request);
         SystemConfig config = systemConfigRepository.findByConfigKey(request.getConfigKey())
                 .orElse(null);
@@ -78,9 +81,16 @@ public class SystemConfigServiceImpl implements SystemConfigService {
     @Override
     @Transactional
     public SystemConfigVO update(Long id, SystemConfigRequest request) {
-        rejectMaskedSecret(request);
         SystemConfig config = systemConfigRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "配置项不存在"));
+
+        SettingCatalog.requireGenericWrite(config.getConfigKey(), null);
+        SettingCatalog.requireGenericWrite(request.getConfigKey(), request.getConfigValue());
+        rejectUnsupportedModelOption(request.getConfigKey());
+        if (!config.getConfigKey().equals(request.getConfigKey())) {
+            throw new BusinessException(400, "Setting keys cannot be renamed");
+        }
+        rejectMaskedSecret(request);
 
         config.setConfigKey(request.getConfigKey());
         config.setConfigValue(request.getConfigValue());
@@ -101,19 +111,19 @@ public class SystemConfigServiceImpl implements SystemConfigService {
     @Override
     @Transactional
     public void delete(Long id) {
-        if (!systemConfigRepository.existsById(id)) {
-            throw new BusinessException(404, "配置项不存在");
-        }
+        SystemConfig config = systemConfigRepository.findById(id)
+                .orElseThrow(() -> new BusinessException(404, "配置项不存在"));
+        SettingCatalog.requireGenericWrite(config.getConfigKey(), null);
         systemConfigRepository.deleteById(id);
+        refreshAfterCommit(config.getConfigKey());
     }
 
     @Override
     public Map<String, String> getAgentConfig() {
         Map<String, String> configMap = new HashMap<>();
-        List<SystemConfig> agentConfigs = systemConfigRepository.findByConfigGroup("agent");
-        for (SystemConfig config : agentConfigs) {
+        systemConfigRepository.findByConfigKey("agent.heartbeat.interval").ifPresent(config -> {
             configMap.put(config.getConfigKey(), config.getConfigValue());
-        }
+        });
         return configMap;
     }
 
@@ -121,7 +131,8 @@ public class SystemConfigServiceImpl implements SystemConfigService {
         return SystemConfigVO.builder()
                 .id(config.getId())
                 .configKey(config.getConfigKey())
-                .configValue(sensitiveDataFilter.isSensitiveField(config.getConfigKey())
+                .configValue((SettingCatalog.known(config.getConfigKey()) ? SettingCatalog.secret(config.getConfigKey())
+                        : sensitiveDataFilter.isSensitiveField(config.getConfigKey()))
                         && config.getConfigValue() != null && !config.getConfigValue().isEmpty()
                         ? "***" : config.getConfigValue())
                 .description(config.getDescription())
@@ -134,6 +145,16 @@ public class SystemConfigServiceImpl implements SystemConfigService {
         if (sensitiveDataFilter.isSensitiveField(request.getConfigKey())
                 && "***".equals(request.getConfigValue())) {
             throw new BusinessException(400, "Enter a new secret value; the masked placeholder cannot be saved");
+        }
+    }
+
+    private void rejectUnsupportedModelOption(String key) {
+        if (!java.util.Set.of("ai.github-copilot.temperature", "ai.github-copilot.top-p").contains(key)) return;
+        String model = systemConfigRepository.findByConfigKey("ai.github-copilot.model")
+                .map(SystemConfig::getConfigValue).orElse("gpt-4o");
+        if (com.easyshell.server.ai.service.ChatModelFactory.requiresResponsesApi(model)
+                || com.easyshell.server.ai.service.ChatModelFactory.isCopilotReasoningModel(model)) {
+            throw new BusinessException(400, key + ": sampling is not supported by the selected Copilot model");
         }
     }
 
