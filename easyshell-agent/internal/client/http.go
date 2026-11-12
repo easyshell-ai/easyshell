@@ -26,6 +26,11 @@ func NewHTTPClient(serverURL string, registerSecret string) *HTTPClient {
 		registerSecret: registerSecret,
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
+			// Never forward bootstrap secrets or bearer tokens through a redirect,
+			// including same-origin redirects. The configured endpoint is authoritative.
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return fmt.Errorf("agent HTTP redirects are disabled")
+			},
 		},
 	}
 }
