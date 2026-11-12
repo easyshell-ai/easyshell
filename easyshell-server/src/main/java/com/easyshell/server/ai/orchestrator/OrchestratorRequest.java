@@ -8,6 +8,14 @@ import java.util.List;
 
 @Data
 public class OrchestratorRequest {
+    public OrchestratorRequest subscriptionCopy() {
+        OrchestratorRequest copy = new OrchestratorRequest();
+        org.springframework.beans.BeanUtils.copyProperties(this, copy, "run", "responseContent", "executionPlan", "targetAgentIds", "history");
+        copy.history = history == null ? null : new ArrayList<>(history);
+        copy.targetAgentIds = targetAgentIds == null ? null : new ArrayList<>(targetAgentIds);
+        copy.executionPlan = executionPlan == null ? null : executionPlan.copy();
+        return copy;
+    }
     private String sessionId;
     private String userMessage;
     private Long userId;
@@ -26,6 +34,9 @@ public class OrchestratorRequest {
     private int maxToolCalls;
 
     private String responseContent;
+    /** Internal subscription lifetime; never part of the HTTP contract. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private OrchestrationRun run;
 
     /** Pre-generated execution plan (set by planning phase) */
     private ExecutionPlan executionPlan;

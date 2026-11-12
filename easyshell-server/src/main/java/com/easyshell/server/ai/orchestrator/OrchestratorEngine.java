@@ -196,12 +196,26 @@ public class OrchestratorEngine {
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     public Flux<AgentEvent> process(OrchestratorRequest request) {
+        return Flux.defer(() -> {
+            OrchestratorRequest subscriptionRequest = request.subscriptionCopy();
+            return process(subscriptionRequest, new OrchestrationRun());
+        });
+    }
+
+    public Flux<AgentEvent> process(OrchestratorRequest request, OrchestrationRun run) {
         if (request.getUserId() == null || request.getUserId() <= 0) {
             return Flux.error(new IllegalArgumentException("Missing user identity"));
         }
         return Flux.<AgentEvent>create(sink -> {
-            sink.onDispose(() -> log.debug("SSE client disconnected for session {}", request.getSessionId()));
-            Schedulers.boundedElastic().schedule(() -> executeOrchestration(request, sink));
+            request.setRun(run);
+            sink.onCancel(run::cancel);
+            try {
+                run.start(work -> Schedulers.boundedElastic().schedule(work),
+                        () -> executeOrchestration(request, sink));
+            } catch (RuntimeException error) {
+                run.fail();
+                sink.error(error);
+            }
         }, FluxSink.OverflowStrategy.BUFFER)
         .onBackpressureBuffer(256, dropped -> log.warn("Dropped AgentEvent due to backpressure: {}", dropped.getType()));
     }
@@ -209,10 +223,12 @@ public class OrchestratorEngine {
     private void executeOrchestration(OrchestratorRequest request, FluxSink<AgentEvent> sink) {
         AtomicBoolean cancelled = new AtomicBoolean(false);
         AtomicReference<CompletableFuture<Boolean>> pendingConfirmation = new AtomicReference<>();
-        sink.onCancel(() -> {
+        OrchestrationRun run = request.getRun();
+        run.onCancel(() -> {
             cancelled.set(true);
             CompletableFuture<Boolean> future = pendingConfirmation.get();
             if (future != null) future.cancel(false);
+            if (!sink.isCancelled()) sink.complete();
         });
 
         ScheduledFuture<?> heartbeat = null;
@@ -273,7 +289,7 @@ public class OrchestratorEngine {
             Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
 
             heartbeat = HEARTBEAT_EXECUTOR.scheduleAtFixedRate(() -> {
-                if (!cancelled.get() && !sink.isCancelled()) {
+                if (!run.isCancelled() && !sink.isCancelled()) {
                     try {
                         sink.next(AgentEvent.heartbeat(i18n("ai.iteration.start", "Processing...")));
                     } catch (Exception e) {
@@ -282,11 +298,11 @@ public class OrchestratorEngine {
                 }
             }, 15, 15, TimeUnit.SECONDS);
 
-            if (cancelled.get()) return;
+            if (run.isCancelled()) return;
 
-            ExecutionPlan plan = null;
+            ExecutionPlan plan = request.getExecutionPlan();
 
-            if (agenticConfigService.getBoolean("ai.sop.enabled", true)) {
+            if (plan == null && agenticConfigService.getBoolean("ai.sop.enabled", true)) {
                 String sopUserMsg = extractLastUserMessage(messages);
                 if (sopUserMsg != null) {
                     Optional<com.easyshell.server.ai.model.entity.AiSopTemplate> sopMatch =
@@ -296,7 +312,7 @@ public class OrchestratorEngine {
                         if (sopPlan != null) {
                             sink.next(AgentEvent.sopMatched(sopMatch.get().getTitle()));
                             sink.next(AgentEvent.sopApplied(sopMatch.get().getId()));
-                            plan = sopPlan;
+                            plan = sopPlan.copy();
                         }
                     }
                 }
@@ -319,7 +335,7 @@ public class OrchestratorEngine {
                 sink.next(AgentEvent.thinking(i18n("ai.planning.skipped"), "system"));
             }
 
-            if (cancelled.get()) return;
+            if (run.isCancelled()) return;
 
             if (plan != null && plan.getSteps() != null && !plan.getSteps().isEmpty()) {
                 request.setExecutionPlan(plan);
@@ -330,13 +346,13 @@ public class OrchestratorEngine {
                         var pendingPlan = planConfirmationManager.waitForConfirmation(request.getSessionId(), request.getUserId(), timeout);
                         confirmation = pendingPlan.future();
                         pendingConfirmation.set(confirmation);
-                        if (cancelled.get() || sink.isCancelled()) {
+                        if (run.isCancelled() || sink.isCancelled()) {
                             confirmation.cancel(false);
                             return;
                         }
                         sink.next(AgentEvent.plan(plan));
                         sink.next(AgentEvent.planAwaitConfirmation(plan, pendingPlan.planId()));
-                        if (!Boolean.TRUE.equals(confirmation.get()) || cancelled.get() || sink.isCancelled()) {
+                        if (!Boolean.TRUE.equals(confirmation.get()) || run.isCancelled() || sink.isCancelled()) {
                             if (!sink.isCancelled()) {
                                 sink.next(AgentEvent.planRejected(request.getSessionId()));
                                 sink.next(AgentEvent.done(request.getSessionId()));
@@ -367,14 +383,15 @@ public class OrchestratorEngine {
                 } else {
                     sink.next(AgentEvent.plan(plan));
                 }
-                if (cancelled.get() || sink.isCancelled()) return;
+                if (run.isCancelled() || sink.isCancelled()) return;
                 planExecutor.executePlan(plan, request, sink, cancelled);
+                if (run.isCancelled()) return;
                 emitApprovalIfNeeded(request.getResponseContent(), sink);
 
                 // Post-plan synthesis: let the main agent analyze sub-agent results and iterate if needed
                 boolean synthesisEnabled = agenticConfigService.getBoolean("ai.plan.synthesis-enabled", true);
                 String aggregatedResults = request.getResponseContent();
-                if (synthesisEnabled && aggregatedResults != null && !aggregatedResults.isEmpty() && !cancelled.get()) {
+                if (synthesisEnabled && aggregatedResults != null && !aggregatedResults.isEmpty() && !run.isCancelled()) {
                     log.info("Starting post-plan synthesis for session {}", request.getSessionId());
                     sink.next(AgentEvent.thinking(i18n("ai.plan.synthesizing"), "orchestrator"));
 
@@ -395,6 +412,8 @@ public class OrchestratorEngine {
             }
 
         } catch (Exception e) {
+            if (run.isCancelled()) return;
+            run.fail();
             log.error("Orchestration failed for session {}", request.getSessionId(), e);
             if (!sink.isCancelled()) {
                 sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", e.getMessage())));
@@ -437,7 +456,7 @@ public class OrchestratorEngine {
                 .internalToolExecutionEnabled(false)
                 .build();
 
-        while (iteration < maxIterations && !cancelled.get()) {
+        while (iteration < maxIterations && !request.getRun().isCancelled()) {
             iteration++;
             sink.next(AgentEvent.iterationStart(iteration, maxIterations,
                     i18n("ai.iteration.start", iteration, maxIterations)));
@@ -450,20 +469,25 @@ public class OrchestratorEngine {
             boolean llmSuccess = false;
             int llmRetries = iteration > 1 ? 2 : 1; // Allow retry after tool calls
             boolean retriedAuth = false;
-            for (int attempt = 1; attempt <= llmRetries && !cancelled.get(); attempt++) {
+            for (int attempt = 1; attempt <= llmRetries && !request.getRun().isCancelled(); attempt++) {
                 accumulator = new ToolCallAccumulator();
                 iterationText.setLength(0);
                 final ToolCallAccumulator currentAccumulator = accumulator;
                 try {
-                    Flux<ChatResponse> streamFlux = chatModel.stream(prompt);
+                    ChatModel attemptModel = chatModel;
+                    Prompt attemptPrompt = prompt;
+                    Flux<ChatResponse> streamFlux = runStream(() -> attemptModel.stream(attemptPrompt));
                     streamFlux.doOnNext(chunk -> {
-                        if (cancelled.get()) return;
+                        if (request.getRun().isCancelled()) return;
                         if (chunk.getResult() == null || chunk.getResult().getOutput() == null) return;
 
                         AssistantMessage output = chunk.getResult().getOutput();
 
                         if (output.getText() != null && !output.getText().isEmpty()) {
-                            iterationText.append(output.getText());
+                            if (!request.getRun().accept(() -> {
+                                iterationText.append(output.getText());
+                                request.getRun().append(output.getText());
+                            })) return;
                             sink.next(AgentEvent.content(output.getText()));
                         }
 
@@ -474,6 +498,7 @@ public class OrchestratorEngine {
                     llmSuccess = true;
                     break;
                 } catch (Exception e) {
+                    if (request.getRun().isCancelled()) break;
                     if (e instanceof WebClientResponseException wcre) {
                         log.error("LLM streaming HTTP error {}: body={} | iteration={}, attempt={}/{}, session={}",
                                 wcre.getStatusCode(), wcre.getResponseBodyAsString(),
@@ -496,6 +521,7 @@ public class OrchestratorEngine {
                         continue;
                     }
                     if (attempt >= llmRetries) {
+                        request.getRun().fail();
                         String errMsg = e.getMessage();
                         if (e instanceof WebClientResponseException wcre) {
                             try {
@@ -517,7 +543,7 @@ public class OrchestratorEngine {
             }
             if (!llmSuccess) break;
 
-            if (cancelled.get()) break;
+            if (request.getRun().isCancelled()) break;
 
             List<AssistantMessage.ToolCall> toolCalls = accumulator.getCompleted();
 
@@ -540,7 +566,7 @@ public class OrchestratorEngine {
             int iterationErrors = 0;
 
             for (AssistantMessage.ToolCall tc : toolCalls) {
-                if (cancelled.get()) break;
+                if (request.getRun().isCancelled()) break;
                 if (totalToolCalls >= maxToolCalls) {
                     String limitMsg = i18n("ai.iteration.max_reached", maxToolCalls);
                     sink.next(AgentEvent.thinking(limitMsg, "assistant"));
@@ -566,7 +592,8 @@ public class OrchestratorEngine {
 
                 long startTime = System.currentTimeMillis();
                 try {
-                    String result = callback.call(toolArgs);
+                    String result = request.getRun().call(() -> callback.call(toolArgs));
+                    if (request.getRun().isCancelled()) break;
                     long elapsed = System.currentTimeMillis() - startTime;
 
                     String displayResult = truncateForDisplay(result);
@@ -582,6 +609,7 @@ public class OrchestratorEngine {
                     persistIterationMessage(request.getSessionId(), iteration, "tool_result",
                             null, toolName, null, result, "assistant", elapsed);
                 } catch (Exception e) {
+                    if (request.getRun().isCancelled()) break;
                     long elapsed = System.currentTimeMillis() - startTime;
                     String errorMsg = i18n("ai.error.tool_failed", e.getMessage());
                     sink.next(AgentEvent.toolResult(toolName, errorMsg, "assistant"));
@@ -626,7 +654,7 @@ public class OrchestratorEngine {
             }
         }
 
-        if (iteration >= maxIterations && !cancelled.get()) {
+        if (iteration >= maxIterations && !request.getRun().isCancelled()) {
             String maxReachedMsg = i18n("ai.iteration.max_reached", maxIterations);
             sink.next(AgentEvent.thinking(maxReachedMsg, "assistant"));
         }
@@ -634,8 +662,9 @@ public class OrchestratorEngine {
         log.info("Session {} completed: {} iterations, {} tool calls",
                 request.getSessionId(), iteration, totalToolCalls);
 
-        request.setResponseContent(fullResponseText.toString());
+        request.setResponseContent(request.getRun().response());
 
+        if (request.getRun().isCancelled()) return;
         emitApprovalIfNeeded(fullResponseText.toString(), sink);
         sink.next(AgentEvent.done(request.getSessionId()));
         sink.complete();
@@ -728,7 +757,8 @@ public class OrchestratorEngine {
         int consecutiveErrors = 0;
         int totalToolCalls = 0;
 
-        while (iteration < maxIter) {
+        OrchestrationRun run = OrchestrationRun.current();
+        while (iteration < maxIter && !isRunCancelled()) {
             iteration++;
             Prompt p = new Prompt(messages, chatOptions);
 
@@ -736,7 +766,8 @@ public class OrchestratorEngine {
             StringBuilder iterText = new StringBuilder();
 
             try {
-                chatModel.stream(p).doOnNext(chunk -> {
+                runStream(() -> chatModel.stream(p)).doOnNext(chunk -> {
+                    if (isRunCancelled(run)) return;
                     if (chunk.getResult() == null || chunk.getResult().getOutput() == null) return;
                     AssistantMessage output = chunk.getResult().getOutput();
                     if (output.getText() != null && !output.getText().isEmpty()) {
@@ -747,12 +778,14 @@ public class OrchestratorEngine {
                     }
                 }).blockLast();
             } catch (Exception e) {
+                if (isRunCancelled()) break;
                 log.error("Sub-agent {} streaming failed at iteration {}", agent.getName(), iteration, e);
                 result.append("[Error: ").append(e.getMessage()).append("]");
                 break;
             }
 
             List<AssistantMessage.ToolCall> toolCalls = accumulator.getCompleted();
+            if (isRunCancelled()) { result.append(iterText); break; }
 
             if (toolCalls.isEmpty()) {
                 result.append(iterText);
@@ -767,6 +800,7 @@ public class OrchestratorEngine {
 
             List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
             for (AssistantMessage.ToolCall tc : toolCalls) {
+                if (isRunCancelled()) break;
                 if (totalToolCalls >= maxTools) break;
                 totalToolCalls++;
 
@@ -777,10 +811,13 @@ public class OrchestratorEngine {
                 }
 
                 try {
-                    String toolResult = callback.call(tc.arguments());
+                    String toolResult = run == null ? callback.call(tc.arguments())
+                            : run.call(() -> callback.call(tc.arguments()));
+                    if (isRunCancelled()) break;
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), toolResult != null ? toolResult : ""));
                     consecutiveErrors = 0;
                 } catch (Exception e) {
+                    if (isRunCancelled()) break;
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), "Error: " + e.getMessage()));
                     consecutiveErrors++;
                 }
@@ -851,7 +888,7 @@ public class OrchestratorEngine {
         int consecutiveErrors = 0;
         int totalToolCalls = 0;
 
-        while (iteration < maxPlanIterations && !cancelled.get()) {
+        while (iteration < maxPlanIterations && !request.getRun().isCancelled()) {
             iteration++;
             Prompt prompt = new Prompt(plannerMessages, plannerOptions);
 
@@ -859,8 +896,8 @@ public class OrchestratorEngine {
             StringBuilder iterText = new StringBuilder();
 
             try {
-                chatModel.stream(prompt).doOnNext(chunk -> {
-                    if (cancelled.get()) return;
+                runStream(() -> chatModel.stream(prompt)).doOnNext(chunk -> {
+                    if (request.getRun().isCancelled()) return;
                     if (chunk.getResult() == null || chunk.getResult().getOutput() == null) return;
                     AssistantMessage output = chunk.getResult().getOutput();
                     if (output.getText() != null && !output.getText().isEmpty()) {
@@ -871,11 +908,13 @@ public class OrchestratorEngine {
                     }
                 }).blockLast();
             } catch (Exception e) {
+                if (request.getRun().isCancelled()) return null;
                 log.error("Planner streaming failed at iteration {}: {}", iteration, e.getMessage());
                 break;
             }
 
             List<AssistantMessage.ToolCall> toolCalls = accumulator.getCompleted();
+            if (request.getRun().isCancelled()) return null;
 
             if (toolCalls.isEmpty()) {
                 plannerResponse.append(iterText);
@@ -890,6 +929,7 @@ public class OrchestratorEngine {
 
             List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
             for (AssistantMessage.ToolCall tc : toolCalls) {
+                if (request.getRun().isCancelled()) return null;
                 if (totalToolCalls >= maxTools) break;
                 totalToolCalls++;
 
@@ -901,11 +941,13 @@ public class OrchestratorEngine {
 
                 sink.next(AgentEvent.toolCall(tc.name(), tc.arguments(), "planner"));
                 try {
-                    String toolResult = callback.call(tc.arguments());
+                    String toolResult = request.getRun().call(() -> callback.call(tc.arguments()));
+                    if (request.getRun().isCancelled()) return null;
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), toolResult != null ? toolResult : ""));
                     sink.next(AgentEvent.toolResult(tc.name(), truncateForDisplay(toolResult), "planner"));
                     consecutiveErrors = 0;
                 } catch (Exception e) {
+                    if (request.getRun().isCancelled()) return null;
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), "Error: " + e.getMessage()));
                     sink.next(AgentEvent.toolResult(tc.name(), "Error: " + e.getMessage(), "planner"));
                     consecutiveErrors++;
@@ -942,6 +984,14 @@ public class OrchestratorEngine {
             return null;
         }
     }
+
+    private static Flux<ChatResponse> runStream(java.util.function.Supplier<Flux<ChatResponse>> source) {
+        OrchestrationRun run = OrchestrationRun.current();
+        return run == null ? Flux.defer(source::get) : run.bind(source);
+    }
+
+    private static boolean isRunCancelled() { return isRunCancelled(OrchestrationRun.current()); }
+    private static boolean isRunCancelled(OrchestrationRun run) { return run != null && run.isCancelled(); }
 
     private String extractLastUserMessage(List<Message> messages) {
         for (int i = messages.size() - 1; i >= 0; i--) {

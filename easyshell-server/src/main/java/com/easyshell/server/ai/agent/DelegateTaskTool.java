@@ -69,7 +69,10 @@ public class DelegateTaskTool {
 
         try {
             if (async) {
-                String taskId = backgroundTaskManager.submit(agentDef, prompt, orchestratorEngine, chatModelFactory, userId, sourceIp);
+                var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
+                String taskId = run == null
+                        ? backgroundTaskManager.submit(agentDef, prompt, orchestratorEngine, chatModelFactory, userId, sourceIp)
+                        : run.call(() -> backgroundTaskManager.submit(agentDef, prompt, orchestratorEngine, chatModelFactory, userId, sourceIp));
                 log.info("Async task submitted: taskId={}, agent={}", taskId, agentType);
                 return "异步任务已提交。任务ID: " + taskId + "，可使用 get_task_result 工具查询结果。";
             } else {

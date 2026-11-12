@@ -20,6 +20,10 @@ import java.util.Map;
 @AllArgsConstructor
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class ExecutionPlan {
+    public ExecutionPlan copy() {
+        // Only this internal data object is converted; provider messages and run state are excluded.
+        return new com.fasterxml.jackson.databind.ObjectMapper().convertValue(this, ExecutionPlan.class);
+    }
 
     /** Human-readable summary of the plan */
     private String summary;

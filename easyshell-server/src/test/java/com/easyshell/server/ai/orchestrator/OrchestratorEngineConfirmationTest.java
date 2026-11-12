@@ -74,7 +74,7 @@ class OrchestratorEngineConfirmationTest {
             if (event.getType() == AgentEvent.Type.PLAN_AWAIT_CONFIRMATION) confirmations.confirm("session", event.getPlanId(),1L);
         }).collectList().block(Duration.ofSeconds(5));
         assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.PLAN, AgentEvent.Type.PLAN_CONFIRMED);
-        verify(executor, times(1)).executePlan(any(), same(request), any(), any());
+        verify(executor, times(1)).executePlan(any(), any(OrchestratorRequest.class), any(), any());
     }
 
     @Test
@@ -107,5 +107,53 @@ class OrchestratorEngineConfirmationTest {
         subscription.dispose();
         assertThat(confirmations.confirm("session", planId.get(),1L)).isFalse();
         verifyNoInteractions(executor);
+    }
+
+    @Test
+    void cancellationDisposesMainProviderAndRetainsPartialText() throws Exception {
+        when(((AgenticConfigService) dependencies.get(AgenticConfigService.class))
+                .getBoolean(eq("ai.sop.enabled"), anyBoolean())).thenReturn(false);
+        request.setSkipPlanning(true);
+        request.setMaxIterations(1);
+        CountDownLatch chunkSeen = new CountDownLatch(1);
+        java.util.concurrent.CompletableFuture<Void> providerCancelled = new java.util.concurrent.CompletableFuture<>();
+        ChatModel model = (ChatModel) dependencies.get(ChatModel.class);
+        var chunk = new org.springframework.ai.chat.model.ChatResponse(List.of(
+                new org.springframework.ai.chat.model.Generation(new org.springframework.ai.chat.messages.AssistantMessage("partial"))));
+        when(model.stream(any(org.springframework.ai.chat.prompt.Prompt.class))).thenReturn(
+                reactor.core.publisher.Flux.concat(reactor.core.publisher.Flux.just(chunk), reactor.core.publisher.Flux.never())
+                        .doOnCancel(() -> providerCancelled.complete(null)));
+        OrchestrationRun run = new OrchestrationRun();
+        Disposable subscription = engine.process(request, run).subscribe(event -> {
+            if (event.getType() == AgentEvent.Type.CONTENT) chunkSeen.countDown();
+        });
+        assertThat(chunkSeen.await(5, TimeUnit.SECONDS)).isTrue();
+        subscription.dispose();
+        providerCancelled.get(5, TimeUnit.SECONDS);
+        run.quiescence().get(5, TimeUnit.SECONDS);
+        assertThat(run.response()).isEqualTo("partial");
+        verify(model, times(1)).stream(any(org.springframework.ai.chat.prompt.Prompt.class));
+    }
+
+    @Test
+    void twoSubscriptionsExecuteDistinctCopiesOfSamePlan() throws Exception {
+        request.setExecutionPlan(ExecutionPlan.builder().steps(new java.util.ArrayList<>(List.of(
+                ExecutionPlan.PlanStep.builder().index(0).description("original").build()))).build());
+        request.setSkipPlanning(true);
+        request.setPlanConfirmed(true);
+        java.util.List<ExecutionPlan> observed = new java.util.concurrent.CopyOnWriteArrayList<>();
+        doAnswer(invocation -> {
+            ExecutionPlan plan = invocation.getArgument(0);
+            assertThat(plan.getSteps().get(0).getDescription()).isEqualTo("original");
+            plan.getSteps().get(0).setDescription("mutated");
+            observed.add(plan);
+            return null;
+        }).when(executor).executePlan(any(), any(), any(), any());
+        var stream = engine.process(request);
+        stream.collectList().block(Duration.ofSeconds(5));
+        stream.collectList().block(Duration.ofSeconds(5));
+        assertThat(observed).hasSize(2);
+        assertThat(observed.get(0)).isNotSameAs(observed.get(1));
+        assertThat(request.getExecutionPlan().getSteps().get(0).getDescription()).isEqualTo("original");
     }
 }

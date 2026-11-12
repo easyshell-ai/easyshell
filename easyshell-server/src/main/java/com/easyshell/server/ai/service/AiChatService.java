@@ -16,6 +16,7 @@ import com.easyshell.server.ai.model.vo.AiChatSessionVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.TokenEstimator;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
@@ -78,12 +79,36 @@ public class AiChatService {
     private com.easyshell.server.security.LiteUserAccess liteUsers;
     private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
 
-    private <T> Flux<T> withSessionActor(String sid,Long actor,java.util.function.Supplier<Flux<T>> work) {
+    private <T> Flux<T> withSessionActor(String sid, OrchestratorRequest request, String username,
+                                       java.util.function.Supplier<Flux<T>> work) {
         return Flux.defer(()->{
             Object lease=new Object();
             if(activeSessionActors.putIfAbsent(sid,lease)!=null)
                 return Flux.error(new BusinessException(409,"Session already has an active response"));
-            return Flux.defer(work::get).doFinally(signal->activeSessionActors.remove(sid,lease));
+            OrchestrationRun run = new OrchestrationRun();
+            request.setRun(run);
+            run.quiescence().whenComplete((ignored, error) -> {
+                try {
+                    String content = run.response();
+                    if (!content.isEmpty()) {
+                        saveMessage(sid, "assistant", content, null, null);
+                        updateSessionMessageCount(sid);
+                    }
+                } catch (Exception failure) {
+                    run.fail();
+                    log.error("AI_RESPONSE_PERSIST_FAILED session={} exceptionClass={}", sid, failure.getClass().getName());
+                } finally {
+                    try {
+                        String status = run.isFailed() ? "failed" : run.isCancelled() ? "cancelled" : "success";
+                        auditLogService.logSync(request.getUserId(), username, "AI_CHAT", "ai_chat_session", sid,
+                                "AI 对话", request.getSourceIp(), status);
+                    } catch (Exception failure) {
+                        log.error("AI_RESPONSE_AUDIT_FAILED session={} exceptionClass={}", sid, failure.getClass().getName());
+                    } finally { activeSessionActors.remove(sid,lease); }
+                }
+            });
+            return Flux.defer(() -> run.call(work::get)).doOnCancel(run::cancel).doOnError(error -> run.fail())
+                    .doFinally(signal -> run.finishScheduling());
         });
     }
 
@@ -141,28 +166,17 @@ public class AiChatService {
         if (Boolean.TRUE.equals(request.getSkipPlanning())) orchRequest.setSkipPlanning(true);
         if (Boolean.TRUE.equals(request.getPlanConfirmed())) orchRequest.setPlanConfirmed(true);
 
-        return withSessionActor(sid,userId,()-> {
+        String username = liteUsers.requireActive(userId).getUsername();
+        return Flux.defer(() -> {
+            OrchestratorRequest subscriptionRequest = orchRequest.subscriptionCopy();
+            return withSessionActor(sid,subscriptionRequest,username,()-> {
+                    // The finalizer belongs to the run, not to the disconnected subscriber.
+                    // withSessionActor releases through this completion, after persistence and audit.
                     saveMessage(sid,"user",filteredMessage,null,null);
-                    orchRequest.setHistory(buildMessages(messageRepository.findBySessionIdOrderByCreatedAtAsc(sid),providerKey));
-                    return Flux.defer(()->orchestratorEngine.process(orchRequest))
-                .doFinally(signalType -> {
-                    // Use doFinally to save message regardless of how stream terminates
-                    // (completion, error, or client cancel)
-                    String responseContent = orchRequest.getResponseContent();
-                    if (responseContent != null && !responseContent.isEmpty()) {
-                        log.debug("Saving assistant message for session {} (signal: {})", sid, signalType);
-                        saveMessage(sid, "assistant", responseContent, null, null);
-                        updateSessionMessageCount(sid);
-                    } else {
-                        log.debug("No response content to save for session {} (signal: {})", sid, signalType);
-                    }
-                    String auditStatus = signalType == reactor.core.publisher.SignalType.ON_COMPLETE ? "success" : "cancelled";
-                    auditLogService.log(userId, liteUsers.requireActive(userId).getUsername(),
-                            "AI_CHAT", "ai_chat_session", sid,
-                            "AI 对话: " + (filteredMessage.length() > 50 ? filteredMessage.substring(0, 50) + "..." : filteredMessage),
-                            sourceIp, auditStatus);
-                })
+                    subscriptionRequest.setHistory(buildMessages(messageRepository.findBySessionIdOrderByCreatedAtAsc(sid),providerKey));
+                    return Flux.defer(()->orchestratorEngine.process(subscriptionRequest, subscriptionRequest.getRun()))
                 .doOnError(error -> {
+                    subscriptionRequest.getRun().fail();
                     log.error("Stream error for session {}: {}", sid, error.getMessage());
                 })
                 .onErrorResume(error -> {
@@ -170,6 +184,7 @@ public class AiChatService {
                     AgentEvent errorEvent = AgentEvent.error(error.getMessage());
                     return Flux.just(errorEvent);
                 });
+        });
                 });
     }
 
