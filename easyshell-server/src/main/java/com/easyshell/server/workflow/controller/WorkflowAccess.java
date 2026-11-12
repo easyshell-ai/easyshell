@@ -20,6 +20,8 @@ public class WorkflowAccess {
     private final WorkflowRunRepository runs;
     @Autowired
     private LiteUserAccess users;
+    @Autowired
+    private com.easyshell.server.workflow.service.WorkflowDispatchApprovalAccessService dispatchApprovals;
 
     public WorkflowAccess(WorkflowRepository workflows, WorkflowRunRepository runs, AuditLogService audit) {
         this.workflows = workflows;
@@ -75,6 +77,41 @@ public class WorkflowAccess {
     public boolean canViewApproval(Authentication auth, WorkflowApproval approval) {
         requireUser(auth);
         return approval != null;
+    }
+
+    public record ApprovalCapabilities(boolean canApprove, boolean canReject,
+                                       String approveUnavailableReason, String rejectUnavailableReason) {
+        public static ApprovalCapabilities unavailable(String reason) {
+            return new ApprovalCapabilities(false, false, reason, reason);
+        }
+    }
+
+    /** Advisory response metadata only; POST and dispatch retain their authoritative checks. */
+    public ApprovalCapabilities approvalCapabilities(Authentication auth, WorkflowApproval approval) {
+        try {
+            Long actor = requireUser(auth);
+            if (approval == null) return ApprovalCapabilities.unavailable("APPROVAL_DATA_UNAVAILABLE");
+            if (!"pending".equals(approval.getStatus()))
+                return ApprovalCapabilities.unavailable("APPROVAL_NOT_PENDING");
+            if (approval.getExpiresAt() == null || !approval.getExpiresAt().isAfter(java.time.LocalDateTime.now()))
+                return ApprovalCapabilities.unavailable("APPROVAL_EXPIRED");
+            WorkflowRun run = runs.findById(approval.getRunId()).orElse(null);
+            if (run == null || !java.util.Set.of("running", "waiting").contains(run.getStatus())
+                    || !Boolean.FALSE.equals(run.getCancelRequested()))
+                return ApprovalCapabilities.unavailable("RUN_NOT_ACTIONABLE");
+            if ("script-exec".equals(approval.getNodeType())) {
+                if (!actor.equals(run.getStartedBy()))
+                    return ApprovalCapabilities.unavailable("CONFIRMATION_ACCOUNT_MISMATCH");
+                boolean confirm = dispatchApprovals.canConfirm(actor, approval);
+                return new ApprovalCapabilities(confirm, true,
+                        confirm ? null : "DISPATCH_INTENT_UNVERIFIABLE", null);
+            }
+            if (!"approval".equals(approval.getNodeType()))
+                return ApprovalCapabilities.unavailable("APPROVAL_DATA_UNAVAILABLE");
+            return new ApprovalCapabilities(true, true, null, null);
+        } catch (RuntimeException unavailable) {
+            return ApprovalCapabilities.unavailable("APPROVAL_DATA_UNAVAILABLE");
+        }
     }
 
     public void requireApprovalContentAccess(Authentication auth, WorkflowApproval approval) {

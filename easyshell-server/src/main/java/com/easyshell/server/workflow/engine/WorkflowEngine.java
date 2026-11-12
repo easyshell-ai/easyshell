@@ -113,6 +113,9 @@ public class WorkflowEngine {
      */
     private final TransactionTemplate transactionTemplate;
 
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager warningEntityManager;
+
     /** 固定分片，锁身份不会随终态清理改变；不同 run 可能争用同一分片。 */
     private final ReentrantLock[] runLocks = java.util.stream.IntStream.range(0, 256)
             .mapToObj(i -> new ReentrantLock()).toArray(ReentrantLock[]::new);
@@ -734,7 +737,53 @@ public class WorkflowEngine {
             log.error("节点执行未预期异常: run={} node={}", runId, node.getKey(), e);
             handleFailure(run, def, node, row, executor, store, "NODE_INTERNAL",
                     "节点内部错误: " + e.getClass().getSimpleName(), startedAtMillis, ref);
+        } finally {
+            // Diagnostics only: do not pass failed/cancelled output buffers into finishAttempt.
+            try {
+                appendAttemptWarnings(row, attemptStore.drainWarnings());
+            } catch (RuntimeException diagnosticFailure) {
+                // Never replace a committed outcome or the primary executor failure. No
+                // throwable/message logging: persistence errors may echo sensitive payloads.
+                log.warn("WORKFLOW_WARNING_PERSIST_FAILED run={} node={}",
+                        sensitiveDataFilter.filter(row.getRunId()), sensitiveDataFilter.filter(row.getNodeKey()));
+            }
         }
+    }
+
+    /** Suspension and this diagnostic transaction are intentionally not crash-atomic. */
+    private void appendAttemptWarnings(WorkflowNodeRun expected, List<String> warnings) {
+        if (warnings.isEmpty() || warningEntityManager == null) return;
+        transactionTemplate.executeWithoutResult(tx -> {
+            if (runRepository.lockById(expected.getRunId()).isEmpty()) return;
+            var lock = jakarta.persistence.LockModeType.PESSIMISTIC_WRITE;
+            WorkflowNodeRun actual = warningEntityManager.find(WorkflowNodeRun.class, expected.getId(), lock);
+            if (actual == null) return;
+            warningEntityManager.refresh(actual, lock);
+            if (!Objects.equals(expected.getRunId(), actual.getRunId())
+                    || !Objects.equals(expected.getNodeKey(), actual.getNodeKey())
+                    || !Objects.equals(expected.getNodeType(), actual.getNodeType())
+                    || !Objects.equals(expected.getAttempt(), actual.getAttempt())
+                    || !Objects.equals(expected.getApprovalId(), actual.getApprovalId())) return;
+            if (actual.getApprovalId() != null) {
+                var approval = approvalRepository.findById(actual.getApprovalId()).orElse(null);
+                if (approval == null || !Objects.equals(actual.getRunId(), approval.getRunId())
+                        || !Objects.equals(actual.getNodeKey(), approval.getNodeKey())
+                        || !Objects.equals(actual.getNodeType(), approval.getNodeType())) return;
+            }
+            actual.setWarningMessage(mergeWarnings(actual.getWarningMessage(), String.join("；", warnings)));
+        });
+    }
+
+    private String mergeWarnings(String existing, String added) {
+        var messages = new java.util.LinkedHashSet<String>();
+        for (String text : new String[]{existing, added}) {
+            if (text == null || text.isBlank()) continue;
+            for (String message : text.split("；")) {
+                String safe = sensitiveDataFilter.filter(message);
+                if (safe != null && !safe.isBlank()) messages.add(safe);
+            }
+        }
+        return messages.isEmpty() ? null : truncate(String.join("；", messages), 1000);
     }
 
     private WorkflowNodeRun startAttemptSafely(WorkflowRun run, WorkflowNode node, AtomicBoolean attemptConflict,
@@ -1512,11 +1561,7 @@ public class WorkflowEngine {
                     ? State.SUCCEEDED : State.UNCERTAIN;
         }
         VariableStore.StoredOutput output = attemptStore == null ? null : attemptStore.nodeOutput(row.getNodeKey());
-        List<String> warnings = attemptStore == null ? List.of() : attemptStore.drainWarnings();
         String warning = warningMessage;
-        if (!warnings.isEmpty()) {
-            warning = (warning == null ? "" : warning + "；") + String.join("；", warnings);
-        }
         long duration = row.getStartedAt() == null ? 0L
                 : Duration.between(row.getStartedAt(), LocalDateTime.now()).toMillis();
         String error = errorCode == null ? null
@@ -1537,7 +1582,6 @@ public class WorkflowEngine {
         }
         if (!"succeeded".equals(effectiveStatus)) {
             output = null;
-            warning = warningMessage;
         }
         String filteredError = truncate(sensitiveDataFilter.filter(error), 1000);
         int updated = attemptAllocator.finishAttempt(row, AttemptAllocator.AttemptResult.builder()

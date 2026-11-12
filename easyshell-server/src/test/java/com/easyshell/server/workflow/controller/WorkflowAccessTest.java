@@ -23,10 +23,12 @@ class WorkflowAccessTest {
     private final WorkflowRunRepository runs = mock(WorkflowRunRepository.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private WorkflowAccess access;
+    private final com.easyshell.server.workflow.service.WorkflowDispatchApprovalAccessService dispatch = mock(com.easyshell.server.workflow.service.WorkflowDispatchApprovalAccessService.class);
 
     @BeforeEach void setup() {
         access = new WorkflowAccess(workflows, runs, mock(AuditLogService.class));
         ReflectionTestUtils.setField(access, "users", users);
+        ReflectionTestUtils.setField(access, "dispatchApprovals", dispatch);
     }
 
     private Authentication auth(long id, String role) {
@@ -84,5 +86,33 @@ class WorkflowAccessTest {
         assertThatThrownBy(() -> access.requireApprovalContentAccess(auth(99L, "ROLE_USER"), approval))
                 .isInstanceOf(BusinessException.class);
         access.requireApprovalContentAccess(auth(42L, "ROLE_USER"), approval);
+    }
+
+    @Test void capabilitiesSeparateVisibilityAccountLifecycleAndIntent() {
+        WorkflowRun run = new WorkflowRun(); run.setId("run"); run.setStartedBy(42L);
+        run.setStatus("waiting"); run.setCancelRequested(false);
+        when(runs.findById("run")).thenReturn(Optional.of(run));
+        WorkflowApproval approval = new WorkflowApproval(); approval.setRunId("run");
+        approval.setStatus("pending"); approval.setExpiresAt(java.time.LocalDateTime.now().plusMinutes(5));
+        approval.setNodeType("approval");
+        assertThat(access.approvalCapabilities(auth(99L, "ROLE_USER"), approval).canApprove()).isTrue();
+        approval.setNodeType("script-exec");
+        var other = access.approvalCapabilities(auth(99L, "ROLE_USER"), approval);
+        assertThat(other.canApprove()).isFalse(); assertThat(other.canReject()).isFalse();
+        assertThat(other.approveUnavailableReason()).isEqualTo("CONFIRMATION_ACCOUNT_MISMATCH");
+        var invalid = access.approvalCapabilities(auth(42L, "ROLE_USER"), approval);
+        assertThat(invalid.canApprove()).isFalse(); assertThat(invalid.canReject()).isTrue();
+        when(dispatch.canConfirm(42L, approval)).thenReturn(true);
+        assertThat(access.approvalCapabilities(auth(42L, "ROLE_USER"), approval).canApprove()).isTrue();
+        run.setCancelRequested(true);
+        assertThat(access.approvalCapabilities(auth(42L, "ROLE_USER"), approval).canReject()).isFalse();
+        run.setCancelRequested(false); approval.setStatus("approved");
+        assertThat(access.approvalCapabilities(auth(42L, "ROLE_USER"), approval).canApprove()).isFalse();
+        approval.setStatus("pending"); approval.setExpiresAt(java.time.LocalDateTime.now().minusSeconds(1));
+        assertThat(access.approvalCapabilities(auth(42L, "ROLE_USER"), approval).canReject()).isFalse();
+        when(runs.findById("run")).thenThrow(new IllegalStateException("unavailable"));
+        approval.setExpiresAt(java.time.LocalDateTime.now().plusMinutes(5));
+        var unavailable = access.approvalCapabilities(auth(42L, "ROLE_USER"), approval);
+        assertThat(unavailable.canApprove()).isFalse(); assertThat(unavailable.canReject()).isFalse();
     }
 }

@@ -225,6 +225,50 @@ class WorkflowResumeServiceTest {
         assertThat(approvals.count()).isEqualTo(before);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"cancelled", "succeeded", "failed", "timeout", "cancel_requested", "expired"})
+    void decisionRechecksLifecycleAfterWaitingForRunLock(String state) throws Exception {
+        String runId = "lifecycle-" + state;
+        createRun(runId);
+        var approval = approvalFixture(runId);
+        var engine = mock(WorkflowEngine.class);
+        var audit = mock(AuditLogService.class);
+        var service = new WorkflowResumeService(new WorkflowApprovalStore(approvals, entityManager, transactions),
+                runs, nodes, engine, audit, new WorkflowProperties(), transactions);
+        com.easyshell.server.workflow.WorkflowTestUsers.active(service);
+        var executor = Executors.newSingleThreadExecutor();
+        var started = new CountDownLatch(1);
+        var pending = new AtomicReference<Future<?>>();
+        try {
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                var run = runs.lockById(runId).orElseThrow();
+                pending.set(executor.submit(() -> {
+                    started.countDown();
+                    for (String decision : List.of("approved", "rejected")) {
+                        assertThatThrownBy(() -> service.decide(approval.getId(), decision, 7L, null))
+                                .isInstanceOfSatisfying(com.easyshell.server.common.exception.BusinessException.class,
+                                        failure -> assertThat(failure.getCode()).isEqualTo(409));
+                    }
+                }));
+                try {
+                    assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThatThrownBy(() -> pending.get().get(200, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt(); throw new AssertionError(interrupted);
+                }
+                if ("expired".equals(state)) {
+                    var current = approvals.findById(approval.getId()).orElseThrow();
+                    current.setExpiresAt(java.time.LocalDateTime.now().minusSeconds(1));
+                    approvals.saveAndFlush(current);
+                } else if ("cancel_requested".equals(state)) run.setCancelRequested(true); else run.setStatus(state);
+                runs.saveAndFlush(run);
+            });
+            pending.get().get(10, TimeUnit.SECONDS);
+            assertThat(approvals.findById(approval.getId()).orElseThrow().getStatus()).isEqualTo("pending");
+            verifyNoInteractions(engine, audit);
+        } finally { executor.shutdownNow(); }
+    }
+
     private WorkflowApproval approvalFixture(String runId) {
         WorkflowApproval approval = new WorkflowApproval();
         approval.setRunId(runId);

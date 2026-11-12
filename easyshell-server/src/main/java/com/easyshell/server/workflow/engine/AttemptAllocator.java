@@ -154,6 +154,16 @@ public class AttemptAllocator {
                 // 0 告知调用者结果不可合并，即使本次已把 running 记录收尾。
                 return 0;
             }
+            // Merge diagnostics only under the existing run -> exact running attempt lock.
+            // Never save a detached executor row or change execution/recovery authority here.
+            String warning = mergeWarnings(null, result.warningMessage());
+            var warningRow = nodeRunRepository.lockRunningAttempt(row.getId(), row.getRunId(), row.getNodeKey(), row.getAttempt())
+                    .orElse(null);
+            if (warningRow != null) {
+                if (entityManager != null) entityManager.refresh(warningRow, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+                if (java.util.Objects.equals(row.getNodeType(), warningRow.getNodeType()))
+                    warning = mergeWarnings(warningRow.getWarningMessage(), warning);
+            }
             int updated = nodeRunRepository.finishAttemptAtomically(
                 row.getId(),
                 result.status(),
@@ -164,7 +174,7 @@ public class AttemptAllocator {
                 result.rawParams(),
                 result.artifactIds(),
                 result.errorMessage(),
-                result.warningMessage(),
+                 warning,
                 result.agentVersions(),
                 result.taskId(),
                 result.approvalId(),
@@ -177,6 +187,21 @@ public class AttemptAllocator {
             }
             return updated;
         });
+    }
+
+    private String mergeWarnings(String existing, String incoming) {
+        var filter = new com.easyshell.server.ai.security.SensitiveDataFilter();
+        var messages = new java.util.LinkedHashSet<String>();
+        for (String text : new String[]{existing, incoming}) {
+            if (text == null || text.isBlank()) continue;
+            for (String message : text.split("；")) {
+                String safe = filter.filter(message);
+                if (safe != null && !safe.isBlank()) messages.add(safe);
+            }
+        }
+        if (messages.isEmpty()) return null;
+        String merged = String.join("；", messages);
+        return merged.substring(0, Math.min(merged.length(), 1000));
     }
 
     /** A code alone is not evidence: require the persisted ordinary approval and exact attempt binding. */

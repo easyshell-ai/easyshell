@@ -60,4 +60,9 @@ public class WorkflowApprovalVO {
     private LocalDateTime expiresAt;
 
     private LocalDateTime createdAt;
+
+    private boolean canApprove;
+    private boolean canReject;
+    private String approveUnavailableReason;
+    private String rejectUnavailableReason;
 }

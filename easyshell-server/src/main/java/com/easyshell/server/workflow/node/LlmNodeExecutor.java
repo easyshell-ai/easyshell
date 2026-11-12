@@ -180,6 +180,12 @@ public class LlmNodeExecutor implements NodeExecutor {
         String systemPrompt = node.configString("systemPrompt");
         if (systemPrompt == null || systemPrompt.isBlank()) {
             systemPrompt = DEFAULT_SYSTEM_PROMPT;
+        } else {
+            try {
+                systemPrompt = NodeTemplateResolver.resolveText(systemPrompt, ctx, expressionEvaluator);
+            } catch (ExpressionException e) {
+                throw new NodeFailedException(e.getCode(), e.getMessage(), e);
+            }
         }
         if ("json".equals(outputMode)) {
             Object rawSchema = node.getConfig() == null ? null : node.getConfig().get("jsonSchema");

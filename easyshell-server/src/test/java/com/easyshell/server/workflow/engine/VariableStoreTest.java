@@ -27,6 +27,34 @@ class VariableStoreTest {
 
     private VariableStore store;
 
+    @Test void nestedInputsPreserveFalseArraysBracketsAndSnapshotIsolation() {
+        store.putInput("data", Map.of("items", List.of(Map.of("enabled", false)), "count", 3));
+        for (VariableStore resolver : List.of(store, store.createSnapshot(Set.of()))) {
+            assertThat(resolver.resolve("run.input.data.items[0].enabled")).contains(false);
+            assertThat(resolver.resolve("run.input['data'].count")).contains(3);
+            assertThat(resolver.resolve("run.input.data.items[1]")).isEmpty();
+            assertThat(resolver.resolve("run.input.data.missing")).isEmpty();
+            assertThat(resolver.resolve("run.input.data.count.missing")).isEmpty();
+            assertThat(resolver.resolve("run.input.data")).contains(Map.of("items", List.of(Map.of("enabled", false)), "count", 3));
+        }
+    }
+
+    @Test void runOutputCapIncludesUtf8EscapingAndWrapperWithoutDamagingNodeChannel() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (String unit : List.of("x", "中", "😀", "\"\\\n")) {
+            var value = Map.of("value", unit.repeat(24000));
+            store.setRunOutput(value);
+            byte[] bytes = mapper.writeValueAsBytes(store.runOutput());
+            assertThat(bytes.length).isLessThanOrEqualTo(VariableStore.RUN_OUTPUT_MAX_BYTES);
+            assertThat(mapper.readTree(bytes)).isNotNull();
+            if (mapper.writeValueAsBytes(value).length > VariableStore.RUN_OUTPUT_MAX_BYTES) {
+                assertThat(((Map<?, ?>) store.runOutput()).keySet().contains("_truncated")).isTrue();
+            }
+            store.putNodeOutput("end", null, value);
+            assertThat(store.nodeOutput("end").value()).isEqualTo(value);
+        }
+    }
+
     @BeforeEach
     void setUp() {
         store = new VariableStore();

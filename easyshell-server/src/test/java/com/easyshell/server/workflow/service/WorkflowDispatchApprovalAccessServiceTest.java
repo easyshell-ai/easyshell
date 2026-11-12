@@ -33,6 +33,9 @@ class WorkflowDispatchApprovalAccessServiceTest {
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final HostAclService acl = mock(HostAclService.class);
     private final EntityManager em = mock(EntityManager.class);
+    private final com.easyshell.server.repository.WorkflowRunProvenanceRepository records = mock(com.easyshell.server.repository.WorkflowRunProvenanceRepository.class);
+    private final com.easyshell.server.repository.TaskTargetSnapshotRepository snapshots = mock(com.easyshell.server.repository.TaskTargetSnapshotRepository.class);
+    private final com.easyshell.server.repository.TaskRepository tasks = mock(com.easyshell.server.repository.TaskRepository.class);
     private final DispatchIntentHmac hmac = new DispatchIntentHmac(Base64.getEncoder().encodeToString(new byte[32]));
     private final WorkflowApproval approval = new WorkflowApproval();
     private final WorkflowRun run = new WorkflowRun();
@@ -45,7 +48,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
     void setUp() throws Exception {
         // Use an explicit test key without reading or changing the process environment.
         service = new WorkflowDispatchApprovalAccessService(properties, provenance, runs, versions, nodes,
-                jdbc, acl, new ObjectMapper(), em) {
+                jdbc, acl, new ObjectMapper(), em, records, snapshots, tasks) {
             @Override
             boolean validSignature(String runId, WorkflowDispatchApprovalBinding b, List<DispatchIntentHmac.Target> targets) {
                 return DispatchIntentHmac.matches(b.getDispatchIntentHmac(), hmac.intentHmac(runId,
@@ -70,7 +73,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
         approval.setDetailJson(signedDetail(detailPayload()));
         run.setId("run");
         run.setVersionId(2L);
-        run.setStartedBy(9L);
+        run.setStartedBy(4L);
         run.setStatus("waiting");
         run.setInputJson("{}");
         node.setId("node");
@@ -82,14 +85,16 @@ class WorkflowDispatchApprovalAccessServiceTest {
         binding.setApprovalId(7L);
         binding.setDispatchNodeRunId("node");
         binding.setDispatchAttempt(1);
-        binding.setDispatchUserId(9L);
+        binding.setDispatchUserId(4L);
         binding.setDispatchTimeoutSec(60);
         binding.setDispatchScriptHmac(hmac.scriptHmac("test fixture"));
         binding.setDispatchScriptType("shell");
         binding.setDispatchTargets("[{\"agentId\":\"host\",\"generation\":3}]");
-        binding.setDispatchIntentHmac(hmac.intentHmac("run", "node", 1, 9L, binding.getDispatchScriptHmac(),
+        binding.setDispatchIntentHmac(hmac.intentHmac("run", "node", 1, 4L, binding.getDispatchScriptHmac(),
                 List.of(new DispatchIntentHmac.Target("host", 3)), 60));
         WorkflowVersion version = new WorkflowVersion();
+        version.setId(2L);
+        version.setDefinitionSha256("a".repeat(64));
         version.setDefinitionJson("{\"nodes\":[{\"key\":\"dispatch\",\"type\":\"script-exec\"}]}");
         when(em.find(WorkflowApproval.class, 7L)).thenReturn(approval);
         when(em.find(WorkflowDispatchApprovalBinding.class, 7L)).thenReturn(binding);
@@ -103,6 +108,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
         when(jdbc.queryForObject(contains("SELECT task_count"), eq(Long.class), eq("run"))).thenReturn(0L);
         when(jdbc.queryForObject(contains("COUNT(*) FROM workflow_run_provenance_task"), eq(Long.class), eq("run"))).thenReturn(0L);
         when(acl.allowedForGeneration(4L, "host", 3L, HostAclService.Permission.VIEW)).thenReturn(true);
+        when(records.findComplete("run")).thenReturn(Optional.of(new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(2L, "a".repeat(64), "HOST", List.of())));
     }
 
     private LinkedHashMap<String, Object> detailPayload() {
@@ -120,7 +126,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
 
     private String signedDetail(LinkedHashMap<String, Object> detail) throws Exception {
         var mapper = new ObjectMapper();
-        detail.put("detailHmac", hmac.intentHmac("run", "node", 1, 9L,
+        detail.put("detailHmac", hmac.intentHmac("run", "node", 1, 4L,
                 hmac.scriptHmac(mapper.writeValueAsString(detail)),
                 List.of(new DispatchIntentHmac.Target("host", 3)), 60));
         return mapper.writeValueAsString(detail);
@@ -221,12 +227,41 @@ class WorkflowDispatchApprovalAccessServiceTest {
     }
 
     @Test
-    void existingTaskRequiresIndependentRunView() {
-        when(jdbc.queryForObject(contains("SELECT task_count"), eq(Long.class), eq("run"))).thenReturn(1L);
-        when(jdbc.queryForObject(contains("COUNT(*) FROM workflow_run_provenance_task"), eq(Long.class), eq("run"))).thenReturn(1L);
+    void existingTaskRequiresCompleteExecutionEvidenceAndAllowsInput() {
+        var prior = new WorkflowNodeRun();
+        prior.setRunId("run"); prior.setNodeKey("prior"); prior.setAttempt(1); prior.setTaskId("task");
+        when(nodes.findByRunId("run")).thenReturn(List.of(prior, node));
+        run.setInputJson("{\"message\":\"valid input\"}");
+        when(records.findComplete("run")).thenReturn(Optional.of(new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(2L, "a".repeat(64), "HOST", List.of("task"))));
         assertThat(service.canView(4L, approval)).isFalse();
-        when(provenance.canView(4L, "run")).thenReturn(true);
+        when(tasks.existsById("task")).thenReturn(true);
+        when(snapshots.findComplete("task")).thenReturn(Optional.of(new com.easyshell.server.model.dto.TaskTargetSnapshot("task", List.of(new com.easyshell.server.model.dto.TaskTargetSnapshot.Target("host", 3)))));
         assertThat(service.canView(4L, approval)).isTrue();
+        verify(provenance, never()).canView(anyLong(), anyString());
+        when(acl.allowedForGeneration(4L, "host", 3L, HostAclService.Permission.VIEW)).thenReturn(false);
+        assertThat(service.canConfirm(4L, approval)).isFalse();
+    }
+
+    @Test
+    void strictInputAndAccountProof() {
+        assertThat(service.canConfirm(9L, approval)).isFalse();
+        for (String input : List.of("[]", "{} {}", "{\"x\":1,\"x\":2}", "null", "{")) {
+            run.setInputJson(input);
+            assertThat(service.canConfirm(4L, approval)).as(input).isFalse();
+        }
+    }
+
+    @Test
+    void contradictoryAssociationEvidenceFailsClosed() {
+        for (var record : List.of(
+                new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(3L, "a".repeat(64), "HOST", List.of()),
+                new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(2L, "b".repeat(64), "HOST", List.of()),
+                new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(2L, "a".repeat(64), "PURE", List.of()),
+                new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(2L, "a".repeat(64), "HOST", List.of("extra")),
+                new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(2L, "a".repeat(64), "HOST", List.of("duplicate", "duplicate")))) {
+            when(records.findComplete("run")).thenReturn(Optional.of(record));
+            assertThat(service.canConfirm(4L, approval)).isFalse();
+        }
     }
 
     @Test

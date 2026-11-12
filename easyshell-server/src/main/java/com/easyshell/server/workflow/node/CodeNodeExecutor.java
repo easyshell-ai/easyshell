@@ -82,6 +82,9 @@ public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
                     "code 节点代码长度必须 <= " + MAX_CODE_CHARS + " 字符，实际 " + code.length(),
                     node.getKey());
         }
+        if (code != null && code.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 32768) {
+            issues.error("CODE_SOURCE_TOO_LARGE", "代码源码超过 32768 UTF-8 字节", node.getKey());
+        }
         validateInputs(node, issues);
         int timeout;
         try { timeout = guestTimeout(node); }
@@ -151,6 +154,9 @@ public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
         if (!isSupportedLanguage(language) || source == null || source.isBlank()
                 || source.length() > MAX_CODE_CHARS || timeout < 1 || timeout > 5 || input == null) {
             throw new NodeFailedException("NODE_CONFIG_INVALID", "代码配置无效或超过隔离执行限制");
+        }
+        if (source.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 32768) {
+            throw new NodeFailedException("CODE_SOURCE_TOO_LARGE", "代码源码超过 32768 UTF-8 字节");
         }
         var active = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>());
         checkInput(input, 0, new Budget("CODE_INPUT_INVALID"), active);

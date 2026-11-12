@@ -312,7 +312,7 @@ public class WorkflowController {
         // 只返回 pending 且未过期（过期件由 WorkflowWatchdog 置 timeout）
         List<WorkflowApproval> approvals = approvalRepository.findByStatusAndExpiresAtAfter("pending", LocalDateTime.now());
         return R.ok(approvals.stream()
-                .map(approval -> approvalResponse(approval, access.canViewApproval(auth, approval)))
+                .map(approval -> approvalResponse(approval, access.canViewApproval(auth, approval), auth))
                 .toList());
     }
 
@@ -336,13 +336,13 @@ public class WorkflowController {
         WorkflowApproval approval = resumeService.decide(approvalId, request.getDecision(),
                 (Long) auth.getPrincipal(), request.getComment());
         if (approval == null) return R.ok(null);
-        return R.ok(approvalResponse(approval, viewBeforeDecision && access.canViewApproval(auth, approval)));
+        return R.ok(approvalResponse(approval, viewBeforeDecision && access.canViewApproval(auth, approval), auth));
     }
 
-    private Object approvalResponse(WorkflowApproval approval, boolean canView) {
+    private Object approvalResponse(WorkflowApproval approval, boolean canView, Authentication auth) {
         if (canView) {
             try {
-                return presenter.approval(approval);
+                return presenter.approval(approval, access.approvalCapabilities(auth, approval));
             } catch (Exception e) {
                 log.warn("Unable to assemble approval detail; returning restricted summary");
             }

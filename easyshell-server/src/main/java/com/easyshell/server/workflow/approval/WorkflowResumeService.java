@@ -221,7 +221,7 @@ public class WorkflowResumeService {
      */
     public void resumeIfReady(String runId) {
         WorkflowRun run = runRepository.findById(runId).orElse(null);
-        if (run == null || TERMINAL_RUN.contains(run.getStatus())) {
+        if (run == null || TERMINAL_RUN.contains(run.getStatus()) || !Boolean.FALSE.equals(run.getCancelRequested())) {
             return;
         }
         if (properties.getEngine().isDurableResumeEnabled()

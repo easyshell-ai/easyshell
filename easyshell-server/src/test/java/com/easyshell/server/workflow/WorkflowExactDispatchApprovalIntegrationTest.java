@@ -419,6 +419,104 @@ class WorkflowExactDispatchApprovalIntegrationTest {
     }
 
     private Fixture start(String name, String scriptType) throws Exception {
+        return start(name, scriptType, false);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"cancelled", "succeeded", "failed", "timeout", "cancel_requested"})
+    void scriptRejectCannotDecideAgainstInactiveRun(String state) throws Exception {
+        Fixture fixture = start("inactive");
+        try {
+            long id = waitingApproval(fixture);
+            jdbc.update("UPDATE workflow_run SET status = ?, cancel_requested = ? WHERE id = ?",
+                    "cancel_requested".equals(state) ? "waiting" : state, "cancel_requested".equals(state), fixture.runId());
+            mvc.perform(post("/api/v1/workflow/approvals/{id}/decision", id)
+                            .header("Authorization", fixture.token()).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"decision\":\"rejected\"}"))
+                    .andExpect(status().isConflict());
+            assertThat(approvals.findById(id).orElseThrow().getStatus()).isEqualTo("pending");
+            assertNoDispatch(fixture);
+        } finally { cancel(fixture); }
+    }
+
+    @Test void malformedScriptEvidenceCanBeRejectedWithoutExecution() throws Exception {
+        Fixture fixture = start("reject-damaged");
+        try {
+            long id = waitingApproval(fixture);
+            jdbc.update("UPDATE workflow_approval SET detail_json = ? WHERE id = ?", "{broken", id);
+            mvc.perform(post("/api/v1/workflow/approvals/{id}/decision", id)
+                            .header("Authorization", fixture.token()).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"decision\":\"approved\"}"))
+                    .andExpect(status().isForbidden());
+            decide(fixture, id, "rejected");
+            assertNoDispatch(fixture);
+        } finally { cancel(fixture); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"missing_association", "missing_node_task", "duplicate_node_task", "incomplete_snapshot"})
+    void inconsistentPriorTaskEvidenceIsDeniedByDecisionEndpoint(String damage) throws Exception {
+        Fixture fixture = start("prior-evidence", "shell", true);
+        try {
+            Job low = fixture.dispatched().poll(30, TimeUnit.SECONDS);
+            assertThat(low).isNotNull();
+            taskService.reportJobResult(new JobResultRequest(low.getId(), fixture.agentId(), 2, 0, "ready"), fixture.agentId());
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                var current = nodeRuns.findByRunIdAndNodeKeyAndAttempt(fixture.runId(), NODE, 1);
+                assertThat(current).isPresent();
+                assertThat(current.orElseThrow().getApprovalId()).isNotNull();
+            });
+            long id = nodeRuns.findByRunIdAndNodeKeyAndAttempt(fixture.runId(), NODE, 1).orElseThrow().getApprovalId();
+            switch (damage) {
+                case "missing_association" -> jdbc.update("DELETE FROM workflow_run_provenance_task WHERE run_id = ? AND task_id = ?", fixture.runId(), low.getTaskId());
+                case "missing_node_task" -> jdbc.update("UPDATE workflow_node_run SET task_id = NULL WHERE run_id = ? AND node_key = 'prior'", fixture.runId());
+                case "duplicate_node_task" -> {
+                    var prior = nodeRuns.findByRunIdAndNodeKeyAndAttempt(fixture.runId(), "prior", 1).orElseThrow();
+                    var duplicate = new com.easyshell.server.model.entity.WorkflowNodeRun();
+                    duplicate.setId("duplicate-" + UUID.randomUUID()); duplicate.setRunId(fixture.runId());
+                    duplicate.setNodeKey("prior"); duplicate.setNodeType("script-exec"); duplicate.setAttempt(2);
+                    duplicate.setStatus("succeeded"); duplicate.setTaskId(prior.getTaskId());
+                    nodeRuns.saveAndFlush(duplicate);
+                }
+                case "incomplete_snapshot" -> jdbc.update("UPDATE task_target_snapshot SET completed = 0 WHERE task_id = ?", low.getTaskId());
+                default -> throw new AssertionError(damage);
+            }
+            long before = tasks.count();
+            mvc.perform(post("/api/v1/workflow/approvals/{id}/decision", id)
+                            .header("Authorization", fixture.token()).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"decision\":\"approved\"}"))
+                    .andExpect(status().isForbidden());
+            assertThat(approvals.findById(id).orElseThrow().getStatus()).isEqualTo("pending");
+            assertThat(tasks.count()).isEqualTo(before);
+            assertThat(fixture.dispatched()).isEmpty();
+        } finally { cancel(fixture); }
+    }
+
+    @Test void nonemptyInputAndPriorLowTaskDoNotBlockExactConfirmation() throws Exception {
+        Fixture fixture = start("prior-low-input", "shell", true);
+        try {
+            Job low = fixture.dispatched().poll(30, TimeUnit.SECONDS);
+            assertThat(low).isNotNull();
+            taskService.reportJobResult(new JobResultRequest(low.getId(), fixture.agentId(), 2, 0, "{\"ok\":true}"), fixture.agentId());
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                assertThat(runs.findById(fixture.runId()).orElseThrow().getStatus()).isEqualTo("waiting");
+                assertThat(nodeRuns.findByRunIdAndNodeKeyAndAttempt(fixture.runId(), NODE, 1).orElseThrow().getApprovalId()).isNotNull();
+            });
+            long id = nodeRuns.findByRunIdAndNodeKeyAndAttempt(fixture.runId(), NODE, 1).orElseThrow().getApprovalId();
+            JsonNode pending = pendingApproval(id, fixture.token());
+            assertThat(pending.path("canApprove").asBoolean()).isTrue();
+            assertThat(pending.path("canReject").asBoolean()).isTrue();
+            decide(fixture, id, "approved");
+            Job high = fixture.dispatched().poll(30, TimeUnit.SECONDS);
+            assertThat(high).isNotNull();
+            taskService.reportJobResult(new JobResultRequest(high.getId(), fixture.agentId(), 2, 0, "done"), fixture.agentId());
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(runs.findById(fixture.runId()).orElseThrow().getStatus()).isEqualTo("succeeded"));
+            assertThat(provenance.findComplete(fixture.runId()).orElseThrow().taskIds()).hasSize(2);
+            verify(agentTransport, times(1)).dispatchJob(eq(fixture.agentId()), any(Job.class), eq(SCRIPT), anyInt());
+        } finally { cancel(fixture); }
+    }
+
+    private Fixture start(String name, String scriptType, boolean priorLowTask) throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         User owner = new User();
         owner.setUsername("exact-" + name + "-" + suffix);
@@ -450,6 +548,18 @@ class WorkflowExactDispatchApprovalIntegrationTest {
                   "config":{"script":"chmod --help","scriptType":"%s","riskPolicy":"strict","timeoutSeconds":60,
                  "targets":{"mode":"explicit","agentIds":["%s"]}}}],"edges":[]}
                 """.formatted(scriptType, agentId);
+        if (priorLowTask) {
+            when(agentTransport.dispatchJob(eq(agentId), any(Job.class), eq("echo ready"), anyInt()))
+                    .thenAnswer(call -> { dispatched.add(call.getArgument(1)); return true; });
+            var tree = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(definition);
+            tree.putObject("variables").putObject("message").put("type", "string").put("required", true);
+            var low = mapper.createObjectNode().put("key", "prior").put("type", "script-exec").put("name", "Prior LOW task");
+            var config = low.putObject("config").put("script", "echo ready").put("timeoutSeconds", 60);
+            config.putObject("targets").put("mode", "explicit").putArray("agentIds").add(agentId);
+            ((com.fasterxml.jackson.databind.node.ArrayNode) tree.get("nodes")).insert(0, low);
+            tree.putArray("edges").addObject().put("id", "prior-dispatch").put("from", "prior").put("to", NODE);
+            definition = tree.toString();
+        }
         long workflowId = data(mvc.perform(post("/api/v1/workflow").header("Authorization", token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"exact approval " + suffix + "\",\"visibility\":\"private\",\"category\":\"ops\"}"))
@@ -471,7 +581,8 @@ class WorkflowExactDispatchApprovalIntegrationTest {
         long tasksBefore = tasks.count();
         long jobsBefore = jobs.count();
         String runId = data(mvc.perform(post("/api/v1/workflow/{id}/runs", workflowId)
-                        .header("Authorization", token).contentType(MediaType.APPLICATION_JSON).content("{\"input\":{}}"))
+                        .header("Authorization", token).contentType(MediaType.APPLICATION_JSON).content(priorLowTask
+                                ? "{\"input\":{\"message\":\"valid input\"}}" : "{\"input\":{}}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
                 .andReturn().getResponse().getContentAsString()).path("id").asText();
         return new Fixture(workflowId, runId, owner.getId(), token, agentId, dispatched, tasksBefore, jobsBefore);
@@ -517,7 +628,9 @@ class WorkflowExactDispatchApprovalIntegrationTest {
                         .header("Authorization", fixture.token()).contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.createObjectNode().put("decision", decision).put("comment", "exact intent").toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.status").value(decision));
+                .andExpect(jsonPath("$.data.status").value(decision))
+                .andExpect(jsonPath("$.data.canApprove").value(false))
+                .andExpect(jsonPath("$.data.canReject").value(false));
         assertThat(approvals.findById(approvalId).orElseThrow().getDecidedBy()).isEqualTo(fixture.ownerId());
     }
 

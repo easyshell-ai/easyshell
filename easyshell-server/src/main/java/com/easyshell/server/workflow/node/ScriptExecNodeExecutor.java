@@ -182,6 +182,15 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                          ValidationIssue.Sink issues) {
         // 占位符合规性 + raw 声明一致性（§2.3 契约② / §2.4.4 步骤 0）
         String script = node.configString("script");
+        Object rawTimeout = node.getConfig() == null ? null : node.getConfig().get("timeoutSeconds");
+        if (rawTimeout != null && (!(rawTimeout instanceof Number number)
+                || !Double.isFinite(number.doubleValue()) || number.doubleValue() != number.intValue()
+                || number.intValue() <= 0)) {
+            issues.error("SCRIPT_TIMEOUT_INVALID", "timeoutSeconds 必须是正整数", node.getKey());
+        }
+        if (node.configInt("timeoutSeconds", 3600) >= node.timeoutSecOrDefault(properties.getEngine().getDefaultNodeTimeoutSec())) {
+            issues.warning("SCRIPT_TIMEOUT_EXCEEDS_NODE", "任务超时不小于节点等待超时；节点超时不停止远程脚本", node.getKey());
+        }
         String scriptType = node.configString("scriptType", "shell");
         if (!"shell".equals(scriptType) && !"bash".equals(scriptType)) {
             issues.error("SCRIPT_TYPE_UNSUPPORTED", "工作流只支持 shell / bash 脚本", node.getKey());
@@ -321,6 +330,12 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             }
         }
         Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
+        Object taskTimeout = config.get("timeoutSeconds");
+        if (taskTimeout != null && (!(taskTimeout instanceof Number number)
+                || !Double.isFinite(number.doubleValue()) || number.doubleValue() != number.intValue()
+                || number.intValue() <= 0)) {
+            throw new NodeFailedException("SCRIPT_TIMEOUT_INVALID", "timeoutSeconds 必须是正整数");
+        }
         String script = node.configString("script");
         String scriptType = node.configString("scriptType", "shell");
         if (!"shell".equals(scriptType) && !"bash".equals(scriptType)) {

@@ -201,6 +201,26 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"cancelled", "succeeded", "failed", "timeout", "cancel_requested"})
+    void ordinaryPendingApprovalCannotDecideAgainstInactiveRun(String state) throws Exception {
+        Fixture fixture = start(false);
+        try {
+            completeJob(fixture);
+            long id = waitingApproval(fixture, "review");
+            jdbc.update("UPDATE workflow_run SET status = ?, cancel_requested = ? WHERE id = ?",
+                    "cancel_requested".equals(state) ? "waiting" : state, "cancel_requested".equals(state), fixture.runId());
+            for (String decision : List.of("approved", "rejected")) {
+                mvc.perform(post("/api/v1/workflow/approvals/{id}/decision", id)
+                                .header("Authorization", fixture.token()).contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"decision\":\"" + decision + "\"}"))
+                        .andExpect(status().isConflict());
+                assertThat(approvals.findById(id).orElseThrow().getStatus()).isEqualTo("pending");
+            }
+            assertThat(fixture.dispatched()).isEmpty();
+        } finally { cancel(fixture); }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"NODE_TIMEOUT", "NODE_INTERNAL"})
     void acceptedRecoveryExecutorErrorKeepsUncertainSlotAndCannotBeReplayed(String errorCode) throws Exception {
         Fixture fixture = start(true);

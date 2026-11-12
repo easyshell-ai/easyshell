@@ -82,4 +82,33 @@ class WorkflowApiPresenterTest {
         assertThat(result.getDetail()).containsEntry("password", "***").containsEntry("message", "Bearer ***");
         assertThat(result.getReason()).isEqualTo("password=***");
     }
+
+    @Test
+    void ordinaryTextIsWrappedButSignedAndAmbiguousDetailsAreNeverReinterpreted() {
+        WorkflowApproval approval = new WorkflowApproval();
+        approval.setRunId("r"); approval.setNodeType("approval");
+        String text = "Review maintenance\n确认 token=synthetic-value";
+        approval.setDetailJson(text);
+        assertThat(presenter.approval(approval).getDetail()).containsEntry("format", "text")
+                .containsEntry("text", "Review maintenance\n确认 token=***");
+        assertThat(approval.getDetailJson()).isEqualTo(text);
+        for (String invalid : java.util.List.of("{broken", "{\"x\":1,\"x\":2}", "{} {}", "[]", "42", "null", "\"text\"")) {
+            approval.setDetailJson(invalid);
+            assertThat(presenter.approval(approval).getDetail()).as(invalid).isNull();
+        }
+        // Conservative legacy prose classification intentionally treats JSON-token prefixes as unavailable.
+        for (String prose : java.util.List.of("123 review", "- review", "true story", "false alarm", "null result")) {
+            approval.setDetailJson(prose);
+            assertThat(presenter.approval(approval).getDetail()).as(prose).isNull();
+        }
+        approval.setNodeType("script-exec");
+        approval.setDetailJson(text);
+        assertThat(presenter.approval(approval).getDetail()).isNull();
+        String signed = "{\"scriptPreview\":\"token=synthetic-value\",\"detailHmac\":\"abc\"}";
+        approval.setDetailJson(signed);
+        assertThat(presenter.approval(approval).getDetail()).containsEntry("scriptPreview", "token=***");
+        assertThat(approval.getDetailJson()).isEqualTo(signed);
+        assertThat(presenter.restrictedApproval(approval).canReject()).isFalse();
+        assertThat(presenter.restrictedApproval(approval).canApprove()).isFalse();
+    }
 }

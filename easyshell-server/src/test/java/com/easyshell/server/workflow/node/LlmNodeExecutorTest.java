@@ -153,6 +153,23 @@ class LlmNodeExecutorTest {
         verify(aiQuotaService).checkAndIncrement(eq(42L), eq("workflow-llm"));
     }
 
+    @Test void systemPromptResolvesAndMasksBeforeProviderAdmission() {
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("done"));
+        var variables = new VariableStore();
+        variables.putNodeOutput("up", "summary", Map.of("text", "password=synthetic"));
+        executor.execute(context(node("Analyze", "text", Map.of("systemPrompt", "prefix ${summary.text} suffix")), variables));
+        var prompt = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(prompt.capture());
+        assertThat(prompt.getValue().getInstructions().get(0).getText()).isEqualTo("prefix password=*** suffix");
+    }
+
+    @Test void missingSystemPromptReferenceFailsBeforeProviderAndQuota() {
+        assertThatThrownBy(() -> executor.execute(context(node("Analyze", "text",
+                Map.of("systemPrompt", "prefix ${nodes.missing.output} suffix")), new VariableStore())))
+                .isInstanceOf(NodeFailedException.class);
+        org.mockito.Mockito.verifyNoInteractions(chatModelFactory, aiQuotaService, chatModel);
+    }
+
     @Test
     @DisplayName("json：剥离 Markdown 围栏后解析，structured=true，json 是结构化对象")
     void jsonModeParsesFencedJson() {

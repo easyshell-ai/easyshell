@@ -120,6 +120,8 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
         if (!isAvailable()) return failure(requestId, "CODE_RUNTIME_UNAVAILABLE", 503);
         byte[] body;
         try {
+            if (source != null && source.getBytes(StandardCharsets.UTF_8).length > MAX_SOURCE_BYTES)
+                return failure(requestId, "CODE_SOURCE_TOO_LARGE", 400);
             if (!("javascript".equals(language) || "python".equals(language))
                     || source == null || source.length() > MAX_SOURCE_BYTES || source.isBlank()
                     || source.getBytes(StandardCharsets.UTF_8).length > MAX_SOURCE_BYTES
@@ -127,8 +129,12 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
                 return failure(requestId, "CODE_INPUT_INVALID", 400);
             }
             validateJson(input, 2, Collections.newSetFromMap(new IdentityHashMap<>()), new int[]{0});
-            body = boundedJson(Map.of("requestId", requestId.toString(), "language", language,
-                    "source", source, "input", input, "timeoutMs", timeoutMs));
+            try {
+                body = boundedJson(Map.of("requestId", requestId.toString(), "language", language,
+                        "source", source, "input", input, "timeoutMs", timeoutMs));
+            } catch (IOException tooLarge) {
+                return failure(requestId, "CODE_REQUEST_TOO_LARGE", 413);
+            }
         } catch (Exception invalid) {
             return failure(requestId, "CODE_INPUT_INVALID", 400);
         }

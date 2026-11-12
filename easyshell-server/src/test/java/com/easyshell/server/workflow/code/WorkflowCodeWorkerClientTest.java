@@ -29,6 +29,13 @@ class WorkflowCodeWorkerClientTest {
     private static final String HEALTH = "{\"status\":\"ready\",\"policyVerified\":true}";
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    @Test void utf8SourceAndEscapedWholeRequestAreRejectedBeforeIo() {
+        try (var client = client(properties(), request -> { throw new AssertionError("Oversize request performed I/O"); })) {
+            assertEquals("CODE_SOURCE_TOO_LARGE", client.execute("javascript", "中".repeat(10923), Map.of(), 1000).errorCode());
+            assertEquals("CODE_REQUEST_TOO_LARGE", client.execute("javascript", "x", Map.of("value", "\"".repeat(31000)), 1000).errorCode());
+        }
+    }
+
     @Test
     void cancellationBeforeAdmissionMakesNoTransportCalls() {
         try (var client = client(properties(), request -> { throw new AssertionError("Cancelled request admitted"); })) {
@@ -220,7 +227,7 @@ class WorkflowCodeWorkerClientTest {
             return response(200, success(id, "null"));
         })) {
             assertTrue(client.execute("python", "x", Map.of("value", text), 1).succeeded());
-            assertEquals("CODE_INPUT_INVALID",
+            assertEquals("CODE_REQUEST_TOO_LARGE",
                     client.execute("python", "x", Map.of("value", text + "x"), 1).errorCode());
             assertEquals(1, posts.get());
         }
@@ -293,8 +300,8 @@ class WorkflowCodeWorkerClientTest {
             assertInvalid(client.execute("python", "x", Map.of(), 0));
             assertInvalid(client.execute("python", "x", Map.of(), 5001));
             assertInvalid(client.execute("python", "x", null, 1));
-            assertInvalid(client.execute("python", "界".repeat(10_923), Map.of(), 1));
-            assertInvalid(client.execute("python", "x", Map.of("x", "x".repeat(65_536)), 1));
+            assertEquals("CODE_SOURCE_TOO_LARGE", client.execute("python", "界".repeat(10_923), Map.of(), 1).errorCode());
+            assertEquals("CODE_REQUEST_TOO_LARGE", client.execute("python", "x", Map.of("x", "x".repeat(65_536)), 1).errorCode());
             assertInvalid(client.execute("python", "x", Map.of("x", Double.NaN), 1));
             assertInvalid(client.execute("python", "x", Map.of("x", new Object()), 1));
             Map<String, Object> cycle = new HashMap<>();

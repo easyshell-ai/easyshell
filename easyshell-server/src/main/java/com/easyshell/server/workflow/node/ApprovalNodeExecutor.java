@@ -76,9 +76,10 @@ public class ApprovalNodeExecutor implements NodeExecutor {
                     "onTimeout 必须是 approve / reject / fail，实际 " + onTimeout, node.getKey());
         }
         int timeoutSec = node.configInt("timeoutSec", properties.getApproval().getDefaultTimeoutSec());
-        if (timeoutSec < MIN_TIMEOUT_SEC || timeoutSec > MAX_TIMEOUT_SEC) {
+        int effectiveMax = Math.min(MAX_TIMEOUT_SEC, properties.getApproval().getMaxWaitSeconds());
+        if (timeoutSec < MIN_TIMEOUT_SEC || timeoutSec > effectiveMax) {
             issues.error("NODE_CONFIG_INVALID",
-                    "timeoutSec 必须在 " + MIN_TIMEOUT_SEC + ".." + MAX_TIMEOUT_SEC + " 之间，实际 " + timeoutSec,
+                    "timeoutSec 必须在 " + MIN_TIMEOUT_SEC + ".." + effectiveMax + " 之间，实际 " + timeoutSec,
                     node.getKey());
         }
     }
@@ -122,6 +123,9 @@ public class ApprovalNodeExecutor implements NodeExecutor {
                         ctx.resolver(), ctx.variables()::addWarning);
 
         int timeoutSec = node.configInt("timeoutSec", properties.getApproval().getDefaultTimeoutSec());
+        if (timeoutSec > properties.getApproval().getMaxWaitSeconds()) {
+            ctx.variables().addWarning("APPROVAL_TIMEOUT_CAPPED: 旧版本确认等待已限制为部署配置上限");
+        }
         timeoutSec = Math.min(timeoutSec, properties.getApproval().getMaxWaitSeconds());
         long approvalIdCreated = suspensionService.suspend(ctx,
                 (humanConfirm ? "[人工确认] " : "") + renderedTitle, detailJson,

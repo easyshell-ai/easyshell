@@ -109,6 +109,14 @@ class WorkflowApiContractTest {
     private String token;
     private Long ownerId;
 
+    @org.junit.jupiter.api.AfterEach
+    void closeActiveFixtureRuns() throws Exception {
+        if (ownerId == null || token == null) return;
+        for (var run : runRepository.findByStatusIn(java.util.List.of("pending", "queued", "running", "waiting"))) {
+            if (ownerId.equals(run.getStartedBy())) cancelFixture(run.getId());
+        }
+    }
+
     @Test
     void codeSample_rejectsExecutionWithoutResourceIsolation() throws Exception {
         long id = createWorkflow();
@@ -721,8 +729,8 @@ class WorkflowApiContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.nodeKey").value("n1"))
                 .andExpect(jsonPath("$.data.nodeType").value("wait"))
-                .andExpect(jsonPath("$.data.status").exists())
-                .andExpect(jsonPath("$.data.riskLevel").exists())
+                .andExpect(jsonPath("$.data.status").value("incomplete"))
+                .andExpect(jsonPath("$.data.riskLevel").doesNotExist())
                 .andExpect(jsonPath("$.data.riskMatches").isArray());
     }
 

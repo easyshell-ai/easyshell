@@ -32,6 +32,13 @@ class CodeNodeExecutorTest {
     private ExecutorService placeholderPool;
     private CodeNodeExecutor executor;
 
+    @Test void sourceByteLimitIsValidatedIndependentlyOfCharacterLimit() {
+        var candidate = node("javascript", "中".repeat(10923), 5);
+        var sink = new com.easyshell.server.workflow.graph.ValidationIssue.Sink();
+        executor.validate(candidate, new WorkflowDefinition(), sink);
+        org.assertj.core.api.Assertions.assertThat(sink.issues()).anyMatch(issue -> "CODE_SOURCE_TOO_LARGE".equals(issue.code()));
+    }
+
     @BeforeEach
     void setUp() {
         placeholderPool = Executors.newSingleThreadExecutor();

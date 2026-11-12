@@ -67,6 +67,52 @@ class NotifyNodeExecutorTest {
         return node;
     }
 
+    @Test void cancellationPreventsNewChannelSendsAndSuccessOutput() {
+        for (boolean cancelRun : List.of(true, false)) {
+            org.mockito.Mockito.reset(channelMessageRouter);
+            var variables = new VariableStore();
+            var ctx = context(node("done", List.of("telegram", "slack"), Map.of()), variables);
+            when(channelMessageRouter.pushMessage(eq("telegram"), anyString())).thenAnswer(call -> {
+                if (cancelRun) ctx.cancelled().set(true); else ctx.nodeCancelled().set(true);
+                return PushOutcome.DELIVERED;
+            });
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.execute(ctx))
+                    .isInstanceOf(com.easyshell.server.workflow.engine.NodeCancelledException.class);
+            verify(channelMessageRouter, org.mockito.Mockito.never()).pushMessage(eq("slack"), anyString());
+            assertThat(variables.nodeOutput("notify")).isNull();
+        }
+    }
+
+    @Test void cancellationExceptionFromRouterIsNotSwallowed() {
+        when(channelMessageRouter.pushMessage(anyString(), anyString()))
+                .thenThrow(new com.easyshell.server.workflow.engine.NodeCancelledException("cancelled"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.execute(context(
+                node("done", List.of("telegram", "slack"), Map.of()), new VariableStore())))
+                .isInstanceOf(com.easyshell.server.workflow.engine.NodeCancelledException.class);
+        verify(channelMessageRouter, org.mockito.Mockito.never()).pushMessage(eq("slack"), anyString());
+    }
+
+    @Test void alreadyCancelledDoesNotRenderOrSend() {
+        var ctx = context(node("${nodes.unavailable.output}", List.of("telegram"), Map.of()), new VariableStore());
+        ctx.cancelled().set(true);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.execute(ctx))
+                .isInstanceOf(com.easyshell.server.workflow.engine.NodeCancelledException.class);
+        org.mockito.Mockito.verifyNoInteractions(channelMessageRouter);
+    }
+
+    @Test void cancellationDuringLastChannelDoesNotPublishSuccessOutput() {
+        var variables = new VariableStore();
+        var ctx = context(node("done", List.of("telegram"), Map.of()), variables);
+        when(channelMessageRouter.pushMessage(eq("telegram"), anyString())).thenAnswer(call -> {
+            ctx.nodeCancelled().set(true);
+            return PushOutcome.DELIVERED;
+        });
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.execute(ctx))
+                .isInstanceOf(com.easyshell.server.workflow.engine.NodeCancelledException.class);
+        verify(channelMessageRouter).pushMessage(eq("telegram"), anyString());
+        assertThat(variables.nodeOutput("notify")).isNull();
+    }
+
     private NodeContext context(WorkflowNode node, VariableStore variables) {
         WorkflowRun run = new WorkflowRun();
         run.setId("wfr_notify");

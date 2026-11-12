@@ -676,7 +676,10 @@ public class DagValidator {
             case TRANSFORM -> addMappingValues(node, "mappings", result);
             case END -> addMappingValues(node, "outputs", result);
             case AI_ANALYZE -> addString(node, "input", result);
-            case LLM -> addString(node, "userPrompt", result);
+            case LLM -> {
+                addString(node, "userPrompt", result);
+                addString(node, "systemPrompt", result);
+            }
             case CLASSIFIER -> addString(node, "input", result);
             case CODE -> addMapValues(node, "inputs", result);
             case NOTIFY -> {

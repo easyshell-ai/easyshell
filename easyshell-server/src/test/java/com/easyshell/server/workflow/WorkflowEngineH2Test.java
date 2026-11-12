@@ -301,6 +301,7 @@ class WorkflowEngineH2Test {
                 jobRepository, registry(), dagValidator, expressionEvaluator, attemptAllocator,
                 auditLogService, new SensitiveDataFilter(), Optional.of(sink), enginePool, retryScheduler,
                 properties, objectMapper, transactionManager);
+        ReflectionTestUtils.setField(engine, "warningEntityManager", entityManager);
         runService = new WorkflowRunService(workflowRepository, versionRepository, runRepository,
                 nodeRunRepository, approvalRepository, engine, auditLogService, properties, objectMapper,
                 transactionManager);
@@ -472,6 +473,52 @@ class WorkflowEngineH2Test {
     private WorkflowRun startRun(String definitionJson, Map<String, Object> input) {
         publishDefinition(definitionJson);
         return runService.startRun(workflowId, versionId, input, 42L, null, "manual");
+    }
+
+    @Test void actualSuspensionWarningSurvivesResumeExactlyOnce() {
+        properties.getApproval().setMaxWaitSeconds(120);
+        var run = startRun(approvalDefinition(), Map.of());
+        awaitStatus(run.getId(), "waiting");
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(nodeRun(run.getId(), "approve").getWarningMessage()).contains("APPROVAL_TIMEOUT_CAPPED"));
+        var waiting = nodeRun(run.getId(), "approve");
+        resumeService.decide(waiting.getApprovalId(), "approved", 42L, null);
+        awaitTerminal(run.getId());
+        var finished = nodeRun(run.getId(), "approve");
+        assertThat(finished.getStatus()).isEqualTo("succeeded");
+        assertThat(finished.getWarningMessage()).isEqualTo("APPROVAL_TIMEOUT_CAPPED: 旧版本确认等待已限制为部署配置上限");
+    }
+
+    @Test void diagnosticPersistenceFailureDoesNotReplaceTerminalExecutorFailureOrPublishOutput() {
+        var broken = mock(jakarta.persistence.EntityManager.class);
+        when(broken.find(eq(WorkflowNodeRun.class), any(), any(jakarta.persistence.LockModeType.class)))
+                .thenThrow(new IllegalStateException("sensitive diagnostic failure"));
+        ReflectionTestUtils.setField(engine, "warningEntityManager", broken);
+        stub(NodeType.WAIT).behavior = ctx -> {
+            ctx.variables().addWarning("token=synthetic");
+            ctx.variables().putNodeOutput(ctx.node().getKey(), null, Map.of("mustNotPersist", true));
+            throw new NodeFailedException("PRIMARY_FAILURE", "primary");
+        };
+        var run = startRun("{\"nodes\":[{\"key\":\"pause\",\"type\":\"wait\",\"config\":{\"durationSec\":1}}],\"edges\":[]}", Map.of());
+        awaitTerminal(run.getId());
+        var failed = nodeRun(run.getId(), "pause");
+        assertThat(failed.getStatus()).isEqualTo("failed");
+        assertThat(failed.getErrorMessage()).contains("PRIMARY_FAILURE").doesNotContain("diagnostic");
+        assertThat(failed.getOutputJson()).isNull();
+    }
+
+    @Test void diagnosticPersistenceFailureDoesNotUndoCommittedSuspension() {
+        var broken = mock(jakarta.persistence.EntityManager.class);
+        when(broken.find(eq(WorkflowNodeRun.class), any(), any(jakarta.persistence.LockModeType.class)))
+                .thenThrow(new IllegalStateException("sensitive diagnostic failure"));
+        ReflectionTestUtils.setField(engine, "warningEntityManager", broken);
+        properties.getApproval().setMaxWaitSeconds(120);
+        var run = startRun(approvalDefinition(), Map.of());
+        awaitStatus(run.getId(), "waiting");
+        var waiting = nodeRun(run.getId(), "approve");
+        assertThat(waiting.getStatus()).isEqualTo("waiting");
+        assertThat(approvalRepository.findById(waiting.getApprovalId()).orElseThrow().getStatus()).isEqualTo("pending");
+        assertThat(waiting.getOutputJson()).isNull();
     }
 
     private WorkflowNodeRun nodeRun(String runId, String nodeKey) {
@@ -2639,6 +2686,29 @@ class WorkflowEngineH2Test {
         run.setStartedAt(LocalDateTime.now());
         run.setInputJson(inputJson);
         return runRepository.saveAndFlush(run);
+    }
+
+    @Test void attemptDiagnosticsPersistForWaitingAndTerminalWithoutChangingExecutionState() {
+        var run = newRunningRun(1L, "{}");
+        var approval = new WorkflowApproval(); approval.setRunId(run.getId()); approval.setNodeKey("review");
+        approval.setNodeType("approval"); approval.setTitle("Review"); approval.setExpiresAt(LocalDateTime.now().plusMinutes(5));
+        approval = approvalRepository.saveAndFlush(approval);
+        var row = new WorkflowNodeRun(); row.setId("warning-" + java.util.UUID.randomUUID());
+        row.setRunId(run.getId()); row.setNodeKey("review"); row.setNodeType("approval");
+        row.setStatus("waiting"); row.setApprovalId(approval.getId()); row.setAttempt(1);
+        row = nodeRunRepository.saveAndFlush(row);
+        ReflectionTestUtils.invokeMethod(engine, "appendAttemptWarnings", row, List.of("APPROVAL_TIMEOUT_CAPPED", "token=synthetic", "APPROVAL_TIMEOUT_CAPPED"));
+        var waiting = nodeRunRepository.findById(row.getId()).orElseThrow();
+        assertThat(waiting.getWarningMessage()).isEqualTo("APPROVAL_TIMEOUT_CAPPED；token=***");
+        assertThat(waiting.getStatus()).isEqualTo("waiting"); assertThat(waiting.getOutputJson()).isNull();
+        jdbc.update("UPDATE workflow_node_run SET status = 'cancelled' WHERE id = ?", row.getId());
+        ReflectionTestUtils.invokeMethod(engine, "appendAttemptWarnings", row, List.of("late diagnostic"));
+        var terminal = nodeRunRepository.findById(row.getId()).orElseThrow();
+        assertThat(terminal.getStatus()).isEqualTo("cancelled"); assertThat(terminal.getOutputJson()).isNull();
+        assertThat(terminal.getWarningMessage()).contains("late diagnostic", "token=***").doesNotContain("synthetic");
+        row.setAttempt(2);
+        ReflectionTestUtils.invokeMethod(engine, "appendAttemptWarnings", row, List.of("WRONG_ATTEMPT"));
+        assertThat(nodeRunRepository.findById(row.getId()).orElseThrow().getWarningMessage()).doesNotContain("WRONG_ATTEMPT");
     }
 
     private void saveSucceededNodeRun(String runId, String nodeKey, String nodeType, String outputJson) {

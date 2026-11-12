@@ -99,6 +99,14 @@ public class WorkflowApprovalStore {
             return null;
         }
         LocalDateTime now = LocalDateTime.now();
+        // The run lock acquired above fences cancellation against this decision. Refresh
+        // after locking: a controller/read-only capability snapshot is not authority.
+        WorkflowRun run = entityManager.find(WorkflowRun.class, approval.getRunId());
+        if (run == null) return null;
+        entityManager.refresh(run, LockModeType.PESSIMISTIC_WRITE);
+        if (!java.util.Set.of("running", "waiting").contains(run.getStatus())
+                || !Boolean.FALSE.equals(run.getCancelRequested())
+                || approval.getExpiresAt() == null || !approval.getExpiresAt().isAfter(now)) return null;
         int updated = approvalRepository.decideIfPending(approvalId, status, decidedBy, now,
                 comment, approval.getVersion());
         if (updated != 1) {

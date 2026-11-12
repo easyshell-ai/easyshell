@@ -69,6 +69,7 @@ public class NotifyNodeExecutor implements NodeExecutor {
 
     @Override
     public NodeOutcome execute(NodeContext ctx) {
+        checkCancelled(ctx);
         WorkflowNode node = ctx.node();
         List<Object> channels = node.configList("channels");
         if (channels == null || channels.isEmpty()) {
@@ -94,10 +95,13 @@ public class NotifyNodeExecutor implements NodeExecutor {
         // skipped：渠道未注册/未启用/无推送目标——消息根本没离开系统，绝不能进 delivered（P-3）
         List<Map<String, Object>> skipped = new ArrayList<>();
         for (Object channel : channels) {
+            checkCancelled(ctx);
             String channelKey = String.valueOf(channel);
             PushOutcome outcome;
             try {
                 outcome = channelMessageRouter.pushMessage(channelKey, content);
+            } catch (com.easyshell.server.workflow.engine.NodeCancelledException cancelled) {
+                throw cancelled;
             } catch (Exception e) {
                 // 抛错路径：确实尝试过但失败了
                 log.warn("notify 推送失败: channel={} err={}", channelKey, e.getMessage());
@@ -121,8 +125,13 @@ public class NotifyNodeExecutor implements NodeExecutor {
         output.put("delivered", delivered);
         output.put("failed", failed);
         output.put("skipped", skipped);
+        checkCancelled(ctx);
         ctx.variables().putNodeOutput(node.getKey(), node.getOutputVar(), output);
         return NodeOutcome.SUCCEEDED;
+    }
+
+    private void checkCancelled(NodeContext ctx) {
+        if (ctx.isCancelled()) throw new com.easyshell.server.workflow.engine.NodeCancelledException("通知已取消，停止后续发送");
     }
 
     @SuppressWarnings("unchecked")

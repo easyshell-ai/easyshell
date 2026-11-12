@@ -51,6 +51,7 @@ class WorkflowTestRunServiceTest {
     private WorkflowRun run;
     private Workflow workflow;
     private WorkflowVersionRepository versionRepository;
+    private CommandRiskEngine risks;
 
     @BeforeEach
     void setUp() {
@@ -62,8 +63,9 @@ class WorkflowTestRunServiceTest {
         version.setDefinitionJson(DEFINITION);
         when(versionRepository.findByIdAndWorkflowId(1L, 1L)).thenReturn(Optional.of(version));
 
+        risks = mock(CommandRiskEngine.class);
         service = new WorkflowTestRunService(runRepository, versionRepository,
-                new ExpressionEvaluator(objectMapper), mock(CommandRiskEngine.class),
+                new ExpressionEvaluator(objectMapper), risks,
                 new SensitiveDataFilter(), mock(AuditLogService.class), objectMapper,
                 mock(ClusterService.class), mock(TagService.class));
 
@@ -82,6 +84,68 @@ class WorkflowTestRunServiceTest {
 
     private WorkflowTestRunVO test(String nodeKey) {
         return service.testRun(run, workflow, nodeKey, 42L, "tester");
+    }
+
+    private void definition(String nodeJson) {
+        var version = new WorkflowVersion(); version.setIsValid(true);
+        version.setDefinitionJson("{\"nodes\":[" + nodeJson + "],\"edges\":[]}");
+        when(versionRepository.findByIdAndWorkflowId(1L, 1L)).thenReturn(Optional.of(version));
+    }
+
+    @Test void nestedInputTraversesAndMixedMissingIsIncomplete() {
+        run.setInputJson("{\"data\":{\"nested\":{\"value\":7}}}");
+        definition("{\"key\":\"mapping\",\"type\":\"transform\",\"config\":{\"mappings\":[{\"name\":\"value\",\"value\":\"${run.input.data.nested.value}\"}]}}");
+        assertThat(test("mapping").getResolvedParameters()).containsEntry("value", "7");
+        definition("{\"key\":\"mapping\",\"type\":\"transform\",\"config\":{\"mappings\":[{\"name\":\"value\",\"value\":\"prefix ${nodes.up.output} suffix\"}]}}");
+        var incomplete = test("mapping");
+        assertThat(incomplete.getStatus()).isEqualTo("incomplete");
+        assertThat(incomplete.getResolvedParameters()).isNull();
+        assertThat(incomplete.getRiskLevel()).isNull();
+        assertThat(incomplete.getRenderedScript()).isNull();
+        assertThat(incomplete.getConditionResult()).isNull();
+    }
+
+    @Test void conditionMissingInputIsIncompleteButSyntaxErrorIsNot() {
+        definition("{\"key\":\"gate\",\"type\":\"condition\",\"config\":{\"expression\":\"nodes.up.output > 1\"}}");
+        assertThat(test("gate").getStatus()).isEqualTo("incomplete");
+        definition("{\"key\":\"gate\",\"type\":\"condition\",\"config\":{\"expression\":\"nodes.up.output >>> 1\"}}");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> test("gate"))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
+    }
+
+    @Test void scriptMixedParameterIsLiteralAndRawDeclarationFailurePrecedesMissingInput() {
+        definition("{\"key\":\"script\",\"type\":\"script-exec\",\"config\":{\"script\":\"echo {{VALUE}}\",\"parameters\":{\"VALUE\":\"prefix ${nodes.missing.output} suffix\"}}}");
+        // The literal is unsafe for shell values, but must not be misclassified as missing upstream input.
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> test("script"))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class)
+                .hasMessageContaining("PARAM_UNSAFE");
+        definition("{\"key\":\"script\",\"type\":\"script-exec\",\"config\":{\"script\":\"echo {{VALUE:raw}}\",\"parameters\":{\"VALUE\":\"${nodes.missing.output}\"}}}");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> test("script"))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class)
+                .hasMessageContaining("PARAM_RAW_UNDECLARED");
+    }
+
+    @Test void nestedFalseArrayAndMissingMatchRuntimeResolver() {
+        run.setInputJson("{\"data\":{\"items\":[{\"enabled\":false}]}}");
+        definition("{\"key\":\"mapping\",\"type\":\"transform\",\"config\":{\"mappings\":[{\"name\":\"value\",\"value\":\"${run.input.data.items[0].enabled}\"}]}}");
+        assertThat(test("mapping").getResolvedParameters()).containsEntry("value", "false");
+        definition("{\"key\":\"mapping\",\"type\":\"transform\",\"config\":{\"mappings\":[{\"name\":\"value\",\"value\":\"${run.input.data.items[1].enabled}\"}]}}");
+        assertThat(test("mapping").getStatus()).isEqualTo("incomplete");
+    }
+
+    @Test
+    void renderedPreviewIsMaskedAfterRiskAssessesOriginalBytes() throws Exception {
+        String script = "echo token=synthetic-preview-value";
+        WorkflowVersion version = new WorkflowVersion(); version.setIsValid(true);
+        version.setDefinitionJson("{\"nodes\":[{\"key\":\"script\",\"type\":\"script-exec\",\"config\":{\"script\":\"" + script + "\"}}],\"edges\":[]}");
+        when(versionRepository.findByIdAndWorkflowId(1L, 1L)).thenReturn(Optional.of(version));
+        var risk = mock(com.easyshell.server.ai.model.vo.RiskAssessment.class);
+        when(risk.getOverallRisk()).thenReturn(com.easyshell.server.ai.risk.RiskLevel.LOW);
+        when(risks.assessScript(script)).thenReturn(risk);
+        var result = test("script");
+        assertThat(result.getRenderedScript()).isEqualTo("echo token=***");
+        assertThat(new ObjectMapper().writeValueAsString(result)).doesNotContain("synthetic-preview-value");
+        org.mockito.Mockito.verify(risks).assessScript(script);
     }
 
     @Test
@@ -108,22 +172,22 @@ class WorkflowTestRunServiceTest {
     @DisplayName("transform / end：解析 run.input.*，缺上游输出保留原模板并记 warning")
     void transformAndEndPreview() {
         WorkflowTestRunVO transform = test("mapping");
-        assertThat(transform.getStatus()).isEqualTo("ok");
-        assertThat(transform.getResolvedParameters()).containsEntry("usage", "95");
-        assertThat(transform.getResolvedParameters()).containsEntry("secret", "token=***");
-        assertThat(transform.getWarnings()).anySatisfy(w -> assertThat(w).contains("试运行"));
+        assertThat(transform.getStatus()).isEqualTo("incomplete");
+        assertThat(transform.getResolvedParameters()).isNull();
+        assertThat(transform.getRiskLevel()).isNull();
+        assertThat(transform.getWarnings()).anySatisfy(w -> assertThat(w).contains("PREVIEW_INPUT_UNAVAILABLE"));
 
         WorkflowTestRunVO end = test("finish");
-        assertThat(end.getStatus()).isEqualTo("ok");
-        assertThat(end.getResolvedParameters()).containsEntry("usage", "95");
-        assertThat(end.getWarnings()).anySatisfy(w -> assertThat(w).contains("试运行"));
+        assertThat(end.getStatus()).isEqualTo("incomplete");
+        assertThat(end.getResolvedParameters()).isNull();
+        assertThat(end.getWarnings()).anySatisfy(w -> assertThat(w).contains("PREVIEW_INPUT_UNAVAILABLE"));
     }
 
     @Test
     @DisplayName("ai-analyze：绝不调用模型，返回固定 warning")
     void aiPreviewDoesNotCallModel() {
         WorkflowTestRunVO result = test("ai");
-        assertThat(result.getStatus()).isEqualTo("ok");
+        assertThat(result.getStatus()).isEqualTo("incomplete");
         assertThat(result.getNodeType()).isEqualTo("ai-analyze");
         assertThat(result.getWarnings())
                 .containsExactly("AI 节点试运行不会调用模型，请在真实运行中验证");
@@ -134,7 +198,7 @@ class WorkflowTestRunServiceTest {
     void newAiAndCodePreviewsAreSideEffectFree() {
         for (String nodeKey : new String[]{"llm", "classify"}) {
             WorkflowTestRunVO result = test(nodeKey);
-            assertThat(result.getStatus()).isEqualTo("ok");
+            assertThat(result.getStatus()).isEqualTo("incomplete");
             assertThat(result.getNodeType()).isEqualTo(
                     "classify".equals(nodeKey) ? "classifier" : nodeKey);
             assertThat(result.getWarnings()).containsExactly("试运行不会调用模型/执行代码");

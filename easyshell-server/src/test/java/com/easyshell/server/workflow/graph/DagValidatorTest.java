@@ -660,6 +660,20 @@ class DagValidatorTest {
             assertThat(hasError(issues, "EXPRESSION_REFERENCE_NOT_ANCESTOR")).isTrue();
         }
 
+        @Test void llmSystemPromptMustReferenceOnlyAncestorsIncludingAliases() {
+            WorkflowNode begin = node("begin", "start"); begin.setOutputVar("source");
+            WorkflowNode llm = node("model", "llm");
+            WorkflowNode other = node("other", "transform"); other.setOutputVar("sibling");
+            for (String ref : List.of("${nodes.other.output}", "${sibling.value}", "${nodes.model.output}")) {
+                llm.setConfig(new LinkedHashMap<>(Map.of("userPrompt", "Analyze", "systemPrompt", ref)));
+                assertThat(hasError(validate(List.of(begin, llm, other), List.of(edge("begin", "model"))),
+                        "EXPRESSION_REFERENCE_NOT_ANCESTOR")).as(ref).isTrue();
+            }
+            llm.setConfig(new LinkedHashMap<>(Map.of("userPrompt", "Analyze", "systemPrompt", "prefix ${source.value}")));
+            assertThat(hasError(validate(List.of(begin, llm), List.of(edge("begin", "model"))),
+                    "EXPRESSION_REFERENCE_NOT_ANCESTOR")).isFalse();
+        }
+
         @Test
         @DisplayName("notify messageTemplate / parameters 引用非祖先 → EXPRESSION_REFERENCE_NOT_ANCESTOR")
         void notifyTemplatesReferenceNonAncestor() {

@@ -104,7 +104,12 @@ public class WorkflowTestRunService {
         VariableResolver resolver = new RunInputResolver(run, workflow, input);
         List<String> warnings = new ArrayList<>();
 
-        WorkflowTestRunVO result = switch (node.nodeType() == null ? NodeType.SCRIPT_EXEC : node.nodeType()) {
+        if (node.nodeType() == null) throw new BusinessException(400, "NODE_CONFIG_INVALID: 未知节点类型");
+        validatePreviewConfig(node);
+        WorkflowTestRunVO result;
+        try {
+        validatePreviewTemplates(node, resolver, warnings);
+        result = switch (node.nodeType()) {
             case SCRIPT_EXEC -> previewScriptExec(node, resolver, warnings);
             case CONDITION -> previewCondition(node, resolver);
             case START -> previewStart(node, def, resolver, warnings);
@@ -113,16 +118,14 @@ public class WorkflowTestRunService {
             case AI_ANALYZE -> WorkflowTestRunVO.builder()
                     .nodeKey(nodeKey)
                     .nodeType(NodeType.AI_ANALYZE.code())
-                    .status("ok")
-                    .riskLevel(RiskLevel.LOW.name())
+                    .status("incomplete")
                     .riskMatches(List.of())
                     .warnings(List.of("AI 节点试运行不会调用模型，请在真实运行中验证"))
                     .build();
             case LLM, CLASSIFIER -> WorkflowTestRunVO.builder()
                     .nodeKey(nodeKey)
                     .nodeType(node.nodeType().code())
-                    .status("ok")
-                    .riskLevel(RiskLevel.LOW.name())
+                    .status("incomplete")
                     .riskMatches(List.of())
                     .warnings(List.of("试运行不会调用模型/执行代码"))
                     .build();
@@ -137,16 +140,108 @@ public class WorkflowTestRunService {
             case APPROVAL, WAIT -> WorkflowTestRunVO.builder()
                     .nodeKey(nodeKey)
                     .nodeType(node.nodeType().code())
-                    .status("ok")
-                    .riskLevel(RiskLevel.LOW.name())
+                    .status("incomplete")
                     .riskMatches(List.of())
+                    .warnings(List.of("预演不等待、不创建确认或恢复下游，请运行工作流验证"))
                     .build();
         };
+        } catch (ExpressionException missing) {
+            if (!ExpressionException.REFERENCE_NOT_FOUND.equals(missing.getCode())) {
+                throw new BusinessException(400, missing.getCode() + ": 预演表达式无效");
+            }
+            warnings.add("PREVIEW_INPUT_UNAVAILABLE: 预演仅提供运行输入，不加载上游节点输出");
+            result = WorkflowTestRunVO.builder().nodeKey(nodeKey).nodeType(node.getType())
+                    .status("incomplete").riskMatches(List.of()).warnings(filterWarnings(warnings)).build();
+        }
 
         auditLogService.log(userId, username, "WORKFLOW_TEST_RUN", "workflow_run", run.getId(),
                 "node=" + nodeKey + ", status=" + result.getStatus()
                         + ", risk=" + result.getRiskLevel(), null, "success");
         return result;
+    }
+
+    private void validatePreviewConfig(WorkflowNode node) {
+        switch (node.nodeType()) {
+            case SCRIPT_EXEC -> {
+                if (node.configString("script") == null || node.configString("script").isBlank())
+                    throw new BusinessException(400, "NODE_CONFIG_INVALID: 缺少脚本");
+                Set<String> names = stringMap(node.getConfig().get("parameters")).keySet();
+                for (String slot : ShellSafeRenderer.slotNames(node.configString("script")))
+                    if (!names.contains(slot)) throw new BusinessException(400, "PARAM_MISSING: 缺少脚本参数");
+                for (String slot : ShellSafeRenderer.looseSlots(node.configString("script")))
+                    if (!ShellSafeRenderer.isWellFormedSlot(slot)) throw new BusinessException(400, "PARAM_SLOT_MALFORMED");
+                List<String> raw = stringList(node.getConfig().get("rawParams"));
+                for (String slot : ShellSafeRenderer.rawSlotNames(node.configString("script")))
+                    if (!raw.contains(slot)) throw new BusinessException(400, "PARAM_RAW_UNDECLARED");
+                Object timeout = node.getConfig().get("timeoutSeconds");
+                if (timeout != null && (!(timeout instanceof Number number) || !Double.isFinite(number.doubleValue())
+                        || number.doubleValue() != number.intValue() || number.intValue() <= 0))
+                    throw new BusinessException(400, "SCRIPT_TIMEOUT_INVALID");
+            }
+            case TRANSFORM, END -> {
+                List<Object> rows = node.configList(node.nodeType() == NodeType.END ? "outputs" : "mappings");
+                if (rows == null && node.nodeType() == NodeType.END) return;
+                if (rows == null || rows.size() > 50 || (rows.isEmpty() && node.nodeType() == NodeType.TRANSFORM))
+                    throw new BusinessException(400, "NODE_CONFIG_INVALID: 映射行数无效");
+                Set<String> names = new java.util.HashSet<>();
+                for (Object item : rows) {
+                    if (!(item instanceof Map<?, ?> row) || !(row.get("name") instanceof String name)
+                            || name.isBlank() || !names.add(name) || !(row.get("value") instanceof String value)
+                            || (node.nodeType() == NodeType.TRANSFORM && (value.isBlank()
+                                || !com.easyshell.server.workflow.graph.DagValidator.NODE_KEY.matcher(name).matches())))
+                        throw new BusinessException(400, "NODE_CONFIG_INVALID: 映射行无效");
+                }
+            }
+            case WAIT -> {
+                int duration = node.configInt("durationSec", 0);
+                if (duration < 1 || duration > 3600) throw new BusinessException(400, "NODE_CONFIG_INVALID: 等待时长无效");
+            }
+            case CONDITION -> {
+                String expression = node.configString("expression");
+                if (expression == null || expression.isBlank() || !expressionEvaluator.staticAnalyze(expression).isEmpty())
+                    throw new BusinessException(400, "EXPRESSION_SYNTAX: 条件表达式无效");
+            }
+            case NOTIFY -> {
+                if (node.configList("channels") == null || node.configList("channels").isEmpty()
+                        || node.configString("messageTemplate") == null || node.configString("messageTemplate").isBlank())
+                    throw new BusinessException(400, "NODE_CONFIG_INVALID: 通知配置无效");
+            }
+            default -> { }
+        }
+    }
+
+    /** Preflight all template references, including mixed strings, before any risk result is fabricated. */
+    private void validatePreviewTemplates(WorkflowNode node, VariableResolver resolver, List<String> warnings) {
+        if (node.nodeType() == NodeType.SCRIPT_EXEC) {
+            // Script parameters use whole-value references only; mixed templates are literals.
+            Map<String, String> parameters = stringMap(node.getConfig().get("parameters"));
+            for (String value : parameters.values())
+                expressionEvaluator.resolveTemplateValue(value, resolver, warnings::add);
+            return;
+        }
+        List<String> templates = new ArrayList<>();
+        for (String key : List.of("parameters", "inputs")) {
+            Map<String, Object> values = node.configMap(key);
+            if (values != null) for (Object value : values.values()) {
+                if (!(value instanceof String text)) throw new BusinessException(400, "NODE_CONFIG_INVALID: 模板必须是字符串");
+                templates.add(text);
+            }
+        }
+        for (String key : List.of("userPrompt", "systemPrompt", "input", "messageTemplate", "title", "detailTemplate")) {
+            String value = node.configString(key);
+            if (value != null) templates.add(value);
+        }
+        for (String key : List.of("mappings", "outputs")) {
+            List<Object> rows = node.configList(key);
+            if (rows != null) for (Object row : rows) {
+                if (!(row instanceof Map<?, ?> map) || !(map.get("value") instanceof String value))
+                    throw new BusinessException(400, "NODE_CONFIG_INVALID: 映射必须包含字符串 value");
+                templates.add(value);
+            }
+        }
+        // Syntax pass first so missing upstream data cannot hide a malformed later template.
+        for (String template : templates) expressionEvaluator.renderTemplate(template, Map.of(), path -> Optional.of("preview"), ignored -> {});
+        for (String template : templates) expressionEvaluator.renderTemplate(template, Map.of(), resolver, warnings::add);
     }
 
     // ------------------------------------------------------------------
@@ -190,6 +285,7 @@ public class WorkflowTestRunService {
                 values.put(entry.getKey(), expressionEvaluator.resolveTemplateValue(entry.getValue(),
                         resolver, warnings::add));
             } catch (ExpressionException e) {
+                if (ExpressionException.REFERENCE_NOT_FOUND.equals(e.getCode())) throw e;
                 throw new BusinessException(400, e.getCode() + ": 参数 " + entry.getKey()
                         + " 求值失败: " + e.getMessage());
             }
@@ -240,7 +336,7 @@ public class WorkflowTestRunService {
                 .riskLevel(level.name())
                 .riskMatches(matches)
                 .riskPolicy(riskPolicy)
-                .renderedScript(rendered.rendered())
+                .renderedScript(sensitiveDataFilter.filter(rendered.rendered()))
                 .resolvedParameters(masked(values))
                 .targetAgentCount(countTargets(node))
                 .warnings(filterWarnings(warnings))
@@ -252,7 +348,7 @@ public class WorkflowTestRunService {
         if (warnings == null || warnings.isEmpty()) {
             return List.of();
         }
-        return warnings.stream().map(sensitiveDataFilter::filter).toList();
+        return warnings.stream().map(sensitiveDataFilter::filter).distinct().toList();
     }
 
     private WorkflowTestRunVO previewCondition(WorkflowNode node, VariableResolver resolver) {
@@ -261,16 +357,18 @@ public class WorkflowTestRunService {
             throw new BusinessException(400, "WORKFLOW_PARAM_INVALID: condition 节点缺少 expression");
         }
         boolean value;
+        if (!expressionEvaluator.staticAnalyze(expression).isEmpty())
+            throw new BusinessException(400, "EXPRESSION_SYNTAX: 条件表达式无效");
         try {
             value = expressionEvaluator.evaluate(expression, resolver);
         } catch (ExpressionException e) {
+            if (ExpressionException.REFERENCE_NOT_FOUND.equals(e.getCode())) throw e;
             throw new BusinessException(400, e.getCode() + ": 条件求值失败: " + e.getMessage());
         }
         return WorkflowTestRunVO.builder()
                 .nodeKey(node.getKey())
                 .nodeType(NodeType.CONDITION.code())
                 .status("ok")
-                .riskLevel(RiskLevel.LOW.name())
                 .riskMatches(List.of())
                 .conditionResult(value)
                 .warnings(List.of())
@@ -281,10 +379,9 @@ public class WorkflowTestRunService {
         return WorkflowTestRunVO.builder()
                 .nodeKey(node.getKey())
                 .nodeType(NodeType.NOTIFY.code())
-                .status("ok")
-                .riskLevel(RiskLevel.LOW.name())
+                .status("incomplete")
                 .riskMatches(List.of())
-                .warnings(List.of("M1 试运行不外发通知，仅校验配置"))
+                .warnings(List.of("预演不外发通知，无法验证渠道交付"))
                 .build();
     }
 
@@ -317,20 +414,19 @@ public class WorkflowTestRunService {
                                               VariableResolver resolver, List<String> warnings) {
         Map<String, String> resolved = new LinkedHashMap<>();
         List<Object> rows = node.configList(configKey);
+        if (rows == null && node.nodeType() == NodeType.END) rows = List.of();
         if (rows == null) {
-            warnings.add("节点缺少 " + configKey + " 配置");
+            throw new BusinessException(400, "NODE_CONFIG_INVALID: 节点缺少 " + configKey);
         } else {
             for (Object item : rows) {
                 if (!(item instanceof Map<?, ?> row)) {
-                    warnings.add(configKey + " 存在非对象行，已跳过");
-                    continue;
+                    throw new BusinessException(400, "NODE_CONFIG_INVALID: 映射行必须是对象");
                 }
                 Object rawName = row.get("name");
                 Object rawValue = row.get("value");
                 if (!(rawName instanceof String name) || name.isBlank()
                         || !(rawValue instanceof String value)) {
-                    warnings.add(configKey + " 存在缺少 name/value 的行，已跳过");
-                    continue;
+                    throw new BusinessException(400, "NODE_CONFIG_INVALID: 映射缺少 name/value");
                 }
                 String trimmed = value.trim();
                 java.util.regex.Matcher exact = EXACT_TEMPLATE.matcher(trimmed);
@@ -340,16 +436,14 @@ public class WorkflowTestRunService {
                         resolved.put(name, resolver.resolve(path)
                                 .map(v -> ValueType.renderToString(v, warnings))
                                 .orElseGet(() -> {
-                                    warnings.add("试运行缺少上游输出 " + path + "，已保留原模板");
-                                    return value;
+                                    throw new ExpressionException(ExpressionException.REFERENCE_NOT_FOUND, "预演引用不可用");
                                 }));
                     } else {
                         resolved.put(name, expressionEvaluator.renderTemplate(trimmed, Map.of(),
                                 resolver, warnings::add));
                     }
                 } catch (ExpressionException e) {
-                    warnings.add("试运行无法解析 " + name + "（" + e.getCode() + "），已保留原模板");
-                    resolved.put(name, value);
+                    throw e;
                 }
             }
         }
@@ -437,10 +531,13 @@ public class WorkflowTestRunService {
             return Map.of();
         }
         try {
-            return objectMapper.readValue(json, new TypeReference<Map<String, Object>>() {
-            });
+            Map<String, Object> parsed = objectMapper.copy().enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .readerFor(new TypeReference<Map<String, Object>>() {})
+                    .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(json);
+            if (parsed == null) throw new IllegalArgumentException("null input");
+            return parsed;
         } catch (Exception e) {
-            return Map.of();
+            throw new BusinessException(400, "WORKFLOW_INPUT_INVALID: 保存的运行输入不是严格 JSON 对象");
         }
     }
 
@@ -455,7 +552,12 @@ public class WorkflowTestRunService {
             String[] segments = normalized.split("\\.");
             if ("run".equals(segments[0])) {
                 if (segments.length >= 3 && "input".equals(segments[1])) {
-                    return Optional.ofNullable(input.get(segments[2]));
+                    String rest = normalized.substring("run.input.".length());
+                    try {
+                        return Optional.ofNullable(ExpressionEvaluator.readJsonPath(new ObjectMapper().writeValueAsString(input), rest));
+                    } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+                        return Optional.empty();
+                    }
                 }
                 if (segments.length == 2) {
                     return switch (segments[1]) {

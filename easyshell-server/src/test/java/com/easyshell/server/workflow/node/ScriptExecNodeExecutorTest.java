@@ -254,6 +254,21 @@ class ScriptExecNodeExecutorTest {
         return run;
     }
 
+    @Test void explicitTaskTimeoutMustBePositiveIntegralAndDefaultRemainsDiagnosticOnly() {
+        for (Object invalid : List.of(0, -1, 1.5, "bad", "60")) {
+            var candidate = node("echo ready", Map.of("timeoutSeconds", invalid));
+            var sink = new com.easyshell.server.workflow.graph.ValidationIssue.Sink();
+            executor.validate(candidate, new com.easyshell.server.workflow.model.WorkflowDefinition(), sink);
+            assertThat(sink.issues()).anyMatch(issue -> "SCRIPT_TIMEOUT_INVALID".equals(issue.code()));
+        }
+        var candidate = node("echo ready", Map.of()); candidate.getConfig().remove("timeoutSeconds");
+        var sink = new com.easyshell.server.workflow.graph.ValidationIssue.Sink();
+        executor.validate(candidate, new com.easyshell.server.workflow.model.WorkflowDefinition(), sink);
+        assertThat(sink.hasError()).isFalse();
+        assertThat(sink.issues()).anyMatch(issue -> "SCRIPT_TIMEOUT_EXCEEDS_NODE".equals(issue.code()));
+        assertThat(candidate.configInt("timeoutSeconds", 3600)).isEqualTo(3600);
+    }
+
     private WorkflowNodeRun newNodeRun(WorkflowRun run, String id) {
         WorkflowNodeRun nodeRun = new WorkflowNodeRun();
         nodeRun.setId(id);

@@ -135,12 +135,21 @@ public class VariableStore implements VariableResolver {
             return;
         }
         String json = toJson(value);
-        long sizeBytes = json.getBytes(StandardCharsets.UTF_8).length;
+        long sizeBytes = serializedBytes(value);
         if (sizeBytes > RUN_OUTPUT_MAX_BYTES) {
             Map<String, Object> capped = new LinkedHashMap<>();
             capped.put("_truncated", true);
             capped.put("message", "运行输出超过 " + RUN_OUTPUT_MAX_BYTES + " 字节上限，已截断");
-            capped.put("preview", json.substring(0, Math.min(json.length(), RUN_OUTPUT_MAX_BYTES)));
+            // Budget the serialized wrapper, including escaping and multibyte code points.
+            int low = 0;
+            int high = Math.min(json.codePointCount(0, json.length()), RUN_OUTPUT_MAX_BYTES);
+            while (low < high) {
+                int mid = low + (high - low + 1) / 2;
+                capped.put("preview", json.substring(0, json.offsetByCodePoints(0, mid)));
+                if (serializedBytes(capped) <= RUN_OUTPUT_MAX_BYTES) low = mid;
+                else high = mid - 1;
+            }
+            capped.put("preview", json.substring(0, json.offsetByCodePoints(0, low)));
             addWarning("运行输出超过 " + RUN_OUTPUT_MAX_BYTES + " 字节，已截断 preview");
             runOutput.set(capped);
             return;
@@ -228,7 +237,15 @@ public class VariableStore implements VariableResolver {
         // run.input.<name>
         if ("run".equals(segments[0])) {
             if (segments.length >= 3 && "input".equals(segments[1])) {
-                return Optional.ofNullable(scalars.get("run.input." + segments[2]));
+                String inputPath = normalized.substring("run.input.".length());
+                int dot = inputPath.indexOf('.');
+                int bracket = inputPath.indexOf('[');
+                int boundary = dot < 0 ? bracket : bracket < 0 ? dot : Math.min(dot, bracket);
+                if (boundary < 0) return Optional.ofNullable(scalars.get("run.input." + inputPath));
+                Object value = scalars.get("run.input." + inputPath.substring(0, boundary));
+                if (value == null) return Optional.empty();
+                String remainder = inputPath.substring(boundary);
+                return Optional.ofNullable(ExpressionEvaluator.readJsonPath(toJson(value), "$" + remainder));
             }
             if (segments.length == 2) {
                 return Optional.ofNullable(runMetadata.get("run." + segments[1]));
@@ -416,6 +433,15 @@ public class VariableStore implements VariableResolver {
             return new ObjectMapper().writeValueAsString(value == null ? Map.of() : value);
         } catch (Exception e) {
             return String.valueOf(value);
+        }
+    }
+
+    /** Match the byte-generator escaping used by the HTTP JSON output, including surrogate pairs. */
+    private int serializedBytes(Object value) {
+        try {
+            return new ObjectMapper().writeValueAsBytes(value).length;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            throw new NodeFailedException("NODE_OUTPUT_INVALID", "运行输出无法序列化");
         }
     }
 

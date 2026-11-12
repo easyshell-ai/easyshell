@@ -6,6 +6,9 @@ import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.repository.WorkflowNodeRunRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.repository.WorkflowVersionRepository;
+import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
+import com.easyshell.server.repository.TaskTargetSnapshotRepository;
+import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.workflow.gate.DispatchIntentHmac;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
@@ -42,11 +45,16 @@ public class WorkflowDispatchApprovalAccessService {
     private final HostAclService acl;
     private final ObjectMapper mapper;
     private final EntityManager entityManager;
+    private final WorkflowRunProvenanceRepository provenanceRecords;
+    private final TaskTargetSnapshotRepository snapshots;
+    private final TaskRepository tasks;
 
     public WorkflowDispatchApprovalAccessService(WorkflowProperties properties,
             WorkflowRunProvenanceService provenance, WorkflowRunRepository runs,
             WorkflowVersionRepository versions, WorkflowNodeRunRepository nodes,
-            JdbcTemplate jdbc, HostAclService acl, ObjectMapper mapper, EntityManager entityManager) {
+            JdbcTemplate jdbc, HostAclService acl, ObjectMapper mapper, EntityManager entityManager,
+            WorkflowRunProvenanceRepository provenanceRecords, TaskTargetSnapshotRepository snapshots,
+            TaskRepository tasks) {
         this.properties = properties;
         this.provenance = provenance;
         this.runs = runs;
@@ -56,6 +64,9 @@ public class WorkflowDispatchApprovalAccessService {
         this.acl = acl;
         this.mapper = mapper;
         this.entityManager = entityManager;
+        this.provenanceRecords = provenanceRecords;
+        this.snapshots = snapshots;
+        this.tasks = tasks;
     }
 
     @Transactional(readOnly = true)
@@ -83,7 +94,7 @@ public class WorkflowDispatchApprovalAccessService {
             var run = runs.findById(runId).orElse(null);
             if (run == null || !runId.equals(run.getId()) || !Set.of("running", "waiting").contains(run.getStatus())
                     || !Boolean.FALSE.equals(run.getCancelRequested()) || run.getStartedBy() == null
-                    || run.getStartedBy() <= 0) return false;
+                    || run.getStartedBy() <= 0 || !actor.equals(run.getStartedBy())) return false;
             JsonNode input = tree(run.getInputJson());
             if (!input.isObject()) return false;
             var version = versions.findById(run.getVersionId()).orElse(null);
@@ -142,16 +153,44 @@ public class WorkflowDispatchApprovalAccessService {
                 if (!acl.allowedForGeneration(actor, target.agentId(), target.generation(), HostAclService.Permission.VIEW))
                     return false;
             }
-            Long taskCount = jdbc.queryForObject("SELECT task_count FROM workflow_run_provenance WHERE run_id = ?",
-                    Long.class, runId);
-            Long associations = jdbc.queryForObject("SELECT COUNT(*) FROM workflow_run_provenance_task WHERE run_id = ?",
-                    Long.class, runId);
-            if (taskCount == null || associations == null || !taskCount.equals(associations)) return false;
-            boolean hasTasks = taskCount > 0 || allNodes.stream().anyMatch(n -> n.getTaskId() != null);
-            return !hasTasks || provenance.canView(actor, runId);
+            return hasConsistentAssociatedTaskEvidence(actor, run, version, allNodes);
         } catch (Exception invalid) {
             return false;
         }
+    }
+
+    /** Execution evidence across all attempts; historical content visibility is not a prerequisite. */
+    private boolean hasConsistentAssociatedTaskEvidence(Long actor,
+            com.easyshell.server.model.entity.WorkflowRun run,
+            com.easyshell.server.model.entity.WorkflowVersion version, List<WorkflowNodeRun> allNodes) {
+        var record = provenanceRecords.findComplete(run.getId()).orElse(null);
+        if (record == null || !"HOST".equals(record.kind())
+                || !Objects.equals(run.getVersionId(), record.versionId())
+                || !Objects.equals(version.getId(), record.versionId())
+                || !Objects.equals(version.getDefinitionSha256(), record.digest())) return false;
+        Set<String> associated = new HashSet<>();
+        for (String id : record.taskIds()) {
+            if (id == null || id.isBlank() || !associated.add(id)) return false;
+        }
+        Set<String> bound = new HashSet<>();
+        for (WorkflowNodeRun node : allNodes) {
+            String id = node.getTaskId();
+            if (id != null && (id.isBlank() || !bound.add(id))) return false;
+        }
+        if (!bound.equals(associated)) return false;
+        for (String id : associated) {
+            if (!tasks.existsById(id)) return false;
+            var snapshot = snapshots.findComplete(id).orElse(null);
+            if (snapshot == null || !id.equals(snapshot.taskId()) || snapshot.targets().isEmpty()) return false;
+            Set<String> hostIds = new HashSet<>();
+            for (var target : snapshot.targets()) {
+                if (target.agentId() == null || target.agentId().isBlank() || target.generation() <= 0
+                        || !hostIds.add(target.agentId())
+                        || !acl.allowedForGeneration(actor, target.agentId(), target.generation(), HostAclService.Permission.VIEW))
+                    return false;
+            }
+        }
+        return true;
     }
 
     private JsonNode tree(String json) throws java.io.IOException {

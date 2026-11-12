@@ -221,7 +221,8 @@ class NodeConfigFieldNameContractTest {
     void uiBuiltDefinition_validatesClean() {
         var result = service.validate(json(UI_BUILT_DEFINITION));
         assertThat(result.getValid()).isTrue();
-        assertThat(result.getIssues()).isEmpty();
+        assertThat(result.getIssues()).noneMatch(issue -> "ERROR".equals(String.valueOf(issue.getSeverity())));
+        assertThat(result.getIssues()).anyMatch(issue -> "SCRIPT_TIMEOUT_EXCEEDS_NODE".equals(issue.getCode()));
     }
 
     @Test

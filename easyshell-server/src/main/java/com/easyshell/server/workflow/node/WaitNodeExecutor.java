@@ -27,6 +27,13 @@ import java.util.Map;
 @Component
 public class WaitNodeExecutor implements NodeExecutor {
 
+    private com.easyshell.server.workflow.properties.WorkflowProperties properties = new com.easyshell.server.workflow.properties.WorkflowProperties();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setProperties(com.easyshell.server.workflow.properties.WorkflowProperties properties) {
+        this.properties = properties;
+    }
+
     private static final long CHECK_INTERVAL_MS = 500L;
 
     @Override
@@ -41,6 +48,9 @@ public class WaitNodeExecutor implements NodeExecutor {
             issues.error("NODE_CONFIG_INVALID",
                     "wait 节点 durationSec 必须在 1..3600 之间，实际 " + duration, node.getKey());
         }
+        if (duration >= node.timeoutSecOrDefault(properties.getEngine().getDefaultNodeTimeoutSec())) {
+            issues.error("WAIT_TIMEOUT_INCOHERENT", "等待时长必须小于有效节点超时", node.getKey());
+        }
     }
 
     @Override
@@ -52,6 +62,9 @@ public class WaitNodeExecutor implements NodeExecutor {
                     "wait 节点 durationSec 必须在 1..3600 之间，实际 " + durationSec);
         }
         long deadline = System.currentTimeMillis() + durationSec * 1000L;
+        if (durationSec >= node.timeoutSecOrDefault(properties.getEngine().getDefaultNodeTimeoutSec())) {
+            ctx.variables().addWarning("WAIT_TIMEOUT_INCOHERENT: 旧版本等待时长不小于有效节点超时，仍按原节点超时执行");
+        }
         while (System.currentTimeMillis() < deadline) {
             if (ctx.isCancelled()) {
                 throw new NodeCancelledException("运行已取消，停止等待");

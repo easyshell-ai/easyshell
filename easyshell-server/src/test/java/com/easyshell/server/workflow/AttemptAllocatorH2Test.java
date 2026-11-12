@@ -33,6 +33,54 @@ class AttemptAllocatorH2Test {
     @Autowired WorkflowNodeRunRepository nodes;
     @Autowired PlatformTransactionManager transactions;
 
+    @Test void resumedWarningsMergeOnceNullDoesNotEraseAndRetryAndSiblingStayIsolated() {
+        String id = "allocator-warning-merge";
+        run(id);
+        var allocator = new AttemptAllocator(nodes, runs, transactions);
+        var first = allocator.startAttempt(id, "review", "approval", 0);
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            var persisted = nodes.findById(first.getId()).orElseThrow();
+            persisted.setWarningMessage("APPROVAL_TIMEOUT_CAPPED；token=synthetic");
+            nodes.saveAndFlush(persisted);
+        });
+        assertThat(allocator.finishAttempt(first, AttemptAllocator.AttemptResult.builder().status("failed")
+                .warningMessage("APPROVAL_TIMEOUT_CAPPED；new diagnostic").build())).isEqualTo(1);
+        String merged = nodes.findById(first.getId()).orElseThrow().getWarningMessage();
+        assertThat(merged).isEqualTo("APPROVAL_TIMEOUT_CAPPED；token=***；new diagnostic");
+        assertThat(allocator.finishAttempt(first, AttemptAllocator.AttemptResult.builder().status("succeeded")
+                .warningMessage("late overwrite").outputJson("late output").build())).isZero();
+        assertThat(nodes.findById(first.getId()).orElseThrow().getWarningMessage()).isEqualTo(merged);
+        assertThat(nodes.findById(first.getId()).orElseThrow().getOutputJson()).isNull();
+        var retry = allocator.startAttempt(id, "review", "approval", 1);
+        var sibling = allocator.startAttempt(id, "sibling", "wait", 0);
+        assertThat(allocator.finishAttempt(retry, AttemptAllocator.AttemptResult.builder().status("succeeded").build())).isEqualTo(1);
+        assertThat(nodes.findById(retry.getId()).orElseThrow().getWarningMessage()).isNull();
+        assertThat(nodes.findById(sibling.getId()).orElseThrow().getWarningMessage()).isNull();
+        var resumed = allocator.startAttempt(id, "resumed", "approval", 0);
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            var persisted = nodes.findById(resumed.getId()).orElseThrow(); persisted.setWarningMessage("persisted warning");
+            nodes.saveAndFlush(persisted);
+        });
+        allocator.finishAttempt(resumed, AttemptAllocator.AttemptResult.builder().status("succeeded").build());
+        assertThat(nodes.findById(resumed.getId()).orElseThrow().getWarningMessage()).isEqualTo("persisted warning");
+    }
+
+    @Test void diagnosticMergeMasksAndCapsWithoutPublishingCancelledOutput() {
+        String id = "allocator-warning-cap"; var run = run(id);
+        var allocator = new AttemptAllocator(nodes, runs, transactions);
+        var row = allocator.startAttempt(id, "node", "wait", 0);
+        allocator.finishAttempt(row, AttemptAllocator.AttemptResult.builder().status("failed")
+                .warningMessage("token=synthetic；" + "x".repeat(1500)).build());
+        String warning = nodes.findById(row.getId()).orElseThrow().getWarningMessage();
+        assertThat(warning).startsWith("token=***；").hasSize(1000).doesNotContain("synthetic");
+        var late = allocator.startAttempt(id, "late", "wait", 0);
+        run.setStatus("cancelled"); runs.saveAndFlush(run);
+        assertThat(allocator.finishAttempt(late, AttemptAllocator.AttemptResult.builder().status("succeeded")
+                .outputJson("must not persist").warningMessage("diagnostic").build())).isZero();
+        assertThat(nodes.findById(late.getId()).orElseThrow().getStatus()).isEqualTo("cancelled");
+        assertThat(nodes.findById(late.getId()).orElseThrow().getOutputJson()).isNull();
+    }
+
     private WorkflowRun run(String id) {
         WorkflowRun run = new WorkflowRun();
         run.setId(id);

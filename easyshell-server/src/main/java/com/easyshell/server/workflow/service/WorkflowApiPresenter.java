@@ -143,7 +143,21 @@ public class WorkflowApiPresenter {
 
     public RestrictedApprovalSummary restrictedApproval(WorkflowApproval approval) {
         return new RestrictedApprovalSummary(approval.getId(), approval.getStatus(), approval.getExpiresAt(),
-                true, false);
+                false, false);
+    }
+
+    public WorkflowApprovalVO approval(WorkflowApproval approval,
+            com.easyshell.server.workflow.controller.WorkflowAccess.ApprovalCapabilities capabilities) {
+        WorkflowApprovalVO result = approval(approval);
+        if (result == null) return null;
+        var effective = capabilities == null
+                ? com.easyshell.server.workflow.controller.WorkflowAccess.ApprovalCapabilities.unavailable("APPROVAL_DATA_UNAVAILABLE")
+                : capabilities;
+        result.setCanApprove(effective.canApprove());
+        result.setCanReject(effective.canReject());
+        result.setApproveUnavailableReason(effective.approveUnavailableReason());
+        result.setRejectUnavailableReason(effective.rejectUnavailableReason());
+        return result;
     }
 
     public WorkflowApprovalVO approval(WorkflowApproval approval) {
@@ -165,7 +179,7 @@ public class WorkflowApiPresenter {
                 .nodeKey(approval.getNodeKey())
                 .nodeType(approval.getNodeType())
                 .title(mask(approval.getTitle()))
-                .detail(readMap(mask(approval.getDetailJson())))
+                .detail(approvalDetail(approval))
                 .riskLevel(approval.getRiskLevel())
                 .riskMatches(approval.getRiskMatches())
                 .status(approval.getStatus())
@@ -240,4 +254,27 @@ public class WorkflowApiPresenter {
             return List.of();
         }
     }
+    /** Strict parsing precedes masking; never reinterpret damaged signed script details as text. */
+    private Map<String, Object> approvalDetail(WorkflowApproval approval) {
+        String raw = approval.getDetailJson();
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            Object value = objectMapper.copy()
+                    .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .readerFor(Object.class)
+                    .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readValue(raw);
+            if (!(value instanceof Map<?, ?>)) return null;
+            @SuppressWarnings("unchecked")
+            Map<String, Object> safe = (Map<String, Object>) sensitiveDataFilter.filterJson(value);
+            return safe;
+        } catch (Exception invalid) {
+            String text = raw.stripLeading();
+            if (!"approval".equals(approval.getNodeType()) || text.startsWith("{") || text.startsWith("[")
+                    || text.startsWith("\"") || text.startsWith("true") || text.startsWith("false")
+                    || text.startsWith("null") || (!text.isEmpty() && (text.charAt(0) == '-' || Character.isDigit(text.charAt(0))))) return null;
+            return Map.of("format", "text", "text", sensitiveDataFilter.filter(raw));
+        }
+    }
+
 }
