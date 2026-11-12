@@ -83,6 +83,8 @@ class AiExecutionServiceApprovalRollbackTest {
     @MockitoBean private TaskTargetSnapshotRepository targetSnapshots;
     @MockitoBean private ScriptAccess scriptAccess;
     @MockitoBean private DispatchEvidenceVerifier evidenceVerifier;
+    @MockitoBean private com.easyshell.server.service.DispatchConfirmationService confirmations;
+    @MockitoBean private com.easyshell.server.security.LiteUserAccess liteUsers;
 
     @Test
     void rejectedOrdinaryApprovalEvidenceRollsBackApprovalAndDoesNotDispatch() {
@@ -109,22 +111,15 @@ class AiExecutionServiceApprovalRollbackTest {
         long taskCount = tasks.count();
         long jobCount = jobs.count();
 
-        when(hostIdentity.lock(agent.getId()))
-                .thenReturn(new HostIdentityService.Identity(agent.getId(), 1L, true));
-        when(hostAcl.allowedForGeneration(42L, agent.getId(), 1L, HostAclService.Permission.EXECUTE))
-                .thenReturn(true);
-        when(configService.getStringSet(anyString(), eq(Collections.emptySet())))
-                .thenReturn(Collections.emptySet());
-        when(configService.getStringList(anyString(), eq(Collections.emptyList())))
-                .thenReturn(Collections.emptyList());
+        when(confirmations.confirm(pending.getId(), 99L))
+                .thenThrow(new BusinessException(449, "派发授权证据不成立"));
 
         assertThatThrownBy(() -> aiExecutionService.approveExecution(pending.getId(), 99L))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(449))
                 .hasMessageContaining("派发授权证据不成立");
 
-        verify(hostIdentity).lock(agent.getId());
-        verify(hostAcl).allowedForGeneration(42L, agent.getId(), 1L, HostAclService.Permission.EXECUTE);
+        verify(confirmations).confirm(pending.getId(), 99L);
         Task reloaded = tasks.findById(pending.getId()).orElseThrow();
         assertThat(reloaded.getApprovalStatus()).isEqualTo("pending");
         assertThat(reloaded.getSource()).isEqualTo("ai_auto");

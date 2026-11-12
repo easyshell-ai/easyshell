@@ -87,6 +87,7 @@ class WorkflowStructuredBranchH2Test {
         engine = new WorkflowEngine(runs, nodeRuns, approvals, versions, workflows, jobs, registry, validator,
                 evaluator, new AttemptAllocator(nodeRuns, runs, tx), mock(AuditLogService.class), new SensitiveDataFilter(),
                 Optional.empty(), enginePool, mock(TaskScheduler.class), properties, mapper, tx);
+        WorkflowTestUsers.active(engine);
     }
 
     @AfterEach void cleanup() {
@@ -177,7 +178,7 @@ class WorkflowStructuredBranchH2Test {
         workflow = workflows.saveAndFlush(workflow);
         var version = new WorkflowVersion();
         version.setWorkflowId(workflow.getId()); version.setVersion(1); version.setDefinitionJson(json);
-        version.setDefinitionSha256("a".repeat(64)); version.setIsValid(true); version.setEstimatedRisk("LOW");
+        version.setDefinitionSha256(WorkflowTestUsers.sha256(json)); version.setIsValid(true); version.setEstimatedRisk("LOW");
         version = versions.saveAndFlush(version);
         var run = new WorkflowRun();
         run.setId("wfr_struct_" + UUID.randomUUID().toString().replace("-", ""));

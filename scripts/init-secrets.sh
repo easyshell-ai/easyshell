@@ -9,6 +9,7 @@
 # An operator can still pin a value: whatever is passed through the environment on the
 # first run is written to the volume instead of a random one.
 set -eu
+umask 077
 
 SECRETS_DIR="${EASYSHELL_SECRETS_DIR:-/secrets}"
 
@@ -19,6 +20,11 @@ chmod 700 "$SECRETS_DIR"
 # use inside URLs, JDBC properties and YAML without quoting problems.
 generate() {
   tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32
+}
+
+# Independent dispatch intent key: 32 random bytes, Base64 encoded for application use.
+generate_dispatch_key() {
+  head -c 32 /dev/urandom | base64 | tr -d '\n'
 }
 
 # seed <file> <env-var-with-optional-override>
@@ -32,7 +38,11 @@ seed() {
       printf '%s' "$override" > "$file"
       echo "init-secrets: $1 taken from the environment"
     else
-      generate > "$file"
+      if [ "$override_var" = "EASYSHELL_DISPATCH_HMAC_KEY" ]; then
+        generate_dispatch_key > "$file"
+      else
+        generate > "$file"
+      fi
       echo "init-secrets: $1 generated"
     fi
   else
@@ -45,6 +55,8 @@ seed db_password            MYSQL_PASSWORD
 seed jwt_secret             JWT_SECRET
 seed encryption_key         ENCRYPTION_KEY
 seed agent_register_secret  AGENT_REGISTER_SECRET
+seed setup_token             EASYSHELL_SETUP_TOKEN
+seed dispatch_hmac_key       EASYSHELL_DISPATCH_HMAC_KEY
 
 # server.env maps the files to the environment variables the server expects. The server
 # entrypoint sources it and only fills variables that are not already set.
@@ -53,6 +65,8 @@ seed agent_register_secret  AGENT_REGISTER_SECRET
   printf 'JWT_SECRET=%s\n'              "$(cat "$SECRETS_DIR/jwt_secret")"
   printf 'ENCRYPTION_KEY=%s\n'          "$(cat "$SECRETS_DIR/encryption_key")"
   printf 'AGENT_REGISTER_SECRET=%s\n'   "$(cat "$SECRETS_DIR/agent_register_secret")"
+  printf 'EASYSHELL_SETUP_TOKEN=%s\n'    "$(cat "$SECRETS_DIR/setup_token")"
+  printf 'EASYSHELL_DISPATCH_HMAC_KEY=%s\n' "$(cat "$SECRETS_DIR/dispatch_hmac_key")"
 } > "$SECRETS_DIR/server.env"
 chmod 600 "$SECRETS_DIR/server.env"
 

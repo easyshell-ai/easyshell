@@ -39,8 +39,7 @@ public class BoundChannelChatService {
             throw new BusinessException(403,"Channel identity not authorized");
         Long actor=matches.get(0).getUserId();
         var user=users.findById(actor).orElseThrow(()->new BusinessException(403,"Channel user unavailable"));
-        if (!Integer.valueOf(1).equals(user.getStatus()) || user.getRole()==null
-                || !Set.of("viewer","operator","admin","super_admin").contains(user.getRole()))
+        if (!Integer.valueOf(1).equals(user.getStatus()))
             throw new BusinessException(403,"Channel user unavailable");
         // No supplied session ID and no tools: a bound channel cannot select another user's history
         // or acquire host execution merely by mapping a provider subject to an account.

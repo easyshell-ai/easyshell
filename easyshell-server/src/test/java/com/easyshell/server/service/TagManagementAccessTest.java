@@ -18,10 +18,9 @@ class TagManagementAccessTest {
         when(tags.lockById(2L)).thenReturn(Optional.of(new Tag()));
         var a=new AgentTag();a.setAgentId("visible");var b=new AgentTag();b.setAgentId("hidden");
         when(members.findByTagId(2L)).thenReturn(List.of(a,b));
-        when(acl.allowed(1L,"visible",HostAclService.Permission.VIEW)).thenReturn(true);
-        assertThrows(com.easyshell.server.common.exception.BusinessException.class,()->access.requireManage(1L,2L));
-        when(acl.allowed(1L,"hidden",HostAclService.Permission.VIEW)).thenReturn(true);
+        user.setRole("viewer");
         assertDoesNotThrow(()->access.requireManage(1L,2L));
+        verifyNoInteractions(acl);
         user.setStatus(0);
         assertThrows(com.easyshell.server.common.exception.BusinessException.class,()->access.requireManage(1L,2L));
     }

@@ -5,7 +5,6 @@ import com.easyshell.server.model.entity.WorkflowVersion;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
-import com.easyshell.server.repository.WorkflowRunV3BirthRepository;
 import com.easyshell.server.repository.WorkflowVersionRepository;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostAclService.Permission;
@@ -36,8 +35,6 @@ public class WorkflowRunProvenanceService {
     private static final String NON_HOST_CODE = "NON_HOST_CODE";
     @Autowired
     private com.easyshell.server.workflow.code.WorkflowCodeWorkerClient codeWorker;
-    @Autowired
-    private WorkflowRunV3BirthRepository births;
     private final WorkflowRunProvenanceRepository provenance;
     private final WorkflowRunRepository runs;
     private final WorkflowVersionRepository versions;
@@ -56,8 +53,6 @@ public class WorkflowRunProvenanceService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void initialize(WorkflowRun run, WorkflowVersion version) {
         if (!validVersion(run, version)) throw new IllegalArgumentException("Invalid immutable run definition");
-        // V3 birth evidence is only meaningful once the execution boundary is active.
-        // Never backfill runs created before that boundary is deployed.
         String kind = codeWorker != null && codeWorker.isAvailable() && nonHostCode(run, version)
                 ? NON_HOST_CODE : nonHostV1(run, version) ? NON_HOST_V1 : "HOST";
         provenance.create(run.getId(), version.getId(), version.getDefinitionSha256(), kind);
@@ -96,7 +91,6 @@ public class WorkflowRunProvenanceService {
                 // A marker alone cannot prove the required execution semantics were active at birth.
                 return VerifiedIdentity.UNKNOWN;
             }
-            if (births.exists(runId)) return VerifiedIdentity.UNKNOWN;
             if (NON_HOST_CODE.equals(record.kind()) && record.taskIds().isEmpty() && nonHostCode(run, version))
                 return VerifiedIdentity.LEGACY;
             if (NON_HOST_V1.equals(record.kind()) && record.taskIds().isEmpty() && nonHostV1(run, version))
@@ -127,9 +121,6 @@ public class WorkflowRunProvenanceService {
             if (!validVersion(run, version) || !record.digest().equals(version.getDefinitionSha256())) return false;
             JsonNode input = mapper.readTree(run.getInputJson());
             if (input == null || !input.isObject()) return false;
-            // A birth marker cannot authorize any kind until V3 execution is integrated.
-            // Contradictory legacy markers and lookup errors must both fail closed.
-            if (births.exists(runId)) return false;
             if (NON_HOST_CODE.equals(record.kind())) return record.taskIds().isEmpty() && nonHostCode(run, version);
             if (NON_HOST_V1.equals(record.kind()))
                 return record.taskIds().isEmpty() && nonHostV1(run, version);

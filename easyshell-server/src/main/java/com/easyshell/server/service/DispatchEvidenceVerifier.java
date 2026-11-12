@@ -21,7 +21,12 @@ public interface DispatchEvidenceVerifier {
     /** 最终派发内容；目标集合固定，taskId 与随后落库的真实任务一致。 */
     record DispatchContext(String scriptContent, Long userId,
                            List<TaskTargetSnapshot.Target> targets,
-                           int timeoutSeconds, String taskId) {
+                            int timeoutSeconds, String taskId, String scriptType) {
+        /** Existing workflow producers dispatch shell content. */
+        public DispatchContext(String scriptContent, Long userId, List<TaskTargetSnapshot.Target> targets,
+                               int timeoutSeconds, String taskId) {
+            this(scriptContent, userId, targets, timeoutSeconds, taskId, "shell");
+        }
         public DispatchContext {
             targets = List.copyOf(targets);
         }
@@ -35,6 +40,12 @@ public interface DispatchEvidenceVerifier {
 
     /** 该校验器负责的授权值 */
     DispatchAuthority supports();
+
+    /** Route evidence before taking any locks. Legacy human evidence belongs to workflow. */
+    default boolean acceptsEvidence(String evidenceRef) {
+        return supports() != DispatchAuthority.HUMAN_APPROVED
+                || (evidenceRef != null && evidenceRef.startsWith("workflow_approval:"));
+    }
 
     /** 在目标 identity 锁之前准备证据；未实现的校验器默认不支持此流程。 */
     default PreparedEvidence prepare(String evidenceRef, Long userId) {

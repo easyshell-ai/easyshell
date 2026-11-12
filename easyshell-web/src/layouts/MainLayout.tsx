@@ -78,7 +78,7 @@ const getOpenKeys = (pathname: string): string[] => {
 const MainLayout: React.FC = () => {
   const [collapsed, setCollapsed] = useState(false);
   const [drawerVisible, setDrawerVisible] = useState(false);
-  const [verified, setVerified] = useState<{ epoch: number; username: string; role: string } | null>(null);
+  const [verified, setVerified] = useState<{ epoch: number; username: string } | null>(null);
   const sessionEpoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
   const navigate = useNavigate();
   const location = useLocation();
@@ -115,7 +115,6 @@ const MainLayout: React.FC = () => {
     '/ai/approval': t('nav.ai_approval'),
     '/system': t('nav.system'),
     '/system/users': t('nav.system_users'),
-    '/system/host-permissions': t('hostPermissions.title'),
     '/system/config': t('nav.system_config'),
     '/system/ai': t('nav.system_ai'),
     '/system/bot': t('nav.system_bot'),
@@ -180,7 +179,6 @@ const MainLayout: React.FC = () => {
           label: t('nav.system'),
           children: [
             { key: '/system/users', icon: <TeamOutlined />, label: t('nav.system_users') },
-            { key: '/system/host-permissions', icon: <SafetyOutlined />, label: t('hostPermissions.title') },
             { key: '/system/config', icon: <ToolOutlined />, label: t('nav.system_config') },
             { key: '/system/ai', icon: <RobotOutlined />, label: t('nav.system_ai') },
             { key: '/system/bot', icon: <ApiOutlined />, label: t('nav.system_bot') },
@@ -234,7 +232,7 @@ const MainLayout: React.FC = () => {
     let cancelled = false;
     getMe().then((res) => {
       if (!cancelled && epoch === getSessionEpoch() && res.code === 200 && res.data) {
-        setVerified({ epoch, username: res.data.username, role: res.data.role });
+        setVerified({ epoch, username: res.data.username });
       }
     }).catch(() => {});
     return () => { cancelled = true; };

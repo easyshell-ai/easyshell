@@ -24,8 +24,8 @@ describe('host target safety', () => {
     expect(screen.getByLabelText('workflow.form.agentIds').getAttribute('role')).toBe('combobox');
     expect(onChange).not.toHaveBeenCalled();
     if (hostStatus === 'ready') expect(screen.getByText(/saved targets are unavailable/)).toBeTruthy();
-    if (hostStatus === 'error') expect(screen.getByText(/could not be fully checked/)).toBeTruthy();
-    if (hostStatus === 'loading') expect(screen.getByText(/Checking available/)).toBeTruthy();
+    if (hostStatus === 'error') expect(screen.getByText(/Hosts could not be loaded/)).toBeTruthy();
+    if (hostStatus === 'loading') expect(screen.getByText(/Loading hosts/)).toBeTruthy();
   });
 
   it('allows removing saved targets during failure without offering unchecked hosts', () => {
@@ -44,6 +44,6 @@ describe('host target safety', () => {
 
   it.each(['cluster', 'tag', 'variable'] as const)('explains runtime checks for %s targets', (mode) => {
     render(<TargetsEditor value={{ ...EMPTY_TARGETS, mode }} />);
-    expect(screen.getByText(/permissions checked for each host at runtime/)).toBeTruthy();
+    expect(screen.getByText(/each host identity is verified at runtime/)).toBeTruthy();
   });
 });

@@ -80,10 +80,10 @@ class FileProxyControllerTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"list", "download", "upload", "mkdir", "delete", "rename"})
-    void staleAdminRoleIsRejected(String operation) {
+    void disabledAccountIsRejected(String operation) {
         User user = new User();
         user.setRole("operator");
-        user.setStatus(1);
+        user.setStatus(0);
         when(users.findById(7L)).thenReturn(Optional.of(user));
         assertEquals(403, assertThrows(BusinessException.class, () -> invoke(operation)).getCode());
         verifyNoInteractions(files, acl);

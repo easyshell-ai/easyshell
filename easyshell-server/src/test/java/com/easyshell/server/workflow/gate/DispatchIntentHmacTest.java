@@ -27,6 +27,10 @@ class DispatchIntentHmacTest {
         assertThat(hmac.intentHmac("run", "node", 1, 2, script, List.of(a), 30)).isNotEqualTo(digest);
         assertThat(hmac.intentHmac("run", "node", 1, 2, script, List.of(a, new DispatchIntentHmac.Target("b", 3)), 30)).isNotEqualTo(digest);
         assertThat(hmac.intentHmac("run", "node", 1, 2, script, List.of(a, b), 31)).isNotEqualTo(digest);
+        assertThat(hmac.intentHmac("run", "node", 1, 2, script, List.of(a, b), 30, "shell")).isEqualTo(digest);
+        assertThat(hmac.intentHmac("run", "node", 1, 2, script, List.of(a, b), 30, "bash")).isNotEqualTo(digest);
+        assertThatThrownBy(() -> hmac.intentHmac("run", "node", 1, 2, script, List.of(a, b), 30, "python"))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThat(DispatchIntentHmac.matches(digest, digest)).isTrue();
         assertThat(DispatchIntentHmac.matches(digest, null)).isFalse();
         assertThat(DispatchIntentHmac.matches(digest, digest.toUpperCase())).isFalse();

@@ -19,6 +19,13 @@ describe('report detail failures', () => {
   beforeEach(() => {
     vi.mocked(getInspectReports).mockResolvedValue({ code: 200, data: { content: [report(1, 'first'), report(2, 'second')], totalElements: 2 } } as never);
   });
+  it('shows a waiting confirmation with a link to its exact request task', async () => {
+    vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: { ...report(1, 'waiting'), status: 'pending_confirmation', pendingTaskId: 'request/1', scriptOutput: '' } } as never);
+    render(<AiReports />);
+    fireEvent.click((await screen.findAllByRole('button', { name: /reports.detail.viewDetail/ }))[0]);
+    expect(await screen.findByText('reports.pendingConfirmationHint')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'reports.reviewConfirmation' }).getAttribute('href')).toBe('/task?taskId=request%2F1');
+  });
 
   it.each(['envelope', 'network'])('keeps %s failure visible and retries the current id', async (kind) => {
     if (kind === 'envelope') vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 403 } as never);

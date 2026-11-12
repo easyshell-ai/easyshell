@@ -21,9 +21,9 @@ class AiChatPlanDecisionTest {
     @Test
     void missingAndStaleIdsFailClosedAndOwnerIsChecked() {
         when(auth.getPrincipal()).thenReturn(1L);
-        var old = manager.waitForConfirmation("s", 10);
+        var old = manager.waitForConfirmation("s", 1L,10);
         old.future().cancel(false);
-        var current = manager.waitForConfirmation("s", 10);
+        var current = manager.waitForConfirmation("s", 1L,10);
         assertThatThrownBy(() -> controller.confirmPlan("s", null, auth))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
         assertThatThrownBy(() -> controller.confirmPlan("s", new AiChatController.PlanDecisionRequest(old.planId()), auth))
@@ -38,7 +38,7 @@ class AiChatPlanDecisionTest {
     void ownerFailurePreventsDecision() {
         when(auth.getPrincipal()).thenReturn(2L);
         doThrow(new BusinessException(403, "denied")).when(chat).requireSessionOwner("s", 2L);
-        var plan = manager.waitForConfirmation("s", 10);
+        var plan = manager.waitForConfirmation("s", 1L,10);
         assertThatThrownBy(() -> controller.confirmPlan("s", new AiChatController.PlanDecisionRequest(plan.planId()), auth))
                 .isInstanceOf(BusinessException.class);
         assertThat(plan.future()).isNotDone();

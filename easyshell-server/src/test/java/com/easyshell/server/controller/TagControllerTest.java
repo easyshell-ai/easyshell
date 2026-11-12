@@ -60,12 +60,12 @@ class TagControllerTest {
     void viewDoesNotGrantManagementAndDatabaseRoleIsAuthoritative() {
         when(acl.allowed(anyLong(), anyString(), eq(HostAclService.Permission.VIEW))).thenReturn(true);
         user("viewer", 1);
-        forbidden(() -> controller.addTagToAgent(2L, "visible", auth, request));
-        forbidden(() -> controller.removeTagFromAgent(2L, "visible", auth, request));
-        forbidden(() -> controller.create(new TagRequest(), auth, request));
+        controller.addTagToAgent(2L,"visible",auth,request);
+        controller.removeTagFromAgent(2L,"visible",auth,request);
         user("admin", 0);
         forbidden(() -> controller.addTagToAgent(2L, "visible", auth, request));
-        verifyNoInteractions(tags);
+        verify(tags).addTagToAgent(2L,"visible");
+        verify(tags).removeTagFromAgent(2L,"visible");
     }
 
     @Test

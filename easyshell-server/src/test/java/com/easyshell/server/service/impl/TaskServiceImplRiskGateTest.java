@@ -62,6 +62,14 @@ import static org.mockito.Mockito.when;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("TaskServiceImpl — 咽喉要道的风险门禁（B1-b）")
 class TaskServiceImplRiskGateTest {
+    @MockitoBean private com.easyshell.server.service.DispatchConfirmationService confirmations;
+    @MockitoBean private com.easyshell.server.security.LiteUserAccess liteUsers;
+
+    @BeforeEach
+    void activeIdentity() {
+        var user = new com.easyshell.server.model.entity.User(); user.setId(42L); user.setUsername("alice");
+        lenient().when(liteUsers.requireActive(42L)).thenReturn(user);
+    }
 
     @Autowired
     private TaskRepository taskRepository;
@@ -246,7 +254,7 @@ class TaskServiceImplRiskGateTest {
         assertThatThrownBy(() -> taskService.createAndDispatch(
                 request("rm /tmp/old.log"), 42L))
                 .isInstanceOf(BusinessException.class)
-                .hasMessageContaining("中风险");
+                .hasMessageContaining("需人工确认");
 
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
@@ -443,7 +451,7 @@ class TaskServiceImplRiskGateTest {
                 DispatchAuthority.USER_SCHEDULED_TASK, "7");
 
         assertThat(created.getId()).startsWith("task_");
-        verify(auditLogService).logSync(eq(42L), any(), eq("SCRIPT_DISPATCH"), eq("task"), isNull(),
+        verify(auditLogService).logSync(eq(42L), any(), eq("SCRIPT_DISPATCH"), eq("task"), anyString(),
                 contains("authority=USER_SCHEDULED_TASK"), isNull(), eq("success"));
     }
 

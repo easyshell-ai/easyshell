@@ -22,8 +22,13 @@ public class WorkflowDispatchApprovalBindingService {
     }
 
     public record Intent(String runId, String nodeRunId, int attempt, long userId, String script,
-                         List<DispatchIntentHmac.Target> targets, int timeoutSec) {
+                          List<DispatchIntentHmac.Target> targets, int timeoutSec, String scriptType) {
+        public Intent(String runId, String nodeRunId, int attempt, long userId, String script,
+                      List<DispatchIntentHmac.Target> targets, int timeoutSec) {
+            this(runId, nodeRunId, attempt, userId, script, targets, timeoutSec, "shell");
+        }
         public Intent {
+            if (!"shell".equals(scriptType) && !"bash".equals(scriptType)) throw new IllegalArgumentException("Unsupported script type");
             // Freeze the target set before hashing and serializing it. A caller may otherwise
             // mutate its list between those operations or while an intent is awaiting use.
             if (targets == null || targets.stream().anyMatch(t -> t == null)) {
@@ -40,7 +45,7 @@ public class WorkflowDispatchApprovalBindingService {
         if (approvalId <= 0) throw new IllegalArgumentException("Invalid approval id");
         Evidence evidence = evidence(intent);
         if (repository.create(approvalId, intent.runId(), intent.nodeRunId(), intent.attempt(), intent.userId(),
-                evidence.scriptHmac(), evidence.intentHmac(), evidence.targets(), intent.timeoutSec()) != 1) {
+                evidence.scriptHmac(), evidence.intentHmac(), evidence.targets(), intent.timeoutSec(), intent.scriptType()) != 1) {
             throw new IllegalStateException("Cannot create dispatch approval binding");
         }
     }
@@ -52,7 +57,7 @@ public class WorkflowDispatchApprovalBindingService {
         }
         Evidence evidence = evidence(intent);
         if (repository.consume(approvalId, intent.runId(), intent.nodeRunId(), intent.attempt(), intent.userId(),
-                evidence.scriptHmac(), evidence.intentHmac(), evidence.targets(), intent.timeoutSec(), taskId) != 1) {
+                evidence.scriptHmac(), evidence.intentHmac(), evidence.targets(), intent.timeoutSec(), taskId, intent.scriptType()) != 1) {
             throw new IllegalStateException("Dispatch approval binding is invalid or consumed");
         }
     }
@@ -62,7 +67,7 @@ public class WorkflowDispatchApprovalBindingService {
         DispatchIntentHmac hmac = DispatchIntentHmac.fromEnvironment();
         String scriptHmac = hmac.scriptHmac(intent.script());
         String intentHmac = hmac.intentHmac(intent.runId(), intent.nodeRunId(), intent.attempt(), intent.userId(),
-                scriptHmac, intent.targets(), intent.timeoutSec());
+                scriptHmac, intent.targets(), intent.timeoutSec(), intent.scriptType());
         try {
             String targets = mapper.writeValueAsString(intent.targets().stream()
                     .sorted(Comparator.comparing(DispatchIntentHmac.Target::agentId)).toList());

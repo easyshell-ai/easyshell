@@ -55,7 +55,7 @@ public class HostTagTool {
     private boolean canManage(String agentId) {
         return canView(agentId) && users.findById(currentUserId)
                 .filter(u -> Integer.valueOf(1).equals(u.getStatus()))
-                .map(u -> "admin".equals(u.getRole()) || "super_admin".equals(u.getRole())).orElse(false);
+                .isPresent();
     }
 
     @Tool(description = "查看指定主机的标签")

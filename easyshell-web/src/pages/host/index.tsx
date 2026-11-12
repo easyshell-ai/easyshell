@@ -16,7 +16,6 @@ import { ProTable } from '@ant-design/pro-components';
 import type { ProColumns, ActionType } from '@ant-design/pro-components';
 import dayjs from 'dayjs';
 import { getAgentTags, getHostList, deleteHost, deleteCredential } from '../../api/host';
-import { getMe } from '../../api/auth';
 import { getSystemConfigList } from '../../api/system';
 import {
   provisionHost, getProvisionList, getProvisionById, deleteProvision, retryProvision,
@@ -97,13 +96,6 @@ const Host: React.FC = () => {
   const [agentTags, setAgentTags] = useState<Record<string, TagVO[]>>({});
   const [dataSource, setDataSource] = useState<HostCredentialVO[]>([]);
   const [serverUrlConfigured, setServerUrlConfigured] = useState(true);
-  const [role, setRole] = useState('');
-  const isSuperAdmin = role === 'super_admin';
-  const canViewHistory = isSuperAdmin || role === 'admin';
-
-  useEffect(() => {
-    getMe().then((res) => { if (res.code === 200) setRole(res.data.role); }).catch(() => {});
-  }, []);
 
   // Provision states
   const [addModalVisible, setAddModalVisible] = useState(false);
@@ -599,7 +591,7 @@ const Host: React.FC = () => {
               <Tooltip title={t('host.remoteUninstallUnavailable', { defaultValue: 'Remote uninstall is temporarily unavailable. Deleting a record does not uninstall the remote agent.' })}>
                 <span><Button type="link" size="small" danger disabled icon={<DisconnectOutlined />}>{t('host.uninstall')}</Button></span>
               </Tooltip>
-              {isSuperAdmin && <Popconfirm title={t('host.confirmDeleteHost')} description={t('host.deleteDoesNotUninstall', { defaultValue: 'Deleting this record does not uninstall the remote agent.' })} onConfirm={() => handleDeleteHost(record.agentId!)} okText={t('common.confirm')} cancelText={t('common.cancel')} okButtonProps={{ danger: true }}>
+              {<Popconfirm title={t('host.confirmDeleteHost')} description={t('host.deleteDoesNotUninstall', { defaultValue: 'Deleting this record does not uninstall the remote agent.' })} onConfirm={() => handleDeleteHost(record.agentId!)} okText={t('common.confirm')} cancelText={t('common.cancel')} okButtonProps={{ danger: true }}>
                 <Button type="link" size="small" danger icon={<DeleteOutlined />}>{t('host.deleteHost')}</Button>
               </Popconfirm>}
             </Space>
@@ -688,7 +680,7 @@ const Host: React.FC = () => {
 
   return (
     <>
-      <Alert type="info" showIcon style={{ marginBottom: 16 }} message={t('host.credentialListUnavailable', { defaultValue: 'Only authorized agents are shown. Historical credentials cannot be associated with hosts because their ownership and identity cannot be verified.' })} />
+      <Alert type="info" showIcon style={{ marginBottom: 16 }} message={t('host.credentialListUnavailable')} />
       {!serverUrlConfigured && (
         <Alert
           message={t('host.serverUrlNotConfiguredTitle')}
@@ -730,7 +722,7 @@ const Host: React.FC = () => {
         reload: true,
       }}
       toolBarRender={() => [
-          isSuperAdmin && pendingSelectedCount > 0 && (
+          pendingSelectedCount > 0 && (
             <Popconfirm
               key="batchDeploy"
               title={t('host.confirmBatchDeploy', { count: pendingSelectedCount })}
@@ -743,7 +735,7 @@ const Host: React.FC = () => {
               </Button>
             </Popconfirm>
           ),
-          isSuperAdmin && <Button
+          <Button
             key="add"
             type="primary"
             icon={<PlusOutlined />}
@@ -751,14 +743,14 @@ const Host: React.FC = () => {
           >
             {t('host.addServer')}
           </Button>,
-          isSuperAdmin && <Button
+          <Button
             key="import"
             icon={<ImportOutlined />}
             onClick={() => setImportModalVisible(true)}
           >
             {t('host.importCSV')}
           </Button>,
-          canViewHistory && <Button
+          <Button
             key="history"
             icon={<HistoryOutlined />}
             onClick={() => {
@@ -924,7 +916,7 @@ const Host: React.FC = () => {
           </Button>
         }
       >
-        <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={t('host.credentialOwnershipUnknown', { defaultValue: 'Credential ownership and host identity cannot be verified. Records are not linked to agents; verify independently before taking action.' })} />
+        <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={t('host.credentialOwnershipUnknown')} />
         {historyState === 'loading' ? (
           <Spin tip={t('host.loadingHistory', { defaultValue: 'Loading deployment history...' })}><div style={{ minHeight: 80 }} /></Spin>
         ) : historyState === 'error' ? (
@@ -1006,7 +998,7 @@ const Host: React.FC = () => {
                       {record.createdAt}
                     </Text>
                     <Space size={8}>
-                      {isSuperAdmin && record.provisionStatus === 'FAILED' && record.id && (
+                      {record.provisionStatus === 'FAILED' && record.id && (
                         <Button
                           type="link"
                           size="small"
@@ -1016,7 +1008,7 @@ const Host: React.FC = () => {
                           {t('common.retry')}
                         </Button>
                       )}
-                      {isSuperAdmin && record.id && (
+                      {record.id && (
                         <Popconfirm
                           title={t('host.confirmDeleteRecord')}
                           description={t('host.deleteDoesNotUninstall', { defaultValue: 'Deleting this record does not uninstall the remote agent.' })}

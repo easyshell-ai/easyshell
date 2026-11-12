@@ -32,8 +32,8 @@ class SensitiveToolIsolationTest {
         User actor = new User(); actor.setId(1L); actor.setRole("operator");
         when(users.findById(1L)).thenReturn(Optional.of(actor));
         ScriptManageTool tool = new ScriptManageTool(service, new com.easyshell.server.security.ScriptAccess(scripts, users)).forUser(1L, null);
-        assertThat(tool.listScripts()).contains("own").doesNotContain("secret");
-        assertThat(tool.getScriptDetail(1L)).doesNotContain("secret-content");
+        assertThat(tool.listScripts()).contains("own","secret");
+        assertThat(tool.getScriptDetail(1L)).contains("secret-content");
         User admin = new User(); admin.setId(1L); admin.setRole("admin");
         when(users.findById(1L)).thenReturn(Optional.of(admin));
         assertThat(tool.getScriptDetail(1L)).contains("secret-content");
@@ -45,11 +45,12 @@ class SensitiveToolIsolationTest {
         AiSchedulerService scheduler = mock(AiSchedulerService.class);
         UserRepository users = mock(UserRepository.class);
         AiScheduledTask task = new AiScheduledTask(); task.setCreatedBy(2L);
+        var actor=new User();actor.setStatus(1);when(users.findById(1L)).thenReturn(Optional.of(actor));
         when(tasks.findById(7L)).thenReturn(Optional.of(task));
         ScheduledTaskTool tool = new ScheduledTaskTool(tasks, reports, scheduler, users, mock(InspectReportAccessService.class));
         assertThat(tool.triggerScheduledTask(7L)).contains("拒绝");
-        assertThat(tool.forUser(1L, null).triggerScheduledTask(7L)).contains("无权");
-        verifyNoInteractions(scheduler);
+        assertThat(tool.forUser(1L, null).triggerScheduledTask(7L)).contains("已触发");
+        verify(scheduler).executeScheduledTaskAsync(7L,1L);
     }
 
     @Test void reportsFilterBeforeApplyingLimit() {
@@ -59,7 +60,8 @@ class SensitiveToolIsolationTest {
         InspectReportAccessService access = mock(InspectReportAccessService.class);
         when(access.page(1L, false, 0, 1)).thenReturn(new org.springframework.data.domain.PageImpl<>(
                 List.of(own), org.springframework.data.domain.PageRequest.of(0, 1), 3));
-        ScheduledTaskTool tool = new ScheduledTaskTool(tasks, reports, mock(AiSchedulerService.class), mock(UserRepository.class), access);
+        var users=mock(UserRepository.class);var actor=new User();actor.setStatus(1);when(users.findById(1L)).thenReturn(Optional.of(actor));
+        ScheduledTaskTool tool = new ScheduledTaskTool(tasks, reports, mock(AiSchedulerService.class), users, access);
         assertThat(tool.forUser(1L, null).getInspectReports(1))
                 .contains("own-report", "共 3 条，显示 1 条").doesNotContain("secret-report");
         verify(access, times(1)).page(1L, false, 0, 1);
@@ -68,8 +70,9 @@ class SensitiveToolIsolationTest {
     @Test void reportQueryFailureIsNotPresentedAsEmpty() {
         InspectReportAccessService access = mock(InspectReportAccessService.class);
         when(access.page(1L, false, 0, 10)).thenThrow(new IllegalStateException("database unavailable"));
+        var users=mock(UserRepository.class);var actor=new User();actor.setStatus(1);when(users.findById(1L)).thenReturn(Optional.of(actor));
         ScheduledTaskTool tool = new ScheduledTaskTool(mock(AiScheduledTaskRepository.class),
-                mock(AiInspectReportRepository.class), mock(AiSchedulerService.class), mock(UserRepository.class), access);
+                mock(AiInspectReportRepository.class), mock(AiSchedulerService.class), users, access);
         assertThat(tool.forUser(1L, null).getInspectReports(10))
                 .contains("错误", "不可用").doesNotContain("暂无", "database unavailable");
         verify(access, times(1)).page(1L, false, 0, 10);

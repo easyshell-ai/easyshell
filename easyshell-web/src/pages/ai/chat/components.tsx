@@ -1,4 +1,5 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useState } from 'react';
+import { getTaskDetail } from '../../../api/task';
 import { useTranslation } from 'react-i18next';
 import { Button, Collapse, Tag, Tooltip, theme } from 'antd';
 import {
@@ -372,6 +373,20 @@ export const ApprovalCard: React.FC<{
 }> = ({ approval, onApprove, onReject, loading }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
+  const [confirmable, setConfirmable] = useState(false);
+  useEffect(() => {
+    let active = true;
+    // Reset immediately when the card switches to another confirmation request.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setConfirmable(false);
+    if (approval.status !== 'pending') return;
+    const refresh = () => getTaskDetail(approval.taskId).then((res) => {
+      if (active) setConfirmable(res.code === 200 && res.data?.confirmation?.confirmable === true && res.data.task.riskLevel !== 'BANNED');
+    }).catch(() => { if (active) setConfirmable(false); });
+    void refresh();
+    const timer = window.setInterval(refresh, 10000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [approval.taskId, approval.status]);
   return (
     <div style={{
       border: `1px solid ${token.colorWarningBorder}`,
@@ -397,6 +412,8 @@ export const ApprovalCard: React.FC<{
             icon={<CheckCircleOutlined />}
             onClick={() => onApprove(approval.taskId)}
             loading={loading}
+            disabled={!confirmable}
+            title={!confirmable ? t('task.confirmation.unavailable') : undefined}
             style={{ background: token.colorSuccess, borderColor: token.colorSuccess }}
           >
             {t('components.approval.confirmExecute')}

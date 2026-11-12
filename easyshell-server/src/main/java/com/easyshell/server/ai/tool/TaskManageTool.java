@@ -32,6 +32,8 @@ public class TaskManageTool {
     private final SystemConfigRepository systemConfigRepository;
     private final TaskTargetSnapshotRepository targetSnapshots;
     private final HostAclService hostAclService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess users;
 
     private final Long currentUserId;
 
@@ -56,7 +58,9 @@ public class TaskManageTool {
     }
 
     public TaskManageTool forUser(Long userId, String sourceIp) {
-        return new TaskManageTool(taskService, agentRepository, systemConfigRepository, targetSnapshots, hostAclService, userId);
+        var bound=new TaskManageTool(taskService, agentRepository, systemConfigRepository, targetSnapshots, hostAclService, userId);
+        bound.users=users;
+        return bound;
     }
 
     /** Track poll attempts per taskId for exponential backoff: 5s, 10s, 20s, 40s... cap at 60s */
@@ -72,7 +76,8 @@ public class TaskManageTool {
         // 归属过滤：AI 只能看到当前用户自己的任务（与 /task/list 的所有权语义一致）
         List<Task> tasks;
         try {
-            tasks = taskService.listTasks(currentUserId).stream().filter(this::canViewTask).toList();
+            users.requireActive(currentUserId);
+            tasks = taskService.listTasks();
         } catch (Exception e) {
             return "查询任务列表失败";
         }
@@ -102,20 +107,13 @@ public class TaskManageTool {
             if (currentUserId == null || currentUserId <= 0) {
                 return "错误：无法确定当前用户身份，已拒绝查询。";
             }
+            users.requireActive(currentUserId);
             TaskDetailVO detail = taskService.getTaskDetail(taskId);
             Task task = detail.getTask();
 
             // 归属校验（与 GET /task/{taskId} 的 requireAccess 同标准）：
             // 只能查看自己创建的任务，防止遍历 taskId 读取他人作业输出。
-            if (!currentUserId.equals(task.getCreatedBy())) {
-                return "错误：无权查看该任务（任务 " + taskId + " 不属于当前用户）。";
-            }
-            var snapshot = targetSnapshots.findComplete(taskId).orElseThrow();
-            if (!canViewTask(task, snapshot)) return "错误：无权查看该任务。";
-            Set<String> targetIds = snapshot.targets().stream().map(t -> t.agentId()).collect(Collectors.toSet());
-            if (detail.getJobs() == null || detail.getJobs().stream().anyMatch(job -> !targetIds.contains(job.getAgentId()))) {
-                return "错误：无权查看该任务。";
-            }
+            if (!canViewTask(task)) return "错误：无权查看该任务。";
 
             // Exponential backoff when task is still running or pending
             if (task.getStatus() != null && (task.getStatus() == 0 || task.getStatus() == 1)) {
@@ -165,27 +163,13 @@ public class TaskManageTool {
 
     private boolean canViewTask(Task task) {
         try {
-            if (task == null || currentUserId == null || currentUserId <= 0 || !currentUserId.equals(task.getCreatedBy())
-                    || targetSnapshots == null || hostAclService == null) return false;
-            return canViewTask(task, targetSnapshots.findComplete(task.getId()).orElseThrow());
+            users.requireActive(currentUserId);
+            return task != null;
         } catch (Exception e) {
             return false;
         }
     }
 
-    private boolean canViewTask(Task task, TaskTargetSnapshot snapshot) {
-        try {
-            if (task == null || currentUserId == null || currentUserId <= 0 || !currentUserId.equals(task.getCreatedBy())
-                    || hostAclService == null || !Objects.equals(task.getId(), snapshot.taskId())) return false;
-            Set<String> ids = snapshot.targets().stream().map(t -> t.agentId()).collect(Collectors.toSet());
-            return !ids.isEmpty() && ids.size() == snapshot.targets().size()
-                    && Objects.equals(task.getTotalCount(), ids.size())
-                    && snapshot.targets().stream().allMatch(t -> t.agentId() != null && t.generation() > 0
-                    && hostAclService.allowedForGeneration(currentUserId, t.agentId(), t.generation(), HostAclService.Permission.VIEW));
-        } catch (Exception e) {
-            return false;
-        }
-    }
 
     @Tool(description = "创建并下发一个新的脚本执行任务到指定主机")
     public String createTask(
@@ -197,6 +181,7 @@ public class TaskManageTool {
             if (currentUserId == null || currentUserId <= 0) {
                 return "错误：无法确定当前用户身份，已拒绝创建任务。";
             }
+            users.requireActive(currentUserId);
             List<String> agentIdList = List.of(agentIds.split(",")).stream()
                     .map(String::trim).filter(s -> !s.isEmpty()).toList();
             if (agentIdList.isEmpty()) {

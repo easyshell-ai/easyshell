@@ -65,6 +65,10 @@ public class AiScheduledTask extends BaseEntity {
 
     @Column(name = "created_by")
     private Long createdBy;
+    @Column(name = "execution_user_id")
+    private Long executionUserId;
+
+    public Long executionActor() { return executionUserId != null ? executionUserId : createdBy; }
 
     /**
      * 通知策略: none / always / on_alert / on_failure / ai_decide

@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 
-@Repository
+/** Unreleased ACL experiment fixture; never registered in the runtime application. */
 public class HostAclRepository {
     private final JdbcTemplate jdbc;
 

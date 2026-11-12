@@ -5,38 +5,28 @@ import com.easyshell.server.ai.agent.AgentDefinitionRepository;
 import com.easyshell.server.ai.chat.SystemPrompts;
 import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.model.entity.SystemConfig;
-import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
-import com.easyshell.server.repository.UserRepository;
-import com.easyshell.server.repository.HostAclRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.security.SecureRandom;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class DataInitializer {
 
-    private final UserRepository userRepository;
-    private final PasswordEncoder passwordEncoder;
     private final ScriptRepository scriptRepository;
     private final SystemConfigRepository systemConfigRepository;
     private final AgentDefinitionRepository agentDefinitionRepository;
-    private final HostAclRepository hostAclRepository;
+    private final com.easyshell.server.repository.SetupStateRepository setupState;
 
-    /** Serialize startup writes across instances, after the legacy ACL snapshot commits. */
+    /** Serialize default-data writes without creating accounts or requiring ACL backfill. */
     @Transactional
     public void initialize() {
-        if (!hostAclRepository.lockCompleted()) {
-            throw new IllegalStateException("Host ACL migration incomplete");
-        }
-        initAdmin();
+        setupState.lock();
         initScriptTemplates();
         initSystemConfigs();
         initAiConfigs();
@@ -45,41 +35,6 @@ public class DataInitializer {
         initAgenticDefaults();
         initAgentDefinitions();
         initPhase3Configs();
-    }
-
-    private void initAdmin() {
-        if (!userRepository.existsByUsername("easyshell")) {
-            String initialPassword = resolveInitialAdminPassword();
-            User admin = new User();
-            admin.setUsername("easyshell");
-            admin.setPassword(passwordEncoder.encode(initialPassword));
-            admin.setEmail("admin@easyshell.com");
-            admin.setRole("super_admin");
-            admin.setStatus(1);
-            userRepository.save(admin);
-            log.info("Default admin user created: easyshell");
-        }
-    }
-
-    private String resolveInitialAdminPassword() {
-        String configured = System.getenv("EASYSHELL_ADMIN_PASSWORD");
-        if (configured != null && !configured.isBlank()) {
-            return configured;
-        }
-        String generated = generatePassword();
-        log.warn("EASYSHELL_ADMIN_PASSWORD is not set. Generated one-time initial admin password for user 'easyshell': {}", generated);
-        log.warn("Sign in with this password and change it immediately.");
-        return generated;
-    }
-
-    private String generatePassword() {
-        String chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        SecureRandom random = new SecureRandom();
-        StringBuilder sb = new StringBuilder(20);
-        for (int i = 0; i < 20; i++) {
-            sb.append(chars.charAt(random.nextInt(chars.length())));
-        }
-        return sb.toString();
     }
 
     private void initScriptTemplates() {

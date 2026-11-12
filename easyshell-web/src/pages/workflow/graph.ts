@@ -684,7 +684,6 @@ export const DEFAULT_NODE_CONFIG: Record<WorkflowNodeType, Record<string, unknow
   approval: {
     mode: 'approval',
     title: '',
-    approverRole: 'ADMIN',
     timeoutSec: 86400,
     onTimeout: 'reject',
     parameters: {},

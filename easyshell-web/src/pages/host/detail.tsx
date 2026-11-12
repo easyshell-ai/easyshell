@@ -17,7 +17,6 @@ import {
   triggerDetection, parseDetection, getHostSoftware, getDockerContainers,
 } from '../../api/host';
 import type { Agent, TagVO, Job, MetricSnapshot, HostSoftwareInventory } from '../../types';
-import { queryMyHostPermissions } from '../../api/myHostPermissions';
 
 const statusMap: Record<number, { color: string; text: string }> = {
   0: { color: 'red', text: 'offline' },
@@ -86,7 +85,6 @@ const HostDetail: React.FC = () => {
   const [metricsRange, setMetricsRange] = useState('1h');
   const [metrics, setMetrics] = useState<MetricSnapshot[]>([]);
   const [metricsLoading, setMetricsLoading] = useState(false);
-  const [terminalPermission, setTerminalPermission] = useState<{ agentId: string; state: 'unknown' | 'denied' | 'allowed' | 'error' } | null>(null);
 
   // Software inventory state
   const [software, setSoftware] = useState<HostSoftwareInventory[]>([]);
@@ -94,9 +92,11 @@ const HostDetail: React.FC = () => {
   const [softwareLoading, setSoftwareLoading] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const hostRequestRef = useRef(0);
 
   const fetchData = useCallback((manual = false) => {
     if (!agentId) return;
+    const requestId = ++hostRequestRef.current;
     if (manual) setRefreshing(true);
     else setLoading(true);
     Promise.all([
@@ -105,11 +105,13 @@ const HostDetail: React.FC = () => {
       getAgentJobs(agentId),
     ])
       .then(([agentRes, tagsRes, jobsRes]) => {
+        if (requestId !== hostRequestRef.current) return;
         if (agentRes.code === 200) setAgent(agentRes.data);
         if (tagsRes.code === 200) setTags(tagsRes.data || []);
         if (jobsRes.code === 200) setJobs(jobsRes.data || []);
       })
       .finally(() => {
+        if (requestId !== hostRequestRef.current) return;
         setLoading(false);
         if (manual) setRefreshing(false);
       });
@@ -185,32 +187,9 @@ const HostDetail: React.FC = () => {
   useEffect(() => {
     fetchData();
     const timer = setInterval(() => fetchData(), 10000);
-    return () => clearInterval(timer);
+    return () => { ++hostRequestRef.current; clearInterval(timer); };
   }, [fetchData]);
 
-  useEffect(() => {
-    if (!agentId) return;
-    let active = true;
-    let sequence = 0;
-    const refresh = () => {
-      const current = ++sequence;
-      setTerminalPermission({ agentId, state: 'unknown' });
-      queryMyHostPermissions([agentId]).then((res) => {
-        if (!active || current !== sequence) return;
-        if (res.code !== 200 || !Array.isArray(res.data)) {
-          setTerminalPermission({ agentId, state: 'error' });
-          return;
-        }
-        const permission = res.data.find((item) => item.agentId === agentId);
-        setTerminalPermission({ agentId, state: permission?.view === true && permission.terminal === true ? 'allowed' : 'denied' });
-      }).catch(() => {
-        if (active && current === sequence) setTerminalPermission({ agentId, state: 'error' });
-      });
-    };
-    refresh();
-    const timer = setInterval(refresh, 10000);
-    return () => { active = false; clearInterval(timer); };
-  }, [agentId]);
 
   useEffect(() => {
     fetchMetrics(metricsRange);
@@ -235,12 +214,8 @@ const HostDetail: React.FC = () => {
   }
 
   const s = statusMap[agent.status] || statusMap[0];
-  const permissionState = terminalPermission && terminalPermission.agentId === agentId ? terminalPermission.state : 'unknown';
-  const terminalEnabled = agent.id === agentId && agent.status === 1 && permissionState === 'allowed';
-  const terminalHint = permissionState === 'unknown' ? t('hostDetail.terminalPermissionUnknown')
-    : permissionState === 'error' ? t('hostDetail.terminalPermissionError')
-      : permissionState === 'denied' ? t('hostDetail.terminalPermissionDenied')
-        : agent.status !== 1 ? t('hostDetail.terminalOffline') : undefined;
+  const terminalEnabled = agent.id === agentId && agent.status === 1;
+  const terminalHint = agent.status !== 1 ? t('hostDetail.terminalOffline') : undefined;
 
   const jobColumns: ColumnsType<Job> = [
     { title: t('hostDetail.taskId'), dataIndex: 'taskId', key: 'taskId', width: 200, ellipsis: true },

@@ -461,7 +461,9 @@ const WorkflowRunMonitorPage: React.FC = () => {
                 {selectedNodeRun.input == null ? t('workflow.run.dataUnavailable') : <pre className="wf-inline-json">{JSON.stringify(selectedNodeRun.input, null, 2)}</pre>}
               </Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.inspector.output')}>
-                {selectedNodeRun.output == null ? t('workflow.run.dataUnavailable') : <pre className="wf-inline-json">{JSON.stringify(selectedNodeRun.output, null, 2)}</pre>}
+                {selectedNodeRun.output?._outputState === 'preview' && <Alert type="warning" showIcon message={t('workflow.run.outputPreview')} />}
+                {selectedNodeRun.output?._outputState === 'damaged' ? <Alert type="error" showIcon message={t('workflow.run.outputDamaged')} />
+                  : selectedNodeRun.output == null ? t('workflow.run.dataUnavailable') : <pre className="wf-inline-json">{JSON.stringify(selectedNodeRun.output, null, 2)}</pre>}
               </Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.col.error')}>
                 {selectedNodeRun.errorMessage ? <Text type="danger">{selectedNodeRun.errorMessage}</Text> : '-'}

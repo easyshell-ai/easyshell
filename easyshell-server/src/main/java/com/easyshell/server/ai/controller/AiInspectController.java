@@ -22,7 +22,7 @@ public class AiInspectController {
     private final InspectReportAccessService access;
 
     @GetMapping("/reports")
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Map<String, Object>> listReports(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size, Authentication auth) {
@@ -34,7 +34,7 @@ public class AiInspectController {
     }
 
     @GetMapping("/reports/{id}")
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<AiInspectReportVO> getReport(@PathVariable Long id, Authentication auth) {
         Long userId = requireUserId(auth);
         AiInspectReport report = access.detail(id, userId, isAdmin(auth));
@@ -58,6 +58,9 @@ public class AiInspectController {
         return AiInspectReportVO.builder()
                 .id(report.getId())
                 .scheduledTaskId(report.getScheduledTaskId())
+                .pendingTaskId(report.getPendingTaskId())
+                .executionTaskId(report.getExecutionTaskId())
+                .postprocessState(report.getPostprocessState())
                 .taskType(report.getTaskType())
                 .taskName(report.getTaskName())
                 .targetSummary(report.getTargetSummary())

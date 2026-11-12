@@ -39,7 +39,7 @@ public class AuditQueryTool {
             @ToolParam(description = "返回条数，默认 20") int limit) {
         try {
             if (currentUserId == null || currentUserId <= 0 || users.findById(currentUserId)
-                    .filter(user -> Integer.valueOf(1).equals(user.getStatus()) && "super_admin".equals(user.getRole()))
+                    .filter(user -> Integer.valueOf(1).equals(user.getStatus()))
                     .isEmpty()) return "错误：无权查询审计日志。";
         } catch (RuntimeException ex) {
             return "错误：无权查询审计日志。";

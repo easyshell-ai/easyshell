@@ -1,4 +1,19 @@
 {
+  "setup": {
+    "tokenLength": "初始化凭据最多 4096 个字符",
+    "usernameLength": "用户名长度为 3–64 个字符",
+    "passwordLength": "密码长度为 6–128 个字符",
+    "emailLength": "邮箱最多 128 个字符",
+    "title": "初始化 EasyShell",
+    "description": "验证部署凭据并创建首个账号。所有有效账号均拥有同等全局业务能力。",
+    "token": "部署初始化凭据",
+    "tokenRequired": "请输入部署初始化凭据",
+    "tokenHint": "使用本次部署配置的初始化凭据。",
+    "emailInvalid": "请输入有效的邮箱地址",
+    "submit": "完成初始化并前往登录",
+    "failed": "初始化未完成，请检查凭据和账号信息后重试。",
+    "statusFailed": "无法检查初始化状态，请检查网络后重试。"
+  },
   "channelIdentity": {
     "temporarilyUnavailable": "渠道 AI 暂不可用，请稍后重试。"
   },
@@ -208,6 +223,9 @@
     }
   },
   "config": {
+    "secretHint": "留空保留已有秘密；输入新值才会替换。留空时不会保存此配置项。",
+    "secretPlaceholder": "输入新秘密以替换已保存值",
+    "secretUnchanged": "秘密未更改，请输入新值后再保存此配置项。",
     "title": "系统配置",
     "createConfig": "新增配置",
     "editConfig": "编辑配置",
@@ -372,7 +390,7 @@
     "commandExists": "该命令已存在",
     "scriptRequired": "请输入要检测的脚本内容",
     "bannedCommands": "封禁命令",
-    "bannedDescription": "封禁命令在 AI 和手动执行时都需要管理员审批才能执行",
+    "bannedDescription": "封禁命令在 AI 和手动执行时均被阻止，不能通过风险确认执行",
     "highCommands": "高危命令",
     "highDescription": "高危命令需要人工审批确认后才能执行",
     "lowCommands": "低风险命令",
@@ -569,6 +587,9 @@
     }
   },
   "scheduled": {
+    "executionAccount": "执行账号",
+    "executionAccountHint": "计划以此有效账号执行。账号禁用后可在此重新绑定，创建者记录保持不变。",
+    "executionAccountRequired": "请选择有效执行账号",
     "title": "定时任务",
     "createTask": "新建任务",
     "editTask": "编辑定时任务",
@@ -700,6 +721,17 @@
     }
   },
   "reports": {
+    "executionRejected": "执行已拒绝",
+    "executionExpired": "确认已过期",
+    "executionInvalid": "执行证据无效",
+    "executionBlocked": "执行被阻止",
+    "executionUnknown": "执行结果未知，请勿自动重试",
+    "postprocess": "AI / 通知后处理",
+    "deliveryHint": "执行成功不代表通知已送达，请分别查看后处理结果。",
+    "postprocessStates": { "pending": "等待处理", "processing_unknown": "处理结果未知，不会自动重发通知", "completed": "已完成", "completed_delivered": "后处理完成，通知已送达", "completed_notification_failed": "后处理完成，通知发送失败", "completed_skipped": "后处理完成，通知已跳过", "failed_unknown": "失败或结果未知，不会自动重发通知", "schedule_missing": "来源计划不可用" },
+    "pendingConfirmation": "等待本人风险确认",
+    "pendingConfirmationHint": "本次计划正在等待核对最终执行意图和目标，尚未失败或派发。",
+    "reviewConfirmation": "核对待确认操作",
     "historyUnavailable": "部分历史报告的来源身份无法验证，暂不可用；历史数据未删除。",
     "detailUnavailable": "报告详情暂不可用，请重试。",
     "title": "巡检报告",
@@ -726,7 +758,13 @@
     }
   },
   "approval": {
-    "title": "任务审批",
+    "frozenIntent": "冻结的执行意图与目标",
+    "targetGeneration": "身份代次 {{generation}}",
+    "submittedBy": "提交账号",
+    "timeout": "执行超时",
+    "expiresAt": "确认到期",
+    "submitterOnly": "仅提交账号可确认或拒绝此操作，所有账号均可查看。",
+    "title": "任务风险确认",
     "fetchError": "获取待审批任务失败",
     "approveSuccess": "任务已批准执行",
     "approveError": "审批操作失败",
@@ -743,8 +781,8 @@
       "createdAt": "创建时间",
       "actions": "操作"
     },
-    "confirmApprove": "确认批准执行此任务？",
-    "confirmApproveDesc": "批准后任务将立即下发执行",
+    "confirmApprove": "确认本人提交的危险操作？",
+    "confirmApproveDesc": "请核对最终脚本与目标。本次确认仅适用于该操作，且只能消费一次。",
     "confirmReject": "确认拒绝此任务？",
     "confirmRejectDesc": "拒绝后任务将不会执行",
     "approve": "通过",
@@ -1053,8 +1091,8 @@
   },
   "host": {
     "title": "主机管理",
-    "credentialListUnavailable": "这里只显示具有查看权限的 Agent；历史凭据归属和主机身份无法验证，因此不会关联到主机。",
-    "credentialOwnershipUnknown": "无法验证历史凭据的归属，不会按 IP 地址关联凭据。",
+    "credentialListUnavailable": "这里显示已接入的 Agent；历史凭据无法与当前主机身份可靠关联。",
+    "credentialOwnershipUnknown": "历史凭据不能仅凭 IP 绑定到当前主机，请核实主机身份后操作。",
     "remoteUninstallUnavailable": "远程卸载暂不可用。删除记录不会卸载远程 Agent。",
     "deleteDoesNotUninstall": "删除此记录不会卸载远程 Agent。",
     "detail": "主机详情",
@@ -1498,6 +1536,18 @@
     "executionHistory": "执行历史"
   },
   "task": {
+    "confirmation": {
+      "status": "风险确认：{{status}}",
+      "pending": "等待本人确认",
+      "confirmed": "已确认",
+      "consumed": "已确认并派发",
+      "expired": "已过期",
+      "rejected": "已拒绝",
+      "expiresAt": "有效期至",
+      "openDispatched": "查看实际派发任务",
+      "review": "核对并确认",
+      "unavailable": "此操作不可确认，可能已过期、已处理或被风险门禁阻止。"
+    },
     "historyVisibilityNotice": "身份未核实的历史任务和工作流任务暂不在此列表显示，数据未删除。",
     "title": "任务执行",
     "hostExecuteDenied": "无执行权限",
@@ -1505,7 +1555,9 @@
     "hostPermissionsLoading": "正在检查主机执行权限…",
     "hostPermissionsFailed": "无法检查主机权限，请重试后再提交。",
     "hostPermissionsIncomplete": "部分主机的权限未知，请重试后再选择这些主机。",
-    "dynamicTargetsPermissionHint": "动态目标的成员可能变化，最终以服务端对解析出的所有主机进行的权限校验为准。",
+    "hostsLoading": "正在加载主机…",
+    "hostsFailed": "无法加载主机，请重试后再提交。",
+    "dynamicTargetsPermissionHint": "动态目标成员可能变化，服务端会在执行前核验每台主机身份。",
     "create": "新建任务",
     "runWorkflow": "运行工作流",
     "detailLoadFailed": "无法加载任务详情",
@@ -1587,11 +1639,12 @@
       "high": "高危",
       "bannedCommands": "封禁命令",
       "explanation": "风险说明",
-      "confirmHint": "该脚本包含高风险命令，执行前需要管理员审批。是否提交审批？",
-      "submitApproval": "提交审批",
+      "confirmHint": "该脚本包含危险命令。请创建确认请求，核对最终目标和执行意图，再由本人明确确认后执行。",
+      "submitApproval": "核对危险操作",
       "cancel": "取消",
-      "approvalSubmitted": "已提交审批，请等待管理员处理",
-      "approvalFailed": "提交审批失败"
+      "approvalSubmitted": "已创建风险确认请求，请前往任务确认页核对并确认本次操作。",
+      "approvalFailed": "提交审批失败",
+      "notConfirmable": "该命令已被阻止，不能通过确认执行。请修改脚本后重试。"
     }
   },
   "workflow": {
@@ -1686,7 +1739,7 @@
         "script-exec": "在目标主机上执行脚本，落到真实 Task",
         "condition": "表达式求值，true / false 双分支",
         "notify": "通过 Webhook / 邮件 / 机器人推送消息",
-        "approval": "挂起运行，等待管理员审批",
+        "approval": "暂停等待业务确认；危险执行需要单独的风险确认",
         "wait": "按秒等待后继续",
         "start": "声明工作流入参，运行从这里开始",
         "transform": "把上游输出整理成命名字段，供下游引用",
@@ -1747,7 +1800,7 @@
           "example": "instructions: 找出超过阈值的挂载点\ninput: ${nodes.check.output}\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}\n# JSON 解析失败会自动修复重试一次"
         },
         "approval": {
-          "purpose": "挂起运行，等待管理员审批。",
+          "purpose": "暂停等待有效账号完成业务确认；这不能代替危险执行的风险确认。",
           "when": "高风险操作或需要人工确认时。",
           "input": "上游输出可放进标题/详情模板。",
           "output": "{ decision, comment, decidedBy }。",
@@ -1845,12 +1898,12 @@
       "scriptIdHint": "留空 = 内联脚本。当前版本仅随定义保存，执行时以 script 为准",
       "scriptIdPlaceholder": "留空则直接写脚本内容",
       "targets": "目标主机寻址",
-      "hostsLoading": "正在检查可用主机权限…",
+      "hostsLoading": "正在加载主机…",
       "retryHosts": "重试",
-      "hostsFailed": "无法完整检查主机权限。已保留现有目标。",
+      "hostsFailed": "无法加载主机，已保留现有目标。",
       "hostsEmpty": "没有可执行的主机。",
       "hostsUnavailable": "部分已保存目标不可用或已无执行权限；在您移除之前会予以保留。",
-      "dynamicTargetsPermissionHint": "目标将在运行时解析并逐台校验权限；选择目标不代表已获授权。",
+      "dynamicTargetsPermissionHint": "目标将在运行时解析并逐台核验主机身份。",
       "targetsHint": "脚本派发到哪些主机：explicit 指定 agent / cluster 集群 / tag 标签 / variable 上游产出的主机列表",
       "targetsEmpty": "当前 mode 下还没有任何目标，运行时节点会失败（目标 agent 集合为空）",
       "targetsMode": {
@@ -1873,7 +1926,7 @@
       "rawParamsHint": "选中以 {{NAME:raw}} 形式使用的参数（不加引号，可传 glob）。必须同时把 riskPolicy 设为 allow_medium 或 strict",
       "rawParamsPlaceholder": "从上面的参数里选择",
       "rawNeedsMedium": "声明了 raw 参数的节点必须把 riskPolicy 至少设为 allow_medium，否则发布报 RAW_REQUIRES_ALLOW_MEDIUM",
-      "riskHint": "非 LOW 风险脚本会被风险门禁拦截；有 approval 祖先时可人工审批放行",
+      "riskHint": "危险脚本需要本人核对最终意图和目标。业务确认不能代替危险执行的风险确认。",
       "expression": "条件表达式",
       "expressionRequired": "请输入条件表达式",
       "expressionHint": "示例：nodes.n1.output.count > 0",
@@ -2015,6 +2068,8 @@
       "discarded": "已重载服务端草稿"
     },
     "run": {
+      "outputPreview": "当前仅有已保存的预览，不是完整节点输出。",
+      "outputDamaged": "已保存的节点输出损坏，无法读取；这不表示节点没有输出。",
       "title": "运行记录",
       "monitor": "监控",
       "empty": "暂无运行记录",
@@ -2073,8 +2128,8 @@
         "input": "输入",
         "output": "输出",
         "warning": "警告",
-        "testRun": "单节点试运行",
-        "testRunHint": "按当前版本与入参重放该节点，不会继续下游。",
+        "testRun": "单节点预演",
+        "testRunHint": "使用已保存版本和入参预演，不派发主机任务、不执行沙箱代码、不发送通知，也不继续下游。真实执行请运行工作流。",
         "testResult": "试运行结果",
         "testStatus": "状态",
         "riskLevel": "风险等级",
@@ -2087,6 +2142,7 @@
     },
     "approval": {
       "title": "工作流审批",
+      "confirmationKinds": "业务确认用于继续计划中的工作流步骤。危险执行需单独核对最终执行意图和目标，由本人确认；风险确认有有效期，且只能消费一次。",
       "fetchError": "获取待审批列表失败",
       "dataUnavailable": "审批数据不可用，无法确认审批内容。请稍后重试或联系管理员。",
       "restrictedReason": "无权查看审批详情，可以拒绝但不能批准。",
@@ -2121,7 +2177,7 @@
     "error": {
       "403": "无权访问此工作流",
       "404": "工作流不存在",
-      "403Desc": "只有创建者或管理员可以访问。",
+      "403Desc": "访问被拒绝，请确认账号有效并重新登录。",
       "404Desc": "它可能已被删除或归档。",
       "run404": "运行不存在",
       "backToList": "返回工作流列表",

@@ -183,7 +183,7 @@ docker compose up -d
 
 ローカルでのビルドは不要です。ビルド済みイメージが [Docker Hub](https://hub.docker.com/u/laolupaojiao) から自動的にプルされます。
 
-`http://localhost:18880` を開く → `easyshell` でログイン。初回起動時にサーバーログへランダム生成された初期パスワードが出力されます（`EASYSHELL_ADMIN_PASSWORD` で指定することも可能です）。ログイン後すぐに変更してください。
+新規デプロイでは `http://localhost:18880/setup` を開き、初期設定トークンと任意のユーザー名・パスワードで最初のアカウントを作成してからログインします。`init-secrets` はトークンを非公開 secrets ボリュームの `/secrets/setup_token`（権限 `0600`）に保存し、非公開 `server.env` から渡します。ログや通常のシステム設定には保存しません。必要なら保護した `.env` に `EASYSHELL_SETUP_TOKEN` を設定してください。録画・画面共有を停止した私的端末でのみ確認し、ログやチャットに転記しないでください。詳細は [English setup instructions](README.md#quick-start) を参照。更新時は既存アカウントを保持し、初期設定を再開したり既定アカウントを再作成したりしません。全アカウント無効時は運用者による復旧が必要です。
 
 > **GHCR を使用する場合**は、`.env` で以下を設定してください。
 > ```

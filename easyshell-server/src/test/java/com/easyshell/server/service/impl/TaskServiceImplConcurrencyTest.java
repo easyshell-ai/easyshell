@@ -65,6 +65,10 @@ import static org.mockito.Mockito.when;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("TaskServiceImpl — 并发回传结果 / 并发写日志的原子性")
 class TaskServiceImplConcurrencyTest {
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.easyshell.server.service.DispatchConfirmationService confirmations;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.easyshell.server.security.LiteUserAccess liteUsers;
 
     private static final int CONCURRENCY = 8;
 

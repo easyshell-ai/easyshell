@@ -20,10 +20,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p><b>通道边界（§2.1 / §2.10）</b>：</p>
  * <ul>
- *   <li><b>标量通道</b>：单值 ≤ 8192 UTF-8 字节全文进内存 Map，波末快照落
- *       {@code workflow_run.variables_json}；8192 &lt; size ≤ 262144 → 放 preview +
- *       {@code truncated=true} + warning；&gt; 262144 → 只放 preview + warning，
- *       全文由 task 日志 WS 与 {@code task_id} 承载；</li>
+ *   <li><b>数据通道</b>：单节点 JSON ≤ 262144 UTF-8 字节完整进入内存和
+ *       {@code workflow_node_run.output_json}；超限明确失败，不把预览作为下游数据。
+ *       波末 {@code workflow_run.variables_json} 仍为有界展示快照，恢复使用节点完整输出。</li>
  *   <li><b>artifact 引用通道</b>：{@code workflow_artifact} 表在 M2（X15），M1 的临时方案就是
  *       上面的 preview 对象 + {@code workflow_node_run.output_json}/{@code output_sha256}，
  *       <b>不建新表、不落句柄</b>——{@code artifact_ids} 列 M1 恒空；</li>
@@ -59,7 +58,7 @@ public class VariableStore implements VariableResolver {
     /** 标量内联阈值（UTF-8 字节，§2.10） */
     public static final long INLINE_THRESHOLD = 8192L;
 
-    /** 单值硬上限（超过只放 preview） */
+    /** 完整持久输出的 UTF-8 JSON 字节上限；超限拒绝。 */
     public static final long MAX_VALUE = 262144L;
 
     /** variables_json 全量快照上限 */
@@ -160,27 +159,14 @@ public class VariableStore implements VariableResolver {
         VariableStore state = initializedState;
         if (state != null) return state.putNodeOutput(nodeKey, outputVar, value);
         String json = toJson(value);
-        // 计量口径（§2.10）：标量字符串按原文 UTF-8 字节数，结构化值按 JSON 编码字节数
-        long sizeBytes = value instanceof String text
-                ? text.getBytes(StandardCharsets.UTF_8).length
-                : json.getBytes(StandardCharsets.UTF_8).length;
-        boolean truncated = sizeBytes > INLINE_THRESHOLD;
+        // Bound the exact UTF-8 JSON persisted in the existing MEDIUMTEXT column.
+        long sizeBytes = json.getBytes(StandardCharsets.UTF_8).length;
+        if (sizeBytes > MAX_VALUE) {
+            throw new NodeFailedException("NODE_OUTPUT_TOO_LARGE", "节点完整输出超过 262144 UTF-8 字节上限");
+        }
+        boolean truncated = false;
         String storedJson = json;
         Object storedValue = value;
-        if (truncated) {
-            // 字符串输出按原文取 preview（前 6KB + 尾 2KB），结构化输出按 JSON 编码取——
-            // preview 本身不是合法 JSON 也不要紧：它只是给人看的摘要，下游要读字段得走
-            // M2 的 artifact 读取端点（X15）
-            String preview = value instanceof String text ? buildPreview(text) : buildPreview(json);
-            storedJson = preview;
-            storedValue = preview;
-            addWarning("节点 " + nodeKey + " 输出 " + sizeBytes + "B 超过内联阈值 "
-                    + INLINE_THRESHOLD + "B，已截断为 preview（M1 无 artifact 表，全文见 task 日志）");
-        }
-        if (sizeBytes > MAX_VALUE) {
-            addWarning("节点 " + nodeKey + " 输出 " + sizeBytes + "B 超过单值硬上限 "
-                    + MAX_VALUE + "B，仅保留 preview");
-        }
         StoredOutput output = new StoredOutput(nodeKey, storedJson, storedValue, truncated, sizeBytes,
                 sha256(json.getBytes(StandardCharsets.UTF_8)),
                 truncated ? sha256(storedJson.getBytes(StandardCharsets.UTF_8)) : null);

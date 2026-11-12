@@ -47,6 +47,7 @@ public class BackgroundTaskManager {
     public String submit(AgentDefinition agent, String prompt,
                          OrchestratorEngine engine, ChatModelFactory chatModelFactory, int timeoutSec, Long userId, String sourceIp) {
         if (userId == null || userId <= 0) throw new IllegalArgumentException("Missing user identity");
+        users.requireActive(userId);
         String taskId = "task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         BackgroundTask task = new BackgroundTask(taskId, agent.getName());
         owners.put(taskId, userId);
@@ -56,6 +57,7 @@ public class BackgroundTaskManager {
             task.setStatus("running");
             task.setStartedAt(Instant.now());
             try {
+                users.requireActive(userId);
                 String result = engine.executeAsSubAgent(agent, prompt, chatModelFactory, userId, sourceIp);
                 task.setResult(result);
                 task.setStatus("completed");
@@ -157,9 +159,13 @@ public class BackgroundTaskManager {
     }
 
     public BackgroundTask getTask(String taskId, Long userId) {
-        if (userId == null || userId <= 0 || taskId == null || !userId.equals(owners.get(taskId))) return null;
+        if (userId == null || userId <= 0 || taskId == null) return null;
+        users.requireActive(userId);
         return tasks.get(taskId);
     }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess users;
 
     @PreDestroy
     public void shutdown() {

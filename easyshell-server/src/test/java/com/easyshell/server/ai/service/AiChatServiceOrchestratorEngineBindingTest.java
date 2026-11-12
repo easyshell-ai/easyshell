@@ -75,6 +75,8 @@ class AiChatServiceOrchestratorEngineBindingTest {
             args[i] = dependencies.computeIfAbsent(constructor.getParameterTypes()[i], MockitoType -> mock(MockitoType));
         }
         Object instance = constructor.newInstance(args);
+        if (instance instanceof AiChatService) org.springframework.test.util.ReflectionTestUtils.setField(instance,
+                "liteUsers",mock(com.easyshell.server.security.LiteUserAccess.class));
         HostAclService acl = (HostAclService) dependencies.get(HostAclService.class);
         when(acl.allowed(11L, "allowed", HostAclService.Permission.VIEW)).thenReturn(true);
         Method check = type.getDeclaredMethod("requireTargetAccess", List.class, Long.class);

@@ -8,13 +8,13 @@ package com.easyshell.server.service;
  * <ul>
  *   <li>枚举值只能由服务端白名单调用方按调用路径传入，绝不从请求体绑定；</li>
  *   <li>授权值只是意图声明，真正放行由证据校验决定（见 {@link DispatchEvidenceVerifier}）；</li>
- *   <li>BANNED 脚本只有 {@link #HUMAN_APPROVED} 能放过，其余授权一律不可豁免。</li>
+ *   <li>BANNED 脚本不可通过任何授权豁免。</li>
  * </ul>
  * 引用本枚举的类集合由 {@code DispatchAuthorityArchTest} 锁定，新增调用方必须显式改该测试。
  */
 public enum DispatchAuthority {
 
-    /** 人工审批通过：证据 = 审批通过的任务行（approvalStatus=approved）且脚本一致 */
+    /** 本人最终意图确认或工作流精确确认；必须绑定目标代次、有效期并在事务内单次消费。 */
     HUMAN_APPROVED,
 
     /** 内置只读探测脚本：证据 = 脚本 sha256 与代码里的探测脚本常量逐字节一致 */

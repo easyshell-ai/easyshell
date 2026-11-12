@@ -27,8 +27,7 @@ public class DetectionResultAccess {
         var user=users.findById(actor).orElseThrow(DetectionResultAccess::denied);
         if (!Integer.valueOf(1).equals(user.getStatus())) throw denied();
         var task=tasks.findById(taskId).orElseThrow(DetectionResultAccess::denied);
-        if (!Objects.equals(actor,task.getCreatedBy())
-                || !("user".equals(task.getSource()) || "ai_detect".equals(task.getSource()))
+        if (!("user".equals(task.getSource()) || "ai_detect".equals(task.getSource()))
                 || !HostIntelligenceService.isBuiltinDetectionScript(task.getScriptContent())
                 || !Integer.valueOf(1).equals(task.getTotalCount())
                 || !workflowNodes.findByTaskId(taskId).isEmpty()

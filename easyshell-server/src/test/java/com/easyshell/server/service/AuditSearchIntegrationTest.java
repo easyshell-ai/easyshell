@@ -1,0 +1,41 @@
+package com.easyshell.server.service;
+
+import com.easyshell.server.model.entity.AuditLog;
+import com.easyshell.server.repository.AuditLogRepository;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.test.context.ActiveProfiles;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@DataJpaTest
+@ActiveProfiles("test")
+@org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase(
+        replace = org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase.Replace.NONE)
+@org.springframework.test.context.TestPropertySource(properties =
+        "spring.datasource.url=jdbc:h2:mem:lite-audit-search;DB_CLOSE_DELAY=-1;MODE=MySQL")
+class AuditSearchIntegrationTest {
+    @Autowired AuditLogRepository repository;
+
+    @Test
+    void actorResourceAndActionFiltersAreCombinedRatherThanSilentlyIgnored() {
+        save(7L, "task", "CREATE");
+        save(7L, "task", "CANCEL");
+        save(7L, "user", "CREATE");
+        save(8L, "task", "CREATE");
+        repository.flush();
+        var page = repository.search(7L, "task", "CREATE", PageRequest.of(0, 10));
+        assertEquals(1, page.getTotalElements());
+        assertEquals(7L, page.getContent().get(0).getUserId());
+        assertEquals(4, repository.search(null, null, null, PageRequest.of(0, 10)).getTotalElements());
+    }
+
+    private void save(Long actor, String resource, String action) {
+        var event = new AuditLog();
+        event.setUserId(actor); event.setUsername("account-" + actor);
+        event.setResourceType(resource); event.setAction(action); event.setResult("success");
+        repository.save(event);
+    }
+}

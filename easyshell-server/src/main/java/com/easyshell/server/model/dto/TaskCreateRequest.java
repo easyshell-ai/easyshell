@@ -16,6 +16,9 @@ public class TaskCreateRequest {
 
     private String scriptContent;
 
+    /** Interpreter metadata for an inline script; defaults to the historical shell value. */
+    private String scriptType;
+
     private List<String> agentIds;
 
     private List<Long> clusterIds;

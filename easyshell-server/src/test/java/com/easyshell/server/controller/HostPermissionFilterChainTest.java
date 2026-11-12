@@ -29,9 +29,12 @@ class HostPermissionFilterChainTest {
     @MockBean JwtUtils jwtUtils;
     @MockBean UserRepository userRepository;
     @MockBean AgentCredentialGenerationValidator generationValidator;
+    @MockBean com.easyshell.server.security.UserSessionAccess userSessions;
+    @MockBean com.easyshell.server.service.SetupService setup;
 
     @Test
     void barrierAndSecurityRejectionsBothCarryNoStore() throws Exception {
+        when(setup.isInitialized()).thenReturn(true);
         for (String path : new String[]{"query", "execute-targets"}) {
             var request = path.equals("query") ? post("/api/v1/host-permissions/me/" + path)
                     : get("/api/v1/host-permissions/me/" + path);

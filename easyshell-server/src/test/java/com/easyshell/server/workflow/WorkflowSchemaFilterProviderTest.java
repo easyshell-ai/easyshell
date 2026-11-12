@@ -19,8 +19,8 @@ class WorkflowSchemaFilterProviderTest {
         for (SchemaFilter filter : new SchemaFilter[]{provider.getCreateFilter(), provider.getDropFilter(),
                 provider.getMigrateFilter()}) {
             for (String name : new String[]{"workflow", "WORKFLOW_DISPATCH_APPROVAL_BINDING",
-                    "host_identity", "HOST_ACL_STATE", "host_acl_grant", "agent_enrollment_token", "task_target_snapshot",
-                    "agent_bound_key", "AGENT_KEY_CHALLENGE",
+                    "host_identity", "agent_enrollment_token", "task_target_snapshot",
+                    "agent_bound_key", "AGENT_KEY_CHALLENGE", "lite_setup_state", "dispatch_confirmation",
                     "task_target_snapshot_item", "TASK_TARGET_SNAPSHOT_FUTURE"}) {
                 assertThat(filter.includeTable(table(name))).as(name).isFalse();
             }
@@ -33,7 +33,8 @@ class WorkflowSchemaFilterProviderTest {
     void validateIncludesWorkflowButNotJdbcOrLegacyTables() {
         SchemaFilter filter = new WorkflowSchemaFilterProvider().getValidateFilter();
         assertThat(filter.includeTable(table("workflow_dispatch_approval_binding"))).isTrue();
-        for (String name : new String[]{"host_identity", "host_acl_state", "host_acl_grant",
+        assertThat(filter.includeTable(table("dispatch_confirmation"))).isTrue();
+        for (String name : new String[]{"host_identity",
                 "task_target_snapshot", "task_target_snapshot_item", "task"}) {
             assertThat(filter.includeTable(table(name))).as(name).isFalse();
         }

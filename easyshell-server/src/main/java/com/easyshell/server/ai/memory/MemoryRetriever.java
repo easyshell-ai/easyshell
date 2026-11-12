@@ -59,12 +59,7 @@ public class MemoryRetriever {
                 return null;
             }
 
-            List<Document> userResults = results.stream()
-                    .filter(doc -> {
-                        Object docUserId = doc.getMetadata().get("userId");
-                        return docUserId != null && docUserId.toString().equals(userId.toString());
-                    })
-                    .collect(Collectors.toList());
+            List<Document> userResults = results;
 
             if (userResults.isEmpty()) {
                 log.debug("No memories matching user {} after filtering", userId);

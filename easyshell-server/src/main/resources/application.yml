@@ -35,12 +35,12 @@ spring:
           schema_filter_provider: com.easyshell.server.config.WorkflowSchemaFilterProvider
     show-sql: false
 
-  # Flyway 纳管工作流、主机身份/ACL、目标快照及其他独立表；
-  # 存量实体仍由上面的 ddl-auto 管理，迁移脚本不 ALTER 或 DROP 存量表。
+  # SQL baseline reproduces released v1.1.2, then upgrades directly to final lite.
+  # No unpublished intermediate ACL/birth-marker migrations ship in this application.
   flyway:
     enabled: true
-    # 非空库没有 flyway_schema_history 时先 baseline，再运行更高版本的迁移；
-    # 此处未指定 baseline-version，Flyway 默认值为 1，可被外部配置覆盖。
+    # Existing released 1.1.2 databases skip its CREATE statements; empty databases run both SQL files.
+    baseline-version: 1.1.2
     # 工作流运行、审批及审计数据须永久保留；回退须另行设计，不以删表代替。
     baseline-on-migrate: true
     # 启动即校验：已 applied 的迁移脚本被改动/校验和不一致直接 fail-fast

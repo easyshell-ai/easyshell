@@ -171,6 +171,7 @@ class WorkflowBranchSafetyRegressionTest {
                 evaluator, new AttemptAllocator(nodeRunRepository, runRepository, transactionManager),
                 mock(AuditLogService.class), new SensitiveDataFilter(), Optional.of(events::add),
                 enginePool, mock(TaskScheduler.class), properties, objectMapper, transactionManager);
+        WorkflowTestUsers.active(engine);
     }
 
     @AfterEach
@@ -401,7 +402,7 @@ class WorkflowBranchSafetyRegressionTest {
         version.setWorkflowId(workflow.getId());
         version.setVersion(1);
         version.setDefinitionJson(definitionJson);
-        version.setDefinitionSha256("a".repeat(64));
+        version.setDefinitionSha256(WorkflowTestUsers.sha256(definitionJson));
         version.setIsValid(true);
         version.setEstimatedRisk("LOW");
         version = versionRepository.saveAndFlush(version);

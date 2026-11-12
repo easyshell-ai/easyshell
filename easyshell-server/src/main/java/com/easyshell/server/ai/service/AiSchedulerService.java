@@ -45,6 +45,10 @@ public class AiSchedulerService {
     private final SensitiveDataFilter sensitiveDataFilter;
     private final ScheduledTaskNotifier scheduledTaskNotifier;
     private final InspectExecutionService inspectExecutionService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.repository.TaskRepository executionTasks;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess users;
 
     private final Map<Long, ScheduledFuture<?>> scheduledFutures = new ConcurrentHashMap<>();
 
@@ -89,15 +93,20 @@ public class AiSchedulerService {
     }
 
     public void executeScheduledTaskAsync(Long scheduledTaskId) {
-        taskScheduler.schedule(() -> executeScheduledTask(scheduledTaskId, true),
+        throw new IllegalArgumentException("Manual trigger actor is required");
+    }
+
+    public void executeScheduledTaskAsync(Long scheduledTaskId, Long actorId) {
+        users.requireActive(actorId);
+        taskScheduler.schedule(() -> executeScheduledTask(scheduledTaskId, true, actorId),
                 java.time.Instant.now());
     }
 
     public void executeScheduledTask(Long scheduledTaskId) {
-        executeScheduledTask(scheduledTaskId, false);
+        executeScheduledTask(scheduledTaskId, false, null);
     }
 
-    private void executeScheduledTask(Long scheduledTaskId, boolean manualRun) {
+    private void executeScheduledTask(Long scheduledTaskId, boolean manualRun, Long triggerActor) {
         AiScheduledTask scheduledTask = scheduledTaskRepository.findById(scheduledTaskId).orElse(null);
         if (scheduledTask == null) {
             log.warn("Scheduled task {} not found, skipping", scheduledTaskId);
@@ -107,17 +116,22 @@ public class AiSchedulerService {
             log.warn("Scheduled task {} disabled, skipping", scheduledTaskId);
             return;
         }
-        if (scheduledTask.getCreatedBy() == null || scheduledTask.getCreatedBy() <= 0) {
+        if (scheduledTask.executionActor() == null || scheduledTask.executionActor() <= 0) {
             log.warn("Scheduled task {} has no valid owner, skipping", scheduledTaskId);
+            saveReport(scheduledTask,"执行账号未绑定",null,"failed");
+            auditFailure(scheduledTask,triggerActor,manualRun,"Execution account is not bound");
             return;
         }
 
         log.info("Executing scheduled task [{}] id={}", scheduledTask.getName(), scheduledTask.getId());
 
+        AiInspectReport runningReport = null;
+        try {
         List<String> agentIds = resolveTargetAgents(scheduledTask);
         if (agentIds.isEmpty()) {
             log.warn("No agents resolved for scheduled task [{}]", scheduledTask.getName());
             saveReport(scheduledTask, "无可用目标主机", null, "failed");
+            auditFailure(scheduledTask,triggerActor,manualRun,"No target hosts");
             return;
         }
 
@@ -125,11 +139,12 @@ public class AiSchedulerService {
         if (script == null || script.isBlank()) {
             log.warn("No script resolved for scheduled task [{}]", scheduledTask.getName());
             saveReport(scheduledTask, "脚本内容为空", null, "failed");
+            auditFailure(scheduledTask,triggerActor,manualRun,"Empty script");
             return;
         }
 
-        AiInspectReport runningReport = null;
-        try {
+            users.requireActive(scheduledTask.executionActor());
+            if (manualRun) users.requireActive(triggerActor);
             TaskCreateRequest request = new TaskCreateRequest();
             request.setName("[定时] " + scheduledTask.getName());
             request.setScriptContent(script);
@@ -140,57 +155,68 @@ public class AiSchedulerService {
             var execution = inspectExecutionService.create(scheduledTask, request);
             runningReport = execution.report();
             Task task = execution.task();
-
-            String scriptOutput = collectExecutionOutput(task.getId());
-            String aiAnalysis = null;
-
-            if (scheduledTask.getAiPrompt() != null && !scheduledTask.getAiPrompt().isBlank()
-                    && scriptOutput != null && !scriptOutput.isEmpty()) {
-                String filteredOutput = sensitiveDataFilter.filter(scriptOutput);
-                aiAnalysis = performAiAnalysis(scheduledTask.getAiPrompt(), filteredOutput);
+            if ("pending_confirmation".equals(runningReport.getStatus())) {
+                Long actor=manualRun ? triggerActor : scheduledTask.executionActor();
+                auditLogService.log(actor,actorName(actor),"SCHEDULED_TASK_CONFIRMATION_REQUIRED","ai_scheduled_task",
+                        String.valueOf(scheduledTaskId),"executionAccount="+scheduledTask.executionActor()+", task="+task.getId()
+                                +", source="+(manualRun ? "manual" : "scheduler"),null,"pending");
+                scheduledTask.setLastRunAt(LocalDateTime.now());scheduledTaskRepository.save(scheduledTask);
+                return;
             }
 
-            // Determine status based on actual job exit codes
-            String status = determineTaskStatus(task.getId());
-            runningReport.setScriptOutput(scriptOutput);
-            runningReport.setAiAnalysis(aiAnalysis);
-            runningReport.setStatus(status);
-            reportRepository.save(runningReport);
-
-            if (aiAnalysis != null) {
-                checkAndAlertCriticalFindings(scheduledTask, aiAnalysis);
-            }
-
-            // 推送通知到机器人渠道
-            String notifyStrategy = scheduledTask.getNotifyStrategy();
-            if (notifyStrategy != null && !"none".equals(notifyStrategy) && scheduledTask.getNotifyChannels() != null) {
-                List<String> channels = Arrays.stream(scheduledTask.getNotifyChannels().split(","))
-                        .map(String::trim).filter(s -> !s.isEmpty()).toList();
-                scheduledTaskNotifier.notify(scheduledTask, runningReport, notifyStrategy, channels);
-            }
+            // Both LOW and confirmed runs are observed by the same durable tracker and
+            // postprocessor. Never run a second analysis/notification path here.
+            String status="running";
 
             scheduledTask.setLastRunAt(LocalDateTime.now());
             scheduledTaskRepository.save(scheduledTask);
 
-            auditLogService.log(scheduledTask.getCreatedBy(), "SCHEDULER",
+            Long auditActor = manualRun ? triggerActor : scheduledTask.executionActor();
+            auditLogService.log(auditActor, users.requireActive(auditActor).getUsername(),
                     "SCHEDULED_TASK_EXECUTE", "ai_scheduled_task",
                     String.valueOf(scheduledTask.getId()),
-                    "定时任务执行: " + scheduledTask.getName() + ", 状态: " + status,
-                    "scheduler", status);
+                    "executionAccount=" + scheduledTask.executionActor() + ", source=" + (manualRun ? "manual" : "scheduler") + ", status=" + status,
+                    manualRun ? null : "scheduler", status);
 
         } catch (Exception e) {
-            log.error("Failed to execute scheduled task [{}]: {}", scheduledTask.getName(), e.getMessage(), e);
+            Long auditActor = manualRun ? triggerActor : scheduledTask.executionActor();
+            auditLogService.log(auditActor, actorName(auditActor), runningReport==null ? "SCHEDULED_TASK_EXECUTE" : "SCHEDULED_TASK_BOOKKEEPING", "ai_scheduled_task",
+                    String.valueOf(scheduledTaskId), "executionAccount=" + scheduledTask.executionActor()
+                            + ", source=" + (manualRun ? "manual" : "scheduler")
+                            + (runningReport==null ? ", submission failed" : ", bookkeeping failed after submission"),
+                    manualRun ? null : "scheduler", "failure");
+            log.error("Failed to execute scheduled task id={} ({})", scheduledTaskId, e.getClass().getSimpleName());
             // Update the EXISTING running report instead of creating a duplicate
             if (runningReport != null) {
-                runningReport.setStatus("failed");
-                runningReport.setAiAnalysis("执行异常: " + e.getMessage());
+                preserveCommittedExecution(runningReport);
                 reportRepository.save(runningReport);
             } else {
-                saveReport(scheduledTask, "执行异常: " + e.getMessage(), null, "failed");
+                saveReport(scheduledTask, sensitiveDataFilter.filter("执行异常: " + e.getMessage()), null,
+                        e instanceof com.easyshell.server.common.exception.BusinessException business
+                                && business.getCode()==449 ? "blocked" : "failed");
             }
             scheduledTask.setLastRunAt(LocalDateTime.now());
             scheduledTaskRepository.save(scheduledTask);
         }
+    }
+
+    static void preserveCommittedExecution(AiInspectReport report) {
+        // Submission is already durable; bookkeeping failures cannot describe its outcome.
+        if(report.getExecutionTaskId()!=null) report.setStatus("running");
+        else if(report.getPendingTaskId()!=null) report.setStatus("pending_confirmation");
+        report.setAiAnalysis("Bookkeeping failed after submission; execution status will be reconciled from durable task records.");
+    }
+
+    private String actorName(Long actor) {
+        try { return users.requireActive(actor).getUsername(); }
+        catch (RuntimeException unavailable) { return "account:" + actor; }
+    }
+
+    private void auditFailure(AiScheduledTask scheduled,Long triggerActor,boolean manualRun,String reason) {
+        Long actor=manualRun ? triggerActor : scheduled.executionActor();
+        auditLogService.log(actor,actorName(actor),"SCHEDULED_TASK_EXECUTE","ai_scheduled_task",
+                String.valueOf(scheduled.getId()),"executionAccount="+scheduled.executionActor()+", source="
+                        +(manualRun ? "manual" : "scheduler")+", "+reason,manualRun ? null : "scheduler","failure");
     }
 
     private List<String> resolveTargetAgents(AiScheduledTask task) {
@@ -248,12 +274,15 @@ public class AiSchedulerService {
 
     private String determineTaskStatus(String taskId) {
         List<Job> jobs = jobRepository.findByTaskId(taskId);
-        if (jobs.isEmpty()) {
-            return "failed";
+        var task=executionTasks.findById(taskId).orElse(null);
+        if (task == null) return "unknown";
+        if (jobs.isEmpty() || task.getTotalCount() == null || task.getTotalCount() != jobs.size()
+                || jobs.stream().anyMatch(job -> job.getStatus()==null || job.getStatus()<2)) {
+            return "running";
         }
-        boolean anyFailed = jobs.stream().anyMatch(j ->
-                j.getStatus() >= 3 || (j.getExitCode() != null && j.getExitCode() != 0));
-        return anyFailed ? "failed" : "success";
+        boolean completeSuccess = jobs.stream().allMatch(j ->
+                Integer.valueOf(2).equals(j.getStatus()) && Integer.valueOf(0).equals(j.getExitCode()));
+        return completeSuccess ? "success" : "failed";
     }
 
     private String collectExecutionOutput(String taskId) {
@@ -354,7 +383,7 @@ public class AiSchedulerService {
                     task.getName(),
                     aiAnalysis.length() > 200 ? aiAnalysis.substring(0, 200) + "..." : aiAnalysis);
 
-            auditLogService.log(task.getCreatedBy(), "SCHEDULER",
+            auditLogService.log(task.getCreatedBy(), actorName(task.getCreatedBy()),
                     "AI_INSPECT_ALERT", "ai_scheduled_task",
                     String.valueOf(task.getId()),
                     "AI 巡检发现关键问题: " + task.getName() + " - " +
@@ -372,7 +401,7 @@ public class AiSchedulerService {
         report.setScriptOutput(scriptOutput);
         report.setAiAnalysis(aiAnalysis);
         report.setStatus(status);
-        report.setCreatedBy(task.getCreatedBy());
+        report.setCreatedBy(task.executionActor());
         return reportRepository.save(report);
     }
 

@@ -29,16 +29,18 @@ public class ScriptController {
     private final ScriptAccess scriptAccess;
 
     @PostMapping
+    @org.springframework.transaction.annotation.Transactional
     public R<Script> create(@Valid @RequestBody ScriptRequest request, Authentication auth,
                             HttpServletRequest httpRequest) {
-        Long userId = (Long) auth.getPrincipal();
+        Long userId = scriptAccess.requireActiveUser(requireReadIdentity(auth)).getId();
         Script script = scriptService.create(request, userId);
-        auditLogService.log(userId, AuditUsers.name(auth), "CREATE_SCRIPT", "script",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "CREATE_SCRIPT", "script",
                 String.valueOf(script.getId()), request.getName(), httpRequest.getRemoteAddr(), "success");
         return R.ok(script);
     }
 
     @PutMapping("/{id}")
+    @org.springframework.transaction.annotation.Transactional
     public R<Script> update(@PathVariable Long id, @Valid @RequestBody ScriptRequest request,
                             Authentication auth, HttpServletRequest httpRequest) {
         Long userId = (Long) auth.getPrincipal();
@@ -46,19 +48,20 @@ public class ScriptController {
                 .orElseThrow(() -> new BusinessException(404, "Script not found"));
         requireManagePermission(auth, existing);
         Script script = scriptService.update(id, request);
-        auditLogService.log(userId, AuditUsers.name(auth), "UPDATE_SCRIPT", "script",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "UPDATE_SCRIPT", "script",
                 String.valueOf(id), request.getName(), httpRequest.getRemoteAddr(), "success");
         return R.ok(script);
     }
 
     @DeleteMapping("/{id}")
+    @org.springframework.transaction.annotation.Transactional
     public R<Void> delete(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         Long userId = (Long) auth.getPrincipal();
         Script existing = scriptService.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "Script not found"));
         requireManagePermission(auth, existing);
         scriptService.delete(id);
-        auditLogService.log(userId, AuditUsers.name(auth), "DELETE_SCRIPT", "script",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "DELETE_SCRIPT", "script",
                 String.valueOf(id), null, httpRequest.getRemoteAddr(), "success");
         return R.ok();
     }
@@ -113,12 +116,6 @@ public class ScriptController {
      * Horizontal privilege control: a script may only be modified by its creator or a super admin.
      */
     private void requireManagePermission(Authentication auth, Script script) {
-        boolean isSuperAdmin = auth.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_SUPER_ADMIN"));
-        Long userId = (Long) auth.getPrincipal();
-        boolean isOwner = script.getCreatedBy() != null && script.getCreatedBy().equals(userId);
-        if (!isSuperAdmin && !isOwner) {
-            throw new BusinessException(403, "Not allowed to modify this script");
-        }
+        scriptAccess.requireActiveUser(requireReadIdentity(auth));
     }
 }

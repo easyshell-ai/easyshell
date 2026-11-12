@@ -9,6 +9,15 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
 
+    @org.springframework.data.jpa.repository.Query("SELECT a FROM AuditLog a WHERE "
+            + "(:userId IS NULL OR a.userId = :userId) "
+            + "AND (:resourceType IS NULL OR a.resourceType = :resourceType) "
+            + "AND (:action IS NULL OR a.action = :action) ORDER BY a.createdAt DESC, a.id DESC")
+    Page<AuditLog> search(@org.springframework.data.repository.query.Param("userId") Long userId,
+                         @org.springframework.data.repository.query.Param("resourceType") String resourceType,
+                         @org.springframework.data.repository.query.Param("action") String action,
+                         Pageable pageable);
+
     Page<AuditLog> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
     Page<AuditLog> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);

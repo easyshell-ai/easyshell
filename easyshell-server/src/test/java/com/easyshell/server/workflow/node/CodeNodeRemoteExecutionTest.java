@@ -180,14 +180,14 @@ class CodeNodeRemoteExecutionTest {
     }
 
     @Test
-    void exactEightKiBOutputIsCompleteAndOneByteOverIsRejectedForBothEntrypoints() throws Exception {
+    void exactBoundedFullOutputIsCompleteAndOneByteOverIsRejectedForBothEntrypoints() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         for (boolean wrapped : List.of(false, true)) {
             String field = wrapped ? "result" : "value";
             int overhead = mapper.writeValueAsBytes(Map.of(field, "")).length;
-            String text = "x".repeat(8192 - overhead);
+            String text = "x".repeat((int) VariableStore.MAX_VALUE - overhead);
             Map<String, Object> expected = Map.of(field, text);
-            assertThat(mapper.writeValueAsBytes(expected)).hasSize(8192);
+            assertThat(mapper.writeValueAsBytes(expected)).hasSize((int) VariableStore.MAX_VALUE);
             ExecutionResult atLimit = success(wrapped ? text : expected);
             when(client.execute(eq("python"), eq(SOURCE), eq(Map.of()), eq(1000), any(BooleanSupplier.class)))
                     .thenReturn(atLimit);
@@ -220,7 +220,7 @@ class CodeNodeRemoteExecutionTest {
                 .thenReturn(filtered);
         assertThat(executor.executeSample(node, Map.of())).isEqualTo(Map.of("password", "***", "value", 1));
 
-        ExecutionResult multibyte = success(Map.of("value", "界".repeat(2800)));
+        ExecutionResult multibyte = success(Map.of("value", "界".repeat(88000)));
         when(client.execute(eq("python"), eq(SOURCE), eq(Map.of()), eq(1000), any(BooleanSupplier.class)))
                 .thenReturn(multibyte);
         assertFailure("CODE_OUTPUT_TOO_LARGE", () -> executor.executeSample(node, Map.of()));

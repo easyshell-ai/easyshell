@@ -82,13 +82,13 @@ public class AiChatController {
     }
 
     @GetMapping("/pending-approvals")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<List<Task>> getPendingApprovals(Authentication auth) {
         return R.ok(aiExecutionService.getPendingApprovals());
     }
 
     @PostMapping("/approve/{taskId}")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Void> approveExecution(@PathVariable String taskId,
                                      Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
@@ -97,7 +97,7 @@ public class AiChatController {
     }
 
     @PostMapping("/reject/{taskId}")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Void> rejectExecution(@PathVariable String taskId,
                                      Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
@@ -118,7 +118,7 @@ public class AiChatController {
     public R<Void> confirmPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
         aiChatService.requireSessionOwner(sessionId, (Long) auth.getPrincipal());
         requirePlanId(body);
-        if (!planConfirmationManager.confirm(sessionId, body.planId())) {
+        if (!planConfirmationManager.confirm(sessionId, body.planId(), (Long) auth.getPrincipal())) {
             throw new BusinessException(409, "Plan is no longer awaiting confirmation");
         }
         return R.ok();
@@ -128,7 +128,7 @@ public class AiChatController {
     public R<Void> rejectPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
         aiChatService.requireSessionOwner(sessionId, (Long) auth.getPrincipal());
         requirePlanId(body);
-        if (!planConfirmationManager.reject(sessionId, body.planId())) {
+        if (!planConfirmationManager.reject(sessionId, body.planId(), (Long) auth.getPrincipal())) {
             throw new BusinessException(409, "Plan is no longer awaiting confirmation");
         }
         return R.ok();
@@ -147,7 +147,7 @@ public class AiChatController {
                                       @PathVariable int stepIndex,
                                       Authentication auth) {
         aiChatService.requireSessionOwner(sessionId, (Long) auth.getPrincipal());
-        planConfirmationManager.confirmStepCheckpoint(sessionId, stepIndex);
+        planConfirmationManager.confirmStepCheckpoint(sessionId, stepIndex, (Long) auth.getPrincipal());
         return R.ok();
     }
 
@@ -156,7 +156,7 @@ public class AiChatController {
                                      @PathVariable int stepIndex,
                                      Authentication auth) {
         aiChatService.requireSessionOwner(sessionId, (Long) auth.getPrincipal());
-        planConfirmationManager.rejectStepCheckpoint(sessionId, stepIndex);
+        planConfirmationManager.rejectStepCheckpoint(sessionId, stepIndex, (Long) auth.getPrincipal());
         return R.ok();
     }
 

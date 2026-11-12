@@ -82,10 +82,6 @@ const ScriptPage: React.FC = () => {
       render: (type: string) => <Tag color={scriptTypeColors[type] || 'default'}>{type}</Tag>,
     },
     { title: t('script.description'), dataIndex: 'description', key: 'description', ellipsis: true },
-    {
-      title: t('script.public'), dataIndex: 'isPublic', key: 'isPublic', width: 80,
-      render: (val: boolean) => (val ? <Tag color="blue">{t('common.yes')}</Tag> : <Tag>{t('common.no')}</Tag>),
-    },
     { title: t('script.version'), dataIndex: 'version', key: 'version', width: 80 },
     { title: t('script.creator'), dataIndex: 'createdBy', key: 'createdBy', width: 100 },
     {

@@ -311,15 +311,6 @@ const WorkflowListPage: React.FC = () => {
         ),
       },
       {
-        title: t('workflow.list.col.visibility'),
-        dataIndex: 'visibility',
-        key: 'visibility',
-        width: 100,
-        render: (visibility: WorkflowSummary['visibility']) => (
-          <Tag>{t(`workflow.visibility.${visibility}`)}</Tag>
-        ),
-      },
-      {
         title: t('workflow.list.col.category'),
         dataIndex: 'category',
         key: 'category',
@@ -469,7 +460,7 @@ const WorkflowListPage: React.FC = () => {
         okText={t('common.create')}
         cancelText={t('common.cancel')}
       >
-        <Form form={createForm} layout="vertical" initialValues={{ visibility: 'private', template: '' }}>
+        <Form form={createForm} layout="vertical" initialValues={{ template: '' }}>
           <Form.Item name="name" label={t('workflow.list.col.name')} rules={[{ required: true, message: t('workflow.list.nameRequired') }]}>
             <Input />
           </Form.Item>
@@ -478,14 +469,6 @@ const WorkflowListPage: React.FC = () => {
           </Form.Item>
           <Form.Item name="category" label={t('workflow.list.col.category')}>
             <Input />
-          </Form.Item>
-          <Form.Item name="visibility" label={t('workflow.list.col.visibility')}>
-            <Select
-              options={[
-                { value: 'private', label: t('workflow.visibility.private') },
-                { value: 'public', label: t('workflow.visibility.public') },
-              ]}
-            />
           </Form.Item>
           <Form.Item name="template" label={t('workflow.list.template')} extra={t('workflow.list.templateHint')}>
             <Select

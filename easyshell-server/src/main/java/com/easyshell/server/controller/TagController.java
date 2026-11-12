@@ -107,9 +107,8 @@ public class TagController {
     private Long requireAdmin(Authentication auth) {
         Long userId = principal(auth);
         var user = users.findById(userId).orElse(null);
-        if (user == null || !Integer.valueOf(1).equals(user.getStatus())
-                || !("admin".equals(user.getRole()) || "super_admin".equals(user.getRole()))) {
-            throw new BusinessException(403, "Administrator required");
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus())) {
+            throw new BusinessException(403, "Active user required");
         }
         return userId;
     }

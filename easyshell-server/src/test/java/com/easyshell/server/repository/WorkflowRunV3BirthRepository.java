@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Optional;
 
 /** Independent birth evidence, not an authorization or a provenance decision. */
-@Repository
+// Historical migration fixture only; not registered in the runtime application.
 public class WorkflowRunV3BirthRepository {
     public static final String SEMANTICS = "NON_HOST_V3";
 

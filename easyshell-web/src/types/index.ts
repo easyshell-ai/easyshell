@@ -36,12 +36,10 @@ export interface UserCreateRequest {
   username: string;
   password: string;
   email?: string;
-  role: string;
 }
 
 export interface UserUpdateRequest {
   email?: string;
-  role?: string;
   status?: number;
 }
 
@@ -105,7 +103,6 @@ export interface ScriptRequest {
   description: string;
   content: string;
   scriptType: string;
-  isPublic: boolean;
 }
 
 export interface Task {
@@ -152,6 +149,17 @@ export interface Job {
 }
 
 export interface TaskDetail {
+  confirmation?: {
+    id: string;
+    status: string;
+    dispatchedTaskId: string | null;
+    expiresAt: string;
+    confirmable: boolean;
+    submittedBy?: number | null;
+    targets?: { agentId: string; generation: number }[] | null;
+    scriptPreview?: string | null;
+    timeoutSeconds?: number | null;
+  } | null;
   task: Task;
   jobs: Job[];
 }
@@ -578,6 +586,7 @@ export interface HostSoftwareInventory {
 }
 
 export interface AiScheduledTask {
+  executionUserId?: number;
   id: number;
   name: string;
   description: string;
@@ -599,6 +608,7 @@ export interface AiScheduledTask {
 }
 
 export interface AiScheduledTaskRequest {
+  executionUserId?: number;
   name: string;
   description?: string;
   taskType: string;
@@ -614,6 +624,9 @@ export interface AiScheduledTaskRequest {
 }
 
 export interface AiInspectReport {
+  postprocessState?: string | null;
+  pendingTaskId?: string | null;
+  executionTaskId?: string | null;
   id: number;
   scheduledTaskId: number;
   taskType: string;

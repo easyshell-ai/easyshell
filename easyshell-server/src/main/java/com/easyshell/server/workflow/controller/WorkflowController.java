@@ -117,11 +117,8 @@ public class WorkflowController {
             Authentication auth) {
         PageRequest pageable = PageRequest.of(Math.max(page, 0),
                 Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
-        Long userId = (Long) auth.getPrincipal();
-        if (WorkflowAccess.isAdmin(auth)) {
-            return R.ok(definitionService.pageForAdmin(status, keyword, category, pageable));
-        }
-        return R.ok(definitionService.pageForUser(status, keyword, category, userId, pageable));
+        access.requireUser(auth);
+        return R.ok(definitionService.pageForAdmin(status, keyword, category, pageable));
     }
 
     // ==================================================================
@@ -129,10 +126,10 @@ public class WorkflowController {
     // ==================================================================
 
     @PostMapping
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<Workflow> create(@Valid @RequestBody WorkflowCreateRequest request, Authentication auth,
                               HttpServletRequest httpRequest) {
-        Workflow workflow = definitionService.create(request, (Long) auth.getPrincipal(), auth,
+        Workflow workflow = definitionService.create(request, access.requireUser(auth), auth,
                 httpRequest.getRemoteAddr());
         return R.ok(workflow);
     }
@@ -148,7 +145,7 @@ public class WorkflowController {
     }
 
     @PutMapping("/{id}")
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<Workflow> update(@PathVariable Long id, @Valid @RequestBody WorkflowUpdateRequest request,
                               Authentication auth, HttpServletRequest httpRequest) {
         access.requireWorkflowOwner(id, auth);
@@ -158,7 +155,7 @@ public class WorkflowController {
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<Workflow> delete(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         access.requireWorkflowOwner(id, auth);
         Workflow workflow = definitionService.archive(id, (Long) auth.getPrincipal(), auth,
@@ -184,7 +181,7 @@ public class WorkflowController {
     }
 
     @PutMapping("/{id}/versions/draft")
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<WorkflowVersionDetailVO> saveDraft(@PathVariable Long id,
                                                 @RequestBody(required = false) WorkflowDraftSaveRequest request,
                                                 Authentication auth, HttpServletRequest httpRequest) {
@@ -204,7 +201,7 @@ public class WorkflowController {
     // ==================================================================
 
     @PostMapping("/{id}/validate")
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<WorkflowValidateResultVO> validate(@PathVariable Long id,
                                                 @RequestBody(required = false) WorkflowValidateRequest request,
                                                 Authentication auth) {
@@ -218,7 +215,7 @@ public class WorkflowController {
     }
 
     @PostMapping("/{id}/publish")
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<WorkflowVersionVO> publish(@PathVariable Long id,
                                         @RequestBody(required = false) WorkflowPublishRequest request,
                                         Authentication auth, HttpServletRequest httpRequest) {
@@ -230,7 +227,7 @@ public class WorkflowController {
     }
 
     @PostMapping(value = "/{id}/nodes/code/test", consumes = "application/json")
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<Object> testCode(@PathVariable Long id, Authentication auth, HttpServletRequest request) throws IOException {
         access.requireWorkflowOwner(id, auth);
         auditLogService.logSync((Long) auth.getPrincipal(), AuditUsers.name(auth), "WORKFLOW_CODE_SAMPLE_TEST",
@@ -239,7 +236,7 @@ public class WorkflowController {
     }
 
     @PostMapping("/{id}/runs")
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<WorkflowApiPresenter.RunControlSummary> triggerRun(@PathVariable Long id,
                                      @RequestBody(required = false) WorkflowRunTriggerRequest request,
                                      Authentication auth) {
@@ -268,10 +265,8 @@ public class WorkflowController {
         PageRequest pageable = PageRequest.of(Math.max(page, 0),
                 Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
         String statusFilter = blankToNull(status);
-        Long userId = (Long) auth.getPrincipal();
-        Page<WorkflowRun> runs = WorkflowAccess.isAdmin(auth)
-                ? runRepository.findAllFiltered(statusFilter, workflowId, pageable)
-                : runRepository.findVisibleToUser(userId, statusFilter, workflowId, pageable);
+        access.requireUser(auth);
+        Page<WorkflowRun> runs = runRepository.findAllFiltered(statusFilter, workflowId, pageable);
         return R.ok(runs.map(presenter::runControlSummary));
     }
 
@@ -282,7 +277,7 @@ public class WorkflowController {
     }
 
     @PostMapping("/runs/{runId}/cancel")
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<WorkflowApiPresenter.RunControlSummary> cancelRun(@PathVariable String runId, Authentication auth) {
         WorkflowRun run = access.requireRunControl(runId, auth);
         runService.requestCancel(runId, (Long) auth.getPrincipal());
@@ -294,7 +289,7 @@ public class WorkflowController {
     // ==================================================================
 
     @PostMapping("/runs/{runId}/nodes/{nodeKey}/test-run")
-    @PreAuthorize("hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<WorkflowTestRunVO> testRun(@PathVariable String runId, @PathVariable String nodeKey,
                                         Authentication auth) {
         WorkflowRun run = access.requireRunAccess(runId, auth);
@@ -311,18 +306,18 @@ public class WorkflowController {
     // ==================================================================
 
     @GetMapping("/approvals/pending")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<List<Object>> pendingApprovals(Authentication auth) {
         access.requireApprovalAdmin(auth);
         // 只返回 pending 且未过期（过期件由 WorkflowWatchdog 置 timeout）
         List<WorkflowApproval> approvals = approvalRepository.findByStatusAndExpiresAtAfter("pending", LocalDateTime.now());
-        return R.ok(approvals.stream().filter(approval -> access.canControlApproval(auth, approval))
+        return R.ok(approvals.stream()
                 .map(approval -> approvalResponse(approval, access.canViewApproval(auth, approval)))
                 .toList());
     }
 
     @PostMapping("/approvals/{approvalId}/decision")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public R<Object> decideApproval(@PathVariable Long approvalId,
                                               @Valid @RequestBody WorkflowApprovalDecisionRequest request,
                                               Authentication auth) {

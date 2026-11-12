@@ -16,6 +16,8 @@ import org.springframework.stereotype.Service;
 public class AuditLogServiceImpl implements AuditLogService {
 
     private final AuditLogRepository auditLogRepository;
+    private final com.easyshell.server.ai.security.SensitiveDataFilter sensitiveDataFilter =
+            new com.easyshell.server.ai.security.SensitiveDataFilter();
 
     @Override
     @Async
@@ -28,7 +30,7 @@ public class AuditLogServiceImpl implements AuditLogService {
             auditLog.setAction(action);
             auditLog.setResourceType(resourceType);
             auditLog.setResourceId(resourceId);
-            auditLog.setDetail(detail);
+            auditLog.setDetail(sensitiveDataFilter.filter(detail));
             auditLog.setIp(ip);
             auditLog.setResult(result);
             auditLogRepository.save(auditLog);
@@ -47,7 +49,7 @@ public class AuditLogServiceImpl implements AuditLogService {
         auditLog.setAction(action);
         auditLog.setResourceType(resourceType);
         auditLog.setResourceId(resourceId);
-        auditLog.setDetail(detail);
+        auditLog.setDetail(sensitiveDataFilter.filter(detail));
         auditLog.setIp(ip);
         auditLog.setResult(result);
         auditLogRepository.save(auditLog);
@@ -71,5 +73,14 @@ public class AuditLogServiceImpl implements AuditLogService {
     @Override
     public Page<AuditLog> findByAction(String action, Pageable pageable) {
         return auditLogRepository.findByActionOrderByCreatedAtDesc(action, pageable);
+    }
+
+    @Override
+    public Page<AuditLog> search(Long userId, String resourceType, String action, Pageable pageable) {
+        return auditLogRepository.search(userId, blankToNull(resourceType), blankToNull(action), pageable);
+    }
+
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 }

@@ -89,6 +89,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "easyshell.workflow.engine.max-concurrent-runs=2"
 })
 class WorkflowExactDispatchApprovalIntegrationTest {
+    @org.junit.jupiter.api.BeforeEach
+    void completeSetupFixture() {
+        jdbc.update("UPDATE lite_setup_state SET initialized = 1 WHERE id = 1");
+    }
     private static final String NODE = "permissions_help";
     private static final String SCRIPT = "chmod --help";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
@@ -223,27 +227,28 @@ class WorkflowExactDispatchApprovalIntegrationTest {
     }
 
     @Test
-    void executePermissionRevokedWhileWaitingPreventsApprovedDispatch() throws Exception {
+    void retiredTargetGenerationWhileWaitingPreventsApprovedDispatch() throws Exception {
         Fixture fixture = start("revoked");
         try {
             long approvalId = waitingApproval(fixture);
             var original = binding(approvalId);
-            acl.change(fixture.ownerId(), fixture.agentId(), "USER", fixture.ownerId().toString(),
-                    HostAclService.Permission.EXECUTE, false, 1L);
+            new TransactionTemplate(transactions).executeWithoutResult(tx ->
+                    identities.retire(identities.lock(fixture.agentId())));
             assertThat(acl.allowedForGeneration(fixture.ownerId(), fixture.agentId(), 1L,
                     HostAclService.Permission.EXECUTE)).isFalse();
             assertThat(acl.allowedForGeneration(fixture.ownerId(), fixture.agentId(), 1L,
-                    HostAclService.Permission.VIEW)).isTrue();
+                    HostAclService.Permission.VIEW)).isFalse();
             assertThat(pendingApproval(approvalId, fixture.token()).path("detail").isObject()).isTrue();
 
-            decide(fixture, approvalId, "approved");
-            await().atMost(TIMEOUT).untilAsserted(() ->
-                    assertThat(runs.findById(fixture.runId()).orElseThrow().getStatus()).isEqualTo("failed"));
+            mvc.perform(post("/api/v1/workflow/approvals/{id}/decision", approvalId)
+                            .header("Authorization", fixture.token()).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"decision\":\"approved\"}"))
+                    .andExpect(status().isForbidden());
             await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
                 assertRunHasNoDispatch(fixture);
                 assertThat(binding(approvalId)).isEqualTo(original);
             });
-            assertThat(approvals.findById(approvalId).orElseThrow().getStatus()).isEqualTo("approved");
+            assertThat(approvals.findById(approvalId).orElseThrow().getStatus()).isEqualTo("pending");
             assertThat(bindingCount(fixture.runId())).isEqualTo(1L);
         } finally {
             cancel(fixture);
@@ -251,7 +256,7 @@ class WorkflowExactDispatchApprovalIntegrationTest {
     }
 
     @Test
-    void tamperedBindingTimeoutRestrictsDetailAndForbidsApproval() throws Exception {
+    void tamperedBindingRemainsReadableButCannotBeApproved() throws Exception {
         Fixture fixture = start("tampered");
         try {
             long approvalId = waitingApproval(fixture);
@@ -262,11 +267,8 @@ class WorkflowExactDispatchApprovalIntegrationTest {
             JsonNode restricted = pendingApproval(approvalId, fixture.token());
             var fields = new java.util.ArrayList<String>();
             restricted.fieldNames().forEachRemaining(fields::add);
-            assertThat(fields).containsExactlyInAnyOrder("id", "status", "expiresAt", "canReject", "canApprove");
+            assertThat(fields).contains("id", "status", "expiresAt", "detail");
             assertThat(restricted.path("status").asText()).isEqualTo("pending");
-            assertThat(restricted.path("canApprove").asBoolean()).isFalse();
-            assertThat(restricted.path("canReject").asBoolean()).isTrue();
-            assertThat(restricted.has("detail")).isFalse();
             mvc.perform(post("/api/v1/workflow/approvals/{id}/decision", approvalId)
                             .header("Authorization", fixture.token()).contentType(MediaType.APPLICATION_JSON)
                             .content("{\"decision\":\"approved\",\"comment\":\"tampered intent\"}"))
@@ -384,6 +386,39 @@ class WorkflowExactDispatchApprovalIntegrationTest {
                            LinkedBlockingQueue<Job> dispatched, long tasksBefore, long jobsBefore) { }
 
     private Fixture start(String name) throws Exception {
+        return start(name, "shell");
+    }
+
+    @Test void bashIsPublishedConfirmedAndDispatchedWithoutInterpreterRewrite() throws Exception {
+        Fixture fixture = start("bash", "bash");
+        try {
+            long approvalId = waitingApproval(fixture);
+            assertThat(binding(approvalId).scriptType()).isEqualTo("bash");
+            assertThat(pendingApproval(approvalId, fixture.token()).path("detail").path("scriptType").asText())
+                    .isEqualTo("bash");
+            decide(fixture, approvalId, "approved");
+            Job dispatched = fixture.dispatched().poll(30, TimeUnit.SECONDS);
+            assertThat(dispatched).isNotNull();
+            assertThat(tasks.findById(dispatched.getTaskId()).orElseThrow().getScriptType()).isEqualTo("bash");
+        } finally { cancel(fixture); }
+    }
+
+    @Test void changingPersistedInterpreterCannotReuseTheSignedIntent() throws Exception {
+        Fixture fixture = start("type-tamper", "bash");
+        try {
+            long approvalId = waitingApproval(fixture);
+            jdbc.update("UPDATE workflow_dispatch_approval_binding SET dispatch_script_type = 'shell' WHERE approval_id = ?", approvalId);
+            assertThat(pendingApproval(approvalId, fixture.token()).path("detail").isObject()).isTrue();
+            mvc.perform(post("/api/v1/workflow/approvals/{id}/decision", approvalId)
+                            .header("Authorization", fixture.token()).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"decision\":\"approved\"}"))
+                    .andExpect(status().isForbidden());
+            assertThat(approvals.findById(approvalId).orElseThrow().getStatus()).isEqualTo("pending");
+            assertNoDispatch(fixture);
+        } finally { cancel(fixture); }
+    }
+
+    private Fixture start(String name, String scriptType) throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         User owner = new User();
         owner.setUsername("exact-" + name + "-" + suffix);
@@ -392,7 +427,8 @@ class WorkflowExactDispatchApprovalIntegrationTest {
         owner.setRole("super_admin");
         owner.setStatus(1);
         users.saveAndFlush(owner);
-        String token = "Bearer " + jwt.generateAccessToken(owner.getId(), owner.getUsername(), owner.getRole());
+        jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", owner.getId());
+        String token = "Bearer " + jwt.generateAccessToken(owner.getId(), owner.getUsername(), 0L);
         String agentId = "ag-exact-" + suffix;
         Agent agent = new Agent();
         agent.setId(agentId);
@@ -402,7 +438,6 @@ class WorkflowExactDispatchApprovalIntegrationTest {
         agents.saveAndFlush(agent);
         identities.initializeExisting(List.of(agentId));
         for (var permission : List.of(HostAclService.Permission.VIEW, HostAclService.Permission.EXECUTE)) {
-            acl.change(owner.getId(), agentId, "USER", owner.getId().toString(), permission, true, 1L);
             assertThat(acl.allowedForGeneration(owner.getId(), agentId, 1L, permission)).isTrue();
         }
         var dispatched = new LinkedBlockingQueue<Job>();
@@ -412,9 +447,9 @@ class WorkflowExactDispatchApprovalIntegrationTest {
                 {"schemaVersion":1,"defaultOnUpstreamFailure":"skip","onRejection":"abort",
                  "variables":{},"nodes":[{"key":"permissions_help","type":"script-exec",
                  "name":"Permissions help","position":{"x":0,"y":0},
-                 "config":{"script":"chmod --help","riskPolicy":"strict","timeoutSeconds":60,
+                  "config":{"script":"chmod --help","scriptType":"%s","riskPolicy":"strict","timeoutSeconds":60,
                  "targets":{"mode":"explicit","agentIds":["%s"]}}}],"edges":[]}
-                """.formatted(agentId);
+                """.formatted(scriptType, agentId);
         long workflowId = data(mvc.perform(post("/api/v1/workflow").header("Authorization", token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"exact approval " + suffix + "\",\"visibility\":\"private\",\"category\":\"ops\"}"))

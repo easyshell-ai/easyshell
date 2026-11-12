@@ -158,6 +158,7 @@ class WorkflowApprovalContextEvidenceVerifierTest {
             var properties = new com.easyshell.server.workflow.properties.WorkflowProperties();
             properties.getApproval().setDispatchEnabled(true);
             org.springframework.test.util.ReflectionTestUtils.setField(verifier, "properties", properties);
+            com.easyshell.server.workflow.WorkflowTestUsers.active(verifier);
             when(em.getEntityManagerFactory()).thenReturn(emf);
             WorkflowRun run = new WorkflowRun();
             run.setId("run-1");
@@ -178,7 +179,7 @@ class WorkflowApprovalContextEvidenceVerifierTest {
             approval.setNodeKey("exec");
             approval.setNodeType("script-exec");
             approval.setStatus("approved");
-            approval.setDecidedBy(99L);
+            approval.setDecidedBy(42L);
             approval.setDecidedAt(LocalDateTime.now());
             approval.setExpiresAt(LocalDateTime.now().plusHours(1));
             String scriptHmac = hmac.scriptHmac("script");

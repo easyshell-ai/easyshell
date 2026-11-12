@@ -24,6 +24,18 @@ class WorkflowApiPresenterTest {
             new ObjectMapper(), new SensitiveDataFilter(),
             mock(WorkflowRepository.class), mock(WorkflowRunRepository.class));
 
+    @Test void legacyPreviewAndDamagedOutputHaveExplicitSafeStates() {
+        WorkflowNodeRun row = new WorkflowNodeRun();
+        row.setOutputJson("token=private-value"); row.setPreviewSha256("preview");
+        assertThat(presenter.nodeRun(row).getOutput()).containsEntry("_outputState", "preview")
+                .containsEntry("preview", "token=***");
+        row.setPreviewSha256(null); row.setOutputJson("{broken");
+        assertThat(presenter.nodeRun(row).getOutput()).containsEntry("_outputState", "damaged")
+                .doesNotContainKey("preview");
+        row.setOutputJson("{\"value\":\"" + "x".repeat(9000) + "\"}");
+        assertThat(presenter.nodeRun(row).getOutput()).containsEntry("value", "x".repeat(9000));
+    }
+
     @Test
     @DisplayName("End 输出里复制自 run.input 的秘密：API output 返回 ***")
     void endOutputSecretIsMasked() {

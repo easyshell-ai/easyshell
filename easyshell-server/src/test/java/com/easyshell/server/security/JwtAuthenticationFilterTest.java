@@ -30,6 +30,7 @@ class JwtAuthenticationFilterTest {
     private JwtAuthenticationFilter filter;
     private UserRepository userRepository;
     private AgentCredentialGenerationValidator generationValidator;
+    private com.easyshell.server.repository.UserRefreshGenerationRepository generations;
 
     @BeforeEach
     void setUp() {
@@ -43,7 +44,10 @@ class JwtAuthenticationFilterTest {
         when(userRepository.findById(7L)).thenReturn(Optional.of(user("alice", "admin", 1)));
         generationValidator = mock(AgentCredentialGenerationValidator.class);
         when(generationValidator.permitsLegacy(any())).thenReturn(true);
-        filter = new JwtAuthenticationFilter(jwtUtils, userRepository, generationValidator);
+        generations = mock(com.easyshell.server.repository.UserRefreshGenerationRepository.class);
+        when(generations.read(7L)).thenReturn(3L);
+        filter = new JwtAuthenticationFilter(jwtUtils,
+                new UserSessionAccess(new LiteUserAccess(userRepository), generations), generationValidator);
         SecurityContextHolder.clearContext();
     }
 
@@ -62,7 +66,7 @@ class JwtAuthenticationFilterTest {
 
     @Test
     void accessToken_authenticatesUser() throws Exception {
-        String token = jwtUtils.generateAccessToken(7L, "alice", "admin");
+        String token = jwtUtils.generateAccessToken(7L, "alice", 3L);
 
         invokeWithToken(token);
 
@@ -74,7 +78,7 @@ class JwtAuthenticationFilterTest {
         assertThat(AuditUsers.name(auth)).isEqualTo("alice");
         assertThat(auth.getAuthorities())
                 .extracting(a -> a.getAuthority())
-                .containsExactly("ROLE_ADMIN");
+                .containsExactly("ROLE_USER");
     }
 
     @Test
@@ -143,22 +147,22 @@ class JwtAuthenticationFilterTest {
 
     @Test
     void oldToken_usesCurrentRoleAndUsernameOnEveryRequest() throws Exception {
-        String token = jwtUtils.generateAccessToken(7L, "old", "superadmin");
+        String token = jwtUtils.generateAccessToken(7L, "old", 3L);
         when(userRepository.findById(7L)).thenReturn(
                 Optional.of(user("alice", "viewer", 1)), Optional.of(user("renamed", "admin", 1)));
         invokeWithToken(token);
         assertThat(SecurityContextHolder.getContext().getAuthentication().getAuthorities())
-                .extracting(a -> a.getAuthority()).containsExactly("ROLE_VIEWER");
+                .extracting(a -> a.getAuthority()).containsExactly("ROLE_USER");
         SecurityContextHolder.clearContext();
         invokeWithToken(token);
         var auth = SecurityContextHolder.getContext().getAuthentication();
         assertThat(auth.getCredentials()).isEqualTo("renamed");
-        assertThat(auth.getAuthorities()).extracting(a -> a.getAuthority()).containsExactly("ROLE_ADMIN");
+        assertThat(auth.getAuthorities()).extracting(a -> a.getAuthority()).containsExactly("ROLE_USER");
     }
 
     @Test
     void disabledDeletedAndDatabaseFailure_areAnonymous() throws Exception {
-        String token = jwtUtils.generateAccessToken(7L, "alice", "superadmin");
+        String token = jwtUtils.generateAccessToken(7L, "alice", 3L);
         when(userRepository.findById(7L)).thenReturn(Optional.of(user("alice", "superadmin", 0)))
                 .thenReturn(Optional.empty()).thenThrow(new IllegalStateException("database unavailable"));
         for (int i = 0; i < 3; i++) {
@@ -173,6 +177,17 @@ class JwtAuthenticationFilterTest {
         user.setRole(role);
         user.setStatus(status);
         return user;
+    }
+
+    @Test
+    void legacyMissingStaleAndUnavailableGenerationsAreRejected() throws Exception {
+        invokeWithToken(jwtUtils.generateAccessToken(7L, "alice", "super_admin"));
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        invokeWithToken(jwtUtils.generateAccessToken(7L, "alice", 2L));
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        when(generations.read(7L)).thenThrow(new IllegalStateException("missing generation"));
+        invokeWithToken(jwtUtils.generateAccessToken(7L, "alice", 3L));
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
     }
 
     @Test

@@ -74,7 +74,7 @@ class WorkflowApprovalSuspensionRepositoryTest {
         WorkflowNodeRun actual = nodes.findById(ctx.nodeRun().getId()).orElseThrow();
         assertThat(actual.getStatus()).isEqualTo("waiting");
         assertThat(actual.getApprovalId()).isEqualTo(id);
-        assertThat(approvals.findById(id).orElseThrow().getApproverRole()).isEqualTo("SUPER_ADMIN");
+        assertThat(approvals.findById(id).orElseThrow().getApproverRole()).isEqualTo("USER");
         assertThat(events).hasSize(2);
     }
 

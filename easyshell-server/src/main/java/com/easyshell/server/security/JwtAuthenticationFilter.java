@@ -1,6 +1,5 @@
 package com.easyshell.server.security;
 
-import com.easyshell.server.repository.UserRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,7 +14,6 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Authenticates both user tokens (Authorization: Bearer &lt;access token&gt;) and
@@ -32,7 +30,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     public static final String ATTR_BOUND_AGENT_TOKEN = "BOUND_AGENT_TOKEN";
 
     private final JwtUtils jwtUtils;
-    private final UserRepository userRepository;
+    private final UserSessionAccess userSessions;
     private final AgentCredentialGenerationValidator generationValidator;
 
     @Override
@@ -64,12 +62,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                 new UsernamePasswordAuthenticationToken(agentId, null, authorities));
                         request.setAttribute(ATTR_AGENT_ID, agentId);
                     }
-                } else if (type == null || JwtUtils.TOKEN_TYPE_ACCESS.equals(type)) {
+                } else if (JwtUtils.TOKEN_TYPE_ACCESS.equals(type)) {
                     Long userId = jwtUtils.getUserIdFromToken(token);
-                    var user = userRepository.findById(userId).orElse(null);
-                    if (user != null && Integer.valueOf(1).equals(user.getStatus())
-                            && StringUtils.hasText(user.getRole()) && StringUtils.hasText(user.getUsername())) {
-                        var authorities = List.of(new SimpleGrantedAuthority("ROLE_" + user.getRole().toUpperCase(Locale.ROOT)));
+                    var user = userSessions.requireCurrent(userId, jwtUtils.getSessionGeneration(token));
+                    if (StringUtils.hasText(user.getUsername())) {
+                        var authorities = List.of(new SimpleGrantedAuthority("ROLE_USER"));
                         var authentication = new UsernamePasswordAuthenticationToken(userId, user.getUsername(), authorities);
                         SecurityContextHolder.getContext().setAuthentication(authentication);
                     } else {

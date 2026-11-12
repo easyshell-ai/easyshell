@@ -34,7 +34,7 @@ public class HostManageTool {
     private boolean isActiveSuperAdmin() {
         if (currentUserId == null || currentUserId <= 0) return false;
         var user = users.findById(currentUserId).orElse(null);
-        return user != null && Integer.valueOf(1).equals(user.getStatus()) && "super_admin".equals(user.getRole());
+        return user != null && Integer.valueOf(1).equals(user.getStatus());
     }
 
     @Tool(description = "添加新主机到EasyShell管理平台。需要提供目标主机的IP地址、SSH端口、SSH用户名和SSH密码。系统会通过SSH连接到目标主机，自动安装并启动Agent。安装过程是异步的，返回部署记录ID供后续查询状态。")

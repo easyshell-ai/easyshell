@@ -121,6 +121,12 @@ public class WorkflowEngine {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkflowRecoveryClaimService recoveryClaims;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.workflow.service.WorkflowExecutionDefinitionService executionDefinitions;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess executionUsers;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.workflow.service.WorkflowRunProvenanceService executionProvenance;
 
     /** per-run 取消标志：同 JVM 内执行中节点的检查点源（§3.10） */
     private final Map<String, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
@@ -169,6 +175,7 @@ public class WorkflowEngine {
         this.retryScheduler = retryScheduler;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.executionDefinitions = new com.easyshell.server.workflow.service.WorkflowExecutionDefinitionService(versionRepository, objectMapper);
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
@@ -217,6 +224,15 @@ public class WorkflowEngine {
         Map<String, RecoveryAttemptRef> refs = new LinkedHashMap<>();
         boolean durable = properties.getEngine().isDurableResumeEnabled();
         if (durable && recoveryClaims == null) throw new IllegalStateException("recovery service is unavailable");
+        if (durable && executionProvenance.verifiedIdentity(runId)
+                == com.easyshell.server.workflow.service.WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN) {
+            WorkflowRun invalid = runRepository.findById(runId).orElse(null);
+            if (invalid != null) {
+                cancelRun(invalid, "failed", "execution_provenance_invalid",
+                        "APPROVAL_PROVENANCE_UNKNOWN: 等待恢复的固定执行来源无法验证，未领取或执行节点");
+            }
+            return;
+        }
         List<String> decidedKeys = transactionTemplate.execute(status -> {
             WorkflowRun run = (durable ? runRepository.lockById(runId) : runRepository.findById(runId)).orElse(null);
             if (run == null || TERMINAL_RUN.contains(run.getStatus())) {
@@ -307,7 +323,7 @@ public class WorkflowEngine {
             if (!initVariablesIfAbsentOrFail(run)) {
                 return;
             }
-            WorkflowDefinition def = loadDefinition(run.getVersionId());
+            WorkflowDefinition def = executionDefinitions.load(run);
             if (def == null) {
                 failRun(run, "definition_missing: 无法加载工作流定义");
                 return;
@@ -497,7 +513,7 @@ public class WorkflowEngine {
     }
 
     private void driveLocked(WorkflowRun run) {
-        WorkflowDefinition def = loadDefinition(run.getVersionId());
+        WorkflowDefinition def = executionDefinitions.load(run);
         if (def == null) {
             failRun(run, "definition_missing");
             return;
@@ -672,6 +688,7 @@ public class WorkflowEngine {
         VariableStore readView = store.createSnapshot(ancestors);
         VariableStore attemptStore = new VariableStore();
         try {
+            executionUsers.requireActive(run.getStartedBy());
             NodeContext ctx = new NodeContext(run, row, node, def, attemptStore, enginePool, cancelled,
                     nodeCancelled, false, eventSink, readView);
             NodeOutcome outcome = executeWithTimeout(executor, ctx, node, ref);
@@ -711,7 +728,8 @@ public class WorkflowEngine {
             handleFailure(run, def, node, row, executor, store, e.getCode(), e.getMessage(), startedAtMillis, ref);
         } catch (BusinessException e) {
             // 门禁 449 等：错误信息可能含等级/模式串，但不含脚本原文（C-9）
-            handleFailure(run, def, node, row, executor, store, "RISK_BLOCKED", e.getMessage(), startedAtMillis, ref);
+            handleFailure(run, def, node, row, executor, store,
+                    e.getCode() == 503 ? "EXECUTION_UNAVAILABLE" : "RISK_BLOCKED", e.getMessage(), startedAtMillis, ref);
         } catch (Exception e) {
             log.error("节点执行未预期异常: run={} node={}", runId, node.getKey(), e);
             handleFailure(run, def, node, row, executor, store, "NODE_INTERNAL",
@@ -727,7 +745,7 @@ public class WorkflowEngine {
         } catch (AttemptConflictException e) {
             log.error("attempt 抢占失败，终止 run: {}", e.getMessage());
             attemptConflict.set(true);
-            auditLogService.logSync(run.getStartedBy(), "SYSTEM", "WORKFLOW_ATTEMPT_CONFLICT",
+            auditLogService.logSync(null, "SYSTEM", "WORKFLOW_ATTEMPT_CONFLICT",
                     "workflow_node_run", run.getId() + ":" + node.getKey(), e.getMessage(), null, "error");
             return null;
         }
@@ -1321,6 +1339,7 @@ public class WorkflowEngine {
      * 检查丢弃——"取消后不再接受该 job 回传"由此保证，且不需要改 agent 协议（X4）。</p>
      */
     public void requestCancel(String runId, Long userId) {
+        var actor = executionUsers.requireActive(userId);
         terminalTransaction(() -> {
             int marked = runRepository.requestCancelAtomically(runId);
             if (marked == 0) {
@@ -1333,7 +1352,7 @@ public class WorkflowEngine {
             List<String> taskIds = nodeRunRepository.findByRunId(runId).stream()
                     .map(WorkflowNodeRun::getTaskId).filter(Objects::nonNull).distinct().toList();
             // 取消必须留痕：操作人 + runId + 被取消时各节点的 task_id 清单（§3.10 ⑤）
-            auditLogService.logSync(userId, "SYSTEM", "WORKFLOW_RUN_CANCEL", "workflow_run", runId,
+            auditLogService.logSync(userId, actor.getUsername(), "WORKFLOW_RUN_CANCEL", "workflow_run", runId,
                     "task_ids=" + taskIds, null, "success");
             cancelRunInTransaction(run, "cancelled", "user_cancelled", "user_cancelled");
         });
@@ -1744,10 +1763,8 @@ public class WorkflowEngine {
         lock.lock();
         try {
             VariableStore handle = variableStore(run.getId());
-            if (handle.isInitialized()) {
-                return;
-            }
-            WorkflowDefinition def = suppliedDefinition != null ? suppliedDefinition : loadDefinition(run.getVersionId());
+            WorkflowDefinition def = executionDefinitions.load(run);
+            if (handle.isInitialized()) return;
             if (def == null) {
                 return;
             }
@@ -1822,6 +1839,7 @@ public class WorkflowEngine {
                 throw restoreFailure(node);
             }
             store.putNodeStatus(node.getKey(), row.getStatus(), row.getDurationMs(), row.getAttempt());
+            if (node.nodeType() == NodeType.END) store.setRunOutput(parsed);
         }
     }
 
@@ -1841,16 +1859,17 @@ public class WorkflowEngine {
 
     private Map<String, Object> parseRunInput(String json) {
         if (json == null || json.isBlank()) {
-            return Map.of();
+            throw new NodeFailedException("WORKFLOW_INPUT_INVALID", "保存的运行输入缺失，禁止继续执行");
         }
         try {
-            return objectMapper.readValue(json,
-                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {
-                    });
+            Map<String, Object> input = objectMapper.readerFor(
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {})
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(json);
+            if (input == null) throw new IllegalArgumentException();
+            return input;
         } catch (Exception e) {
             // 不打印异常 message：Jackson 的解析错误可能带输入片段
-            log.warn("run.input_json 解析失败（按空入参处理）");
-            return Map.of();
+            throw new NodeFailedException("WORKFLOW_INPUT_INVALID", "保存的运行输入损坏，禁止继续执行");
         }
     }
 

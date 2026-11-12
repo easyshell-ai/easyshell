@@ -40,7 +40,7 @@ class HostProvisionServiceImplTest {
                     : method.equals("unifiedList") ? HostProvisionController.class.getMethod(method,org.springframework.security.core.Authentication.class)
                     : HostProvisionController.class.getMethod(method);
             assertThat(endpoint.getAnnotation(PreAuthorize.class).value())
-                    .isEqualTo("hasAnyRole('ADMIN','SUPER_ADMIN')");
+                    .isEqualTo("hasRole('USER')");
         }
     }
 }

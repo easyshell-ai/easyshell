@@ -26,9 +26,7 @@ public class ScriptAccess {
 
     public boolean canRead(User user, Script script) {
         return user != null && user.getId() != null && Integer.valueOf(1).equals(user.getStatus())
-                && script != null && (Boolean.TRUE.equals(script.getIsPublic())
-                || user.getId().equals(script.getCreatedBy())
-                || "admin".equals(user.getRole()) || "super_admin".equals(user.getRole()));
+                && script != null;
     }
 
     public Script requireRead(Long userId, Long scriptId) {

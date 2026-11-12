@@ -73,16 +73,16 @@ class TaskAccessQueryRepositoryTest {
         task("provenance", 1, 1, 10); snapshot("provenance", 1, 1, "a");
         jdbc.update("INSERT INTO workflow_run_provenance_task VALUES ('run', 'provenance')");
         jdbc.update("INSERT INTO job VALUES ('j1', 'visible', 'a', 1), ('j2', 'extraJob', 'b', 1)");
-        assertEquals(List.of("visible"), ids(1, "ORDER BY t.created_at DESC LIMIT 1 OFFSET 0"));
-        assertTrue(ids(1, "ORDER BY t.created_at DESC LIMIT 1 OFFSET 1").isEmpty());
-        assertEquals(1L, named.queryForObject("SELECT COUNT(*)" + visible,
+        assertEquals(List.of("provenance"), ids(1, "ORDER BY t.created_at DESC LIMIT 1 OFFSET 0"));
+        assertEquals(List.of("linked"),ids(1, "ORDER BY t.created_at DESC LIMIT 1 OFFSET 1"));
+        assertEquals(8L, named.queryForObject("SELECT COUNT(*)" + visible,
                 Map.of("actor", 1L, "subject", "1"), Long.class));
         assertEquals(List.of("j1"), named.queryForList("SELECT jobs.id FROM job jobs WHERE jobs.agent_id = 'a' AND jobs.task_id IN (SELECT t.id" + visible + ")",
                 Map.of("actor", 1L, "subject", "1"), String.class));
-        assertEquals(List.of("other"), ids(2, "ORDER BY t.created_at DESC"));
+        assertEquals(ids(1,"ORDER BY t.created_at DESC"), ids(2, "ORDER BY t.created_at DESC"));
         assertTrue(ids(3, "").isEmpty());
         jdbc.update("UPDATE host_identity SET active = 0 WHERE agent_id = 'b'");
-        assertTrue(ids(1, "").isEmpty());
+        assertEquals(8,ids(1, "").size());
     }
 
     @Test
@@ -100,11 +100,11 @@ class TaskAccessQueryRepositoryTest {
         List<Number> counts=named.queryForObject(query,parameters,(rs,row)->List.of(
                 (Number)rs.getObject(1),(Number)rs.getObject(2),(Number)rs.getObject(3),
                 (Number)rs.getObject(4),(Number)rs.getObject(5)));
-        assertEquals(List.of(3L,2L,1L,1L,2L),counts.stream().map(Number::longValue).toList());
+        assertEquals(List.of(5L,4L,3L,1L,4L),counts.stream().map(Number::longValue).toList());
         jdbc.update("UPDATE host_identity SET generation=3 WHERE agent_id='b'");
-        assertEquals(2L,named.<Long>queryForObject(query,parameters,(rs,row)->rs.getLong(1)).longValue());
+        assertEquals(5L,named.<Long>queryForObject(query,parameters,(rs,row)->rs.getLong(1)).longValue());
         jdbc.update("DELETE FROM host_acl_grant WHERE agent_id='a'");
-        assertEquals(0L,named.<Long>queryForObject(query,parameters,(rs,row)->rs.getLong(1)).longValue());
+        assertEquals(5L,named.<Long>queryForObject(query,parameters,(rs,row)->rs.getLong(1)).longValue());
     }
 
     @Test
@@ -112,7 +112,8 @@ class TaskAccessQueryRepositoryTest {
         var em = org.mockito.Mockito.mock(jakarta.persistence.EntityManager.class);
         var query = org.mockito.Mockito.mock(jakarta.persistence.Query.class);
         org.mockito.Mockito.when(em.createNativeQuery(org.mockito.ArgumentMatchers.anyString())).thenReturn(query);
-        org.mockito.Mockito.when(query.getResultList()).thenReturn(List.of(0));
+        org.mockito.Mockito.when(query.setParameter(org.mockito.ArgumentMatchers.eq("actor"),org.mockito.ArgumentMatchers.any())).thenReturn(query);
+        org.mockito.Mockito.when(query.getResultList()).thenReturn(List.of());
         var repo = new TaskAccessQueryRepository(em);
         assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> repo.list(1));
         org.mockito.Mockito.when(query.getResultList()).thenThrow(new IllegalStateException("DB unavailable"));

@@ -85,8 +85,8 @@ public class WorkflowWatchdog {
         try {
             timeoutRuns();
             expireDispatchApprovals();
+            expireApprovals();
             if (properties.getEngine().isAutomaticRecoveryEnabled()) {
-                expireApprovals();
                 if (!properties.getEngine().isDurableResumeEnabled()) {
                     timeoutStaleAttempts();
                 }
@@ -118,7 +118,7 @@ public class WorkflowWatchdog {
         for (WorkflowRun run : runRepository.findByStatusInAndStartedAtBefore(ACTIVE_RUN, deadline)) {
             log.warn("run 级超时: run={} startedAt={}", run.getId(), run.getStartedAt());
             engine.cancelRun(run, "timeout", "run_timeout");
-            auditLogService.logSync(run.getStartedBy(), "SYSTEM", "WORKFLOW_RUN_TIMEOUT", "workflow_run",
+            auditLogService.logSync(null, "SYSTEM", "WORKFLOW_RUN_TIMEOUT", "workflow_run",
                     run.getId(), "run 级超时，已置 timeout", null, "warning");
         }
     }
@@ -127,6 +127,7 @@ public class WorkflowWatchdog {
     private void expireApprovals() {
         LocalDateTime now = LocalDateTime.now();
         for (WorkflowApproval approval : approvalRepository.findByStatusAndExpiresAtBefore("pending", now)) {
+            if (!"approval".equals(approval.getNodeType())) continue;
             if (approvalStore.expire(approval.getId())) {
                 log.warn("审批超时: approval={} run={} node={}", approval.getId(), approval.getRunId(),
                         approval.getNodeKey());

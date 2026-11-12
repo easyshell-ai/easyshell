@@ -141,6 +141,12 @@ const AiReports: React.FC = () => {
       },
     },
     {
+      title: t('reports.postprocess'),
+      dataIndex: 'postprocessState',
+      key: 'postprocessState',
+      render: (state: string | null) => state ? t(`reports.postprocessStates.${state}`, { defaultValue: state }) : '-',
+    },
+    {
       title: t('reports.col.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
@@ -230,6 +236,7 @@ const AiReports: React.FC = () => {
           />
         ) : detail ? (
           <div>
+            {detail.status === 'pending_confirmation' && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={t('reports.pendingConfirmation')} description={t('reports.pendingConfirmationHint')} action={<Button href={detail.pendingTaskId ? `/task?taskId=${encodeURIComponent(detail.pendingTaskId)}` : '/ai/approval'}>{t('reports.reviewConfirmation')}</Button>} />}
             <div style={{ marginBottom: 20 }}>
               <Space size={12} style={{ marginBottom: 12 }}>
                 <Text strong style={{ fontSize: 16 }}>{detail.taskName}</Text>
@@ -243,6 +250,8 @@ const AiReports: React.FC = () => {
               <div style={{ color: token.colorTextSecondary, fontSize: 13 }}>
                 <div>{t('reports.detail.target')}: {detail.targetSummary || '-'}</div>
                 <div>{t('reports.detail.createdAt')}: {formatTime(detail.createdAt)}</div>
+                <div>{t('reports.postprocess')}: {detail.postprocessState ? t(`reports.postprocessStates.${detail.postprocessState}`, { defaultValue: detail.postprocessState }) : '-'}</div>
+                <div>{t('reports.deliveryHint')}</div>
               </div>
             </div>
 

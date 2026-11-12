@@ -3,7 +3,7 @@
 #   docker compose up -d
 #
 # No .env file is required: the easyshell-secrets one-shot container generates the database
-# password, JWT secret, encryption key and agent registration secret on first boot and keeps
+# password, JWT secret, encryption key, agent registration secret and setup token, and keeps
 # them in the "easyshell_secrets" volume. Anything you do set in .env wins over the
 # generated values.
 services:
@@ -17,6 +17,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:-}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       AGENT_REGISTER_SECRET: ${AGENT_REGISTER_SECRET:-}
+      EASYSHELL_SETUP_TOKEN: ${EASYSHELL_SETUP_TOKEN:-}
+      EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
     volumes:
       - easyshell_secrets:/secrets
     restart: "no"
@@ -75,7 +77,9 @@ services:
       # by the entrypoint from the generated secrets volume when not set explicitly here.
       REDIS_HOST: easyshell-redis
       REDIS_PORT: 6379
-      EASYSHELL_ADMIN_PASSWORD: ${EASYSHELL_ADMIN_PASSWORD:-}
+      # Empty values are filled from private /secrets/server.env by the entrypoint.
+      EASYSHELL_SETUP_TOKEN: ${EASYSHELL_SETUP_TOKEN:-}
+      EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
       PROVISION_SERVER_URL: ${PROVISION_SERVER_URL:-http://easyshell-server:18080}
       JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx512m}
     volumes:

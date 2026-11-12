@@ -100,6 +100,7 @@ class TaskControllerTest {
     @Mock private com.easyshell.server.repository.AgentRepository agentRepository;
     @Mock private com.easyshell.server.repository.TaskTargetSnapshotRepository targetSnapshots;
     @Mock private com.easyshell.server.repository.TaskAccessQueryRepository taskAccessQueries;
+    @Mock private com.easyshell.server.security.LiteUserAccess liteUsers;
 
     private TaskController controller;
 
@@ -121,6 +122,7 @@ class TaskControllerTest {
                 scriptAccess, taskRepository, clusterService, tagService, new ObjectMapper(),
                 nodeRunRepository, workflowAccess, hostAclService, hostIdentityService, agentRepository, targetSnapshots,
                 taskAccessQueries);
+        controller.setLiteUsers(liteUsers);
         lenient().when(taskAccessQueries.currentRole(42L)).thenReturn("operator");
     }
 
@@ -144,28 +146,25 @@ class TaskControllerTest {
     }
 
     @Test
-    void detailDoesNotTrustDemotedAdminToken() {
+    void detailAllowsAnotherAccountWithoutRoleOrCurrentHostGenerationChecks() {
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(taskOwnedBy(99L)).jobs(List.of()).build());
-        assertThatThrownBy(() -> controller.detail("task_x", auth(42L, "admin")))
-                .isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(403));
+        assertThat(controller.detail("task_x", auth(42L, "viewer")).getData().getTask().getCreatedBy()).isEqualTo(99L);
+        org.mockito.Mockito.verifyNoInteractions(hostAclService, targetSnapshots);
     }
 
     @Test
-    @DisplayName("detail：非属主非管理员 → 403")
-    void detail_nonOwner_isDenied() {
+    @DisplayName("detail：历史任务全局可见")
+    void detail_nonOwner_isVisible() {
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(taskOwnedBy(99L)).jobs(List.of()).build());
 
-        assertThatThrownBy(() -> controller.detail("task_x", auth(42L, "operator")))
-                .isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(403));
+        assertThat(controller.detail("task_x", auth(42L, "operator")).getData().getTask().getCreatedBy()).isEqualTo(99L);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"operator", "admin"})
-    void reads_reportIdentityUnavailable(String role) throws Exception {
+    void readsRetainHistoryWhenExecutionIdentityIsUnavailable(String role) throws Exception {
         var auth = auth(42L, role);
         Task task = taskOwnedBy(42L);
         task.setSource("workflow");
@@ -178,45 +177,33 @@ class TaskControllerTest {
         for (String path : List.of("/api/v1/task/task_x")) {
             var response = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path)
                             .principal(auth))
-                    .andExpect(status().isServiceUnavailable()).andReturn().getResponse();
+                    .andExpect(status().isOk()).andReturn().getResponse();
             JsonNode body = new ObjectMapper().readTree(response.getContentAsString());
-            assertThat(body.path("code").asInt()).isEqualTo(503);
-            assertThat(body.path("message").asText()).startsWith("TASK_RESOURCE_IDENTITY_UNAVAILABLE:");
-            assertThat(body.path("data").isNull()).isTrue();
-            assertThat(response.getContentAsString()).doesNotContain("agent-1", "workflowSource", "totalElements");
+            assertThat(body.path("data").path("task").path("id").asText()).isEqualTo("task_x");
         }
         verify(hostAclService, never()).allowed(any(), anyString(), any());
-        verify(nodeRunRepository, never()).findByTaskId(anyString());
+        verify(nodeRunRepository).findByTaskId("task_x");
         verify(taskService, never()).listTasks();
         verify(taskService, never()).getAgentJobs(anyString());
     }
 
     @Test
-    void detail_emptyJobsDoesNotProveNoTargets() {
+    void detailEmptyJobsDoNotHideHistory() {
         Task task = taskOwnedBy(42L);
         task.setTargetAgentIds("[\"agent-1\"]");
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(task).jobs(List.of()).build());
-        assertThatThrownBy(() -> controller.detail("task_x", auth(42L, "operator")))
-                .isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(503));
+        assertThat(controller.detail("task_x", auth(42L, "operator")).getData().getJobs()).isEmpty();
     }
 
     @Test
-    void detail_completeSnapshotRequiresViewForEveryGeneration() {
+    void detailDoesNotUseExecutionSnapshotsAsReadAuthorization() {
         Task task = taskOwnedBy(42L);
         task.setTotalCount(2);
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(task).jobs(List.of()).build());
-        when(targetSnapshots.findComplete("task_x")).thenReturn(java.util.Optional.of(
-                new com.easyshell.server.model.dto.TaskTargetSnapshot("task_x", List.of(
-                        new com.easyshell.server.model.dto.TaskTargetSnapshot.Target("a", 1),
-                        new com.easyshell.server.model.dto.TaskTargetSnapshot.Target("b", 2)))));
-        when(hostAclService.allowedForGeneration(42L, "a", 1, HostAclService.Permission.VIEW)).thenReturn(true);
-        assertThatThrownBy(() -> controller.detail("task_x", auth(42L, "operator")))
-                .isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(403));
-        verify(nodeRunRepository, never()).findByTaskId(anyString());
+        assertThat(controller.detail("task_x", auth(42L, "operator")).getData().getTask()).isSameAs(task);
+        org.mockito.Mockito.verifyNoInteractions(hostAclService, targetSnapshots);
     }
 
     @Test
@@ -399,11 +386,23 @@ class TaskControllerTest {
     }
 
     @Test
+    void missingParametersAreRejectedBeforePreRenderingClearsThem() {
+        TaskCreateRequest request = requestWithScript("echo {{A}} {{B}}");
+        request.setParameters(Map.of("A", "one"));
+        assertThatThrownBy(() -> controller.create(request, auth(42L, "viewer"), new MockHttpServletRequest()))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(400));
+        verify(taskService, never()).createAndDispatch(any(), any());
+        verify(riskEngine, never()).assessScript(any());
+    }
+
+    @Test
     void approvalDoesNotAssessOrSaveInaccessibleLibraryScript() {
         TaskCreateRequest request = requestWithScript(null);
         request.setScriptId(101L);
         request.setParameters(Map.of("TOKEN", "secret"));
-        when(scriptAccess.requireRead(42L, 101L)).thenThrow(new BusinessException(404, "Script not found"));
+        when(taskService.submitForConfirmation(eq(request), eq(42L), eq("manual"), any()))
+                .thenThrow(new BusinessException(404, "Script not found"));
         assertThatThrownBy(() -> controller.submitForApproval(request, auth(42L, "operator"), mock(jakarta.servlet.http.HttpServletRequest.class)))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(404));

@@ -12,7 +12,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.HostAclRepository;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.service.AuditLogService;
-import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.HistoricalHostAclService;
 import com.easyshell.server.service.HostIdentityService;
 import jakarta.persistence.EntityManagerFactory;
 import org.flywaydb.core.Flyway;
@@ -57,9 +57,9 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import static com.easyshell.server.service.HostAclService.Permission.EXECUTE;
-import static com.easyshell.server.service.HostAclService.Permission.TERMINAL;
-import static com.easyshell.server.service.HostAclService.Permission.VIEW;
+import static com.easyshell.server.service.HistoricalHostAclService.Permission.EXECUTE;
+import static com.easyshell.server.service.HistoricalHostAclService.Permission.TERMINAL;
+import static com.easyshell.server.service.HistoricalHostAclService.Permission.VIEW;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -91,7 +91,8 @@ class Release112AclBackfillH2Test {
     void legacySnapshotIsPerAgentAndRoleAndDoesNotGrantLaterUsers() throws Exception {
         withFixture(new BackfillFailureProbe(false), context -> {
             JdbcTemplate jdbc = context.getBean(JdbcTemplate.class);
-            HostAclService acl = context.getBean(HostAclService.class);
+            HistoricalHostAclService acl = context.getBean(HistoricalHostAclService.class);
+            HostAclRepository historicalAcl = context.getBean(HostAclRepository.class);
             HostIdentityService identities = context.getBean(HostIdentityService.class);
             AgentRepository agents = context.getBean(AgentRepository.class);
             UserRepository users = context.getBean(UserRepository.class);
@@ -111,7 +112,7 @@ class Release112AclBackfillH2Test {
             HostAclStartupBarrier barrier = new HostAclStartupBarrier();
             DataInitializer initializer = mock(DataInitializer.class);
             AiSchedulerService scheduler = mock(AiSchedulerService.class);
-            HostAclMigrationRunner runner = new HostAclMigrationRunner(acl, initializer, barrier, scheduler);
+            HostAclMigrationRunner runner = historicalRunner(acl, initializer, barrier, scheduler);
             assertThat(barrier.isOpen()).isFalse();
 
             runner.run(null);
@@ -123,13 +124,13 @@ class Release112AclBackfillH2Test {
             verify(scheduler).init();
 
             for (String id : AGENT_IDS) {
-                assertThat(acl.allowed(VIEWER, id, VIEW)).as("viewer VIEW on %s", id).isTrue();
-                assertThat(acl.allowed(VIEWER, id, EXECUTE)).as("viewer EXECUTE on %s", id).isTrue();
-                assertThat(acl.allowed(VIEWER, id, TERMINAL)).as("viewer TERMINAL on %s", id).isFalse();
-                assertThat(acl.allowed(OPERATOR, id, TERMINAL)).as("operator TERMINAL on %s", id).isTrue();
-                assertThat(acl.allowed(ADMIN, id, TERMINAL)).as("admin TERMINAL on %s", id).isTrue();
-                for (HostAclService.Permission permission : HostAclService.Permission.values()) {
-                    assertThat(acl.allowed(DISABLED_OPERATOR, id, permission))
+                assertThat(historicalAcl.authorizedGeneration(VIEWER, id, VIEW.name()).isPresent()).as("historical viewer VIEW on %s", id).isTrue();
+                assertThat(historicalAcl.authorizedGeneration(VIEWER, id, EXECUTE.name()).isPresent()).as("historical viewer EXECUTE on %s", id).isTrue();
+                assertThat(historicalAcl.authorizedGeneration(VIEWER, id, TERMINAL.name()).isPresent()).as("historical viewer TERMINAL on %s", id).isFalse();
+                assertThat(historicalAcl.authorizedGeneration(OPERATOR, id, TERMINAL.name()).isPresent()).as("historical operator TERMINAL on %s", id).isTrue();
+                assertThat(historicalAcl.authorizedGeneration(ADMIN, id, TERMINAL.name()).isPresent()).as("historical admin TERMINAL on %s", id).isTrue();
+                for (HistoricalHostAclService.Permission permission : HistoricalHostAclService.Permission.values()) {
+                    assertThat(historicalAcl.authorizedGeneration(DISABLED_OPERATOR, id, permission.name()).isPresent())
                             .as("disabled user %s on %s", permission, id).isFalse();
                 }
             }
@@ -145,9 +146,9 @@ class Release112AclBackfillH2Test {
                     + "WHERE subject_type = 'USER' AND subject_id = ?", Integer.class, Long.toString(LATER_USER)))
                     .isZero();
             for (String id : AGENT_IDS) {
-                assertThat(acl.allowed(LATER_USER, id, VIEW)).isFalse();
-                assertThat(acl.allowed(LATER_USER, id, EXECUTE)).isFalse();
-                assertThat(acl.allowed(LATER_USER, id, TERMINAL)).isFalse();
+                assertThat(historicalAcl.authorizedGeneration(LATER_USER, id, VIEW.name()).isPresent()).isFalse();
+                assertThat(historicalAcl.authorizedGeneration(LATER_USER, id, EXECUTE.name()).isPresent()).isFalse();
+                assertThat(historicalAcl.authorizedGeneration(LATER_USER, id, TERMINAL.name()).isPresent()).isFalse();
             }
             verify(initializer, times(2)).initialize();
             verify(scheduler, times(2)).init();
@@ -164,8 +165,8 @@ class Release112AclBackfillH2Test {
             HostAclStartupBarrier barrier = new HostAclStartupBarrier();
             DataInitializer initializer = mock(DataInitializer.class);
             AiSchedulerService scheduler = mock(AiSchedulerService.class);
-            HostAclMigrationRunner runner = new HostAclMigrationRunner(
-                    context.getBean(HostAclService.class), initializer, barrier, scheduler);
+            HostAclMigrationRunner runner = historicalRunner(
+                    context.getBean(HistoricalHostAclService.class), initializer, barrier, scheduler);
 
             assertThatThrownBy(() -> runner.run(null)).isSameAs(probe.failure);
             assertFailureObservedInsideTransaction(probe, new IdentityRow("agent-a", 1L, true, 11L), 33);
@@ -195,8 +196,8 @@ class Release112AclBackfillH2Test {
             HostAclStartupBarrier barrier = new HostAclStartupBarrier();
             DataInitializer initializer = mock(DataInitializer.class);
             AiSchedulerService scheduler = mock(AiSchedulerService.class);
-            HostAclMigrationRunner runner = new HostAclMigrationRunner(
-                    context.getBean(HostAclService.class), initializer, barrier, scheduler);
+            HostAclMigrationRunner runner = historicalRunner(
+                    context.getBean(HistoricalHostAclService.class), initializer, barrier, scheduler);
 
             assertThatThrownBy(() -> runner.run(null)).isSameAs(probe.failure);
             assertFailureObservedInsideTransaction(probe, new IdentityRow("agent-a", 8L, true, 20L), 34);
@@ -238,8 +239,8 @@ class Release112AclBackfillH2Test {
                     throw failure;
                 }).when(initializer).initialize();
             }
-            HostAclMigrationRunner runner = new HostAclMigrationRunner(
-                    context.getBean(HostAclService.class), initializer, barrier, scheduler);
+            HostAclMigrationRunner runner = historicalRunner(
+                    context.getBean(HistoricalHostAclService.class), initializer, barrier, scheduler);
             assertThat(snapshot(jdbc)).isEqualTo(new Snapshot(List.of(), List.of(), 0));
 
             assertThatThrownBy(() -> runner.run(null)).isSameAs(failure);
@@ -253,11 +254,19 @@ class Release112AclBackfillH2Test {
 
             // A fresh runner cannot reopen this already-aborted barrier or repeat the backfill.
             Snapshot committed = snapshot(jdbc);
-            new HostAclMigrationRunner(context.getBean(HostAclService.class), mock(DataInitializer.class),
+            historicalRunner(context.getBean(HistoricalHostAclService.class), mock(DataInitializer.class),
                     barrier, mock(AiSchedulerService.class)).run(null);
             assertThat(barrier.isOpen()).isFalse();
             assertThat(snapshot(jdbc)).isEqualTo(committed);
         });
+    }
+
+    /** Explicit historical migration fixture; production startup no longer calls ACL migration. */
+    private static HostAclMigrationRunner historicalRunner(HistoricalHostAclService acl, DataInitializer initializer,
+            HostAclStartupBarrier barrier, AiSchedulerService scheduler) {
+        var setup = mock(com.easyshell.server.service.SetupService.class);
+        doAnswer(call -> { acl.migrateExisting(); return null; }).when(setup).initializeIdentityState();
+        return new HostAclMigrationRunner(setup, initializer, barrier, scheduler);
     }
 
     private static void assertCommittedBeforeNextStage(JdbcTemplate jdbc, HostAclStartupBarrier barrier) {
@@ -380,7 +389,8 @@ class Release112AclBackfillH2Test {
                             "spring.flyway.enabled=true",
                             "spring.flyway.baseline-on-migrate=true",
                             "spring.flyway.validate-on-migrate=true",
-                            "spring.flyway.locations=classpath:db/migration")
+                            "spring.flyway.locations=classpath:historical/migration",
+                            "spring.flyway.target=1.2.20")
                     .run(context -> {
                         assertThat(context).hasNotFailed();
                         assertThat(context.getBean(DataSource.class)).isSameAs(dataSource);
@@ -391,7 +401,7 @@ class Release112AclBackfillH2Test {
                         PlatformTransactionManager transactionManager = context.getBean(PlatformTransactionManager.class);
                         assertThat(transactionManager).isInstanceOf(JpaTransactionManager.class);
                         assertThat(((JpaTransactionManager) transactionManager).getDataSource()).isSameAs(dataSource);
-                        assertThat(AopUtils.isAopProxy(context.getBean(HostAclService.class))).isTrue();
+                        assertThat(AopUtils.isAopProxy(context.getBean(HistoricalHostAclService.class))).isTrue();
                         assertThat(AopUtils.isAopProxy(context.getBean(HostIdentityService.class))).isTrue();
 
                         Flyway flyway = context.getBean(Flyway.class);
@@ -446,7 +456,7 @@ class Release112AclBackfillH2Test {
     @EnableJpaRepositories(basePackageClasses = AgentRepository.class,
             includeFilters = @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE,
                     classes = {AgentRepository.class, UserRepository.class}))
-    @Import({HostIdentityService.class, HostAclService.class})
+    @Import({HostIdentityService.class, HistoricalHostAclService.class})
     static class AclTestConfiguration {
         @Bean
         PersistenceManagedTypes persistenceManagedTypes() {

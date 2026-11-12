@@ -29,7 +29,7 @@ class UserRefreshGenerationRepositoryTest {
         jdbc = new JdbcTemplate(ds);
         jdbc.execute("CREATE TABLE sys_user (id BIGINT PRIMARY KEY)");
         new ResourceDatabasePopulator(new ClassPathResource(
-                "db/migration/V1_2_19__user_refresh_generation.sql")).execute(ds);
+                "historical/migration/V1_2_19__user_refresh_generation.sql")).execute(ds);
         jdbc.update("INSERT INTO sys_user VALUES (1)");
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
         repository = new UserRefreshGenerationRepository(jdbc);

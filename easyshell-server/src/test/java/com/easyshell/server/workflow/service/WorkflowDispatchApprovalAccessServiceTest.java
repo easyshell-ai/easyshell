@@ -85,6 +85,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
         binding.setDispatchUserId(9L);
         binding.setDispatchTimeoutSec(60);
         binding.setDispatchScriptHmac(hmac.scriptHmac("test fixture"));
+        binding.setDispatchScriptType("shell");
         binding.setDispatchTargets("[{\"agentId\":\"host\",\"generation\":3}]");
         binding.setDispatchIntentHmac(hmac.intentHmac("run", "node", 1, 9L, binding.getDispatchScriptHmac(),
                 List.of(new DispatchIntentHmac.Target("host", 3)), 60));
@@ -107,6 +108,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
     private LinkedHashMap<String, Object> detailPayload() {
         var detail = new LinkedHashMap<String, Object>();
         detail.put("scriptPreview", "echo ***");
+        detail.put("scriptType", "shell");
         var target = new LinkedHashMap<String, Object>();
         target.put("agentId", "host");
         target.put("generation", 3L);
@@ -150,6 +152,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
         reordered.put("timeoutSeconds", 60);
         reordered.put("targets", detailPayload().get("targets"));
         reordered.put("scriptPreview", "echo ***");
+        reordered.put("scriptType", "shell");
         reordered.put("detailHmac", original.path("detailHmac").textValue());
         approval.setDetailJson(mapper.writeValueAsString(reordered));
         assertThat(service.canView(4L, approval)).isFalse();
@@ -227,7 +230,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
     }
 
     @Test
-    void disabledUnknownIdentityAndNonemptyInputFailClosed() {
+    void disabledOrUnknownIdentityFailsClosedButValidObjectInputIsAllowed() {
         properties.getApproval().setDispatchEnabled(false);
         assertThat(service.canView(4L, approval)).isFalse();
         properties.getApproval().setDispatchEnabled(true);
@@ -235,7 +238,9 @@ class WorkflowDispatchApprovalAccessServiceTest {
         assertThat(service.canView(4L, approval)).isFalse();
         when(provenance.verifiedIdentity("run")).thenReturn(WorkflowRunProvenanceService.VerifiedIdentity.LEGACY);
         run.setInputJson("{\"source\":\"unproven\"}");
-        assertThat(service.canView(4L, approval)).isFalse();
+        assertThat(service.canConfirm(4L, approval)).isTrue();
+        run.setInputJson("[]");
+        assertThat(service.canConfirm(4L, approval)).isFalse();
     }
 
     @Test

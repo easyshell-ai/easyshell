@@ -8,7 +8,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import java.util.concurrent.Future;
 
 /**
- * Covers both the default scheduler and the separately named workflow scheduler.
+ * Covers both schedulers until identity/default-data startup completes (no ACL backfill).
  * Waiting occupies scheduler threads and can saturate a small pool during startup;
  * this in-memory gate does not provide durable scheduling or misfire recovery.
  */

@@ -59,4 +59,14 @@ public class HostIdentityService {
     }
 
     public record Identity(String agentId, long generation, boolean active) { }
+
+    /** Read-only identity check for live sessions; grants no account or dispatch authority. */
+    public java.util.OptionalLong activeGeneration(String agentId) {
+        if (agentId == null || agentId.isBlank()) return java.util.OptionalLong.empty();
+        var generations = jdbc.query("SELECT i.generation FROM host_identity i JOIN agent a ON a.id = i.agent_id "
+                        + "WHERE i.agent_id = ? AND i.active = 1 AND i.generation > 0",
+                (rs, row) -> rs.getLong(1), agentId);
+        return generations.size() == 1 ? java.util.OptionalLong.of(generations.get(0))
+                : java.util.OptionalLong.empty();
+    }
 }

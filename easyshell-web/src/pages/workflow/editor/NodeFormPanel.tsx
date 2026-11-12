@@ -53,7 +53,6 @@ import type { WorkflowVariableGroup } from '../variables';
 import { ChannelsEditor, ParametersEditor, TargetsEditor, type TargetOptions } from './NodeConfigFields';
 import { EMPTY_TARGETS, NOTIFY_CHANNELS, TARGETS_MODES, type TargetsMode, type TargetsValue } from './nodeConfig';
 import { getHostList } from '../../../api/host';
-import { getExecuteTargets } from '../../../api/myHostPermissions';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import { getClusterList } from '../../../api/cluster';
 import { getTagList } from '../../../api/tag';
@@ -80,7 +79,7 @@ import { TransformMappingsEditor } from './inspector/TransformMappingsEditor';
  *
  * 字段名契约：写进 {@link WorkflowNode.config} 的键与服务端执行器读取的键逐字一致——
  * `script`/`targets`/`parameters`/`rawParams`、`channels`/`messageTemplate`、
- * `title`/`approverRole`/`timeoutSec`/`onTimeout`、`expression`、`durationSec`、
+ * `title`/`timeoutSec`/`onTimeout`、`expression`、`durationSec`、
  * `mappings`、`instructions`/`input`/`maxInputChars`、`outputs`。
  * 错一个字母 = 发布期 NODE_CONFIG_INVALID，所以这里没有前端别名层。
  *
@@ -125,7 +124,6 @@ interface FormValues {
   title?: string;
   detailTemplate?: string;
   mode?: ApprovalMode;
-  approverRole?: 'ADMIN' | 'SUPER_ADMIN';
   onTimeout?: 'approve' | 'reject' | 'fail';
   timeoutSec?: number | null;
   durationSec?: number;
@@ -323,7 +321,6 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
       title: str(config.title),
       detailTemplate: str(config.detailTemplate),
       mode: config.mode === 'human-confirm' ? 'human-confirm' : 'approval',
-      approverRole: config.approverRole === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
       onTimeout: (['approve', 'reject', 'fail'] as const).includes(config.onTimeout as never)
         ? (config.onTimeout as FormValues['onTimeout'])
         : 'reject',
@@ -452,7 +449,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     }
   };
 
-  // 可执行 ID 是权威候选集；可见主机列表仅用于补充显示名称。
+  // All active accounts use the global host catalog; execution validates target identity.
   useEffect(() => {
     if (!sessionValid || !remoteOptions || !open || nodeType !== 'script-exec') return;
     let cancelled = false;
@@ -460,31 +457,10 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     const current = () => !cancelled && epoch === getSessionEpoch();
     setTargetOptions((previous) => ({ ...previous, hosts: [], hostStatus: 'loading' }));
     const loadHosts = async () => {
-      const visibleHosts = getHostList().then((response) => response.code === 200 && Array.isArray(response.data) ? response.data : []).catch(() => []);
-      const ids = new Set<string>();
-      const cursors = new Set<string>();
-      let cursor: string | undefined;
-      // A broken or malicious pagination response must not cause an unbounded loop.
-      for (let page = 0; page < 1000; page++) {
-        const response = await getExecuteTargets(cursor);
-        if (!current()) return null;
-        const data = response.data;
-        if (response.code !== 200 || !data || !Array.isArray(data.agentIds) || data.agentIds.length > 100 ||
-            data.agentIds.some((id) => typeof id !== 'string' || !id.trim() || id.length > 64) ||
-            !(data.nextCursor === null || (typeof data.nextCursor === 'string' && data.nextCursor.trim() && data.nextCursor.length <= 64)) ||
-            (data.nextCursor !== null && (data.agentIds.length === 0 || data.nextCursor !== data.agentIds[data.agentIds.length - 1]))) throw new Error('execute targets');
-        data.agentIds.forEach((id) => ids.add(id));
-        if (data.nextCursor === null) {
-          const visible = await visibleHosts;
-          if (!current()) return null;
-          const labels = new Map(visible.map((host) => [host.id, `${host.hostname} · ${host.ip}`]));
-          return Array.from(ids, (id) => ({ value: id, label: labels.get(id) || id }));
-        }
-        if (cursors.has(data.nextCursor)) throw new Error('repeated cursor');
-        cursors.add(data.nextCursor);
-        cursor = data.nextCursor;
-      }
-      throw new Error('too many pages');
+      const response = await getHostList();
+      if (!current()) return null;
+      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('host list');
+      return response.data.map((host) => ({ value: host.id, label: `${host.hostname} · ${host.ip}` }));
     };
     loadHosts().then((hosts) => {
       if (current() && hosts) setTargetOptions((previous) => current() ? ({ ...previous, hosts, hostStatus: 'ready' }) : previous);
@@ -553,6 +529,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     }
 
     const config: Record<string, unknown> = { ...(node.config || {}) };
+    delete config.approverRole;
 
     if (nodeType === 'script-exec') {
       if (sourceMode === 'library' && (!scriptSource || sourceLoading)) {
@@ -589,7 +566,6 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
       const approval: ApprovalConfig = {
         mode: values.mode || 'approval',
         title: values.title || '',
-        approverRole: values.approverRole || 'ADMIN',
         timeoutSec: values.timeoutSec ?? 86400,
         onTimeout: values.onTimeout || 'reject',
         parameters: compactParameters(parameters),
@@ -916,16 +892,6 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
             />
           </Form.Item>
           <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="approverRole" label={t('workflow.form.approverRole')} tooltip={t('workflow.form.approverRoleHint')}>
-                <Select
-                  options={[
-                    { value: 'ADMIN', label: 'ADMIN' },
-                    { value: 'SUPER_ADMIN', label: 'SUPER_ADMIN' },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
             <Col span={12}>
               <Form.Item
                 name="timeoutSec"

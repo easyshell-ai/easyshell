@@ -44,10 +44,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 @Component
 public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
 
-    /** 与 TaskLogWebSocketHandler / WorkflowAccess 同一套 RBAC 语义 */
-    private static final List<String> ADMIN_ROLES = List.of("admin", "super_admin");
-    private static final List<String> VALID_ROLES = List.of("viewer", "operator", "admin", "super_admin");
-
     private final Map<String, CopyOnWriteArrayList<WebSocketSession>> runSessions = new ConcurrentHashMap<>();
 
     private final WorkflowRunRepository runRepository;
@@ -55,7 +51,13 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
     private final WorkflowRepository workflowRepository;
     private final AuditLogService auditLogService;
     @Autowired
-    private WorkflowRunProvenanceService provenanceService;
+    private com.easyshell.server.security.LiteUserAccess liteUsers;
+    private com.easyshell.server.security.UserSessionAccess userSessions;
+
+    @Autowired
+    public void setUserSessionAccess(com.easyshell.server.security.UserSessionAccess userSessions) {
+        this.userSessions = userSessions;
+    }
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper =
             new com.fasterxml.jackson.databind.ObjectMapper();
 
@@ -71,7 +73,12 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        Long userId = (Long) session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
+        if (userSessions == null || !userSessions.isCurrent(session.getAttributes())) {
+            closeQuietly(session, CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        Object principal = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
+        Long userId = principal instanceof Long id ? id : null;
         if (userId == null) {
             log.warn("Workflow run WebSocket without authenticated user, closing");
             closeQuietly(session, CloseStatus.POLICY_VIOLATION);
@@ -100,23 +107,12 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
      */
     private boolean canAccessRun(Long userId, String role, String runId) {
         try {
-            var user = userRepository.findById(userId).orElse(null);
-            if (user == null || !Integer.valueOf(1).equals(user.getStatus())
-                    || user.getRole() == null || !VALID_ROLES.contains(user.getRole())) {
-                return false;
-            }
+            liteUsers.requireActive(userId);
             WorkflowRun run = runRepository.findById(runId).orElse(null);
             if (run == null) {
                 return false;
             }
-            boolean admin = ADMIN_ROLES.contains(role) && ADMIN_ROLES.contains(user.getRole());
-            if (!userId.equals(run.getStartedBy()) && !admin) {
-                Workflow workflow = workflowRepository.findById(run.getWorkflowId()).orElse(null);
-                if (workflow == null || !userId.equals(workflow.getCreatedBy())) {
-                    return false;
-                }
-            }
-            return provenanceService.canView(userId, runId);
+            return true;
         } catch (Exception e) {
             log.error("Run ownership check failed for run {}, denying subscription", runId, e);
             return false;
@@ -126,7 +122,9 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
     /** 越权审计（§6.4：WARN + WS_ACCESS_DENIED；写失败不能阻止关闭） */
     private void auditDenial(Long userId, String runId) {
         try {
-            auditLogService.logSync(userId, "SYSTEM", "WS_ACCESS_DENIED", "workflow_run", runId,
+            String name = userId == null ? "UNKNOWN" : userRepository.findById(userId)
+                    .map(com.easyshell.server.model.entity.User::getUsername).orElse("UNKNOWN");
+            auditLogService.logSync(userId, name, "WS_ACCESS_DENIED", "workflow_run", runId,
                     "unauthorized workflow run subscription", null, "denied");
         } catch (Exception e) {
             log.error("WS 越权审计写失败（仍关闭连接）: user={} run={} err={}", userId, runId, e.getMessage());
@@ -135,8 +133,8 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
+        if (!reauthorize(session, extractRunId(session))) return;
         if ("PING".equalsIgnoreCase(message.getPayload())) {
-            if (!reauthorize(session, extractRunId(session))) return;
             session.sendMessage(new TextMessage("PONG"));
         }
     }
@@ -187,13 +185,32 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
     private boolean reauthorize(WebSocketSession session, String runId) {
         Object principal = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
         Long userId = principal instanceof Long ? (Long) principal : null;
-        if (userId != null && runId != null && canAccessRun(userId, roleOf(session), runId)) return true;
+        if (userSessions != null && userSessions.isCurrent(session.getAttributes())
+                && userId != null && runId != null && canAccessRun(userId, roleOf(session), runId)) return true;
         log.warn("Revoked workflow run WebSocket: user {} run {}", userId, runId);
         auditDenial(userId, runId);
         var sessions = runId == null ? null : runSessions.get(runId);
-        if (sessions != null) sessions.remove(session);
+        if (sessions != null) {
+            sessions.remove(session);
+            if (sessions.isEmpty()) runSessions.remove(runId, sessions);
+        }
         closeQuietly(session, CloseStatus.POLICY_VIOLATION);
         return false;
+    }
+
+    /** Bound each idle pass; the cursor wraps so a busy first run cannot starve later sessions. */
+    private int idleCursor;
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 10000)
+    public synchronized void validateIdleSessions() {
+        var snapshot = runSessions.values().stream().flatMap(List::stream).toList();
+        if (snapshot.isEmpty()) { idleCursor = 0; return; }
+        int count = Math.min(200, snapshot.size());
+        for (int i = 0; i < count; i++) {
+            WebSocketSession session = snapshot.get(Math.floorMod(idleCursor + i, snapshot.size()));
+            reauthorize(session, extractRunId(session));
+        }
+        idleCursor = Math.floorMod(idleCursor + count, snapshot.size());
     }
 
     private static String roleOf(WebSocketSession session) {

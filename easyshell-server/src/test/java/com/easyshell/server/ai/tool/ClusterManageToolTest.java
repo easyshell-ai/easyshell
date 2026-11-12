@@ -29,6 +29,7 @@ class ClusterManageToolTest {
         try (var context = new AnnotationConfigApplicationContext()) {
             context.registerBean(ClusterService.class, () -> service);
             context.registerBean(HostAclService.class, () -> acl);
+            context.registerBean(com.easyshell.server.security.LiteUserAccess.class,()->mock(com.easyshell.server.security.LiteUserAccess.class));
             context.register(ClusterManageTool.class);
             context.refresh();
 
@@ -48,6 +49,7 @@ class ClusterManageToolTest {
         ClusterService service = mock(ClusterService.class);
         HostAclService acl = mock(HostAclService.class);
         ClusterManageTool tool = new ClusterManageTool(service, acl);
+        org.springframework.test.util.ReflectionTestUtils.setField(tool,"users",mock(com.easyshell.server.security.LiteUserAccess.class));
         assertThat(tool.listClusters()).contains("拒绝");
         assertThat(tool.getClusterDetail(1L)).contains("拒绝");
         verifyNoInteractions(service, acl);
@@ -74,7 +76,9 @@ class ClusterManageToolTest {
         when(service.findAll()).thenReturn(List.of(ClusterVO.builder().id(1L).name("cluster").build()));
         when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).agents(List.of(agent)).build());
         when(acl.allowed(42L, "a", HostAclService.Permission.VIEW)).thenThrow(new IllegalStateException("secret"));
-        var tool = new ClusterManageTool(service, acl).forUser(42L, "");
+        var root=new ClusterManageTool(service,acl);
+        org.springframework.test.util.ReflectionTestUtils.setField(root,"users",mock(com.easyshell.server.security.LiteUserAccess.class));
+        var tool = root.forUser(42L, "");
         assertThat(tool.listClusters()).contains("失败").doesNotContain("secret", "cluster");
         assertThat(tool.getClusterDetail(1L)).contains("失败").doesNotContain("secret");
     }

@@ -6,7 +6,7 @@
 #   ./scripts/deploy.sh --down     # stop everything (data volumes are kept)
 #
 # No .env file and no manual secret editing is required: on first boot a one-shot container
-# generates the database password, JWT secret, encryption key and agent registration secret
+# generates the database password, JWT secret, encryption key, agent secret and setup token
 # into the "easyshell_secrets" volume and every later start reuses them. Set a variable in
 # .env (or with -e) only if you want to pin a specific value.
 set -euo pipefail
@@ -62,30 +62,23 @@ WEB_PORT=${WEB_PORT:-18880}
 SERVER_PORT=$(grep -E '^SERVER_PORT=' .env 2>/dev/null | cut -d= -f2- || true)
 SERVER_PORT=${SERVER_PORT:-18080}
 
-# The initial admin password: either the one pinned in .env, or the random one the server
-# generated on first start (printed once in its logs).
-if grep -qE '^EASYSHELL_ADMIN_PASSWORD=.+' .env 2>/dev/null; then
-  PASSWORD_HINT="the EASYSHELL_ADMIN_PASSWORD value in .env"
-elif docker logs easyshell-server 2>&1 | grep -q 'initial admin password'; then
-  PASSWORD_HINT="$(docker logs easyshell-server 2>&1 | sed -n 's/.*initial admin password for user .easyshell.: //p' | tail -1)"
-else
-  PASSWORD_HINT="run: docker logs easyshell-server 2>&1 | grep 'initial admin password'"
-fi
-
 cat <<EOF
 
 EasyShell is up.
 
   URL:            http://localhost:${WEB_PORT}
-  Username:       easyshell
-  Password:       ${PASSWORD_HINT}
+  First install:  open /setup and create your first login account, then sign in.
+  Setup proof:    use EASYSHELL_SETUP_TOKEN if configured, otherwise the private
+                  /secrets/setup_token file inside easyshell-server.
+                  See the README for private viewing instructions. No secret is printed here.
+  Upgrade:        sign in with an existing account; defaults are never recreated.
 
   Add a host:     open Hosts -> Add and use one-click deployment. Agents register
                   themselves with the generated AGENT_REGISTER_SECRET.
 
   Notes:
     - Secrets live in the "easyshell_secrets" Docker volume and are reused on every start.
-      To rotate them: docker compose down -v (this wipes the database too).
+      Keep this volume when upgrading. Removing volumes destroys data; it is not a rotation procedure.
     - Agents on other machines need a reachable server URL. Set PROVISION_SERVER_URL
       in .env (or System config -> server.external-url in the UI), e.g.
       PROVISION_SERVER_URL=http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo your-server-ip):${SERVER_PORT}

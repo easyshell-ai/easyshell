@@ -24,7 +24,7 @@ class DetectionResultAccessTest {
         when(acl.allowedForGeneration(eq(1L),eq("host"),eq(2L),any())).thenReturn(true);
         var job=new Job();job.setAgentId("host");when(jobs.findByTaskId("task")).thenReturn(List.of(job));
         assertDoesNotThrow(()->access.requireParse(1L,"task","host"));
-        task.setCreatedBy(2L);assertThrows(com.easyshell.server.common.exception.BusinessException.class,()->access.requireParse(1L,"task","host"));
+        task.setCreatedBy(2L);assertDoesNotThrow(()->access.requireParse(1L,"task","host"));
         task.setCreatedBy(1L);task.setScriptContent("echo ===DETECTION_START===");
         assertThrows(com.easyshell.server.common.exception.BusinessException.class,()->access.requireParse(1L,"task","host"));
         task.setScriptContent(HostIntelligenceService.DETECTION_SCRIPT);

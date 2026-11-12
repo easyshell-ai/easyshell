@@ -17,23 +17,38 @@ public class InspectExecutionService {
     private final TaskService tasks;
     private final AiInspectReportRepository reports;
     private final JdbcTemplate jdbc;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
     public record Execution(Task task, AiInspectReport report) { }
 
-    @Transactional
     public Execution create(AiScheduledTask scheduled, TaskCreateRequest request) {
-        // Until a scheduled intent binds the final script and targets, do not claim an
-        // exemption. The same dispatch gate still admits LOW risk and rejects the rest.
-        Task task = tasks.createAndDispatch(request, scheduled.getCreatedBy());
+        var transactions=new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        transactions.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        try {
+            return transactions.execute(status -> persist(scheduled,tasks.createAndDispatch(request, scheduled.executionActor()),false));
+        } catch (com.easyshell.server.common.exception.BusinessException risk) {
+            if (risk.getCode()!=449) throw risk;
+            // The failed attempt has completely rolled back before creating its confirmation.
+            return transactions.execute(status -> persist(scheduled,
+                    tasks.submitForConfirmation(request,scheduled.executionActor(),"scheduled",null),true));
+        }
+    }
+
+    private Execution persist(AiScheduledTask scheduled,Task task,boolean pending) {
         AiInspectReport report = new AiInspectReport();
         report.setScheduledTaskId(scheduled.getId());
         report.setTaskType(scheduled.getTaskType());
         report.setTaskName(scheduled.getName());
         report.setTargetSummary(scheduled.getTargetType() + ": " + scheduled.getTargetIds());
-        report.setCreatedBy(scheduled.getCreatedBy());
-        report.setStatus("running");
+        report.setCreatedBy(scheduled.executionActor());
+        report.setPostprocessConfigJson(ScheduledPostprocessConfig.snapshot(scheduled));
+        report.setStatus(pending ? "pending_confirmation" : "running");
+        if (pending) report.setPendingTaskId(task.getId());
+        else report.setExecutionTaskId(task.getId());
+        String taskId=task.getId();
         reports.saveAndFlush(report);
-        jdbc.update("INSERT INTO ai_inspect_report_task_binding (report_id, task_id) VALUES (?, ?)", report.getId(), task.getId());
+        jdbc.update("INSERT INTO ai_inspect_report_task_binding (report_id, task_id) VALUES (?, ?)", report.getId(), taskId);
         return new Execution(task, report);
     }
 }

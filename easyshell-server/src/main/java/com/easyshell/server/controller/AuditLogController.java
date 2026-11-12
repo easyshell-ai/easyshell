@@ -19,7 +19,7 @@ public class AuditLogController {
     private final AuditLogService auditLogService;
 
     @GetMapping("/list")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Page<AuditLog>> list(
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String resourceType,
@@ -31,15 +31,6 @@ public class AuditLogController {
         int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
         PageRequest pageRequest = PageRequest.of(safePage, safeSize);
 
-        if (userId != null) {
-            return R.ok(auditLogService.findByUserId(userId, pageRequest));
-        }
-        if (resourceType != null) {
-            return R.ok(auditLogService.findByResourceType(resourceType, pageRequest));
-        }
-        if (action != null) {
-            return R.ok(auditLogService.findByAction(action, pageRequest));
-        }
-        return R.ok(auditLogService.findAll(pageRequest));
+        return R.ok(auditLogService.search(userId, resourceType, action, pageRequest));
     }
 }

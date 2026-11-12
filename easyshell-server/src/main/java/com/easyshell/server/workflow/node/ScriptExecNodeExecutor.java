@@ -182,6 +182,11 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                          ValidationIssue.Sink issues) {
         // 占位符合规性 + raw 声明一致性（§2.3 契约② / §2.4.4 步骤 0）
         String script = node.configString("script");
+        String scriptType = node.configString("scriptType", "shell");
+        if (!"shell".equals(scriptType) && !"bash".equals(scriptType)) {
+            issues.error("SCRIPT_TYPE_UNSUPPORTED", "工作流只支持 shell / bash 脚本", node.getKey());
+            return;
+        }
         if (script == null || script.isBlank()) {
             issues.error("NODE_CONFIG_INVALID", "script-exec 节点缺少 script", node.getKey());
             return;
@@ -238,7 +243,26 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         String taskId;
         synchronized (ctx.nodeCancelled()) {
             if (ctx.isCancelled()) throw new NodeCancelledException("节点已取消，停止派发");
-            taskId = dispatchTransactionTemplate.execute(tx -> prepareOrReuseTask(ctx));
+            java.util.concurrent.atomic.AtomicBoolean rolledBack = new java.util.concurrent.atomic.AtomicBoolean();
+            try {
+                taskId = dispatchTransactionTemplate.execute(tx -> {
+                    org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                            new org.springframework.transaction.support.TransactionSynchronization() {
+                                @Override public void afterCompletion(int status) {
+                                    rolledBack.set(status == STATUS_ROLLED_BACK);
+                                }
+                            });
+                    return prepareOrReuseTask(ctx);
+                });
+            } catch (RuntimeException failure) {
+                // Dispatch is afterCommit only. A positively acknowledged rollback is evidence
+                // that this invocation never published a new task; ambiguous commit stays unknown.
+                if (ctx.nodeRun().getApprovalId() != null && rolledBack.get()) {
+                    throw new NodeFailedException("DISPATCH_TRANSACTION_ROLLED_BACK",
+                            "派发事务已回滚，未提交任务或发送作业", failure);
+                }
+                throw failure;
+            }
         }
         if (taskId == null) {
             return NodeOutcome.WAITING;
@@ -290,6 +314,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                             && "script-exec".equals(a.getNodeType()))
                     .orElseThrow(() -> new NodeFailedException("APPROVAL_MISMATCH", "派发审批绑定不匹配"));
             if (!"approved".equals(dispatchApproval.getStatus()) || dispatchApproval.getDecidedBy() == null
+                    || !dispatchApproval.getDecidedBy().equals(run.getStartedBy())
                     || dispatchApproval.getExpiresAt() == null
                     || !dispatchApproval.getExpiresAt().isAfter(java.time.LocalDateTime.now())) {
                 throw new NodeFailedException("DISPATCH_APPROVAL_REJECTED", "派发审批尚未批准、已拒绝或过期");
@@ -297,6 +322,10 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         }
         Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
         String script = node.configString("script");
+        String scriptType = node.configString("scriptType", "shell");
+        if (!"shell".equals(scriptType) && !"bash".equals(scriptType)) {
+            throw new NodeFailedException("SCRIPT_TYPE_UNSUPPORTED", "工作流只支持 shell / bash 脚本");
+        }
         if (script == null || script.isBlank()) {
             throw new NodeFailedException("NODE_CONFIG_INVALID", "script-exec 节点缺少 script");
         }
@@ -422,6 +451,11 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         Set<String> agentIds = resolveTargets(ctx, node);
 
         if (exactApprovals && dispatchApproval == null && risk.getOverallRisk() != RiskLevel.LOW) {
+            try {
+                DispatchIntentHmac.fromEnvironment();
+            } catch (IllegalArgumentException unavailable) {
+                throw new BusinessException(503, "DISPATCH_CONFIRMATION_UNAVAILABLE: 派发确认密钥未配置或无效");
+            }
             if (risk.getOverallRisk() == RiskLevel.MEDIUM && !"allow_medium".equals(riskPolicy)
                     && !"strict".equals(riskPolicy)) {
                 throw new NodeFailedException("RISK_BLOCKED", "节点风险策略不允许申请派发审批");
@@ -432,26 +466,26 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             List<DispatchIntentHmac.Target> targets = new ArrayList<>();
             for (String id : agentIds.stream().sorted().toList()) {
                 var identity = identities.lock(id);
-                if (!identity.active() || identity.generation() <= 0 || !agentRepository.existsById(id)
-                        || !hostAcl.allowedForGeneration(run.getStartedBy(), id, identity.generation(), HostAclService.Permission.EXECUTE)) {
-                    throw new BusinessException(403, "Host execute permission required");
+                if (!identity.active() || identity.generation() <= 0 || !agentRepository.existsById(id)) {
+                    throw new BusinessException(409, "HOST_IDENTITY_INVALID");
                 }
                 targets.add(new DispatchIntentHmac.Target(id, identity.generation()));
             }
             if (ctx.isCancelled()) throw new NodeCancelledException("节点已取消，停止审批");
             var intent = new WorkflowDispatchApprovalBindingService.Intent(runId, attempt.getId(), attempt.getAttempt(),
-                    run.getStartedBy(), rendered.rendered(), targets, node.configInt("timeoutSeconds", 3600));
+                    run.getStartedBy(), rendered.rendered(), targets, node.configInt("timeoutSeconds", 3600), scriptType);
             String detail;
             try {
                 Map<String, Object> payload = new java.util.LinkedHashMap<>();
                 payload.put("scriptPreview", sensitiveDataFilter.filter(rendered.rendered()));
+                payload.put("scriptType", scriptType);
                 payload.put("targets", targets);
                 payload.put("timeoutSeconds", intent.timeoutSec());
                 payload.put("riskLevel", risk.getOverallRisk().name());
                 String unsigned = objectMapper.writeValueAsString(payload);
                 DispatchIntentHmac hmac = DispatchIntentHmac.fromEnvironment();
                 payload.put("detailHmac", hmac.intentHmac(intent.runId(), intent.nodeRunId(), intent.attempt(),
-                        intent.userId(), hmac.scriptHmac(unsigned), intent.targets(), intent.timeoutSec()));
+                         intent.userId(), hmac.scriptHmac(unsigned), intent.targets(), intent.timeoutSec(), scriptType));
                 detail = objectMapper.writeValueAsString(payload);
             } catch (Exception failure) {
                 throw new NodeFailedException("APPROVAL_DETAIL_INVALID", "无法生成审批快照");
@@ -462,7 +496,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         }
 
         // ⑧ 派发授权（final 化以便进 lambda：默认无授权，唯一例外是已审批的 approval 祖先）
-        Optional<WorkflowApproval> approvedAuthority = exactApprovals ? Optional.ofNullable(dispatchApproval) : findApprovedAuthority(ctx);
+        Optional<WorkflowApproval> approvedAuthority = exactApprovals ? Optional.ofNullable(dispatchApproval) : Optional.empty();
         DispatchAuthority authority =
                 approvedAuthority.isPresent() ? DispatchAuthority.HUMAN_APPROVED : null;
         String evidenceRef = approvedAuthority.isPresent()
@@ -473,6 +507,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         // 渲染后全文直接派发：绝不再传 parameters，否则 ScriptParameterUtils 会做第二次
         // 无引用裸替换，把 L1/L2/L3 全部绕开（§2.3 契约②的防护对象）
         request.setScriptContent(rendered.rendered());
+        request.setScriptType(scriptType);
         request.setAgentIds(new ArrayList<>(agentIds));
         request.setTimeoutSeconds(node.configInt("timeoutSeconds", 3600));
 

@@ -91,6 +91,7 @@ public class ScriptManageTool {
             request.setScriptType("shell");
             request.setIsPublic(true);
 
+            access.requireActiveUser(currentUserId);
             Script script = scriptService.create(request, currentUserId);
             return String.format("脚本创建成功！ID: %d, 名称: %s", script.getId(), script.getName());
         } catch (Exception e) {

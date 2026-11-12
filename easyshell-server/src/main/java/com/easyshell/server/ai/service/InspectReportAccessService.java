@@ -43,37 +43,9 @@ public class InspectReportAccessService {
     public AiInspectReport detail(Long id, Long userId, boolean admin) {
         AiInspectReport report = reports.findById(id).orElseThrow(() -> new BusinessException(404, "巡检报告不存在"));
         var user = userId == null ? null : users.findById(userId).orElse(null);
-        if (user == null || !Integer.valueOf(1).equals(user.getStatus()) || user.getRole() == null
-                || !Set.of("viewer", "operator", "admin", "super_admin").contains(user.getRole()))
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus()))
             throw new BusinessException(403, "Access denied");
-        boolean currentAdmin = "admin".equals(user.getRole()) || "super_admin".equals(user.getRole());
-        if (!currentAdmin && !Objects.equals(userId, report.getCreatedBy())) throw new BusinessException(403, "Access denied");
-        if (!allowed(report, userId)) throw new BusinessException(403, "Host view permission required");
         return report;
     }
 
-    private boolean allowed(AiInspectReport report, Long userId) {
-        List<String> ids = jdbc.queryForList("SELECT task_id FROM ai_inspect_report_task_binding WHERE report_id = ?", String.class, report.getId());
-        if (ids.size() != 1) throw unavailable();
-        String id = ids.get(0);
-        var task = tasks.findById(id).orElseThrow(InspectReportAccessService::unavailable);
-        if (!"user".equals(task.getSource())) throw unavailable();
-        Integer workflowLinks = jdbc.queryForObject("SELECT (SELECT COUNT(*) FROM workflow_node_run WHERE task_id = ?) "
-                + "+ (SELECT COUNT(*) FROM workflow_run_provenance_task WHERE task_id = ?) "
-                + "+ (SELECT COUNT(*) FROM workflow_dispatch_approval_binding WHERE dispatch_task_id = ?)",
-                Integer.class, id, id, id);
-        if (workflowLinks == null || workflowLinks != 0) throw unavailable();
-        var snapshot = snapshots.findComplete(id).orElseThrow(InspectReportAccessService::unavailable);
-        Set<String> targets = snapshot.targets().stream().map(t -> t.agentId()).collect(Collectors.toSet());
-        var taskJobs = jobs.findByTaskId(id);
-        Set<String> jobTargets = taskJobs.stream().map(j -> j.getAgentId()).collect(Collectors.toSet());
-        if (!Objects.equals(task.getCreatedBy(), report.getCreatedBy()) || targets.size() != snapshot.targets().size()
-                || !Objects.equals(task.getTotalCount(), targets.size())
-                || taskJobs.size() != targets.size() || !jobTargets.equals(targets)) throw unavailable();
-        return snapshot.targets().stream().allMatch(t -> acl.allowedForGeneration(userId, t.agentId(), t.generation(), HostAclService.Permission.VIEW));
-    }
-
-    private static BusinessException unavailable() {
-        return new BusinessException(503, "巡检报告不可用：无法验证报告的完整目标来源及主机权限");
-    }
 }

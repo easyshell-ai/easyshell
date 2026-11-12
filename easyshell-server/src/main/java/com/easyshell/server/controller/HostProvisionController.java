@@ -24,7 +24,7 @@ public class HostProvisionController {
     private final com.easyshell.server.service.UnifiedHostQueryService unifiedHosts;
 
     @PostMapping
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> provision(@Valid @RequestBody HostProvisionRequest request) {
         HostCredentialVO vo = hostProvisionService.provision(request);
         // Only start async deploy if deployNow is true (default)
@@ -35,26 +35,26 @@ public class HostProvisionController {
     }
 
     @GetMapping("/list")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<List<HostCredentialVO>> list() {
         return R.ok(hostProvisionService.listAll());
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> getById(@PathVariable Long id) {
         return R.ok(hostProvisionService.getById(id));
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Void> delete(@PathVariable Long id) {
         hostProvisionService.deleteById(id);
         return R.ok();
     }
 
     @PostMapping("/{id}/retry")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> retry(@PathVariable Long id) {
         HostCredentialVO vo = hostProvisionService.retry(id);
         hostProvisionService.startRetryAsync(vo.getId());
@@ -62,7 +62,7 @@ public class HostProvisionController {
     }
 
     @PostMapping("/reinstall/{agentId}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> reinstall(@PathVariable String agentId) {
         HostCredentialVO vo = hostProvisionService.reinstall(agentId);
         hostProvisionService.startReinstallAsync(vo.getId());
@@ -70,7 +70,7 @@ public class HostProvisionController {
     }
 
     @PostMapping("/reinstall/credential/{credentialId}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> reinstallByCredential(@PathVariable Long credentialId) {
         HostCredentialVO vo = hostProvisionService.reinstallByCredentialId(credentialId);
         hostProvisionService.startProvisionAsync(vo.getId());
@@ -78,13 +78,13 @@ public class HostProvisionController {
     }
 
     @PostMapping("/reinstall/batch")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<List<HostCredentialVO>> batchReinstall(@RequestBody List<String> agentIds) {
         return R.ok(hostProvisionService.batchReinstall(agentIds));
     }
 
     @PostMapping("/uninstall/{agentId}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> uninstall(@PathVariable String agentId) {
         HostCredentialVO vo = hostProvisionService.uninstall(agentId);
         hostProvisionService.startUninstallAsync(vo.getId());
@@ -92,19 +92,19 @@ public class HostProvisionController {
     }
 
     @PostMapping("/deploy/batch")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<List<HostCredentialVO>> batchDeploy(@RequestBody List<Long> credentialIds) {
         return R.ok(hostProvisionService.batchDeploy(credentialIds));
     }
 
     @PostMapping("/import/csv")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<List<HostCredentialVO>> importCsv(@RequestParam("file") MultipartFile file) throws Exception {
         return R.ok(hostProvisionService.importFromCsv(file.getInputStream()));
     }
 
     @GetMapping("/import/template")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public ResponseEntity<byte[]> downloadTemplate() {
         byte[] content = hostProvisionService.generateCsvTemplate();
         return ResponseEntity.ok()
@@ -114,7 +114,7 @@ public class HostProvisionController {
     }
 
     @GetMapping("/unified-list")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<List<HostCredentialVO>> unifiedList(org.springframework.security.core.Authentication auth) {
         if (auth==null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long actor))
             throw new com.easyshell.server.common.exception.BusinessException(401,"Authentication required");

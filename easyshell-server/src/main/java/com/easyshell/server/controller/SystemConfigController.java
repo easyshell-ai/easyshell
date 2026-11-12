@@ -26,7 +26,7 @@ public class SystemConfigController {
     private final AiConfigRefreshService aiConfigRefreshService;
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<List<SystemConfigVO>> list(@RequestParam(required = false) String group) {
         if (group != null && !group.isEmpty()) {
             return R.ok(systemConfigService.findByGroup(group));
@@ -35,33 +35,35 @@ public class SystemConfigController {
     }
 
     @PutMapping
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
+    @org.springframework.transaction.annotation.Transactional
     public R<SystemConfigVO> save(@Valid @RequestBody SystemConfigRequest request, Authentication auth,
                                   HttpServletRequest httpRequest) {
         Long userId = (Long) auth.getPrincipal();
         SystemConfigVO config = systemConfigService.save(request);
-        auditLogService.log(userId, AuditUsers.name(auth), "UPDATE_CONFIG", "system_config",
-                String.valueOf(config.getId()), request.getConfigKey() + "=" + request.getConfigValue(),
+        auditLogService.logSync(userId, AuditUsers.name(auth), "UPDATE_CONFIG", "system_config",
+                String.valueOf(config.getId()), "key=" + request.getConfigKey(),
                 httpRequest.getRemoteAddr(), "success");
         return R.ok(config);
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
+    @org.springframework.transaction.annotation.Transactional
     public R<Void> delete(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         Long userId = (Long) auth.getPrincipal();
         systemConfigService.delete(id);
-        auditLogService.log(userId, AuditUsers.name(auth), "DELETE_CONFIG", "system_config",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "DELETE_CONFIG", "system_config",
                 String.valueOf(id), null, httpRequest.getRemoteAddr(), "success");
         return R.ok();
     }
 
     @PostMapping("/refresh-ai-cache")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<String> refreshAiCache(Authentication auth, HttpServletRequest httpRequest) {
         Long userId = (Long) auth.getPrincipal();
         aiConfigRefreshService.invalidateAllCaches();
-        auditLogService.log(userId, AuditUsers.name(auth), "REFRESH_AI_CACHE", "system_config",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "REFRESH_AI_CACHE", "system_config",
                 null, "Manual AI cache refresh", httpRequest.getRemoteAddr(), "success");
         return R.ok("AI model caches refreshed successfully");
     }

@@ -25,9 +25,9 @@ class DispatchAuthorityArchTest {
     private static final Set<String> ALLOWED_REFERENCES = Set.of(
             "DispatchAuthority.java",               // 枚举自身
             "DispatchEvidenceVerifier.java",        // 证据校验接口
+            "DispatchConfirmationService.java",     // 持久化本人最终意图确认
             "TaskService.java",                     // 门禁重载签名
             "TaskServiceImpl.java",                 // 门禁实现（BANNED 硬规则 + HUMAN_APPROVED 证据）
-            "AiExecutionService.java",              // HUMAN_APPROVED（管理员审批通过）
             "HostIntelligenceService.java",         // BUILTIN_READONLY_SCRIPT（内置探测脚本）
             "BuiltinDetectionScriptVerifier.java",  // BUILTIN_READONLY_SCRIPT 证据
             "ScheduledTaskEvidenceVerifier.java",   // USER_SCHEDULED_TASK：未完成意图绑定，恒拒绝

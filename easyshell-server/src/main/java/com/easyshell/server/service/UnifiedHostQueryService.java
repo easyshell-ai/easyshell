@@ -17,9 +17,8 @@ public class UnifiedHostQueryService {
 
     public List<HostCredentialVO> list(Long actor) {
         var user=users.findById(actor).orElseThrow(()->new BusinessException(403,"Active administrator required"));
-        if (!Integer.valueOf(1).equals(user.getStatus()) ||
-                !("admin".equals(user.getRole()) || "super_admin".equals(user.getRole())))
-            throw new BusinessException(403,"Active administrator required");
+        if (!Integer.valueOf(1).equals(user.getStatus()))
+            throw new BusinessException(403,"Active user required");
         return agents.findAll().stream().filter(a->acl.allowed(actor,a.getId(),HostAclService.Permission.VIEW))
                 .map(a->HostCredentialVO.builder().agentId(a.getId()).ip(a.getIp())
                         .hostname(a.getHostname()).hostName(a.getHostname()).os(a.getOs()).arch(a.getArch())

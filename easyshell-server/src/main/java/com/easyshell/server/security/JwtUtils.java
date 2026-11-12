@@ -19,6 +19,7 @@ public class JwtUtils {
     public static final String TOKEN_TYPE_ACCESS = "access";
     public static final String TOKEN_TYPE_REFRESH = "refresh";
     public static final String TOKEN_TYPE_AGENT = "agent";
+    public static final String SESSION_GENERATION_CLAIM = "sessionGeneration";
 
     private static final int MIN_SECRET_BYTES = 32;
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -49,11 +50,22 @@ public class JwtUtils {
         return Keys.hmacShaKeyFor(keyBytes);
     }
 
+    /** Legacy fixture support only: tokens without a session generation cannot authenticate. */
+    @Deprecated
     public String generateAccessToken(Long userId, String username, String role) {
+        return accessToken(userId, username, null);
+    }
+
+    public String generateAccessToken(Long userId, String username, long generation) {
+        if (generation < 0) throw new IllegalArgumentException("Invalid session generation");
+        return accessToken(userId, username, generation);
+    }
+
+    private String accessToken(Long userId, String username, Long generation) {
         return Jwts.builder()
                 .subject(userId.toString())
                 .claim("username", username)
-                .claim("role", role)
+                .claim(SESSION_GENERATION_CLAIM, generation)
                 .claim("type", TOKEN_TYPE_ACCESS)
                 .id(UUID.randomUUID().toString())
                 .issuedAt(new Date())
@@ -62,9 +74,21 @@ public class JwtUtils {
                 .compact();
     }
 
+    /** Legacy fixture support only: these refresh tokens cannot be exchanged. */
+    @Deprecated
     public String generateRefreshToken(Long userId) {
+        return refreshToken(userId, null);
+    }
+
+    public String generateRefreshToken(Long userId, long generation) {
+        if (generation < 0) throw new IllegalArgumentException("Invalid session generation");
+        return refreshToken(userId, generation);
+    }
+
+    private String refreshToken(Long userId, Long generation) {
         return Jwts.builder()
                 .subject(userId.toString())
+                .claim(SESSION_GENERATION_CLAIM, generation)
                 .claim("type", TOKEN_TYPE_REFRESH)
                 .id(UUID.randomUUID().toString())
                 .issuedAt(new Date())
@@ -126,6 +150,13 @@ public class JwtUtils {
 
     public String getTokenId(String token) {
         return parseToken(token).getId();
+    }
+
+    public Long getSessionGeneration(String token) {
+        Object value = parseToken(token).get(SESSION_GENERATION_CLAIM);
+        if (!(value instanceof Integer || value instanceof Long)) return null;
+        long generation = ((Number) value).longValue();
+        return generation >= 0 ? generation : null;
     }
 
     public Long getUserIdFromToken(String token) {

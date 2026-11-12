@@ -5,7 +5,6 @@ import com.easyshell.server.model.entity.WorkflowVersion;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
-import com.easyshell.server.repository.WorkflowRunV3BirthRepository;
 import com.easyshell.server.repository.WorkflowVersionRepository;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.workflow.code.WorkflowCodeWorkerClient;
@@ -37,7 +36,6 @@ class WorkflowCodeProvenanceTest {
     private final WorkflowRunProvenanceRepository provenance = mock(WorkflowRunProvenanceRepository.class);
     private final WorkflowRunRepository runs = mock(WorkflowRunRepository.class);
     private final WorkflowVersionRepository versions = mock(WorkflowVersionRepository.class);
-    private final WorkflowRunV3BirthRepository births = mock(WorkflowRunV3BirthRepository.class);
     private final TaskTargetSnapshotRepository snapshots = mock(TaskTargetSnapshotRepository.class);
     private final HostAclService acl = mock(HostAclService.class);
     private final WorkflowCodeWorkerClient worker = mock(WorkflowCodeWorkerClient.class);
@@ -50,7 +48,6 @@ class WorkflowCodeProvenanceTest {
 
     @BeforeEach
     void setup() throws Exception {
-        ReflectionTestUtils.setField(service, "births", births);
         ReflectionTestUtils.setField(service, "codeWorker", worker);
         when(worker.isAvailable()).thenReturn(true);
         run = new WorkflowRun();
@@ -79,7 +76,6 @@ class WorkflowCodeProvenanceTest {
         assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.LEGACY, service.verifiedIdentity(run.getId()));
         assertTrue(service.canView(7L, run.getId()));
         verifyNoInteractions(snapshots, acl);
-        verify(births, never()).create(anyString(), anyLong(), anyString(), anyString());
     }
 
     @Test
@@ -158,11 +154,8 @@ class WorkflowCodeProvenanceTest {
     }
 
     @Test
-    void damagedImmutableVersionAndContradictoryBirthEvidenceDeny() {
+    void damagedImmutableVersionDeniesExecution() {
         record("NON_HOST_CODE", List.of());
-        when(births.exists(run.getId())).thenReturn(true);
-        assertDenied();
-        when(births.exists(run.getId())).thenReturn(false);
         version.setIsValid(false);
         assertDenied();
         assertThrows(IllegalArgumentException.class, () -> service.initialize(run, version));

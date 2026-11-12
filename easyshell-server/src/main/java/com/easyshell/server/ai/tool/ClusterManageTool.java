@@ -18,6 +18,7 @@ public class ClusterManageTool {
     private final ClusterService clusterService;
     private final HostAclService hostAclService;
     private final Long currentUserId;
+    @Autowired private com.easyshell.server.security.LiteUserAccess users;
 
     @Autowired
     public ClusterManageTool(ClusterService clusterService, HostAclService hostAclService) {
@@ -31,7 +32,7 @@ public class ClusterManageTool {
     }
 
     public ClusterManageTool forUser(Long userId, String sourceIp) {
-        return new ClusterManageTool(clusterService, hostAclService, userId);
+        var bound=new ClusterManageTool(clusterService, hostAclService, userId);bound.users=users;return bound;
     }
 
     private List<Agent> visibleAgents(List<Agent> agents) {
@@ -43,6 +44,7 @@ public class ClusterManageTool {
     public String listClusters() {
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝查询。";
         try {
+            users.requireActive(currentUserId);
             List<ClusterVO> clusters = clusterService.findAll();
             if (clusters.isEmpty()) {
                 return "当前没有任何集群";
@@ -66,6 +68,7 @@ public class ClusterManageTool {
     public String getClusterDetail(@ToolParam(description = "集群 ID") Long id) {
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝查询。";
         try {
+            users.requireActive(currentUserId);
             ClusterDetailVO detail = clusterService.getDetail(id);
             List<Agent> agents = visibleAgents(detail.getAgents());
             StringBuilder sb = new StringBuilder();

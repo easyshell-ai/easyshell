@@ -74,7 +74,7 @@ class MemoryRetrieverTest {
     }
 
     @Test
-    void resultsFilteredByUserId() {
+    void globalMemoriesRetainCreatorMetadataWithoutFilteringOtherAccounts() {
         enableMemory();
 
         Document matchDoc = new Document("emb-1", "session about nginx", Map.of("userId", "1"));
@@ -87,6 +87,6 @@ class MemoryRetrieverTest {
         String result = retriever.retrieveRelevantMemory(1L, "nginx issue");
         assertThat(result).isNotNull();
         assertThat(result).contains("nginx");
-        assertThat(result).doesNotContain("mysql");
+        assertThat(result).contains("mysql");
     }
 }

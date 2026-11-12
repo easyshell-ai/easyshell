@@ -17,6 +17,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:-}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       AGENT_REGISTER_SECRET: ${AGENT_REGISTER_SECRET:-}
+      EASYSHELL_SETUP_TOKEN: ${EASYSHELL_SETUP_TOKEN:-}
+      EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
     volumes:
       - easyshell_secrets:/secrets
     restart: "no"
@@ -78,7 +80,8 @@ services:
       # by the entrypoint from the generated secrets volume when not set explicitly here.
       REDIS_HOST: easyshell-redis
       REDIS_PORT: 6379
-      EASYSHELL_ADMIN_PASSWORD: ${EASYSHELL_ADMIN_PASSWORD:-}
+      EASYSHELL_SETUP_TOKEN: ${EASYSHELL_SETUP_TOKEN:-}
+      EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
       AGENT_REGISTER_SECRET: ${AGENT_REGISTER_SECRET:-}
       PROVISION_SERVER_URL: ${PROVISION_SERVER_URL:-http://easyshell-server:18080}
       JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx512m}

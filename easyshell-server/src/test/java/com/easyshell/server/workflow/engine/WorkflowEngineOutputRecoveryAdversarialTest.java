@@ -73,12 +73,19 @@ class WorkflowEngineOutputRecoveryAdversarialTest {
         run = new WorkflowRun();
         run.setId("recovery-test");
         run.setVersionId(1L);
+        run.setWorkflowId(1L);
+        run.setVersionNo(1);
         run.setStatus("running");
         run.setInputJson("{}");
         when(runs.findById(run.getId())).thenReturn(Optional.of(run));
-        when(versions.findDefinition(1L)).thenReturn(Optional.of(DEFINITION));
+        lenient().when(versions.findDefinition(1L)).thenReturn(Optional.of(DEFINITION));
+        var version = new com.easyshell.server.model.entity.WorkflowVersion();
+        version.setId(1L); version.setWorkflowId(1L); version.setVersion(1); version.setIsValid(true);
+        version.setDefinitionJson(DEFINITION);
+        version.setDefinitionSha256(com.easyshell.server.workflow.WorkflowTestUsers.sha256(DEFINITION));
+        when(versions.findById(1L)).thenReturn(Optional.of(version));
         // Reaching any executor is a test failure, even if execution subsequently throws.
-        when(registry.executorFor(any())).thenThrow(new AssertionError("downstream executor reached"));
+        lenient().when(registry.executorFor(any())).thenThrow(new AssertionError("downstream executor reached"));
     }
 
     @AfterEach
@@ -108,7 +115,7 @@ class WorkflowEngineOutputRecoveryAdversarialTest {
         // The first definition read is recovery; driveLocked reads it again. Crossing
         // that boundary means recovery incorrectly allowed execution to proceed. Stop
         // synchronously before the mocked persistence layer can make drive loop forever.
-        when(versions.findDefinition(1L)).thenReturn(Optional.of(DEFINITION))
+        lenient().when(versions.findDefinition(1L)).thenReturn(Optional.of(DEFINITION))
                 .thenThrow(new AssertionError("unprovable output passed the recovery boundary: " + scenario));
 
         assertThatCode(() -> engine.drive(run)).doesNotThrowAnyException();
@@ -125,7 +132,7 @@ class WorkflowEngineOutputRecoveryAdversarialTest {
     void precreatedStoreDoesNotBypassRecovery(String scenario, String json, String outputSha, String previewSha) {
         WorkflowNodeRun source = source(json, outputSha, previewSha);
         when(nodes.findByRunId(run.getId())).thenReturn(List.of(source));
-        when(versions.findDefinition(1L)).thenReturn(Optional.of(DEFINITION))
+        lenient().when(versions.findDefinition(1L)).thenReturn(Optional.of(DEFINITION))
                 .thenThrow(new AssertionError("unprovable output passed the recovery boundary: " + scenario));
         VariableStore reference = engine.variableStore(run.getId());
 
@@ -148,6 +155,24 @@ class WorkflowEngineOutputRecoveryAdversarialTest {
 
         assertThat(engine.variableStore(run.getId()).nodeOutput("source").value())
                 .isEqualTo(java.util.Map.of("value", 1));
+    }
+
+    @Test void completeLargeOutputRemainsAvailableAfterRecovery() throws Exception {
+        String text = "界".repeat(10000);
+        String json = new ObjectMapper().writeValueAsString(java.util.Map.of("value", text));
+        when(nodes.findByRunId(run.getId())).thenReturn(List.of(source(json, sha(json), null)));
+        engine.initVariablesIfAbsent(run);
+        assertThat(engine.variableStore(run.getId()).resolve("nodes.source.output.value")).contains(text);
+        assertThat(engine.variableStore(run.getId()).nodeOutput("source").truncated()).isFalse();
+    }
+
+    @ParameterizedTest @org.junit.jupiter.params.provider.NullAndEmptySource
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"{", "[]", "null", "{} {}"})
+    void damagedInputNeverBecomesEmptyInput(String json) {
+        run.setInputJson(json);
+        assertThatThrownBy(() -> engine.initVariablesIfAbsent(run)).isInstanceOf(NodeFailedException.class)
+                .hasMessageContaining("运行输入");
+        verifyNoInteractions(nodes, registry);
     }
 
     @Test

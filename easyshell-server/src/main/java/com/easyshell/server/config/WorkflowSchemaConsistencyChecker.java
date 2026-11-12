@@ -58,7 +58,8 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
     /** Flyway 纳管的工作流 JPA 实体（顺序即校验顺序） */
     private static final List<Class<?>> WORKFLOW_ENTITIES = List.of(
             Workflow.class, WorkflowVersion.class, WorkflowRun.class,
-            WorkflowNodeRun.class, WorkflowApproval.class, WorkflowDispatchApprovalBinding.class);
+            WorkflowNodeRun.class, WorkflowApproval.class, WorkflowDispatchApprovalBinding.class,
+            com.easyshell.server.model.entity.DispatchConfirmation.class);
 
     private final DataSource dataSource;
 

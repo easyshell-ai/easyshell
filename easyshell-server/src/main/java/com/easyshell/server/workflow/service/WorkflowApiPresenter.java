@@ -112,9 +112,9 @@ public class WorkflowApiPresenter {
                 // 落库保留原文供审计，但出站前必须与 run 级快照同样脱敏（§6.7.3 出口 1/2，
                 // 复用同一个 SensitiveDataFilter，不写第二套掩码）。
                 .input(readMap(mask(nodeRun.getInputJson())))
-                .output(readMap(mask(nodeRun.getOutputJson())))
+                .output(nodeOutput(nodeRun))
                 .errorMessage(mask(nodeRun.getErrorMessage()))
-                .warningMessage(nodeRun.getWarningMessage())
+                .warningMessage(mask(nodeRun.getWarningMessage()))
                 .createdAt(nodeRun.getCreatedAt())
                 .startedAt(nodeRun.getStartedAt())
                 .finishedAt(nodeRun.getFinishedAt())
@@ -192,6 +192,26 @@ public class WorkflowApiPresenter {
     /** §6.7.3 出口 1/2：run 级快照出站前脱敏（掩码统一 ***） */
     private String mask(String json) {
         return json == null ? null : sensitiveDataFilter.filter(json);
+    }
+
+    /** Explicit legacy preview/corruption markers without exposing stored fingerprints. */
+    private Map<String, Object> nodeOutput(WorkflowNodeRun row) {
+        String json = row.getOutputJson();
+        if (json == null) return null;
+        if (row.getPreviewSha256() != null) {
+            return Map.of("_outputState", "preview", "preview", mask(json));
+        }
+        try {
+            Object value = objectMapper.readerFor(Object.class)
+                    .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(json);
+            if (value instanceof Map<?, ?>) return readMap(mask(json));
+            Map<String, Object> wrapped = new LinkedHashMap<>();
+            wrapped.put("_outputState", "complete");
+            wrapped.put("result", sensitiveDataFilter.filterJson(value));
+            return wrapped;
+        } catch (Exception invalid) {
+            return Map.of("_outputState", "damaged", "message", "保存的节点输出损坏");
+        }
     }
 
     private Map<String, Object> readMap(String json) {

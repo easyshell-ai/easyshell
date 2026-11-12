@@ -44,13 +44,13 @@ class HostManageToolSecurityTest {
         var second = singleton.forUser(2L, null);
 
         assertTrue(first.removeHost("a").contains("已提交"));
-        assertTrue(second.removeHost("a").contains("拒绝"));
+        assertTrue(second.removeHost("a").contains("已提交"));
         assertTrue(singleton.removeHost("a").contains("拒绝"));
-        admin.setRole("viewer");
+        admin.setStatus(0);
         assertTrue(first.removeHost("a").contains("拒绝"));
         verify(users, times(2)).findById(1L);
         verify(users).findById(2L);
-        verify(service, times(1)).uninstall("a");
+        verify(service, times(2)).uninstall("a");
     }
 
     @Test
@@ -62,6 +62,7 @@ class HostManageToolSecurityTest {
         assertTrue(tool.removeHost("a").contains("拒绝"));
         User user = new User();
         user.setRole("admin");
+        user.setStatus(0);
         when(users.findById(7L)).thenReturn(Optional.of(user), Optional.of(user), Optional.empty());
         var bound = tool.forUser(7L, null);
         assertTrue(bound.addHost("ip", 22, "u", "p").contains("拒绝"));
@@ -87,7 +88,7 @@ class HostManageToolSecurityTest {
         assertTrue(bound.removeHost("a").contains("已提交"));
         verify(service).startProvisionAsync(3L);
         verify(service).startUninstallAsync(3L);
-        user.setRole("viewer");
+        user.setStatus(0);
         assertTrue(bound.removeHost("a").contains("拒绝"));
         verify(service, times(1)).uninstall("a");
     }

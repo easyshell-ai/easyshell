@@ -24,4 +24,6 @@ public interface AuditLogService {
     Page<AuditLog> findByResourceType(String resourceType, Pageable pageable);
 
     Page<AuditLog> findByAction(String action, Pageable pageable);
+
+    Page<AuditLog> search(Long userId, String resourceType, String action, Pageable pageable);
 }

@@ -31,7 +31,12 @@ class InspectExecutionServiceTest {
             return report;
         });
 
-        new InspectExecutionService(tasks, reports, jdbc).create(scheduled, request);
+        var service=new InspectExecutionService(tasks,reports,jdbc);
+        var dataSource=new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                "jdbc:h2:mem:inspect_"+java.util.UUID.randomUUID()+";DB_CLOSE_DELAY=-1","sa","");
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"transactionManager",
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(dataSource));
+        service.create(scheduled, request);
 
         verify(tasks).createAndDispatch(request, 42L);
         verify(jdbc).update(anyString(), eq(9L), eq("task-1"));

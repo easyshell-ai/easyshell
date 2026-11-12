@@ -158,6 +158,7 @@ class ScriptExecNodeExecutorTest {
         expressionEvaluator = new ExpressionEvaluator(objectMapper);
         approvalStore = new WorkflowApprovalStore(approvalRepository, entityManager, transactionManager);
         properties = new WorkflowProperties();
+        properties.getApproval().setDispatchEnabled(false); // Isolated legacy rendering/dispatch tests; exact intent is tested end to end separately.
         properties.getEngine().setDefaultNodeTimeoutSec(300);
         properties.getEngine().setPollIntervalMs(50);
 
@@ -205,6 +206,7 @@ class ScriptExecNodeExecutorTest {
                 List.of(new com.easyshell.server.workflow.gate.WorkflowApprovalEvidenceVerifier(
                         approvalRepository), mock(DispatchEvidenceVerifier.class)), acl,
                 new HostIdentityService(jdbc, agentRepository), targetSnapshots);
+        com.easyshell.server.workflow.WorkflowTestUsers.active(taskService);
 
         executor = new ScriptExecNodeExecutor(taskService, mock(ClusterService.class),
                 mock(TagService.class), agentRepository, jobRepository, taskRepository,

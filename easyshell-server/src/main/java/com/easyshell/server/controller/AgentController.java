@@ -56,6 +56,8 @@ public class AgentController {
     private final TaskRepository taskRepository;
     private final TaskTargetSnapshotRepository taskTargetSnapshotRepository;
     private final HostAclService hostAclService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess liteUsers;
 
     @Value("${easyshell.agent.register-secret:}")
     private String registerSecret;
@@ -187,12 +189,9 @@ public class AgentController {
     }
 
     private boolean isAdministrator(Authentication auth) {
-        if (auth == null) {
-            return false;
-        }
-        return auth.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_SUPER_ADMIN")
-                        || a.getAuthority().equals("ROLE_ADMIN"));
+        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long actor)) return false;
+        liteUsers.requireActive(actor);
+        return true;
     }
 
     private boolean hasValidRegisterSecret(HttpServletRequest request) {

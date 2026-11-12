@@ -327,7 +327,7 @@ public class OrchestratorEngine {
                     CompletableFuture<Boolean> confirmation = null;
                     try {
                         int timeout = agenticConfigService.getInt("ai.plan.confirmation-timeout", 300);
-                        var pendingPlan = planConfirmationManager.waitForConfirmation(request.getSessionId(), timeout);
+                        var pendingPlan = planConfirmationManager.waitForConfirmation(request.getSessionId(), request.getUserId(), timeout);
                         confirmation = pendingPlan.future();
                         pendingConfirmation.set(confirmation);
                         if (cancelled.get() || sink.isCancelled()) {
@@ -674,7 +674,7 @@ public class OrchestratorEngine {
                 monitoringTool.forUser(userId, sourceIp), auditQueryTool.forUser(userId, sourceIp), scheduledTaskTool.forUser(userId, sourceIp),
                 subAgentTool, delegateTaskTool.forUser(userId, sourceIp), getTaskResultTool.forUser(userId, sourceIp),
                 dateTimeTool, webFetchTool, webSearchTool,
-                calculatorTool, textProcessTool, notificationTool,
+                calculatorTool, textProcessTool, notificationTool.forUser(userId,sourceIp),
                 dataFormatTool, encodingTool
         ));
         tools.add(knowledgeBaseTool);

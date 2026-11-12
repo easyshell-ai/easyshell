@@ -36,8 +36,7 @@ public class SopController {
             @RequestParam(defaultValue = "20") int size, Authentication auth) {
         User user = currentUser(auth);
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "confidence"));
-        List<AiSopTemplate> visible = sopTemplateRepository.findByUserIdIsNullOrUserId(user.getId()).stream()
-                .filter(sop -> sop.getUserId() == null || user.getId().equals(sop.getUserId()))
+        List<AiSopTemplate> visible = sopTemplateRepository.findAll().stream()
                 .filter(sop -> category == null || category.isBlank() || category.equals(sop.getCategory()))
                 .sorted(Comparator.comparing(AiSopTemplate::getConfidence,
                         Comparator.nullsLast(Comparator.reverseOrder())))
@@ -82,9 +81,7 @@ public class SopController {
 
     @PostMapping("/extract")
     public R<String> triggerExtraction(Authentication auth) {
-        if (!"super_admin".equals(currentUser(auth).getRole())) {
-            throw new BusinessException(403, "SOP_FORBIDDEN");
-        }
+        currentUser(auth);
         sopExtractor.extractSopPatterns();
         return R.ok("SOP extraction triggered");
     }
@@ -102,8 +99,7 @@ public class SopController {
     }
 
     private static void requireAccess(AiSopTemplate sop, User user, boolean write) {
-        if (sop.getUserId() == null ? write && !"super_admin".equals(user.getRole())
-                : !sop.getUserId().equals(user.getId())) {
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus())) {
             throw new BusinessException(403, "SOP_FORBIDDEN");
         }
     }

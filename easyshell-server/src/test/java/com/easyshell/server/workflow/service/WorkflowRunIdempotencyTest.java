@@ -45,6 +45,7 @@ class WorkflowRunIdempotencyTest {
                 mock(WorkflowEngine.class), mock(AuditLogService.class), properties,
                 new ObjectMapper(), mock(PlatformTransactionManager.class));
         ReflectionTestUtils.setField(service, "provenanceService", mock(WorkflowRunProvenanceService.class));
+        com.easyshell.server.workflow.WorkflowTestUsers.active(service);
 
         assertThat(service.trigger(1L, 2L, Map.of(), 42L, "key", "manual")).isSameAs(first);
         assertThatThrownBy(() -> service.trigger(3L, 2L, Map.of(), 42L, "key", "manual"))

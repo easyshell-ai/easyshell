@@ -63,8 +63,10 @@ public class TaskController {
     private final TaskTargetSnapshotRepository targetSnapshots;
     private final TaskAccessQueryRepository taskAccessQueries;
 
-    private static final String TASK_IDENTITY_UNAVAILABLE =
-            "TASK_RESOURCE_IDENTITY_UNAVAILABLE: task host identity cannot be verified";
+    private com.easyshell.server.security.LiteUserAccess liteUsers;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setLiteUsers(com.easyshell.server.security.LiteUserAccess liteUsers) { this.liteUsers = liteUsers; }
 
     @PostMapping
     public R<?> create(@Valid @RequestBody TaskCreateRequest request, Authentication auth,
@@ -89,12 +91,17 @@ public class TaskController {
             Script script = scriptAccess.requireRead(userId, request.getScriptId());
             rejectAmbiguousScript(request);
             scriptContent = script.getContent();
+            request.setScriptType(script.getScriptType());
         }
 
         if (scriptContent != null && request.getParameters() != null && !request.getParameters().isEmpty()) {
+            if (!ScriptParameterUtils.findMissingParameters(scriptContent, request.getParameters()).isEmpty()) {
+                throw new BusinessException(400, "Missing parameter values");
+            }
             scriptContent = ScriptParameterUtils.substituteParameters(scriptContent, request.getParameters());
             request.setScriptContent(scriptContent);
             request.setScriptId(null);
+            request.setParameters(null);
         }
 
         if (scriptContent != null && !scriptContent.isBlank()) {
@@ -118,93 +125,12 @@ public class TaskController {
     @Transactional
     public R<Task> submitForApproval(@Valid @RequestBody TaskCreateRequest request, Authentication auth,
                                      HttpServletRequest httpRequest) {
-        Long userId = scriptActor(auth);
-
-        String scriptContent = request.getScriptContent();
-        String scriptType = "shell";
-        if (request.getScriptId() != null) {
-            Script script = scriptAccess.requireRead(userId, request.getScriptId());
-            rejectAmbiguousScript(request);
-            scriptContent = script.getContent();
-            scriptType = script.getScriptType();
-        }
-
-        if (scriptContent != null && request.getParameters() != null && !request.getParameters().isEmpty()) {
-            scriptContent = ScriptParameterUtils.substituteParameters(scriptContent, request.getParameters());
-        }
-
-        if (scriptContent == null || scriptContent.isBlank()) {
-            return R.fail(400, "Script content is required");
-        }
-
-        // Re-assess risk to confirm it truly needs approval
-        RiskAssessment risk = riskEngine.assessScript(scriptContent);
-        if (risk.getOverallRisk() == RiskLevel.LOW) {
-            return R.fail(400, "Script does not require approval");
-        }
-
-        // Resolve agent IDs from clusterIds/tagIds (same logic as TaskServiceImpl)
-        Set<String> resolvedAgentIds = new LinkedHashSet<>();
-        if (request.getAgentIds() != null) {
-            resolvedAgentIds.addAll(request.getAgentIds());
-        }
-        if (request.getClusterIds() != null && !request.getClusterIds().isEmpty()) {
-            resolvedAgentIds.addAll(clusterService.getAgentIdsByClusterIds(request.getClusterIds()));
-        }
-        if (request.getTagIds() != null && !request.getTagIds().isEmpty()) {
-            resolvedAgentIds.addAll(tagService.getAgentIdsByTagIds(request.getTagIds()));
-        }
-
-        if (resolvedAgentIds.isEmpty()) {
-            return R.fail(400, "At least one agent must be specified");
-        }
-
-        List<TaskTargetSnapshot.Target> targets = new ArrayList<>();
-        for (String agentId : resolvedAgentIds.stream().sorted().toList()) {
-            var identity = hostIdentityService.lock(agentId);
-            if (!identity.active() || identity.generation() <= 0 || !agentRepository.existsById(agentId)
-                    || !hostAclService.allowedForGeneration(userId, agentId, identity.generation(), HostAclService.Permission.EXECUTE)) {
-                throw new BusinessException(403, "Host execute permission required");
-            }
-            targets.add(new TaskTargetSnapshot.Target(agentId, identity.generation()));
-        }
-
-        try {
-            Task task = new Task();
-            task.setId("task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-            task.setName(request.getName());
-            task.setScriptId(request.getScriptId());
-            task.setScriptContent(scriptContent);
-            task.setScriptType(scriptType);
-            task.setTimeoutSeconds(request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : 600);
-            task.setStatus(6); // pending approval
-            task.setTotalCount(resolvedAgentIds.size());
-            task.setSuccessCount(0);
-            task.setFailedCount(0);
-            task.setCreatedBy(userId);
-            task.setSource("manual");
-            task.setRiskLevel(risk.getOverallRisk().name());
-            task.setApprovalStatus("pending");
-            task.setTargetAgentIds(objectMapper.writeValueAsString(new ArrayList<>(resolvedAgentIds)));
-            taskRepository.save(task);
-            targetSnapshots.create(new TaskTargetSnapshot(task.getId(), targets));
-
-            auditLogService.log(userId, AuditUsers.name(auth), "SUBMIT_APPROVAL", "task",
-                    task.getId(), request.getName(), httpRequest.getRemoteAddr(), "pending");
-
-            log.info("Manual task {} submitted for approval by user {}, risk level: {}",
-                    task.getId(), userId, risk.getOverallRisk());
-
-            return R.ok(task);
-        } catch (Exception e) {
-            log.error("Failed to create pending approval task", e);
-            throw new IllegalStateException("Failed to submit for approval", e);
-        }
+        return R.ok(taskService.submitForConfirmation(request, scriptActor(auth), "manual", httpRequest.getRemoteAddr()));
     }
 
     @GetMapping("/list")
     public R<List<Task>> list(Authentication auth) {
-        return R.ok(taskAccessQueries.list((Long) auth.getPrincipal()));
+        return R.ok(taskAccessQueries.list(scriptActor(auth)));
     }
 
     @GetMapping("/page")
@@ -213,42 +139,15 @@ public class TaskController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             Authentication auth) {
-        return R.ok(taskAccessQueries.page((Long) auth.getPrincipal(), status, page, size));
+        return R.ok(taskAccessQueries.page(scriptActor(auth), status, page, size));
     }
 
     @GetMapping("/{taskId}")
     public R<TaskDetailVO> detail(@PathVariable String taskId, Authentication auth) {
-        Long actor = (Long) auth.getPrincipal();
-        String currentRole = taskAccessQueries.currentRole(actor);
-        Authentication currentAuth = new UsernamePasswordAuthenticationToken(actor, null,
-                List.of(new SimpleGrantedAuthority("ROLE_" + currentRole.toUpperCase(Locale.ROOT))));
+        scriptActor(auth);
         TaskDetailVO detail = taskService.getTaskDetail(taskId);
-        requireAccess(currentAuth, detail.getTask().getCreatedBy());
-        var snapshot = targetSnapshots.findComplete(taskId).orElseThrow(this::taskIdentityUnavailable);
-        Set<String> targetIds = new HashSet<>();
-        for (var target : snapshot.targets()) targetIds.add(target.agentId());
-        if (!Objects.equals(detail.getTask().getTotalCount(), targetIds.size())
-                || detail.getJobs() == null
-                || detail.getJobs().stream().anyMatch(job -> !targetIds.contains(job.getAgentId()))) {
-            throw taskIdentityUnavailable();
-        }
-        Long userId = (Long) auth.getPrincipal();
-        for (var target : snapshot.targets()) {
-            if (!hostAclService.allowedForGeneration(userId, target.agentId(), target.generation(), HostAclService.Permission.VIEW)) {
-                throw new BusinessException(403, "Host view permission required");
-            }
-        }
         var nodes = nodeRunRepository.findByTaskId(taskId);
-        var provenanceRuns = taskAccessQueries.provenanceRunIds(taskId);
-        Set<String> nodeRunIds = new HashSet<>();
-        for (var node : nodes) nodeRunIds.add(node.getRunId());
-        if (("workflow".equals(detail.getTask().getSource()) && nodes.isEmpty())
-                || !nodeRunIds.containsAll(provenanceRuns)
-                || !new HashSet<>(provenanceRuns).containsAll(nodeRunIds)) {
-            throw taskIdentityUnavailable();
-        }
-        if (!nodes.isEmpty()) {
-            for (var node : nodes) workflowAccess.requireRunAccess(node.getRunId(), currentAuth);
+        if (nodes != null && !nodes.isEmpty()) {
             var node = nodes.get(0);
             detail.setWorkflowSource(new TaskDetailVO.WorkflowSource(node.getRunId(), node.getNodeKey(), node.getAttempt()));
         }
@@ -257,17 +156,14 @@ public class TaskController {
 
     @GetMapping("/agent/{agentId}/jobs")
     public R<List<Job>> agentJobs(@PathVariable String agentId, Authentication auth) {
-        return R.ok(taskAccessQueries.agentJobs((Long) auth.getPrincipal(), agentId));
-    }
-
-    private BusinessException taskIdentityUnavailable() {
-        return new BusinessException(503, TASK_IDENTITY_UNAVAILABLE);
+        return R.ok(taskAccessQueries.agentJobs(scriptActor(auth), agentId));
     }
 
     private Long scriptActor(Authentication auth) {
         if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long userId)) {
             throw new BusinessException(401, "Authentication required");
         }
+        liteUsers.requireActive(userId);
         return userId;
     }
 
@@ -277,15 +173,4 @@ public class TaskController {
         }
     }
 
-    private void requireAccess(Authentication auth, Long createdBy) {
-        if (!isAdmin(auth) && !((Long) auth.getPrincipal()).equals(createdBy)) {
-            throw new BusinessException(403, "Not allowed to access this task");
-        }
-    }
-
-    private boolean isAdmin(Authentication auth) {
-        return auth.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_SUPER_ADMIN")
-                        || a.getAuthority().equals("ROLE_ADMIN"));
-    }
 }

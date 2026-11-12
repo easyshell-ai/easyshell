@@ -173,7 +173,7 @@ EasyShell 提供两个配套组件，把平台能力装进你的 AI 助手：
 }
 ```
 
-> 请替换为你自己的账号。采用零配置 Docker 部署时，初始管理员密码为随机生成，并只在服务端日志中打印一次（`docker logs easyshell-server | grep 'initial admin password'`）。
+> 请将示例凭据替换为浏览器初始化时创建的账号。Docker 部署保存私有初始化凭据，不创建默认账号，也不在日志中打印密码。
 
 不想手动改配置文件？自动安装器会识别 OpenCode、Cursor 或 Claude Desktop 并代为写入配置块 —— 由于文件包含密码，生成时会设置为 `0600` 权限：
 
@@ -458,9 +458,18 @@ docker compose up -d
 默认路径无需本地构建 —— 预构建镜像将自动从 [Docker Hub](https://hub.docker.com/u/laolupaojiao) 拉取；
 如需运行当前源码（包含尚未发布的安全修复），请使用 `--build`。
 
-访问 `http://localhost:18880` → 使用 `easyshell` 登录。初始密码在首次启动时随机生成，并在服务端日志中打印一次
-（`docker logs easyshell-server | grep 'initial admin password'`），登录后请立即修改；也可在 `.env` 中设置
-`EASYSHELL_ADMIN_PASSWORD` 自行指定。
+新部署访问 `http://localhost:18880/setup`，输入部署初始化凭据，自选用户名和密码创建首账号，再正常登录。
+`init-secrets` 将凭据生成并持久化到私有 secrets 卷的 `/secrets/setup_token`（权限 `0600`），通过私有
+`server.env` 传入应用，不写入日志或普通系统配置。关闭录屏、共享屏幕和终端记录，仅在可信私密终端人工查看：
+
+```bash
+docker compose exec -T easyshell-server cat /secrets/setup_token | LESSHISTFILE=/dev/null LESSSECURE=1 less -S
+```
+
+不要重定向、截图、上传或粘贴到共享日志及聊天。可在受保护的 `.env`（`chmod 600 .env`）中设置
+`EASYSHELL_SETUP_TOKEN`；原生部署须设置该环境变量或 `easyshell.setup.token`，未配置时禁止初始化并提示。
+升级保留数据库及 secrets 卷：原账号保留，初始化保持关闭，不自动重建默认账号；所有账号禁用时需要显式运维恢复。
+这些变更需使用当前分支构建的镜像。
 
 部署到其他机器上的 agent 需要一个可达的服务器地址：在 `.env` 中设置 `PROVISION_SERVER_URL`，
 或在 UI 的「系统管理 → 系统配置」中设置 `server.external-url`。

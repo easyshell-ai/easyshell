@@ -1,7 +1,7 @@
 package com.easyshell.server.config;
 
 import com.easyshell.server.ai.service.AiSchedulerService;
-import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.SetupService;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -20,16 +20,16 @@ import static org.mockito.Mockito.*;
 
 class HostAclStartupBarrierTest {
     @Test
-    void runnerOpensOnlyAfterMigrationDataAndSchedulerInitialization() {
-        var acl = mock(HostAclService.class);
+    void runnerOpensOnlyAfterIdentityDataAndSchedulerInitialization() {
+        var setup = mock(SetupService.class);
         var initializer = mock(DataInitializer.class);
         var scheduler = mock(AiSchedulerService.class);
         var barrier = new HostAclStartupBarrier();
-        doAnswer(invocation -> { assertFalse(barrier.isOpen()); return null; }).when(acl).migrateExisting();
+        doAnswer(invocation -> { assertFalse(barrier.isOpen()); return null; }).when(setup).initializeIdentityState();
         doAnswer(invocation -> { assertFalse(barrier.isOpen()); return null; }).when(scheduler).init();
-        new HostAclMigrationRunner(acl, initializer, barrier, scheduler).run(null);
-        var order = inOrder(initializer, acl, scheduler);
-        order.verify(acl).migrateExisting();
+        new HostAclMigrationRunner(setup, initializer, barrier, scheduler).run(null);
+        var order = inOrder(initializer, setup, scheduler);
+        order.verify(setup).initializeIdentityState();
         order.verify(initializer).initialize();
         order.verify(scheduler).init();
         assertTrue(barrier.isOpen());
@@ -37,11 +37,11 @@ class HostAclStartupBarrierTest {
 
     @Test
     void migrationFailureKeepsGateClosed() {
-        var acl = mock(HostAclService.class);
+        var setup = mock(SetupService.class);
         var scheduler = mock(AiSchedulerService.class);
         var barrier = new HostAclStartupBarrier();
-        doThrow(new IllegalStateException("database unavailable")).when(acl).migrateExisting();
-        var runner = new HostAclMigrationRunner(acl, mock(DataInitializer.class), barrier, scheduler);
+        doThrow(new IllegalStateException("database unavailable")).when(setup).initializeIdentityState();
+        var runner = new HostAclMigrationRunner(setup, mock(DataInitializer.class), barrier, scheduler);
         assertThrows(IllegalStateException.class, () -> runner.run(null));
         assertFalse(barrier.isOpen());
         verifyNoInteractions(scheduler);
@@ -50,7 +50,9 @@ class HostAclStartupBarrierTest {
     @Test
     void filterBlocksHttpAndWebSocketUpgradeUntilOpen() throws Exception {
         var barrier = new HostAclStartupBarrier();
-        var filter = new HostAclStartupFilter(barrier);
+        var setup = mock(SetupService.class);
+        when(setup.isInitialized()).thenReturn(true);
+        var filter = new HostAclStartupFilter(barrier, setup);
         var request = new MockHttpServletRequest("GET", "/ws/terminal/host");
         request.addHeader("Upgrade", "websocket");
         var response = new MockHttpServletResponse();

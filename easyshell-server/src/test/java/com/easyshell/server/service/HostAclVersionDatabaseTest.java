@@ -44,24 +44,24 @@ class HostAclVersionDatabaseTest {
             jdbc.queryForObject("SELECT acl_version FROM host_identity WHERE agent_id = 'host' FOR UPDATE", Long.class);
             return new HostIdentityService.Identity("host", 1, true);
         });
-        var factory = new ProxyFactory(new HostAclService(new HostAclRepository(jdbc), identities, agents, users, audit));
+        var factory = new ProxyFactory(new HistoricalHostAclService(new HostAclRepository(jdbc), identities, agents, users, audit));
         factory.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(ds), new AnnotationTransactionAttributeSource()));
-        var service = (HostAclService) factory.getProxy();
+        var service = (HistoricalHostAclService) factory.getProxy();
         var snapshot = service.snapshot(1L, "host", "ROLE", "operator");
         assertEquals(Set.of("FUTURE"), snapshot.permissions());
-        service.applyPreset(1L, "host", "ROLE", "operator", HostAclService.Preset.OPERATE, 1L, 0L, snapshot.permissions(), true);
+        service.applyPreset(1L, "host", "ROLE", "operator", HistoricalHostAclService.Preset.OPERATE, 1L, 0L, snapshot.permissions(), true);
         assertEquals(Set.of("FUTURE", "VIEW", "EXECUTE", "TERMINAL"), service.snapshot(1L, "host", "ROLE", "operator").permissions());
-        assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> service.applyPreset(1L, "host", "ROLE", "operator", HostAclService.Preset.READ_ONLY, 1L, 0L, snapshot.permissions(), false));
+        assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> service.applyPreset(1L, "host", "ROLE", "operator", HistoricalHostAclService.Preset.READ_ONLY, 1L, 0L, snapshot.permissions(), false));
         var updated = service.snapshot(1L, "host", "ROLE", "operator");
-        assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> service.applyPreset(1L, "host", "ROLE", "operator", HostAclService.Preset.READ_ONLY, 1L, updated.aclVersion(), Set.of("VIEW"), false));
-        assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> service.applyPreset(1L, "host", "ROLE", "operator", HostAclService.Preset.READ_ONLY, 2L, updated.aclVersion(), updated.permissions(), false));
-        service.applyPreset(1L, "host", "ROLE", "operator", HostAclService.Preset.OPERATE, 1L, updated.aclVersion(), updated.permissions(), true);
+        assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> service.applyPreset(1L, "host", "ROLE", "operator", HistoricalHostAclService.Preset.READ_ONLY, 1L, updated.aclVersion(), Set.of("VIEW"), false));
+        assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> service.applyPreset(1L, "host", "ROLE", "operator", HistoricalHostAclService.Preset.READ_ONLY, 2L, updated.aclVersion(), updated.permissions(), false));
+        service.applyPreset(1L, "host", "ROLE", "operator", HistoricalHostAclService.Preset.OPERATE, 1L, updated.aclVersion(), updated.permissions(), true);
         assertEquals(updated, service.snapshot(1L, "host", "ROLE", "operator"));
         doThrow(new DataAccessResourceFailureException("audit failed"))
                 .when(audit).logSync(any(), any(), any(), any(), any(), any(), isNull(), any());
-        assertThrows(DataAccessResourceFailureException.class, () -> service.applyPreset(1L, "host", "ROLE", "operator", HostAclService.Preset.READ_ONLY, 1L, updated.aclVersion(), updated.permissions(), false));
+        assertThrows(DataAccessResourceFailureException.class, () -> service.applyPreset(1L, "host", "ROLE", "operator", HistoricalHostAclService.Preset.READ_ONLY, 1L, updated.aclVersion(), updated.permissions(), false));
         assertEquals(updated, service.snapshot(1L, "host", "ROLE", "operator"));
-        assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> service.applyPreset(1L, "host", "ROLE", "viewer", HostAclService.Preset.OPERATE, 1L, updated.aclVersion(), Set.of(), true));
+        assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> service.applyPreset(1L, "host", "ROLE", "viewer", HistoricalHostAclService.Preset.OPERATE, 1L, updated.aclVersion(), Set.of(), true));
     }
     @Test
     void actualSingleChangesAdvanceVersionAndAuditFailureRollsBackBoth() {
@@ -84,21 +84,21 @@ class HostAclVersionDatabaseTest {
             jdbc.queryForObject("SELECT acl_version FROM host_identity WHERE agent_id = 'host' FOR UPDATE", Long.class);
             return new HostIdentityService.Identity("host", 1, true);
         });
-        var factory = new ProxyFactory(new HostAclService(new HostAclRepository(jdbc), identities, agents, users, audit));
+        var factory = new ProxyFactory(new HistoricalHostAclService(new HostAclRepository(jdbc), identities, agents, users, audit));
         factory.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(ds), new AnnotationTransactionAttributeSource()));
-        var service = (HostAclService) factory.getProxy();
+        var service = (HistoricalHostAclService) factory.getProxy();
 
-        service.change(1L, "host", "ROLE", "operator", HostAclService.Permission.VIEW, true, 1L);
-        service.change(1L, "host", "ROLE", "operator", HostAclService.Permission.VIEW, true, 1L);
+        service.change(1L, "host", "ROLE", "operator", HistoricalHostAclService.Permission.VIEW, true, 1L);
+        service.change(1L, "host", "ROLE", "operator", HistoricalHostAclService.Permission.VIEW, true, 1L);
         assertEquals(1L, jdbc.queryForObject("SELECT acl_version FROM host_identity", Long.class));
         doThrow(new DataAccessResourceFailureException("audit failed"))
                 .when(audit).logSync(any(), any(), any(), any(), any(), any(), isNull(), any());
-        assertThrows(DataAccessResourceFailureException.class, () -> service.change(1L, "host", "ROLE", "operator", HostAclService.Permission.VIEW, false, 1L));
+        assertThrows(DataAccessResourceFailureException.class, () -> service.change(1L, "host", "ROLE", "operator", HistoricalHostAclService.Permission.VIEW, false, 1L));
         assertEquals(1L, jdbc.queryForObject("SELECT acl_version FROM host_identity", Long.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM host_acl_grant", Integer.class));
         reset(audit);
-        service.change(1L, "host", "ROLE", "operator", HostAclService.Permission.VIEW, false, 1L);
-        service.change(1L, "host", "ROLE", "operator", HostAclService.Permission.VIEW, false, 1L);
+        service.change(1L, "host", "ROLE", "operator", HistoricalHostAclService.Permission.VIEW, false, 1L);
+        service.change(1L, "host", "ROLE", "operator", HistoricalHostAclService.Permission.VIEW, false, 1L);
         assertEquals(2L, jdbc.queryForObject("SELECT acl_version FROM host_identity", Long.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM host_acl_grant", Integer.class));
     }

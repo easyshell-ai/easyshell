@@ -1,4 +1,19 @@
 {
+  "setup": {
+    "tokenLength": "Setup token must be at most 4096 characters",
+    "usernameLength": "Username must contain 3–64 characters",
+    "passwordLength": "Password must contain 6–128 characters",
+    "emailLength": "Email must be at most 128 characters",
+    "title": "Set up EasyShell",
+    "description": "Verify your deployment token and create the first account. All active accounts have the same global capabilities.",
+    "token": "Deployment setup token",
+    "tokenRequired": "Enter the deployment setup token",
+    "tokenHint": "Use the setup token configured for this deployment.",
+    "emailInvalid": "Enter a valid email address",
+    "submit": "Complete setup and sign in",
+    "failed": "Setup could not be completed. Check your token and details, then retry.",
+    "statusFailed": "Unable to check setup status. Check your connection and retry."
+  },
   "channelIdentity": {
     "temporarilyUnavailable": "Channel AI is temporarily unavailable."
   },
@@ -208,6 +223,9 @@
     }
   },
   "config": {
+    "secretHint": "Leave blank to keep the existing secret. Enter a new value to replace it; this item is not saved while blank.",
+    "secretPlaceholder": "Enter a new secret to replace the stored value",
+    "secretUnchanged": "Secret unchanged. Enter a new value before saving this item.",
     "title": "System Configuration",
     "createConfig": "New Config",
     "editConfig": "Edit Config",
@@ -372,7 +390,7 @@
     "commandExists": "This command already exists",
     "scriptRequired": "Please enter script content to assess",
     "bannedCommands": "Banned Commands",
-    "bannedDescription": "Banned commands require admin approval for both AI and manual execution",
+    "bannedDescription": "Banned commands are blocked for AI and manual execution and cannot be confirmed for execution",
     "highCommands": "High Risk Commands",
     "highDescription": "High risk commands require manual approval before execution",
     "lowCommands": "Low Risk Commands",
@@ -569,6 +587,9 @@
     }
   },
   "scheduled": {
+    "executionAccount": "Execution account",
+    "executionAccountHint": "Runs use this active account. Rebind here if it is disabled; the creator remains unchanged.",
+    "executionAccountRequired": "Choose an active execution account",
     "title": "Scheduled Tasks",
     "createTask": "New Task",
     "editTask": "Edit Scheduled Task",
@@ -700,6 +721,17 @@
     }
   },
   "reports": {
+    "executionRejected": "Execution rejected",
+    "executionExpired": "Confirmation expired",
+    "executionInvalid": "Execution evidence invalid",
+    "executionBlocked": "Execution blocked",
+    "executionUnknown": "Execution result unknown — do not retry automatically",
+    "postprocess": "AI / notification post-processing",
+    "deliveryHint": "Execution success does not mean a notification was delivered. Check the separate post-processing result.",
+    "postprocessStates": { "pending": "Pending", "processing_unknown": "Processing outcome unknown — notification will not be resent automatically", "completed": "Completed", "completed_delivered": "Post-processing completed; notification delivered", "completed_notification_failed": "Post-processing completed; notification failed", "completed_skipped": "Post-processing completed; notification skipped", "failed_unknown": "Failed or outcome unknown — notification will not be resent automatically", "schedule_missing": "Source schedule unavailable" },
+    "pendingConfirmation": "Awaiting your risk confirmation",
+    "pendingConfirmationHint": "This scheduled run is waiting for confirmation of its exact execution intent and targets. It has not failed or been dispatched.",
+    "reviewConfirmation": "Review pending confirmations",
     "historyUnavailable": "Some historical reports are unavailable because their source identities cannot be verified. Historical data has not been deleted.",
     "detailUnavailable": "Report details are unavailable. Please retry.",
     "title": "Inspection Reports",
@@ -726,7 +758,13 @@
     }
   },
   "approval": {
-    "title": "Task Approval",
+    "frozenIntent": "Frozen execution intent and targets",
+    "targetGeneration": "Identity generation {{generation}}",
+    "submittedBy": "Submitted by",
+    "timeout": "Execution timeout",
+    "expiresAt": "Confirmation expires",
+    "submitterOnly": "Only the submitting account can confirm or reject this operation. All accounts can review it.",
+    "title": "Task risk confirmation",
     "fetchError": "Failed to fetch pending approvals",
     "approveSuccess": "Task approved for execution",
     "approveError": "Approval failed",
@@ -743,8 +781,8 @@
       "createdAt": "Created At",
       "actions": "Actions"
     },
-    "confirmApprove": "Approve this task for execution?",
-    "confirmApproveDesc": "The task will be executed immediately after approval",
+    "confirmApprove": "Confirm your dangerous operation?",
+    "confirmApproveDesc": "Review the exact script and targets. Your confirmation is valid only for this operation and can be consumed once.",
     "confirmReject": "Reject this task?",
     "confirmRejectDesc": "The task will not be executed after rejection",
     "approve": "Approve",
@@ -1053,8 +1091,8 @@
   },
   "host": {
     "title": "Host Management",
-    "credentialListUnavailable": "Only agents you can view are shown; historical credentials are not associated because their ownership and host identity cannot be verified.",
-    "credentialOwnershipUnknown": "Ownership of historical credentials cannot be verified; credentials will not be associated by IP address.",
+    "credentialListUnavailable": "Connected agents are shown. Historical credentials cannot be reliably associated with these host identities.",
+    "credentialOwnershipUnknown": "Historical credentials cannot be bound to a current host by IP alone. Verify the host identity before taking action.",
     "remoteUninstallUnavailable": "Remote uninstall is temporarily unavailable. Deleting a record does not uninstall the remote agent.",
     "deleteDoesNotUninstall": "Deleting this record does not uninstall the remote agent.",
     "detail": "Host Details",
@@ -1498,6 +1536,18 @@
     "executionHistory": "Execution History"
   },
   "task": {
+    "confirmation": {
+      "status": "Risk confirmation: {{status}}",
+      "pending": "Awaiting your confirmation",
+      "confirmed": "Confirmed",
+      "consumed": "Confirmed and dispatched",
+      "expired": "Expired",
+      "rejected": "Rejected",
+      "expiresAt": "Valid until",
+      "openDispatched": "Open dispatched task",
+      "review": "Review and confirm",
+      "unavailable": "This operation cannot be confirmed. It may have expired, been decided, or be blocked."
+    },
     "historyVisibilityNotice": "Historical tasks whose identity cannot be verified and workflow tasks are temporarily not shown here. The data has not been deleted.",
     "title": "Task Execution",
     "hostExecuteDenied": "No execute permission",
@@ -1505,7 +1555,9 @@
     "hostPermissionsLoading": "Checking host execute permissions…",
     "hostPermissionsFailed": "Host permissions could not be checked. Retry before submitting.",
     "hostPermissionsIncomplete": "Some host permissions are unknown. Retry before selecting those hosts.",
-    "dynamicTargetsPermissionHint": "Dynamic target membership can change. The server performs the final permission check for all resolved hosts.",
+    "hostsLoading": "Loading hosts…",
+    "hostsFailed": "Hosts could not be loaded. Retry before submitting.",
+    "dynamicTargetsPermissionHint": "Dynamic target membership can change. The server verifies every resolved host before execution.",
     "create": "New Task",
     "runWorkflow": "Run workflow",
     "detailLoadFailed": "Failed to load task details",
@@ -1587,11 +1639,12 @@
       "high": "High Risk",
       "bannedCommands": "Banned Commands",
       "explanation": "Explanation",
-      "confirmHint": "This script contains high-risk commands and requires admin approval before execution. Submit for approval?",
-      "submitApproval": "Submit for Approval",
+      "confirmHint": "This script contains dangerous commands. Create a confirmation request, review the exact targets and intent, then confirm it yourself before execution.",
+      "submitApproval": "Review dangerous operation",
       "cancel": "Cancel",
-      "approvalSubmitted": "Submitted for approval. Please wait for admin review.",
-      "approvalFailed": "Failed to submit for approval"
+      "approvalSubmitted": "Risk confirmation created. Open task confirmations to review and confirm your operation.",
+      "approvalFailed": "Failed to submit for approval",
+      "notConfirmable": "This command is blocked and cannot be confirmed for execution. Change the script before retrying."
     }
   },
   "workflow": {
@@ -1686,7 +1739,7 @@
         "script-exec": "Run a script on target hosts via a real Task",
         "condition": "Evaluate an expression with true / false branches",
         "notify": "Push a message via webhook / email / bot",
-        "approval": "Suspend the run until an admin approves",
+        "approval": "Pause for business confirmation; dangerous execution requires a separate risk confirmation",
         "wait": "Continue after a delay in seconds",
         "start": "Declare workflow inputs; a run starts here",
         "transform": "Reshape upstream output into named fields",
@@ -1747,7 +1800,7 @@
           "example": "instructions: Find mounts above the threshold\ninput: ${nodes.check.output}\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}\n# invalid JSON triggers one repair retry"
         },
         "approval": {
-          "purpose": "Suspend the run until an admin decides.",
+          "purpose": "Pause for business confirmation by an active account. This does not replace confirmation of dangerous execution.",
           "when": "High-risk operations or explicit human confirmation.",
           "input": "Upstream output can be embedded in title/detail templates.",
           "output": "{ decision, comment, decidedBy }.",
@@ -1845,12 +1898,12 @@
       "scriptIdHint": "Leave empty to write the script inline. Stored with the definition only; execution uses script",
       "scriptIdPlaceholder": "Leave empty to write the script inline",
       "targets": "Target hosts",
-      "hostsLoading": "Checking available host permissions…",
+      "hostsLoading": "Loading hosts…",
       "retryHosts": "Retry",
-      "hostsFailed": "Host permissions could not be fully checked. Existing targets are preserved.",
+      "hostsFailed": "Hosts could not be loaded. Existing targets are preserved.",
       "hostsEmpty": "No executable hosts are available.",
       "hostsUnavailable": "Some saved targets are unavailable or no longer executable. They are preserved until you remove them.",
-      "dynamicTargetsPermissionHint": "Targets are resolved and permissions checked for each host at runtime; selection does not grant access.",
+      "dynamicTargetsPermissionHint": "Targets are resolved and each host identity is verified at runtime.",
       "targetsHint": "Where the script runs: explicit agents / a cluster / a tag / a host list produced upstream",
       "targetsEmpty": "No targets in this mode yet — the node fails at runtime with an empty agent set",
       "targetsMode": {
@@ -1873,7 +1926,7 @@
       "rawParamsHint": "Select the parameters used as {{NAME:raw}} (unquoted, so globs work). Requires riskPolicy of allow_medium or strict",
       "rawParamsPlaceholder": "Pick from the parameters above",
       "rawNeedsMedium": "A node declaring raw parameters must set riskPolicy to at least allow_medium, or publishing fails with RAW_REQUIRES_ALLOW_MEDIUM",
-      "riskHint": "Non-LOW scripts are gated; an approval ancestor lets an admin clear them",
+      "riskHint": "Dangerous scripts need your confirmation of the final intent and targets. A business confirmation does not authorize dangerous execution.",
       "expression": "Condition expression",
       "expressionRequired": "Please enter a condition expression",
       "expressionHint": "Example: nodes.n1.output.count > 0",
@@ -2015,6 +2068,8 @@
       "discarded": "Server draft reloaded"
     },
     "run": {
+      "outputPreview": "Only a stored preview is available; this is not the complete node output.",
+      "outputDamaged": "The saved node output is damaged and cannot be read. This is not an empty output.",
       "title": "Runs",
       "monitor": "Monitor",
       "empty": "No runs yet",
@@ -2073,8 +2128,8 @@
         "input": "Input",
         "output": "Output",
         "warning": "Warning",
-        "testRun": "Test this node",
-        "testRunHint": "Replays this node with the current version and input; downstream is not run.",
+        "testRun": "Preview this node",
+        "testRunHint": "Preview the stored version and input. This does not dispatch host tasks, run sandbox code, send notifications, or continue downstream. Run the workflow for real execution.",
         "testResult": "Test run result",
         "testStatus": "Status",
         "riskLevel": "Risk level",
@@ -2087,6 +2142,7 @@
     },
     "approval": {
       "title": "Workflow approvals",
+      "confirmationKinds": "Business confirmation resumes a planned workflow step. Risk confirmation is separate: review the exact execution intent and targets before confirming your dangerous operation. It is time limited and can be consumed once.",
       "fetchError": "Failed to load pending approvals",
       "dataUnavailable": "Approval data is unavailable, so its contents cannot be verified. Try again later or contact an administrator.",
       "restrictedReason": "Approval details are unavailable to you. You may reject this request but cannot approve it.",
@@ -2121,7 +2177,7 @@
     "error": {
       "403": "You cannot access this workflow",
       "404": "Workflow not found",
-      "403Desc": "Only the owner or an admin can access it.",
+      "403Desc": "Access was rejected. Check that your account is active and sign in again.",
       "404Desc": "It may have been deleted or archived.",
       "run404": "Run not found",
       "backToList": "Back to workflows",

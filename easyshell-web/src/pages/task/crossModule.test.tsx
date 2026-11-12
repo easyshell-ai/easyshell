@@ -9,7 +9,6 @@ import enUS from '../../i18n/locales/en-US.json';
 vi.mock('../../api/task', () => ({ getTaskList: vi.fn(), getTaskDetail: vi.fn(), createTask: vi.fn(), submitTaskForApproval: vi.fn() }));
 vi.mock('../../api/script', () => ({ getScriptList: vi.fn(), getScriptParameters: vi.fn() }));
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
-vi.mock('../../api/myHostPermissions', () => ({ queryMyHostPermissions: vi.fn() }));
 vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn() }));
 vi.mock('../../api/tag', () => ({ getTagList: vi.fn() }));
 vi.mock('../workflow/api', () => ({ getWorkflowPage: vi.fn(), getWorkflowDetail: vi.fn(), getWorkflowVersion: vi.fn(), triggerWorkflowRun: vi.fn() }));
@@ -19,7 +18,6 @@ import TaskPage from './index';
 import { getTaskDetail, getTaskList } from '../../api/task';
 import { getScriptList } from '../../api/script';
 import { getHostList } from '../../api/host';
-import { queryMyHostPermissions } from '../../api/myHostPermissions';
 import { getClusterList } from '../../api/cluster';
 import { getTagList } from '../../api/tag';
 import { getWorkflowPage, getWorkflowDetail, getWorkflowVersion, triggerWorkflowRun } from '../workflow/api';
@@ -37,7 +35,6 @@ beforeEach(() => {
   vi.mocked(getTaskList).mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getScriptList).mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
-  vi.mocked(queryMyHostPermissions).mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getTagList).mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getWorkflowPage).mockResolvedValue({ code: 200, data: { content: [workflow, { ...workflow, id: 3, name: 'Other public' }], number: 0, size: 20, totalElements: 2 } } as never);
@@ -46,44 +43,40 @@ beforeEach(() => {
   vi.mocked(triggerWorkflowRun).mockResolvedValue({ code: 200, data: { id: 'run-1' } } as never);
 });
 
-describe('task host execute permissions', () => {
+describe('global task targets', () => {
   const hosts = [{ id: 'yes', hostname: 'Allowed', ip: '1', status: 1 }, { id: 'no', hostname: 'View only', ip: '2', status: 1 }];
 
-  it('disables view-only hosts and leaves executable hosts selectable', async () => {
+  it('offers all online hosts without ACL setup', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: hosts } as never);
-    vi.mocked(queryMyHostPermissions).mockResolvedValue({ code: 200, data: [{ agentId: 'yes', execute: true }, { agentId: 'no', execute: false }] } as never);
     showPage();
-    await waitFor(() => expect(queryMyHostPermissions).toHaveBeenCalledWith(['yes', 'no']));
+    await waitFor(() => expect(getHostList).toHaveBeenCalled());
     fireEvent.mouseDown(screen.getByLabelText(i18next.t('task.targetHost')));
-    expect(await screen.findByText(/View only \(2\).*No execute permission/)).toBeTruthy();
-    const denied = screen.getByText(/View only \(2\).*No execute permission/).closest('.ant-select-item');
-    expect(denied?.classList.contains('ant-select-item-option-disabled')).toBe(true);
+    expect(await screen.findByText('View only (2)')).toBeTruthy();
+    const available = screen.getByText('View only (2)').closest('.ant-select-item');
+    expect(available?.classList.contains('ant-select-item-option-disabled')).toBe(false);
     expect(screen.getByText('Allowed (1)').closest('.ant-select-item')?.classList.contains('ant-select-item-option-disabled')).toBe(false);
   });
 
-  it('treats failures as unknown and warns that dynamic targets are checked at execution', async () => {
-    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: hosts } as never);
-    vi.mocked(queryMyHostPermissions).mockRejectedValue(new Error('offline'));
+  it('blocks unavailable host catalogs and explains dynamic target identity validation', async () => {
+    vi.mocked(getHostList).mockRejectedValue(new Error('offline'));
     showPage();
-    await screen.findByText('Host permissions could not be checked. Retry before submitting.');
+    await screen.findByText(i18next.t('task.hostsFailed'));
     expect((screen.getByRole('button', { name: (name) => name.endsWith(i18next.t('task.executeTask')) }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: (name) => name.endsWith(i18next.t('task.byCluster')) }));
     expect(screen.getByText(i18next.t('task.dynamicTargetsPermissionHint'))).toBeTruthy();
   });
 
-  it('keeps omitted hosts unknown and retries their permissions', async () => {
-    let resolveOld!: (value: never) => void;
-    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: hosts } as never);
-    vi.mocked(queryMyHostPermissions).mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
-      .mockResolvedValueOnce({ code: 200, data: [] } as never);
+  it('retries failed host catalogs and excludes offline hosts', async () => {
+    vi.mocked(getHostList).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ code: 200, data: [...hosts, { id: 'offline', hostname: 'Offline', ip: '3', status: 0 }] } as never);
     showPage();
-    await waitFor(() => expect(queryMyHostPermissions).toHaveBeenCalledTimes(1));
-    // Trigger a new query after the first one resolves with incomplete data.
-    await act(async () => resolveOld({ code: 200, data: [] } as never));
-    await screen.findByText('Some host permissions are unknown. Retry before selecting those hosts.');
+    await screen.findByText(i18next.t('task.hostsFailed'));
     fireEvent.click(screen.getByRole('button', { name: i18next.t('common.refresh') }));
-    await waitFor(() => expect(queryMyHostPermissions).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getHostList).toHaveBeenCalledTimes(2));
     expect((screen.getByRole('button', { name: (name) => name.endsWith(i18next.t('task.executeTask')) }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.mouseDown(screen.getByLabelText(i18next.t('task.targetHost')));
+    expect(await screen.findByText('Allowed (1)')).toBeTruthy();
+    expect(screen.queryByText('Offline (3)')).toBeNull();
   });
 });
 afterEach(async () => {
@@ -107,12 +100,27 @@ function showPage(path = '/task') {
 }
 
 describe('task cross-module entry', () => {
-  it('filters unauthorized public workflows and pins the displayed published version', async () => {
+  it('shows a confirmed request and opens its actual dispatched task', async () => {
+    vi.mocked(getTaskDetail).mockResolvedValueOnce({ code: 200, data: { task: { id: 'request-1', name: 'Risk request', status: 0 }, jobs: [], confirmation: { id: 'c1', status: 'consumed', dispatchedTaskId: 'actual-1', expiresAt: '2026-11-12T12:00:00', confirmable: false } } } as never)
+      .mockResolvedValue({ code: 200, data: { task: { id: 'actual-1', name: 'Real dispatch', status: 2 }, jobs: [] } } as never);
+    showPage('/task?taskId=request-1');
+    fireEvent.click(await screen.findByRole('button', { name: i18next.t('task.confirmation.openDispatched') }));
+    await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('actual-1'));
+    expect(await screen.findByText('Real dispatch')).toBeTruthy();
+  });
+
+  it('shows expired confirmation without an actionable confirmation button', async () => {
+    vi.mocked(getTaskDetail).mockResolvedValue({ code: 200, data: { task: { id: 'expired', name: 'Expired request', status: 0 }, jobs: [], confirmation: { id: 'c2', status: 'expired', dispatchedTaskId: null, expiresAt: '2020-01-01T00:00:00', confirmable: false } } } as never);
+    showPage('/task?taskId=expired');
+    expect(await screen.findByText(i18next.t('task.confirmation.unavailable'))).toBeTruthy();
+    expect(screen.queryByRole('button', { name: i18next.t('task.confirmation.review') })).toBeNull();
+  });
+  it('offers global workflows and pins the displayed published version', async () => {
     showPage();
     fireEvent.click(screen.getByRole('button', { name: (name) => name.endsWith(i18next.t('task.runWorkflow')) }));
     await screen.findByText('Owned workflow');
-    expect(screen.queryByText('Other public')).toBeNull();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: i18next.t('workflow.trigger.action') }));
+    expect(screen.getByText('Other public')).toBeTruthy();
+    fireEvent.click(within(screen.getByText('Owned workflow').closest('tr')!).getByRole('button', { name: i18next.t('workflow.trigger.action') }));
     const publishedInput = await screen.findByTestId('trigger-variable-published_input');
     vi.mocked(getWorkflowDetail).mockResolvedValue({ code: 200, data: { workflow: { ...workflow, currentVersionId: 43 } } } as never);
     fireEvent.click(within(publishedInput.closest('[role="dialog"]') as HTMLElement).getByRole('button', { name: i18next.t('workflow.trigger.submit') }));
@@ -128,8 +136,8 @@ describe('task cross-module entry', () => {
     if (failure === 'forbidden') vi.mocked(getWorkflowDetail).mockResolvedValueOnce({ code: 403 } as never);
     if (failure === 'missing') vi.mocked(getWorkflowDetail).mockResolvedValueOnce({ code: 200, data: { workflow: { ...workflow, currentVersionId: null } } } as never);
     if (failure === 'version failure') vi.mocked(getWorkflowVersion).mockResolvedValueOnce({ code: 403 } as never);
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: i18next.t('workflow.trigger.action') }));
-    await waitFor(() => expect(getWorkflowDetail).toHaveBeenCalledTimes(3));
+    fireEvent.click(within(screen.getByText('Owned workflow').closest('tr')!).getByRole('button', { name: i18next.t('workflow.trigger.action') }));
+    await waitFor(() => expect(getWorkflowDetail).toHaveBeenCalledTimes(1));
     await screen.findByText(i18next.t(failure === 'missing' ? 'workflow.trigger.notPublished' : 'workflow.error.403'));
     expect(screen.queryByTestId('trigger-variable-published_input')).toBeNull();
     expect(triggerWorkflowRun).not.toHaveBeenCalled();

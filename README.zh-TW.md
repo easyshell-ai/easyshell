@@ -183,7 +183,7 @@ docker compose up -d
 
 無需本地端建構 —— 系統會自動從 [Docker Hub](https://hub.docker.com/u/laolupaojiao) 拉取預建構的映像檔。
 
-開啟 `http://localhost:18880` → 使用 `easyshell` 登入。首次啟動時服務端會在日誌中印出隨機產生的初始密碼（也可透過設定 `EASYSHELL_ADMIN_PASSWORD` 自行指定），登入後請立即修改。
+新部署開啟 `http://localhost:18880/setup`，輸入部署初始化憑據，自訂使用者名稱和密碼建立首個帳號，再登入。`init-secrets` 將憑據保存於私有 secrets 卷的 `/secrets/setup_token`（權限 `0600`），透過私有 `server.env` 傳入，不寫入日誌或一般系統設定；亦可在受保護的 `.env` 設定 `EASYSHELL_SETUP_TOKEN`。僅在關閉錄影與螢幕共享的私密終端查看，不要貼入日誌或聊天；操作詳見[簡體中文說明](README.zh-CN.md)。升級保留既有帳號，不重開初始化、不重建預設帳號；全部帳號停用時須由部署者明確復原。
 
 > **想改用 GHCR？** 在 `.env` 中設定：
 > ```

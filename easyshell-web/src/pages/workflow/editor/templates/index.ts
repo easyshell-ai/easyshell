@@ -92,7 +92,6 @@ function restartTemplate(): WorkflowDefinition {
       mode: 'approval',
       title: 'Approve restart of ${run.input.service}',
       detailTemplate: 'Target service: ${run.input.service}\nRequested by workflow run.',
-      approverRole: 'ADMIN',
       timeoutSec: 3600,
       onTimeout: 'reject',
       parameters: {},

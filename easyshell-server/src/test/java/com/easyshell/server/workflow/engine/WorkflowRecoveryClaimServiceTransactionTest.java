@@ -74,7 +74,7 @@ class WorkflowRecoveryClaimServiceTransactionTest {
 
     @Test
     void mandatoryAndDefaultGateRejectWithoutWriting() {
-        assertThat(new WorkflowProperties().getEngine().isDurableResumeEnabled()).isFalse();
+        assertThat(new WorkflowProperties().getEngine().isDurableResumeEnabled()).isTrue();
         WorkflowNodeRun row = fixture();
         assertThatThrownBy(() -> service.claimWaiting(row.getRunId(), List.of(row)))
                 .isInstanceOf(org.springframework.transaction.IllegalTransactionStateException.class);

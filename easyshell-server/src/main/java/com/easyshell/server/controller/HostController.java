@@ -50,6 +50,8 @@ public class HostController {
     private final HostAclService hostAclService;
     private final UserRepository users;
     private final DashboardStatisticsService dashboardStatistics;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.AuditLogService audit;
 
 
     @GetMapping("/list")
@@ -67,12 +69,12 @@ public class HostController {
 
 
     @DeleteMapping("/{agentId}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     @Transactional
     public R<Void> deleteHost(@PathVariable String agentId, Authentication authentication) {
         var user = users.findById(principal(authentication)).orElse(null);
-        if (user == null || !Integer.valueOf(1).equals(user.getStatus()) || !"super_admin".equals(user.getRole()))
-            throw new BusinessException(403, "Super administrator required");
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus()))
+            throw new BusinessException(403, "Active user required");
         HostIdentityService.Identity identity = hostIdentityService.lock(agentId);
         Agent agent = agentRepository.findById(agentId)
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + agentId));
@@ -80,6 +82,8 @@ public class HostController {
         metricSnapshotRepository.deleteByAgentId(agentId);
         agentRepository.deleteById(agentId);
         hostIdentityService.retire(identity);
+        audit.logSync(user.getId(), user.getUsername(), "DELETE_HOST", "agent", agentId,
+                "Host record retired", null, "success");
         // Credentials are deliberately retained: IP is not proof of host identity.
         return R.ok();
     }
@@ -89,13 +93,15 @@ public class HostController {
      * This is different from deleteHost which deletes an agent.
      */
     @DeleteMapping("/credential/{id}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     @Transactional
     public R<Void> deleteCredential(@PathVariable Long id, Authentication authentication) {
         var user = users.findById(principal(authentication)).orElse(null);
-        if (user == null || !Integer.valueOf(1).equals(user.getStatus()) || !"super_admin".equals(user.getRole()))
-            throw new BusinessException(403, "Super administrator required");
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus()))
+            throw new BusinessException(403, "Active user required");
         hostProvisionService.deleteById(id);
+        audit.logSync(user.getId(), user.getUsername(), "DELETE_HOST_CREDENTIAL", "host_credential", String.valueOf(id),
+                null, null, "success");
         return R.ok();
     }
     @GetMapping("/{agentId}/tags")

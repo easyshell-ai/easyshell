@@ -1,6 +1,8 @@
 import { createBrowserRouter } from 'react-router-dom';
 import MainLayout from '../layouts/MainLayout';
 import LazyLoad from './LazyLoad';
+import SetupGate from './SetupGate';
+import Setup from '../pages/setup';
 import {
   Login,
   Dashboard,
@@ -13,7 +15,6 @@ import {
   Audit,
   TerminalPage,
   Users,
-  HostPermissions,
   SystemConfig,
   AiConfig,
   BotConfig,
@@ -33,6 +34,8 @@ import {
 } from './lazyPages';
 
 const router = createBrowserRouter([
+  { element: <SetupGate />, children: [
+  { path: '/setup', element: <Setup /> },
   {
     path: '/login',
     element: <LazyLoad><Login /></LazyLoad>,
@@ -122,10 +125,6 @@ const router = createBrowserRouter([
         element: <LazyLoad><Users /></LazyLoad>,
       },
       {
-        path: 'system/host-permissions',
-        element: <LazyLoad><HostPermissions /></LazyLoad>,
-      },
-      {
         path: 'system/config',
         element: <LazyLoad><SystemConfig /></LazyLoad>,
       },
@@ -155,6 +154,7 @@ const router = createBrowserRouter([
       },
     ],
   },
+  ] },
 ]);
 
 export default router;

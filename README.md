@@ -173,7 +173,7 @@ Published on npm as [`@easyshell/mcp-server`](https://www.npmjs.com/package/@eas
 }
 ```
 
-> Replace the credentials with your own. With zero-configuration Docker deployment the initial admin password is generated randomly and printed once in the server logs (`docker logs easyshell-server | grep 'initial admin password'`).
+> Replace these example credentials with the account you create in browser setup. Docker deployment stores a private setup token; it does not create a default account or print passwords in logs.
 
 Prefer not to hand-edit config files? The auto-installer detects OpenCode, Cursor or Claude Desktop and writes the block for you — the generated file is created with `0600` permissions because it holds your password:
 
@@ -469,10 +469,22 @@ No local build is required for the default path — pre-built images are pulled 
 from [Docker Hub](https://hub.docker.com/u/laolupaojiao). Use `--build` to run exactly this
 source tree (that is also how you pick up changes that have not been released yet).
 
-Open `http://localhost:18880` → log in as `easyshell`. The initial password is generated
-randomly on first start and printed once in the server logs
-(`docker logs easyshell-server | grep 'initial admin password'`) — change it right after
-signing in. To choose it yourself, set `EASYSHELL_ADMIN_PASSWORD` in `.env`.
+Open `http://localhost:18880/setup` on a new deployment. Enter the deployment setup token,
+choose your username and password, then sign in. `init-secrets` generates the token in the
+private secrets volume at `/secrets/setup_token` (mode `0600`) and passes it through private
+`server.env`; it is never printed in logs or stored in ordinary system configuration.
+To view it manually, use a trusted private terminal with recording and screen sharing off:
+
+```bash
+docker compose exec -T easyshell-server cat /secrets/setup_token | LESSHISTFILE=/dev/null LESSSECURE=1 less -S
+```
+
+Do not redirect, screenshot, upload or paste the token into shared logs or chat. Optionally set
+`EASYSHELL_SETUP_TOKEN` in a protected `.env` (`chmod 600 .env`); native deployments must set
+that environment variable or `easyshell.setup.token` before setup. Missing configuration blocks
+setup with an error. Keep the database and secrets volumes on upgrades: existing accounts are
+retained, setup stays closed, and no default account is recreated. If all accounts are disabled,
+explicit operator recovery is required. Use images built from this branch for these changes.
 
 Agents installed on other machines need a reachable server URL: set `PROVISION_SERVER_URL`
 in `.env`, or **System config → server.external-url** in the UI.

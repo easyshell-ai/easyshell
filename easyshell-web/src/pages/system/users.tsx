@@ -4,7 +4,6 @@ import {
   Table,
   Button,
   Space,
-  Tag,
   Modal,
   Form,
   Input,
@@ -37,13 +36,6 @@ import {
 import type { UserVO } from '../../types';
 
 const { Title } = Typography;
-
-const roleColorMap: Record<string, string> = {
-  super_admin: 'red',
-  admin: 'blue',
-  operator: 'green',
-  viewer: 'default',
-};
 
 const Users: React.FC = () => {
   const { token } = theme.useToken();
@@ -78,7 +70,7 @@ const Users: React.FC = () => {
     fetchUsers();
   }, [fetchUsers]);
 
-  const handleCreate = async (values: { username: string; password: string; email?: string; role: string }) => {
+  const handleCreate = async (values: { username: string; password: string; email?: string }) => {
     try {
       const res = await createUser(values);
       if (res.code === 200) {
@@ -94,7 +86,7 @@ const Users: React.FC = () => {
     }
   };
 
-  const handleEdit = async (values: { email?: string; role?: string; status?: number }) => {
+  const handleEdit = async (values: { email?: string; status?: number }) => {
     if (!currentUser) return;
     try {
       const res = await updateUser(currentUser.id, values);
@@ -147,7 +139,6 @@ const Users: React.FC = () => {
     setCurrentUser(user);
     editForm.setFieldsValue({
       email: user.email,
-      role: user.role,
       status: user.status,
     });
     setEditModalOpen(true);
@@ -177,17 +168,6 @@ const Users: React.FC = () => {
       key: 'email',
       responsive: ['md'],
       render: (text: string) => text || '-',
-    },
-    {
-      title: t('users.col.role'),
-      dataIndex: 'role',
-      key: 'role',
-      width: 120,
-      render: (role: string) => (
-        <Tag color={roleColorMap[role] || 'default'}>
-          {t(`users.role.${role}`)}
-        </Tag>
-      ),
     },
     {
       title: t('users.col.status'),
@@ -335,18 +315,6 @@ const Users: React.FC = () => {
           <Form.Item name="email" label={t('users.field.email')}>
             <Input placeholder={t('users.field.emailPlaceholder')} />
           </Form.Item>
-          <Form.Item
-            name="role"
-            label={t('users.field.role')}
-            rules={[{ required: true, message: t('users.field.roleRequired') }]}
-          >
-            <Select placeholder={t('users.field.rolePlaceholder')}>
-              <Select.Option value="super_admin">{t('users.role.super_admin')}</Select.Option>
-              <Select.Option value="admin">{t('users.role.admin')}</Select.Option>
-              <Select.Option value="operator">{t('users.role.operator')}</Select.Option>
-              <Select.Option value="viewer">{t('users.role.viewer')}</Select.Option>
-            </Select>
-          </Form.Item>
           <Form.Item>
             <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
               <Button onClick={() => setCreateModalOpen(false)}>{t('common.cancel')}</Button>
@@ -374,14 +342,6 @@ const Users: React.FC = () => {
         <Form form={editForm} layout="vertical" onFinish={handleEdit}>
           <Form.Item name="email" label={t('users.field.email')}>
             <Input placeholder={t('users.field.emailPlaceholder')} />
-          </Form.Item>
-          <Form.Item name="role" label={t('users.field.role')}>
-            <Select placeholder={t('users.field.rolePlaceholder')}>
-              <Select.Option value="super_admin">{t('users.role.super_admin')}</Select.Option>
-              <Select.Option value="admin">{t('users.role.admin')}</Select.Option>
-              <Select.Option value="operator">{t('users.role.operator')}</Select.Option>
-              <Select.Option value="viewer">{t('users.role.viewer')}</Select.Option>
-            </Select>
           </Form.Item>
           <Form.Item name="status" label={t('users.field.status')}>
             <Select placeholder={t('users.field.statusPlaceholder')}>

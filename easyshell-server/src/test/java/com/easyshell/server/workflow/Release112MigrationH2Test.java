@@ -220,7 +220,7 @@ class Release112MigrationH2Test {
         Files.writeString(oldScripts.resolve("V1_2_1__host_identity.sql"), OLD_IDENTITY_SQL);
         // Copy the actual classpath bytes so the ACL state/grant DDL and seed are unchanged.
         try (InputStream input = Release112MigrationH2Test.class
-                .getResourceAsStream("/db/migration/V1_2_2__host_acl.sql")) {
+                .getResourceAsStream("/historical/migration/V1_2_2__host_acl.sql")) {
             assertThat(input).as("current 1.2.2 ACL migration resource").isNotNull();
             Files.copy(input, oldScripts.resolve("V1_2_2__host_acl.sql"));
         }
@@ -346,7 +346,8 @@ class Release112MigrationH2Test {
     private static Flyway currentFlyway(String url) {
         return Flyway.configure()
                 .dataSource(url, "sa", "")
-                .locations("classpath:db/migration")
+                .locations("classpath:historical/migration")
+                .target("1.2.20") // Historical release proof; latest lite upgrade has separate evidence.
                 .baselineOnMigrate(true)
                 .validateOnMigrate(true)
                 .cleanDisabled(true)

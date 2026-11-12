@@ -34,6 +34,8 @@ public class WorkflowDispatchApprovalBinding {
 
     @Column(name = "dispatch_script_hmac", nullable = false, length = 64)
     private String dispatchScriptHmac;
+    @Column(name = "dispatch_script_type", nullable = false, length = 16)
+    private String dispatchScriptType;
 
     @Column(name = "dispatch_intent_hmac", nullable = false, length = 64)
     private String dispatchIntentHmac;

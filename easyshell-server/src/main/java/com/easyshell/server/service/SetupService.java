@@ -1,0 +1,68 @@
+package com.easyshell.server.service;
+
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.repository.SetupStateRepository;
+import com.easyshell.server.repository.UserRefreshGenerationRepository;
+import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.repository.AgentRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+
+@Service
+@RequiredArgsConstructor
+public class SetupService {
+    private final SetupStateRepository state;
+    private final UserRepository users;
+    private final UserRefreshGenerationRepository generations;
+    private final PasswordEncoder passwords;
+    private final AuditLogService audit;
+    private final HostIdentityService hostIdentities;
+    private final AgentRepository agents;
+
+    @Value("${easyshell.setup.token:${EASYSHELL_SETUP_TOKEN:}}")
+    private String setupToken;
+
+    public boolean isInitialized() {
+        return state.isInitialized();
+    }
+
+    @Transactional
+    public void initializeIdentityState() {
+        state.lock();
+        // An uncertain/legacy database is never converted into an open installer.
+        if (!state.isInitialized() && state.hasAnyUser()) state.complete();
+        state.initializeMissingGenerations();
+        hostIdentities.initializeExisting(agents.findAll().stream().map(agent -> agent.getId()).toList());
+    }
+
+    @Transactional
+    public void complete(String suppliedToken, String username, String password, String email, String ip) {
+        if (state.lock()) throw new BusinessException(409, "系统已完成初始化，请登录");
+        if (setupToken == null || setupToken.isBlank()) {
+            throw new BusinessException(503, "尚未配置初始化凭据，请部署者设置 EASYSHELL_SETUP_TOKEN 后重试");
+        }
+        if (suppliedToken == null || !MessageDigest.isEqual(setupToken.getBytes(StandardCharsets.UTF_8),
+                suppliedToken.getBytes(StandardCharsets.UTF_8))) {
+            throw new BusinessException(403, "初始化凭据无效");
+        }
+        if (state.hasAnyUser()) throw new BusinessException(409, "已有账号，禁止重新初始化，请联系部署者");
+        User user = new User();
+        user.setUsername(username);
+        user.setPassword(passwords.encode(password));
+        user.setEmail(email);
+        user.setRole("viewer"); // Legacy storage only; no business capability distinction.
+        user.setStatus(1);
+        user = users.saveAndFlush(user);
+        generations.initialize(user.getId());
+        audit.logSync(user.getId(), user.getUsername(), "SETUP_COMPLETE", "user",
+                user.getId().toString(), null, ip, "success");
+        state.complete();
+    }
+}

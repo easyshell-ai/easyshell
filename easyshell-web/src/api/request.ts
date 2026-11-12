@@ -96,7 +96,7 @@ request.interceptors.request.use(
  * page and throw that toast (and the filled-in form) away.
  */
 function isAuthRequest(url: unknown): boolean {
-  return typeof url === 'string' && url.includes('/auth/');
+  return typeof url === 'string' && (url.includes('/auth/') || url.includes('/setup/'));
 }
 
 function isStaleRequest(config: object | undefined): boolean {
@@ -125,6 +125,9 @@ request.interceptors.response.use(
       typeof body === 'object' && body !== null && (body.code !== undefined || body.data !== undefined);
     if (status && status >= 400 && status < 500 && hasEnvelope) {
       return Promise.resolve(body);
+    }
+    if (status === 503 && typeof error.config?.url === 'string' && error.config.url.startsWith('/v1/setup/') && hasEnvelope) {
+      return Promise.resolve({ code: 503, data: null, message: sanitizeErrorMessage(body.message) });
     }
     // A 401 without an envelope is not a business decision: it comes from the security
     // filter chain (expired/missing token), i.e. the session really is dead. Only then

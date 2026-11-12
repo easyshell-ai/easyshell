@@ -1,0 +1,26 @@
+-- Personal final-intent confirmation. Historical records are retained permanently.
+CREATE TABLE dispatch_confirmation (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    pending_task_id VARCHAR(64) NOT NULL,
+    submitted_by BIGINT NOT NULL,
+    submitted_username VARCHAR(64) NOT NULL,
+    source VARCHAR(32) NOT NULL,
+    script_type VARCHAR(32) NOT NULL,
+    final_script MEDIUMTEXT NOT NULL,
+    targets_json MEDIUMTEXT NOT NULL,
+    script_preview MEDIUMTEXT NOT NULL,
+    timeout_seconds INT NOT NULL,
+    intent_hmac CHAR(64) NOT NULL,
+    risk_level VARCHAR(16) NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    expires_at DATETIME(6) NOT NULL,
+    decided_by BIGINT,
+    decided_at DATETIME(6),
+    consumed_at DATETIME(6),
+    dispatched_task_id VARCHAR(64),
+    version INT NOT NULL DEFAULT 0,
+    UNIQUE KEY uk_dispatch_confirmation_pending (pending_task_id),
+    UNIQUE KEY uk_dispatch_confirmation_task (dispatched_task_id),
+    KEY idx_dispatch_confirmation_expiry (status, expires_at)
+);

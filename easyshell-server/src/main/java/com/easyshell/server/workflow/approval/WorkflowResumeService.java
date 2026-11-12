@@ -44,6 +44,10 @@ public class WorkflowResumeService {
     private final WorkflowProperties properties;
 
     private WorkflowRecoveryClaimService recoveryClaims;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess users;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.workflow.service.WorkflowDispatchApprovalAccessService dispatchIntentCheck;
 
     private static final int DURABLE_SCAN_LIMIT = 100;
     // Discovery position only, never execution authority. Failed candidates also advance it.
@@ -92,6 +96,17 @@ public class WorkflowResumeService {
                                                  String comment) {
         WorkflowApproval approval = approvalStore.findById(approvalId)
                 .orElseThrow(() -> new BusinessException(404, "APPROVAL_NOT_FOUND"));
+        var actor = users.requireActive(decidedBy);
+        if ("script-exec".equals(approval.getNodeType())) {
+            WorkflowRun run = runRepository.findById(approval.getRunId())
+                    .orElseThrow(() -> new BusinessException(404, "RUN_NOT_FOUND"));
+            if (!decidedBy.equals(run.getStartedBy())) {
+                throw new BusinessException(403, "WORKFLOW_CONFIRMATION_ACCOUNT_MISMATCH");
+            }
+            if ("approved".equals(decision) && !dispatchIntentCheck.canConfirm(decidedBy, approval)) {
+                throw new BusinessException(403, "WORKFLOW_DISPATCH_INTENT_INVALID: 最终派发意图无法验证");
+            }
+        }
         if (!"approved".equals(decision) && !"rejected".equals(decision)) {
             throw new BusinessException(400, "WORKFLOW_PARAM_INVALID: decision 必须是 approved / rejected");
         }
@@ -104,22 +119,11 @@ public class WorkflowResumeService {
         }
 
         // 六类高危事件之一：同步审计，写失败即使业务失败（C-13）
-        auditLogService.logSync(decidedBy, "SYSTEM",
+        auditLogService.logSync(decidedBy, actor.getUsername(),
                 "approved".equals(decision) ? "WORKFLOW_APPROVE" : "WORKFLOW_REJECT",
                 "workflow_approval", String.valueOf(approvalId),
                 "run=" + decided.getRunId() + ", node=" + decided.getNodeKey()
                         + ", decision=" + decision, null, "success");
-
-        // 自审批约束（S1）：默认开启，decided_by == started_by 时允许但记 WARNING
-        if (properties.getApproval().isRequireDifferentApprover()) {
-            runRepository.findById(decided.getRunId()).ifPresent(run -> {
-                if (decidedBy != null && decidedBy.equals(run.getStartedBy())) {
-                    auditLogService.logSync(decidedBy, "SYSTEM", "WORKFLOW_SELF_APPROVAL",
-                            "workflow_approval", String.valueOf(approvalId),
-                            "审批人即发起人: run=" + approval.getRunId(), null, "warning");
-                }
-            });
-        }
 
         String runId = decided.getRunId();
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {

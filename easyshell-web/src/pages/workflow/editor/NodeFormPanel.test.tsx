@@ -8,14 +8,12 @@ import NodeFormPanel from './NodeFormPanel';
 import type { WorkflowNode, WorkflowNodeType } from '../types';
 import { getScriptList, getScriptParameters } from '../../../api/script';
 import { getHostList } from '../../../api/host';
-import { getExecuteTargets } from '../../../api/myHostPermissions';
 import { getClusterList } from '../../../api/cluster';
 import { getTagList } from '../../../api/tag';
 import { setToken } from '../../../api/request';
 
 vi.mock('../../../api/script', () => ({ getScriptList: vi.fn(), getScriptParameters: vi.fn() }));
 vi.mock('../../../api/host', () => ({ getHostList: vi.fn() }));
-vi.mock('../../../api/myHostPermissions', () => ({ getExecuteTargets: vi.fn() }));
 vi.mock('../../../api/cluster', () => ({ getClusterList: vi.fn() }));
 vi.mock('../../../api/tag', () => ({ getTagList: vi.fn() }));
 
@@ -156,7 +154,7 @@ describe('NodeFormPanel — 每种节点类型的字段契约（服务端口径�
     renderPanel(node('approval'));
 
     expect(byLabel('Approval title')).toBeTruthy();
-    expect(byLabel('Approver role')).toBeTruthy();
+    expect(screen.queryByLabelText('Approver role')).toBeNull();
     expect(byLabel('Approval timeout (s)')).toBeTruthy();
     expect(byLabel('On timeout')).toBeTruthy();
     expect(byLabel('Detail template')).toBeTruthy();
@@ -193,31 +191,25 @@ describe('NodeFormPanel — 字段改动写进 definition 的键名与服务端�
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
     vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [] } as never);
     vi.mocked(getTagList).mockResolvedValue({ code: 200, data: [] } as never);
-    vi.mocked(getExecuteTargets).mockReset()
-      .mockResolvedValueOnce({ code: 200, data: { agentIds: ['old-first'], nextCursor: 'old-first' } } as never)
-      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
-      .mockResolvedValue({ code: 200, data: { agentIds: ['fresh'], nextCursor: null } } as never);
+    vi.mocked(getHostList).mockReset().mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
     act(() => setToken('session-a'));
     render(<NodeFormPanel node={node('script-exec')} open remoteOptions onSave={() => {}} onRequestDelete={() => {}} />);
-    await waitFor(() => expect(getExecuteTargets).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getHostList).toHaveBeenCalledTimes(1));
     act(() => { setToken('session-b'); setToken('session-a'); });
-    await act(async () => resolveOld({ code: 200, data: { agentIds: ['old-second'], nextCursor: null } } as never));
-    expect(getExecuteTargets).toHaveBeenCalledTimes(2);
+    await act(async () => resolveOld({ code: 200, data: [{ id: 'old-second', hostname: 'Old', ip: '1' }] } as never));
+    expect(getHostList).toHaveBeenCalledTimes(1);
     expect(screen.queryByLabelText('Agent IDs')).toBeNull();
     expect(screen.queryByTitle('old-first')).toBeNull();
     expect(screen.queryByTitle('old-second')).toBeNull();
   });
 
   it('accepts server ordering without comparing IDs using JavaScript collation', async () => {
-    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
-    vi.mocked(getExecuteTargets).mockReset()
-      .mockResolvedValueOnce({ code: 200, data: { agentIds: ['z'], nextCursor: 'z' } } as never)
-      .mockResolvedValueOnce({ code: 200, data: { agentIds: ['A'], nextCursor: null } } as never);
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'z', hostname: 'z', ip: '1' }, { id: 'A', hostname: 'A', ip: '2' }] } as never);
     render(<NodeFormPanel node={node('script-exec')} open remoteOptions onSave={() => {}} onRequestDelete={() => {}} />);
-    await waitFor(() => expect(screen.queryByText(/Checking available host/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Loading hosts/)).toBeNull());
     fireEvent.mouseDown(byLabel('Agent IDs'));
-    expect(await screen.findByTitle('A')).toBeTruthy();
-    expect(screen.getByTitle('z')).toBeTruthy();
+    expect(await screen.findByText('A · 2')).toBeTruthy();
+    expect(screen.getByText('z · 1')).toBeTruthy();
   });
   it('does not submit a form whose session changes during validation', async () => {
     const { onSave } = renderPanel(node('script-exec', { script: 'echo hi' }));
@@ -262,12 +254,9 @@ describe('NodeFormPanel — 字段改动写进 definition 的键名与服务端�
 
   it('locks saved targets on session change instead of submitting them', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
-    vi.mocked(getExecuteTargets).mockReset()
-      .mockResolvedValueOnce({ code: 200, data: { agentIds: ['revoked'], nextCursor: null } } as never)
-      .mockRejectedValueOnce(new Error('permission revoked'));
     const onSave = vi.fn();
     render(<NodeFormPanel node={node('script-exec', { script: 'echo hi', targets: { mode: 'explicit', agentIds: ['revoked'] } })} open remoteOptions onSave={onSave} onRequestDelete={() => {}} />);
-    await waitFor(() => expect(screen.queryByText(/Checking available host/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Loading hosts/)).toBeNull());
     // Revocation alone has no push signal; a new identity forces a refresh.
     act(() => setToken('new-session'));
     expect(screen.queryByLabelText('Script')).toBeNull();
@@ -277,91 +266,66 @@ describe('NodeFormPanel — 字段改动写进 definition 的键名与服务端�
   it('主机请求独立完成，切换节点和重试时忽略旧响应', async () => {
     let resolveOld!: (value: never) => void;
     let resolveRetry!: (value: never) => void;
-    vi.mocked(getExecuteTargets).mockReset()
+    vi.mocked(getHostList).mockReset()
       .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
       .mockRejectedValueOnce(new Error('offline'))
       .mockImplementationOnce(() => new Promise((resolve) => { resolveRetry = resolve; }));
-    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'new', hostname: 'New', ip: '2' }, { id: 'old', hostname: 'Old', ip: '1' }] } as never);
     vi.mocked(getClusterList).mockImplementation(() => new Promise(() => {}));
     vi.mocked(getTagList).mockImplementation(() => new Promise(() => {}));
     const props = { open: true, remoteOptions: true, onClose: () => {}, onSave: vi.fn(), onRequestDelete: () => {} };
     const { rerender } = render(<NodeFormPanel {...props} node={node('script-exec')} />);
     rerender(<NodeFormPanel {...props} node={{ ...node('script-exec'), key: 'n2' }} />);
-    expect(await screen.findByText(/could not be fully checked/)).toBeTruthy();
+    expect(await screen.findByText(/Hosts could not be loaded/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await act(async () => { resolveRetry({ code: 200, data: { agentIds: ['new'], nextCursor: null } } as never); });
-    await waitFor(() => expect(screen.queryByText(/Checking available host/)).toBeNull());
-    await act(async () => { resolveOld({ code: 200, data: { agentIds: ['old'], nextCursor: null } } as never); });
+    await act(async () => { resolveRetry({ code: 200, data: [{ id: 'new', hostname: 'New', ip: '2' }] } as never); });
+    await waitFor(() => expect(screen.queryByText(/Loading hosts/)).toBeNull());
+    await act(async () => { resolveOld({ code: 200, data: [{ id: 'old', hostname: 'Old', ip: '1' }] } as never); });
     fireEvent.mouseDown(byLabel('Agent IDs'));
     expect(await screen.findByText('New · 2')).toBeTruthy();
     expect(screen.queryByText('Old · 1')).toBeNull();
   });
-  it('提供所有分页的执行目标，隐藏无 VIEW 主机元数据并保留失权目标', async () => {
+  it('提供全局主机并保留已经移除的历史目标', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'yes', hostname: 'Allowed', ip: '1' }, { id: 'no', hostname: 'Denied', ip: '2' }] } as never);
-    vi.mocked(getExecuteTargets).mockReset()
-      .mockResolvedValueOnce({ code: 200, data: { agentIds: ['yes'], nextCursor: 'yes' } } as never)
-      .mockResolvedValueOnce({ code: 200, data: { agentIds: ['execute-only'], nextCursor: null } } as never);
     vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [] } as never);
     vi.mocked(getTagList).mockResolvedValue({ code: 200, data: [] } as never);
     const onSave = vi.fn();
-    render(<NodeFormPanel node={node('script-exec', { script: 'echo hi', targets: { mode: 'explicit', agentIds: ['no'] } })} open remoteOptions onClose={() => {}} onSave={onSave} onRequestDelete={() => {}} />);
+    render(<NodeFormPanel node={node('script-exec', { script: 'echo hi', targets: { mode: 'explicit', agentIds: ['retired'] } })} open remoteOptions onClose={() => {}} onSave={onSave} onRequestDelete={() => {}} />);
     await waitFor(() => expect(screen.getByText(/Some saved targets are unavailable/)).toBeTruthy());
     fireEvent.mouseDown(byLabel('Agent IDs'));
     expect(await screen.findByText('Allowed · 1')).toBeTruthy();
-    expect(screen.getByTitle('execute-only')).toBeTruthy();
-    expect(screen.queryByText('Denied · 2')).toBeNull();
-    expect(getExecuteTargets).toHaveBeenNthCalledWith(2, 'yes');
-    fireEvent.click(screen.getByTitle('execute-only'));
+    expect(screen.getByText('Denied · 2')).toBeTruthy();
+    fireEvent.click(screen.getByText('Denied · 2'));
     const patch = await submitAndCapture(onSave);
-    expect(patch.config.targets).toEqual({ mode: 'explicit', agentIds: ['no', 'execute-only'] });
+    expect(patch.config.targets).toEqual({ mode: 'explicit', agentIds: ['retired', 'no'] });
   });
-  it.each([
-    { agentIds: ['partial'], nextCursor: 'partial' },
-    { agentIds: ['partial'], nextCursor: '' },
-    { agentIds: ['partial'], nextCursor: 42 },
-    { agentIds: [], nextCursor: 'other' },
-    { agentIds: ['partial'], nextCursor: 'other' },
-    { agentIds: ['x'.repeat(65)], nextCursor: null },
-    { agentIds: ['partial'], nextCursor: 'x'.repeat(65) },
-  ])('分页异常不暴露部分结果并允许重试 %#', async (badPage) => {
-    vi.mocked(getHostList).mockRejectedValue(new Error('unavailable'));
-    vi.mocked(getExecuteTargets).mockReset()
-      .mockResolvedValueOnce({ code: 200, data: { agentIds: ['partial'], nextCursor: 'partial' } } as never)
-      .mockResolvedValueOnce({ code: 200, data: badPage } as never)
-      .mockResolvedValueOnce({ code: 200, data: { agentIds: ['recovered'], nextCursor: null } } as never);
+  it.each([null, {}, { code: 403, data: [] }, { code: 200, data: null }])('目录异常保留现有目标并允许重试 %#', async (badResponse) => {
+    vi.mocked(getHostList).mockReset()
+      .mockResolvedValueOnce(badResponse as never)
+      .mockResolvedValueOnce({ code: 200, data: [{ id: 'recovered', hostname: 'Recovered', ip: '3' }] } as never);
     vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [] } as never);
     vi.mocked(getTagList).mockResolvedValue({ code: 200, data: [] } as never);
     render(<NodeFormPanel node={node('script-exec')} open remoteOptions onClose={() => {}} onSave={() => {}} onRequestDelete={() => {}} />);
-    expect(await screen.findByText(/could not be fully checked/)).toBeTruthy();
+    expect(await screen.findByText(/Hosts could not be loaded/)).toBeTruthy();
     fireEvent.mouseDown(byLabel('Agent IDs'));
     expect(screen.queryByText('partial')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(screen.queryByText(/could not be fully checked/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Hosts could not be loaded/)).toBeNull());
     fireEvent.mouseDown(byLabel('Agent IDs'));
-    expect(await screen.findByTitle('recovered')).toBeTruthy();
+    expect(await screen.findByText('Recovered · 3')).toBeTruthy();
   });
 
-  it('后续分页失败不提供部分结果', async () => {
-    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
-    vi.mocked(getExecuteTargets).mockReset()
-      .mockResolvedValueOnce({ code: 200, data: { agentIds: ['partial'], nextCursor: 'partial' } } as never)
-      .mockRejectedValueOnce(new Error('offline'));
+  it('目录网络失败不允许输入任意主机', async () => {
+    vi.mocked(getHostList).mockRejectedValue(new Error('offline'));
     render(<NodeFormPanel node={node('script-exec')} open remoteOptions onClose={() => {}} onSave={() => {}} onRequestDelete={() => {}} />);
-    expect(await screen.findByText(/could not be fully checked/)).toBeTruthy();
+    expect(await screen.findByText(/Hosts could not be loaded/)).toBeTruthy();
     fireEvent.mouseDown(byLabel('Agent IDs'));
     expect(screen.queryByText('partial')).toBeNull();
   });
 
-  it('分页超过上限时失败而不是继续请求或显示部分结果', async () => {
+  it('空目录显示真实空状态', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
-    let page = 0;
-    vi.mocked(getExecuteTargets).mockReset().mockImplementation(async () => {
-      const id = `cursor-${page++}`;
-      return { code: 200, data: { agentIds: [id], nextCursor: id } } as never;
-    });
     render(<NodeFormPanel node={node('script-exec')} open remoteOptions onClose={() => {}} onSave={() => {}} onRequestDelete={() => {}} />);
-    expect(await screen.findByText(/could not be fully checked/)).toBeTruthy();
-    expect(getExecuteTargets).toHaveBeenCalledTimes(1000);
+    expect(await screen.findByText('No executable hosts are available.')).toBeTruthy();
     fireEvent.mouseDown(byLabel('Agent IDs'));
     expect(screen.queryByText('partial')).toBeNull();
   });
@@ -410,7 +374,7 @@ describe('NodeFormPanel — 字段改动写进 definition 的键名与服务端�
 
     const patch = await submitAndCapture(onSave);
     expect(patch.config.title).toBe('确认清理');
-    expect(patch.config.approverRole).toBe('ADMIN');
+    expect(patch.config).not.toHaveProperty('approverRole');
     expect(patch.config.timeoutSec).toBe(7200);
     expect(patch.config.onTimeout).toBe('reject');
   });

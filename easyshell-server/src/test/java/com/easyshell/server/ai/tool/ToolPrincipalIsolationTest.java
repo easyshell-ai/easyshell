@@ -19,20 +19,26 @@ class ToolPrincipalIsolationTest {
     @Test
     void concurrentCallbacksKeepTheirBoundIdentityAndSchemaDoesNotExposeIt() throws Exception {
         TaskService service = mock(TaskService.class);
-        when(service.listTasks(anyLong())).thenReturn(List.of());
+        when(service.listTasks()).thenReturn(List.of());
+        var users = mock(com.easyshell.server.security.LiteUserAccess.class);
         TaskManageTool prototype = new TaskManageTool(service, mock(AgentRepository.class), mock(SystemConfigRepository.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(prototype, "users", users);
         var first = ToolCallbacks.from(prototype.forUser(41L, "one"));
         var second = ToolCallbacks.from(prototype.forUser(42L, "two"));
         var a = java.util.Arrays.stream(first).filter(c -> c.getToolDefinition().name().equals("listRecentTasks")).findFirst().orElseThrow();
         var b = java.util.Arrays.stream(second).filter(c -> c.getToolDefinition().name().equals("listRecentTasks")).findFirst().orElseThrow();
-        assertThat(a.getToolDefinition().inputSchema()).doesNotContain("userId", "sourceIp");
+        assertThat(a.getToolDefinition().inputSchema()).doesNotContain("userId", "actor", "sourceIp");
+        assertThat(b.getToolDefinition().inputSchema()).doesNotContain("userId", "actor", "sourceIp");
         CountDownLatch start = new CountDownLatch(1);
         CompletableFuture<Void> one = CompletableFuture.runAsync(() -> { await(start); a.call("{}"); });
         CompletableFuture<Void> two = CompletableFuture.runAsync(() -> { await(start); b.call("{}"); });
         start.countDown();
         CompletableFuture.allOf(one, two).get();
-        verify(service).listTasks(41L);
-        verify(service).listTasks(42L);
+        verify(users).requireActive(41L);
+        verify(users).requireActive(42L);
+        verifyNoMoreInteractions(users);
+        verify(service, times(2)).listTasks();
+        verify(service, never()).listTasks(anyLong());
         assertThat(prototype.listRecentTasks()).contains("拒绝");
     }
 

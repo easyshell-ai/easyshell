@@ -59,7 +59,7 @@ class ClusterControllerTest {
 
     @Test
     void staleAdminAuthorityCannotChangeMembers() {
-        User user = new User(); user.setRole("viewer"); user.setStatus(1);
+        User user = new User(); user.setRole("viewer"); user.setStatus(0);
         when(users.findById(1L)).thenReturn(Optional.of(user));
         ClusterAgentRequest request = new ClusterAgentRequest(); request.setAgentIds(List.of("a"));
         assertEquals(403, assertThrows(BusinessException.class, () -> controller.addAgents(9L, request, auth, http)).getCode());

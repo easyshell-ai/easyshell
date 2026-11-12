@@ -74,6 +74,18 @@ public class AiChatService {
     private final TokenEstimator tokenEstimator;
     private final SessionSummarizer sessionSummarizer;
     private final AgentDefinitionRepository agentDefinitionRepository;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess liteUsers;
+    private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
+
+    private <T> Flux<T> withSessionActor(String sid,Long actor,java.util.function.Supplier<Flux<T>> work) {
+        return Flux.defer(()->{
+            Object lease=new Object();
+            if(activeSessionActors.putIfAbsent(sid,lease)!=null)
+                return Flux.error(new BusinessException(409,"Session already has an active response"));
+            return Flux.defer(work::get).doFinally(signal->activeSessionActors.remove(sid,lease));
+        });
+    }
 
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
@@ -95,18 +107,12 @@ public class AiChatService {
             sid = request.getSessionId();
             session = sessionRepository.findById(sid)
                     .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-            if (!session.getUserId().equals(userId)) {
-                throw new BusinessException(403, "无权访问此会话");
-            }
+            liteUsers.requireActive(userId);
         }
-
-        saveMessage(sid, "user", filteredMessage, null, null);
 
         String providerKey = request.getProvider() != null ? request.getProvider() : session.getProvider();
         boolean enableTools = request.getEnableTools() == null || request.getEnableTools();
 
-        List<AiChatMessage> history = messageRepository.findBySessionIdOrderByCreatedAtAsc(sid);
-        List<Message> messages = buildMessages(history, providerKey);
 
         OrchestratorRequest orchRequest = new OrchestratorRequest();
         orchRequest.setSessionId(sid);
@@ -117,7 +123,6 @@ public class AiChatService {
         orchRequest.setModel(request.getModel());
         orchRequest.setEnableTools(enableTools);
         orchRequest.setTargetAgentIds(request.getTargetAgentIds());
-        orchRequest.setHistory(messages);
 
         // Read orchestrator AgentDefinition to apply its maxIterations and model config
         agentDefinitionRepository.findByNameAndEnabledTrue("orchestrator").ifPresent(orch -> {
@@ -136,7 +141,10 @@ public class AiChatService {
         if (Boolean.TRUE.equals(request.getSkipPlanning())) orchRequest.setSkipPlanning(true);
         if (Boolean.TRUE.equals(request.getPlanConfirmed())) orchRequest.setPlanConfirmed(true);
 
-        return orchestratorEngine.process(orchRequest)
+        return withSessionActor(sid,userId,()-> {
+                    saveMessage(sid,"user",filteredMessage,null,null);
+                    orchRequest.setHistory(buildMessages(messageRepository.findBySessionIdOrderByCreatedAtAsc(sid),providerKey));
+                    return Flux.defer(()->orchestratorEngine.process(orchRequest))
                 .doFinally(signalType -> {
                     // Use doFinally to save message regardless of how stream terminates
                     // (completion, error, or client cancel)
@@ -149,7 +157,7 @@ public class AiChatService {
                         log.debug("No response content to save for session {} (signal: {})", sid, signalType);
                     }
                     String auditStatus = signalType == reactor.core.publisher.SignalType.ON_COMPLETE ? "success" : "cancelled";
-                    auditLogService.log(userId, "USER",
+                    auditLogService.log(userId, liteUsers.requireActive(userId).getUsername(),
                             "AI_CHAT", "ai_chat_session", sid,
                             "AI 对话: " + (filteredMessage.length() > 50 ? filteredMessage.substring(0, 50) + "..." : filteredMessage),
                             sourceIp, auditStatus);
@@ -161,6 +169,7 @@ public class AiChatService {
                     // Emit a final error event and complete gracefully to prevent Servlet error dispatch
                     AgentEvent errorEvent = AgentEvent.error(error.getMessage());
                     return Flux.just(errorEvent);
+                });
                 });
     }
 
@@ -179,11 +188,12 @@ public class AiChatService {
             sid = request.getSessionId();
             session = sessionRepository.findById(sid)
                     .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-            if (!session.getUserId().equals(userId)) {
-                throw new BusinessException(403, "无权访问此会话");
-            }
+            liteUsers.requireActive(userId);
         }
 
+        Object lease=new Object();
+        if(activeSessionActors.putIfAbsent(sid,lease)!=null) throw new BusinessException(409,"Session already has an active response");
+        try {
         String filteredMessage = sensitiveDataFilter.filter(request.getMessage());
         saveMessage(sid, "user", filteredMessage, null, null);
 
@@ -222,10 +232,8 @@ public class AiChatService {
 
         ChatClient chatClient = clientBuilder.build();
 
-        ChatResponse response = chatClient.prompt()
-                .messages(messages)
-                .call()
-                .chatResponse();
+        ChatResponse response;
+        response = chatClient.prompt().messages(messages).call().chatResponse();
 
         String responseText = response.getResult().getOutput().getText();
         if (responseText == null) responseText = "";
@@ -233,7 +241,7 @@ public class AiChatService {
         saveMessage(sid, "assistant", responseText, null, null);
         updateSessionMessageCount(sid);
 
-        auditLogService.log(userId, "USER",
+        auditLogService.log(userId, liteUsers.requireActive(userId).getUsername(),
                 "AI_CHAT", "ai_chat_session", sid,
                 "AI 对话: " + (filteredMessage.length() > 50 ? filteredMessage.substring(0, 50) + "..." : filteredMessage),
                 sourceIp, "success");
@@ -242,6 +250,7 @@ public class AiChatService {
                 .sessionId(sid)
                 .content(responseText)
                 .build();
+        } finally { activeSessionActors.remove(sid,lease); }
     }
 
     private Object[] getAllTools(Long userId, String sourceIp) {
@@ -254,6 +263,7 @@ public class AiChatService {
     }
 
     private void requireTargetAccess(List<String> ids, Long userId) {
+        liteUsers.requireActive(userId);
         if (ids == null) return;
         for (String id : ids) {
             if (!hostAclService.allowed(userId, id, HostAclService.Permission.VIEW))
@@ -262,7 +272,8 @@ public class AiChatService {
     }
 
     public List<AiChatSessionVO> listSessions(Long userId) {
-        return sessionRepository.findByUserIdOrderByUpdatedAtDesc(userId).stream()
+        liteUsers.requireActive(userId);
+        return sessionRepository.findAll(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "updatedAt")).stream()
                 .map(this::toSessionVO)
                 .toList();
     }
@@ -282,19 +293,16 @@ public class AiChatService {
     public AiChatSession requireSessionOwner(String sessionId, Long userId) {
         AiChatSession session = sessionRepository.findById(sessionId)
                 .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-        if (!session.getUserId().equals(userId)) {
-            throw new BusinessException(403, "无权访问此会话");
-        }
+        liteUsers.requireActive(userId);
         return session;
     }
 
     @Transactional
     public void deleteSession(String sessionId, Long userId) {
+        if(activeSessionActors.containsKey(sessionId)) throw new BusinessException(409,"Session has an active response");
         AiChatSession session = sessionRepository.findById(sessionId)
                 .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-        if (!session.getUserId().equals(userId)) {
-            throw new BusinessException(403, "无权访问此会话");
-        }
+        liteUsers.requireActive(userId);
 
         messageRepository.deleteBySessionId(sessionId);
         sessionRepository.delete(session);
@@ -324,9 +332,7 @@ public class AiChatService {
     public void saveProcessData(String sessionId, Long userId, String processData) {
         AiChatSession session = sessionRepository.findById(sessionId)
                 .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-        if (!session.getUserId().equals(userId)) {
-            throw new BusinessException(403, "无权访问此会话");
-        }
+        liteUsers.requireActive(userId);
 
         AiChatMessage lastAssistant = findLastAssistantMessageWithRetry(sessionId);
         
@@ -481,16 +487,16 @@ public class AiChatService {
     }
 
     public int triggerAllSessionSummarization(Long userId) {
-        if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
-        List<AiChatSession> userSessions = sessionRepository.findByUserIdOrderByUpdatedAtDesc(userId);
+        liteUsers.requireActive(userId);
+        List<AiChatSession> userSessions = sessionRepository.findAll();
         int triggered = 0;
         for (AiChatSession s : userSessions) {
-            if (!userId.equals(s.getUserId())) continue;
+            if (s.getUserId() == null || s.getUserId() <= 0) continue;
             if (Boolean.TRUE.equals(s.getSummaryGenerated())) continue;
             if (s.getMessageCount() != null && s.getMessageCount() >= 3) {
                 log.info("[Memory] Manual trigger: summarizing session {} (user={}, msgCount={})",
                         s.getId(), s.getUserId(), s.getMessageCount());
-                sessionSummarizer.summarizeSession(s.getId(), userId);
+                sessionSummarizer.summarizeSession(s.getId(), s.getUserId());
                 triggered++;
             }
         }
@@ -499,6 +505,7 @@ public class AiChatService {
     }
 
     public void triggerSessionSummarization(String sessionId, Long userId) {
-        sessionSummarizer.summarizeSession(sessionId, userId);
+        var session=requireSessionOwner(sessionId,userId);
+        sessionSummarizer.summarizeSession(sessionId, session.getUserId());
     }
 }

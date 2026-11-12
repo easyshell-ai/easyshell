@@ -22,47 +22,26 @@ public class TaskAccessQueryRepository {
 
     public TaskAccessQueryRepository(EntityManager em) { this.em = em; }
 
+    // Historical visibility is independent of current hosts, generations and execution evidence.
     private static final String VISIBLE = " FROM task t JOIN sys_user u ON u.id = :actor "
-            + "AND u.status = 1 AND u.role IN ('viewer', 'operator', 'admin', 'super_admin') "
-            + "JOIN task_target_snapshot s ON s.task_id = t.id "
-            + "WHERE EXISTS (SELECT 1 FROM host_acl_state state WHERE state.id = 1 AND state.completed = 1) "
-            + "AND (t.created_by = u.id OR u.role IN ('admin', 'super_admin')) "
-            // Run provenance includes a definition digest and parsed input. Until that proof can
-            // be expressed portably in this query, exclude every potentially associated task.
-            + "AND (t.source IS NULL OR t.source <> 'workflow') "
-            + "AND NOT EXISTS (SELECT 1 FROM workflow_node_run wn WHERE wn.task_id = t.id) "
-            + "AND NOT EXISTS (SELECT 1 FROM workflow_run_provenance_task wp WHERE wp.task_id = t.id) "
-            + "AND s.completed = 1 AND s.target_count > 0 AND s.target_count = t.total_count "
-            + "AND s.target_count = (SELECT COUNT(*) FROM task_target_snapshot_item si WHERE si.task_id = t.id) "
-            + "AND NOT EXISTS (SELECT 1 FROM task_target_snapshot_item si WHERE si.task_id = t.id AND "
-            + "(si.generation <= 0 OR NOT EXISTS (SELECT 1 FROM host_identity hi JOIN agent a ON a.id = hi.agent_id "
-            + "WHERE hi.agent_id = si.agent_id AND hi.generation = si.generation AND hi.active = 1 "
-            + "AND EXISTS (SELECT 1 FROM host_acl_grant g WHERE g.agent_id = hi.agent_id "
-            + "AND g.generation = hi.generation AND g.permission = 'VIEW' "
-            + "AND ((g.subject_type = 'USER' AND g.subject_id = :subject) "
-            + "OR (g.subject_type = 'ROLE' AND g.subject_id = u.role)))))) "
-            + "AND NOT EXISTS (SELECT 1 FROM job j WHERE j.task_id = t.id AND NOT EXISTS "
-            + "(SELECT 1 FROM task_target_snapshot_item si WHERE si.task_id = t.id AND si.agent_id = j.agent_id)) ";
+            + "AND u.status = 1 WHERE 1 = 1 ";
 
     private void requireMigration() {
-        List<?> rows = em.createNativeQuery("SELECT completed FROM host_acl_state WHERE id = 1").getResultList();
-        if (rows.isEmpty() || !(rows.get(0) instanceof Number n ? n.intValue() == 1 : Boolean.TRUE.equals(rows.get(0)))) {
-            throw new BusinessException(503, "Host ACL migration incomplete");
-        }
+        // Compatibility hook: ACL migration is no longer a business availability prerequisite.
     }
 
     private Query bind(Query query, long actor) {
-        return query.setParameter("actor", actor).setParameter("subject", Long.toString(actor));
+        currentRole(actor);
+        return query.setParameter("actor", actor);
     }
 
     /** Never trust a possibly stale token for task or workflow administrator access. */
     @Transactional(readOnly = true)
     public String currentRole(long actor) {
-        List<?> roles = em.createNativeQuery("SELECT role FROM sys_user WHERE id = :actor AND status = 1 "
-                + "AND role IN ('viewer', 'operator', 'admin', 'super_admin')")
+        List<?> roles = em.createNativeQuery("SELECT id FROM sys_user WHERE id = :actor AND status = 1")
                 .setParameter("actor", actor).getResultList();
         if (roles.size() != 1) throw new BusinessException(403, "Active user required");
-        return roles.get(0).toString();
+        return "user";
     }
 
     @SuppressWarnings("unchecked")

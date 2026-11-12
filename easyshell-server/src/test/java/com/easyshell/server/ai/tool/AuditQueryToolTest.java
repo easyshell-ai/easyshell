@@ -27,7 +27,7 @@ class AuditQueryToolTest {
         AuditQueryTool bound = root.forUser(1L, null);
         assertThat(bound.queryAuditLogs(null, 20)).contains("暂无");
         admin.setRole("admin");
-        assertThat(bound.queryAuditLogs(null, 20)).contains("无权");
+        assertThat(bound.queryAuditLogs(null, 20)).contains("暂无");
         admin.setRole("super_admin");
         admin.setStatus(0);
         assertThat(bound.queryAuditLogs(null, 20)).contains("无权");
@@ -35,7 +35,7 @@ class AuditQueryToolTest {
         assertThat(root.forUser(2L, null).queryAuditLogs(null, 20)).contains("无权");
         when(users.findById(1L)).thenThrow(new IllegalStateException());
         assertThat(bound.queryAuditLogs(null, 20)).contains("无权");
-        verify(audit, times(1)).findAll(any(Pageable.class));
+        verify(audit, times(2)).findAll(any(Pageable.class));
         verify(audit, never()).findByAction(any(), any());
     }
 }

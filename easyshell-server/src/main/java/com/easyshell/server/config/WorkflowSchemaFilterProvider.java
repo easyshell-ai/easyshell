@@ -26,8 +26,9 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
     /** 工作流表及 JDBC 表均由 Flyway 管辖。 */
     private static final String WORKFLOW_TABLE_PREFIX = "workflow";
     private static final Set<String> FLYWAY_JDBC_TABLES = Set.of(
-            "host_identity", "host_acl_state", "host_acl_grant", "agent_enrollment_token",
-            "agent_bound_key", "agent_key_challenge", "user_refresh_generation");
+            "host_identity", "agent_enrollment_token",
+            "agent_bound_key", "agent_key_challenge", "user_refresh_generation", "lite_setup_state",
+            "dispatch_confirmation");
     private static final String TASK_TARGET_SNAPSHOT_PREFIX = "task_target_snapshot";
 
     private static boolean isWorkflowTable(String name) {
@@ -67,7 +68,8 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
 
         @Override
         public boolean includeTable(Table table) {
-            return table.getName() != null && isWorkflowTable(table.getName());
+            return table.getName() != null && (isWorkflowTable(table.getName())
+                    || "dispatch_confirmation".equalsIgnoreCase(table.getName()));
         }
 
         @Override

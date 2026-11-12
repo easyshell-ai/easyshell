@@ -126,7 +126,7 @@ public class DagExecutor {
             try {
                 CompletableFuture<Boolean> approval =
                         planConfirmationManager.waitForStepCheckpoint(
-                                request.getSessionId(), step.getIndex(), checkpointTimeout);
+                                request.getSessionId(), step.getIndex(), request.getUserId(), checkpointTimeout);
                 Boolean approved = approval.get(checkpointTimeout, TimeUnit.SECONDS);
                 if (approved == null || !approved) {
                     step.setStatus("skipped");

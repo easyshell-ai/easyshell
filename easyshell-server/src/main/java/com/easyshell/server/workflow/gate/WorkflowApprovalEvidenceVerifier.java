@@ -49,6 +49,8 @@ public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifie
     private ObjectMapper mapper;
     @Autowired
     private com.easyshell.server.workflow.properties.WorkflowProperties properties;
+    @Autowired
+    private com.easyshell.server.security.LiteUserAccess users;
 
     public WorkflowApprovalEvidenceVerifier(WorkflowApprovalRepository approvalRepository) {
         this.approvals = approvalRepository;
@@ -90,7 +92,8 @@ public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifie
     public PreparedEvidence prepare(String evidenceRef, Long userId) {
         Reference ref = parse(evidenceRef);
         if (properties == null || !properties.getApproval().isDispatchEnabled()
-                || ref == null || userId == null || userId <= 0 || !transactionActive()) return null;
+                 || ref == null || userId == null || userId <= 0 || !transactionActive()) return null;
+        users.requireActive(userId);
         Object resource = TransactionSynchronizationManager.getResource(entityManager.getEntityManagerFactory());
         if (resource == null) return null;
         WorkflowRun run = runs.lockById(ref.runId()).orElse(null);
@@ -117,6 +120,7 @@ public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifie
     @Transactional(propagation = Propagation.MANDATORY)
     public String verifyAndConsume(PreparedEvidence prepared, String evidenceRef, DispatchContext context) {
         if (!(prepared instanceof Prepared p) || context == null || !transactionActive()
+                || !("shell".equals(context.scriptType()) || "bash".equals(context.scriptType()))
                 || !Objects.equals(p.reference(), parse(evidenceRef))
                 || !Objects.equals(context.userId(), p.userId())
                 || context.scriptContent() == null || context.scriptContent().isBlank()
@@ -141,9 +145,10 @@ public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifie
             targets = context.targets().stream().map(t -> new DispatchIntentHmac.Target(t.agentId(), t.generation())).toList();
             DispatchIntentHmac hmac = DispatchIntentHmac.fromEnvironment();
             String scriptHmac = hmac.scriptHmac(context.scriptContent());
-            if (!DispatchIntentHmac.matches(evidence.scriptHmac(), scriptHmac)
+             if (!Objects.equals(evidence.scriptType(), context.scriptType())
+                     || !DispatchIntentHmac.matches(evidence.scriptHmac(), scriptHmac)
                     || !DispatchIntentHmac.matches(evidence.intentHmac(), hmac.intentHmac(p.reference().runId(),
-                    p.nodeRunId(), p.attempt(), p.userId(), scriptHmac, targets, context.timeoutSeconds()))) return null;
+                     p.nodeRunId(), p.attempt(), p.userId(), scriptHmac, targets, context.timeoutSeconds(), context.scriptType()))) return null;
             for (var target : targets) {
                 if (!acl.allowedForGeneration(p.userId(), target.agentId(), target.generation(), HostAclService.Permission.EXECUTE))
                     return null;
@@ -154,7 +159,7 @@ public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifie
         // Do not swallow a failed conditional UPDATE: its exception must roll back the caller's transaction.
         bindings.consume(p.reference().approvalId(), new WorkflowDispatchApprovalBindingService.Intent(
                 p.reference().runId(), p.nodeRunId(), p.attempt(), p.userId(), context.scriptContent(),
-                targets, context.timeoutSeconds()), context.taskId());
+                 targets, context.timeoutSeconds(), context.scriptType()), context.taskId());
         return evidenceRef;
     }
 
@@ -175,6 +180,7 @@ public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifie
                                WorkflowApproval approval, Evidence evidence) {
         return validApproval(ref, approval) && ref.runId().equals(run.getId()) && "running".equals(run.getStatus())
                 && Boolean.FALSE.equals(run.getCancelRequested()) && Objects.equals(run.getStartedBy(), userId)
+                && Objects.equals(approval.getDecidedBy(), userId)
                 && ref.runId().equals(node.getRunId()) && "running".equals(node.getStatus())
                 && "script-exec".equals(node.getNodeType()) && node.getTaskId() == null
                 && Objects.equals(node.getApprovalId(), ref.approvalId())
@@ -198,7 +204,7 @@ public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifie
                     .readValue(evidence.targets());
             return evidence.timeoutSec() != null && DispatchIntentHmac.matches(evidence.intentHmac(),
                     DispatchIntentHmac.fromEnvironment().intentHmac(ref.runId(), evidence.nodeRunId(), evidence.attempt(),
-                            evidence.userId(), evidence.scriptHmac(), targets, evidence.timeoutSec()));
+                             evidence.userId(), evidence.scriptHmac(), targets, evidence.timeoutSec(), evidence.scriptType()));
         } catch (Exception invalid) {
             return false;
         }

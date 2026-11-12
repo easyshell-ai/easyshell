@@ -79,5 +79,10 @@ easyshell-agent/agent
 # Deepwork local progress
 .slim/deepwork/
 
+# BEGIN oh-my-opencode-slim worktrees
+.slim/worktrees/
+.slim/worktrees.json
+# END oh-my-opencode-slim worktrees
+
 # Local-only audit reports (contain reproduction steps, never publish)
 .local/

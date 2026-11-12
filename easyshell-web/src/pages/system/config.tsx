@@ -70,6 +70,10 @@ const SystemConfig: React.FC = () => {
     description?: string;
     configGroup?: string;
   }) => {
+    if (editingConfig?.configValue === '***' && (!values.configValue?.trim() || values.configValue === '***')) {
+      message.info(t('config.secretUnchanged'));
+      return;
+    }
     try {
       const res = await saveSystemConfig(values);
       if (res.code === 200) {
@@ -96,7 +100,7 @@ const SystemConfig: React.FC = () => {
     setEditingConfig(config);
     form.setFieldsValue({
       configKey: config.configKey,
-      configValue: config.configValue,
+      configValue: config.configValue === '***' ? '' : config.configValue,
       description: config.description,
       configGroup: config.configGroup,
     });
@@ -279,9 +283,10 @@ const SystemConfig: React.FC = () => {
           <Form.Item
             name="configValue"
             label={t('config.field.value')}
-            rules={[{ required: true, message: t('config.field.valueRequired') }]}
+            rules={[{ required: editingConfig?.configValue !== '***', message: t('config.field.valueRequired') }]}
+            extra={editingConfig?.configValue === '***' ? t('config.secretHint') : undefined}
           >
-            <Input placeholder={t('config.field.valuePlaceholder')} />
+            {editingConfig?.configValue === '***' ? <Input.Password autoComplete="new-password" placeholder={t('config.secretPlaceholder')} /> : <Input placeholder={t('config.field.valuePlaceholder')} />}
           </Form.Item>
           <Form.Item name="description" label={t('config.field.description')}>
             <Input placeholder={t('config.field.descriptionPlaceholder')} />

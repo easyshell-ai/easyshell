@@ -1,0 +1,25 @@
+package com.easyshell.server.repository;
+
+import com.easyshell.server.model.entity.DispatchConfirmation;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import java.util.Optional;
+import java.util.List;
+import java.time.LocalDateTime;
+
+public interface DispatchConfirmationRepository extends JpaRepository<DispatchConfirmation, String> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from DispatchConfirmation c where c.id = :id")
+    Optional<DispatchConfirmation> lockById(@Param("id") String id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from DispatchConfirmation c where c.pendingTaskId = :taskId")
+    Optional<DispatchConfirmation> lockByPendingTaskId(@Param("taskId") String taskId);
+
+    Optional<DispatchConfirmation> findByPendingTaskId(String pendingTaskId);
+
+    List<DispatchConfirmation> findTop100ByStatusAndExpiresAtLessThanEqualOrderByExpiresAtAsc(String status, LocalDateTime now);
+}

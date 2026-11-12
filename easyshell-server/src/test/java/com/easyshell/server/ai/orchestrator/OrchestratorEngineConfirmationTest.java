@@ -71,7 +71,7 @@ class OrchestratorEngineConfirmationTest {
     void immediateApprovalExecutesOnceEvenWhenPlanningSkipped() {
         request.setSkipPlanning(true);
         List<AgentEvent> events = engine.process(request).doOnNext(event -> {
-            if (event.getType() == AgentEvent.Type.PLAN_AWAIT_CONFIRMATION) confirmations.confirm("session", event.getPlanId());
+            if (event.getType() == AgentEvent.Type.PLAN_AWAIT_CONFIRMATION) confirmations.confirm("session", event.getPlanId(),1L);
         }).collectList().block(Duration.ofSeconds(5));
         assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.PLAN, AgentEvent.Type.PLAN_CONFIRMED);
         verify(executor, times(1)).executePlan(any(), same(request), any(), any());
@@ -80,7 +80,7 @@ class OrchestratorEngineConfirmationTest {
     @Test
     void rejectionNeverExecutesOrFallsBack() {
         engine.process(request).doOnNext(event -> {
-            if (event.getType() == AgentEvent.Type.PLAN_AWAIT_CONFIRMATION) confirmations.reject("session", event.getPlanId());
+            if (event.getType() == AgentEvent.Type.PLAN_AWAIT_CONFIRMATION) confirmations.reject("session", event.getPlanId(),1L);
         }).collectList().block(Duration.ofSeconds(5));
         verifyNoInteractions(executor);
         verifyNoInteractions(dependencies.get(org.springframework.ai.chat.model.ChatModel.class));
@@ -105,7 +105,7 @@ class OrchestratorEngineConfirmationTest {
         });
         assertThat(awaiting.await(5, TimeUnit.SECONDS)).isTrue();
         subscription.dispose();
-        assertThat(confirmations.confirm("session", planId.get())).isFalse();
+        assertThat(confirmations.confirm("session", planId.get(),1L)).isFalse();
         verifyNoInteractions(executor);
     }
 }

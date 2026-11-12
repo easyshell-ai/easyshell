@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Table,
   Card,
@@ -20,18 +20,26 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { getPendingApprovals, approveExecution, rejectExecution } from '../../api/ai';
-import type { Task } from '../../types';
+import { getTaskDetail } from '../../api/task';
+import { getMe } from '../../api/auth';
+import type { Task, TaskDetail } from '../../types';
 import type { ColumnsType } from 'antd/es/table';
 import { riskLevelMap, approvalStatusMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
 
 const { Title } = Typography;
+const submitterId = (detail: TaskDetail | undefined, task: Task | undefined) => detail?.confirmation?.submittedBy ?? (task?.createdBy == null ? undefined : Number(task.createdBy));
 
 const AiApproval: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [confirmable, setConfirmable] = useState<Record<string, boolean>>({});
+  const [details, setDetails] = useState<Record<string, TaskDetail>>({});
+  const [accountId, setAccountId] = useState<number>();
+  useEffect(() => { let active = true; getMe().then((res) => { if (active && res.code === 200) setAccountId(res.data.id); }).catch(() => {}); return () => { active = false; }; }, []);
+  const generation = useRef(0);
   const [scriptModal, setScriptModal] = useState<{ visible: boolean; content: string; name: string }>({
     visible: false,
     content: '',
@@ -39,25 +47,44 @@ const AiApproval: React.FC = () => {
   });
 
   const fetchTasks = useCallback(() => {
+    const current = ++generation.current;
     setLoading(true);
+    setConfirmable({});
     getPendingApprovals()
-      .then((res) => {
+      .then(async (res) => {
+        if (current !== generation.current) return;
         if (res.code === 200 && res.data) {
           setTasks(res.data);
+          const entries = await Promise.all(res.data.map(async (task) => {
+            try {
+              const detail = await getTaskDetail(task.id);
+              return [task.id, detail.code === 200 ? detail.data : null] as const;
+            } catch { return [task.id, null] as const; }
+          }));
+          if (current === generation.current) {
+            setDetails(Object.fromEntries(entries.filter((entry): entry is readonly [string, TaskDetail] => entry[1] !== null)));
+            setConfirmable(Object.fromEntries(entries.map(([id, detail]) => [id, detail?.task.riskLevel !== 'BANNED' && detail?.confirmation?.confirmable === true])));
+          }
         }
       })
-      .catch(() => message.error(t('approval.fetchError')))
-      .finally(() => setLoading(false));
+      .catch(() => { if (current === generation.current) { setTasks([]); message.error(t('approval.fetchError')); } })
+      .finally(() => { if (current === generation.current) setLoading(false); });
   }, []);
 
   useEffect(() => {
     fetchTasks();
     const interval = setInterval(fetchTasks, 10000);
-    return () => clearInterval(interval);
+    return () => { ++generation.current; clearInterval(interval); };
   }, [fetchTasks]);
 
   const handleApprove = async (taskId: string) => {
     try {
+      const detail = await getTaskDetail(taskId);
+      if (detail.code !== 200 || !detail.data?.confirmation?.confirmable || detail.data.task.riskLevel === 'BANNED' || accountId === undefined || accountId !== submitterId(detail.data, detail.data.task)) {
+        message.warning(t('task.confirmation.unavailable'));
+        fetchTasks();
+        return;
+      }
       const res = await approveExecution(taskId);
       if (res.code === 200) {
         message.success(t('approval.approveSuccess'));
@@ -71,6 +98,7 @@ const AiApproval: React.FC = () => {
   };
 
   const handleReject = async (taskId: string) => {
+    if (accountId === undefined || accountId !== submitterId(details[taskId], tasks.find((task) => task.id === taskId))) return;
     try {
       const res = await rejectExecution(taskId);
       if (res.code === 200) {
@@ -85,6 +113,19 @@ const AiApproval: React.FC = () => {
   };
 
   const columns: ColumnsType<Task> = [
+    { title: t('approval.frozenIntent'), key: 'frozenIntent', width: 360, render: (_: unknown, record: Task) => {
+      const confirmation = details[record.id]?.confirmation;
+      return confirmation ? <Space direction="vertical">
+        <span>{t('approval.submittedBy')}: #{confirmation.submittedBy ?? record.createdBy}</span>
+        {accountId !== submitterId(details[record.id], record) && <Typography.Text type="secondary">{t('approval.submitterOnly')}</Typography.Text>}
+        <span>{t('approval.timeout')}: {confirmation.timeoutSeconds ?? '-'}s · {t('approval.expiresAt')}: {confirmation.expiresAt ? formatTime(confirmation.expiresAt) : '-'}</span>
+        <div>{confirmation.targets?.map((target) => <div key={target.agentId}>
+          <Typography.Text code>{target.agentId}</Typography.Text>{' '}
+          <Typography.Text type="secondary">{t('approval.targetGeneration', { generation: target.generation })}</Typography.Text>
+        </div>)}</div>
+        <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 160, overflow: 'auto' }}>{confirmation.scriptPreview || t('task.confirmation.unavailable')}</pre>
+      </Space> : t('task.confirmation.unavailable');
+    } },
     {
       title: t('approval.col.taskName'),
       dataIndex: 'name',
@@ -166,7 +207,7 @@ const AiApproval: React.FC = () => {
               okText={t('common.confirm')}
               cancelText={t('common.cancel')}
             >
-              <Button type="primary" size="small" icon={<CheckCircleOutlined />}>
+              <Button type="primary" size="small" disabled={confirmable[record.id] !== true || accountId === undefined || accountId !== submitterId(details[record.id], record)} title={accountId !== submitterId(details[record.id], record) ? t('approval.submitterOnly') : confirmable[record.id] !== true ? t('task.confirmation.unavailable') : undefined} icon={<CheckCircleOutlined />}>
                 {t('approval.approve')}
               </Button>
             </Popconfirm>
@@ -178,7 +219,7 @@ const AiApproval: React.FC = () => {
               cancelText={t('common.cancel')}
               okButtonProps={{ danger: true }}
             >
-              <Button danger size="small" icon={<CloseCircleOutlined />}>
+              <Button danger size="small" disabled={accountId === undefined || accountId !== submitterId(details[record.id], record)} title={t('approval.submitterOnly')} icon={<CloseCircleOutlined />}>
                 {t('approval.reject')}
               </Button>
             </Popconfirm>

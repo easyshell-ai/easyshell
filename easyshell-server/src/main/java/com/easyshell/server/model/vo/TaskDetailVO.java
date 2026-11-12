@@ -15,9 +15,32 @@ import java.util.List;
 @AllArgsConstructor
 public class TaskDetailVO {
 
+    public TaskDetailVO(Task task, List<Job> jobs, WorkflowSource workflowSource) {
+        this.task = task;
+        this.jobs = jobs;
+        this.workflowSource = workflowSource;
+    }
+
     private Task task;
     private List<Job> jobs;
     private WorkflowSource workflowSource;
+
+    private Confirmation confirmation;
+
+    public record Confirmation(String id, String status, String dispatchedTaskId,
+                               java.time.LocalDateTime expiresAt, boolean confirmable,
+                               Long submittedBy,
+                               List<com.easyshell.server.model.dto.TaskTargetSnapshot.Target> targets,
+                               Integer timeoutSeconds, String scriptPreview) {
+        public Confirmation {
+            targets = targets == null ? null : List.copyOf(targets);
+        }
+
+        public Confirmation(String id, String status, String dispatchedTaskId,
+                            java.time.LocalDateTime expiresAt, boolean confirmable) {
+            this(id, status, dispatchedTaskId, expiresAt, confirmable, null, null, null, null);
+        }
+    }
 
     public record WorkflowSource(String runId, String nodeKey, Integer attempt) {}
 }

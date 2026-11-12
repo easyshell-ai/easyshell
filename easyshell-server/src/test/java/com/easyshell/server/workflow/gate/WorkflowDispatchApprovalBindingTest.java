@@ -44,6 +44,7 @@ class WorkflowDispatchApprovalBindingTest {
         binding.setDispatchAttempt(1);
         binding.setDispatchUserId(7L);
         binding.setDispatchScriptHmac("a".repeat(64));
+        binding.setDispatchScriptType("shell");
         binding.setDispatchIntentHmac("b".repeat(64));
         binding.setDispatchTargets("[{\"agentId\":\"agent\",\"generation\":1}]");
         binding.setDispatchTimeoutSec(30);

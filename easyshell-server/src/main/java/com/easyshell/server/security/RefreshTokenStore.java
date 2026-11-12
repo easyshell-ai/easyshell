@@ -12,8 +12,9 @@ import java.util.Set;
  * Server-side registry of the refresh tokens that are still valid.
  *
  * <p>Refresh tokens are rotated on every use: the presented token id must still exist, and it is
- * consumed atomically, which makes replay impossible. Deleting all ids for a user (password
- * change, account disable) revokes every refresh token that was issued for them.
+ * consumed atomically, which makes replay impossible. Database session generations are
+ * the revocation authority; deletion is cleanup only. Issuance, rotation and account
+ * mutation must hold the same user row lock until their transactions finish.
  */
 @Slf4j
 @Component
@@ -44,6 +45,7 @@ public class RefreshTokenStore {
         return Boolean.TRUE.equals(redisTemplate.delete(key(userId, tokenId)));
     }
 
+    /** Cleanup only; callers must first increment the generation under the user row lock. */
     public void revokeAllForUser(Long userId) {
         if (userId == null) {
             return;

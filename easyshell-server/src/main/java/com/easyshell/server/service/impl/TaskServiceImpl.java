@@ -21,6 +21,9 @@ import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.DispatchAuthority;
+import com.easyshell.server.service.DispatchConfirmationService;
+import com.easyshell.server.security.LiteUserAccess;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.easyshell.server.service.DispatchEvidenceVerifier;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostIdentityService;
@@ -75,6 +78,35 @@ public class TaskServiceImpl implements TaskService {
     /** 授权证据校验器（按 supports() 分派）；没有校验器的授权值一律 fail-closed */
     private final List<DispatchEvidenceVerifier> evidenceVerifiers;
 
+    private DispatchConfirmationService confirmations;
+    private LiteUserAccess liteUsers;
+
+    @Autowired
+    void setConfirmationDependencies(@Lazy DispatchConfirmationService confirmations, LiteUserAccess liteUsers) {
+        this.confirmations = confirmations;
+        this.liteUsers = liteUsers;
+    }
+
+    @Override
+    public Task submitForConfirmation(TaskCreateRequest request, Long actor, String source, String ip) {
+        return confirmations.submit(request, actor, source, ip);
+    }
+
+    @Override
+    public Task confirmExecution(String pendingTaskId, Long actor) {
+        return confirmations.confirm(pendingTaskId, actor);
+    }
+
+    @Override
+    public void rejectExecution(String pendingTaskId, Long actor) {
+        confirmations.reject(pendingTaskId, actor);
+    }
+
+    @Override
+    public TaskDetailVO.Confirmation confirmationSummary(String pendingTaskId) {
+        return confirmations.summary(pendingTaskId);
+    }
+
     public TaskServiceImpl(
             TaskRepository taskRepository,
             JobRepository jobRepository,
@@ -120,8 +152,9 @@ public class TaskServiceImpl implements TaskService {
         if (userId == null) {
             throw new BusinessException(403, "Dispatch identity is required");
         }
+        liteUsers.requireActive(userId);
         String scriptContent = request.getScriptContent();
-        String scriptType = "shell";
+        String scriptType = request.getScriptType() == null ? "shell" : request.getScriptType();
 
         if (request.getScriptId() != null) {
             Script script = scriptAccess.requireRead(userId, request.getScriptId());
@@ -161,9 +194,9 @@ public class TaskServiceImpl implements TaskService {
 
         DispatchEvidenceVerifier workflowVerifier = null;
         DispatchEvidenceVerifier.PreparedEvidence preparedEvidence = null;
-        if (authority == DispatchAuthority.HUMAN_APPROVED && isWorkflowEvidence(evidenceRef)) {
+        if (authority == DispatchAuthority.HUMAN_APPROVED) {
             for (DispatchEvidenceVerifier verifier : evidenceVerifiers) {
-                if (verifier.supports() == authority) {
+                if (verifier.supports() == authority && verifier.acceptsEvidence(evidenceRef)) {
                     if (workflowVerifier != null) {
                         throw new BusinessException(449, "派发授权证据不成立，已拒绝派发");
                     }
@@ -190,7 +223,7 @@ public class TaskServiceImpl implements TaskService {
 
         // 唯一风险门禁在全部目标 generation 锁定及授权后执行，且在任何任务写入前执行。
         DispatchEvidenceVerifier.DispatchContext context = new DispatchEvidenceVerifier.DispatchContext(
-                scriptContent, userId, targets, effectiveTimeout, taskId);
+                scriptContent, userId, targets, effectiveTimeout, taskId, scriptType);
         enforceRiskGate(scriptContent, userId, authority, evidenceRef,
                 workflowVerifier, preparedEvidence, context);
 
@@ -337,18 +370,16 @@ public class TaskServiceImpl implements TaskService {
 
         if (authority == null) {
             if (risk.getOverallRisk() != RiskLevel.LOW) {
-                log.warn("Blocked dispatch at chokepoint: risk={}, reason={}",
-                        risk.getOverallRisk(), risk.getExplanation());
-                throw new BusinessException(449, risk.getExplanation());
+                log.warn("Blocked dispatch at chokepoint: risk={}", risk.getOverallRisk());
+                throw new BusinessException(449, "需人工确认");
             }
             return;
         }
 
         // 工作流 BANNED 在唯一门禁中拒绝，不能消费已准备的证据。
-        if (risk.getOverallRisk() == RiskLevel.BANNED
-                && (authority != DispatchAuthority.HUMAN_APPROVED || isWorkflowEvidence(evidenceRef))) {
+        if (risk.getOverallRisk() == RiskLevel.BANNED) {
             log.warn("Blocked banned script dispatch despite authority={}", authority);
-            throw new BusinessException(449, risk.getExplanation());
+            throw new BusinessException(449, "Script is blocked");
         }
 
         // 授权值只是意图声明，真正放行由证据校验决定（换脚本/换任务/换用户都会失败）
@@ -361,24 +392,23 @@ public class TaskServiceImpl implements TaskService {
         }
 
         // 被豁免的派发必须留痕：授权值 + 证据 + 风险等级 + 命中模式（不存脚本原文）
-        auditLogService.logSync(userId, "SYSTEM", "SCRIPT_DISPATCH", "task", null,
+        String actorName = liteUsers.requireActive(userId).getUsername();
+        auditLogService.logSync(userId, actorName, "SCRIPT_DISPATCH", "task", context.taskId(),
                 "authority=" + authority + ", evidence=" + evidence
-                        + ", risk=" + risk.getOverallRisk()
-                        + ", matches=" + String.join(",", risk.getBannedMatches()),
+                        + ", risk=" + risk.getOverallRisk(),
                 null, "success");
     }
 
     /**
-     * 证据校验：普通任务审批行缺少目标代次及一次性消费绑定，暂不能作为派发证据；
+     * Legacy verification is only for non-human server authorities. Human confirmation always
+     * requires the prepared, complete dispatch context and atomic consumption above.
      * 工作流侧的同名授权证据是 {@code workflow_approval:<runId>:<id>}（§6.3.3），
      * 由注册的 {@link DispatchEvidenceVerifier} 校验；其余授权值交给校验器，
      * 没有校验器一律 fail-closed。
      */
     private String verifyDispatchEvidence(DispatchAuthority authority, String evidenceRef,
                                           String scriptContent, Long userId) {
-        if (authority == DispatchAuthority.HUMAN_APPROVED && !isWorkflowEvidence(evidenceRef)) {
-            // A task row does not bind the actual targets, their generations, timeout,
-            // or a single consumption. Never infer a valid authorization from it.
+        if (authority == DispatchAuthority.HUMAN_APPROVED) {
             return null;
         }
         for (DispatchEvidenceVerifier verifier : evidenceVerifiers) {
@@ -389,17 +419,13 @@ public class TaskServiceImpl implements TaskService {
         return null;
     }
 
-    /** 工作流授权证据前缀：{@code workflow_approval:<runId>:<approvalId>}（§6.3.3） */
-    private static boolean isWorkflowEvidence(String evidenceRef) {
-        return evidenceRef != null && evidenceRef.startsWith("workflow_approval:");
-    }
-
     @Override
     public TaskDetailVO getTaskDetail(String taskId) {
         Task task = taskRepository.findById(taskId)
                 .orElseThrow(() -> new BusinessException(404, "Task not found"));
         List<Job> jobs = jobRepository.findByTaskId(taskId);
-        return TaskDetailVO.builder().task(task).jobs(jobs).build();
+        return TaskDetailVO.builder().task(task).jobs(jobs)
+                .confirmation(confirmations.summary(taskId)).build();
     }
 
     @Override

@@ -21,8 +21,7 @@ public class DashboardStatisticsService {
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public void populate(Long actor, DashboardStatsVO stats) {
         var user = scriptAccess.requireActiveUser(actor);
-        long scriptCount = scripts.countReadable(actor,
-                "admin".equals(user.getRole()) || "super_admin".equals(user.getRole()));
+        long scriptCount = scripts.count();
         var summary = tasks.dashboard(actor, LocalDate.now().atStartOfDay());
         stats.setScriptsAvailable(true);
         stats.setTotalScripts(scriptCount);

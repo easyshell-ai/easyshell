@@ -8,6 +8,7 @@ import com.easyshell.server.model.vo.UserVO;
 import java.util.List;
 
 public interface UserService {
+    // Mutations audit inside the transaction; delete retains a disabled identity.
 
     List<UserVO> findAll();
 

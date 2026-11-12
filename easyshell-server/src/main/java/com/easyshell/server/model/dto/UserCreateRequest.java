@@ -18,6 +18,6 @@ public class UserCreateRequest {
     @Size(max = 128, message = "邮箱长度不超过128个字符")
     private String email;
 
-    @NotBlank(message = "角色不能为空")
+    /** Compatibility input only; ignored by the lite edition. */
     private String role = "viewer";
 }

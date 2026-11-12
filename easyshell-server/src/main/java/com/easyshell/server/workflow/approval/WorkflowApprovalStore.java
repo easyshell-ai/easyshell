@@ -58,7 +58,7 @@ public class WorkflowApprovalStore {
         approval.setDetailJson(detailJson);
         approval.setRiskLevel(riskLevel);
         approval.setRiskMatches(riskMatches);
-        approval.setApproverRole(approverRole == null || approverRole.isBlank() ? "ADMIN" : approverRole);
+        approval.setApproverRole("USER");
         approval.setStatus("pending");
         approval.setExpiresAt(now.plusSeconds(Math.max(60, timeoutSec)));
         return approvalRepository.save(approval);

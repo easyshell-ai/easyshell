@@ -88,10 +88,11 @@ class WorkflowSchemaConsistencyTest {
         Set<Class<?>> mapped = entityManagerFactory.getMetamodel().getEntities().stream()
                 .map(entity -> entity.getJavaType())
                 .filter(type -> type.isAnnotationPresent(Table.class)
-                        && type.getAnnotation(Table.class).name().startsWith("workflow"))
+                        && (type.getAnnotation(Table.class).name().startsWith("workflow")
+                        || type.getAnnotation(Table.class).name().equals("dispatch_confirmation")))
                 .collect(Collectors.toSet());
         assertThat(checked).isEqualTo(mapped);
-        assertThat(mapped).hasSize(6);
+        assertThat(mapped).hasSize(7);
     }
 
     @Test

@@ -28,11 +28,17 @@ class TerminalWebSocketHandlerTest {
     @Mock private AgentWebSocketHandler agentHandler;
     @Mock private HostAclService acl;
     @Mock private AuditLogService audit;
+    @Mock private com.easyshell.server.security.UserSessionAccess userSessions;
+    @Mock private com.easyshell.server.service.HostIdentityService identities;
     private TerminalWebSocketHandler handler;
 
     @BeforeEach
     void setUp() {
         handler = new TerminalWebSocketHandler(agentHandler, acl, audit);
+        org.springframework.test.util.ReflectionTestUtils.setField(handler,"userSessions",userSessions);
+        org.springframework.test.util.ReflectionTestUtils.setField(handler,"hostIdentities",identities);
+        lenient().when(userSessions.isCurrent(anyMap())).thenReturn(true);
+        lenient().when(identities.activeGeneration(anyString())).thenReturn(OptionalLong.empty());
     }
 
     private WebSocketSession session(String role) throws Exception {
@@ -141,5 +147,24 @@ class TerminalWebSocketHandlerTest {
         handler.handleTextMessage(session, new TextMessage("{\"type\":\"resize\",\"cols\":80,\"rows\":24}"));
         verify(acl, times(2)).allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL);
         verify(agentHandler).sendToAgent(eq(AGENT), contains("terminal_resize"));
+    }
+
+    @Test void expiredIdleSessionReleasesPtyOnOriginalHostAndStopsInput() throws Exception {
+        allowOpen();var session=session("user");open(session);
+        when(userSessions.isCurrent(session.getAttributes())).thenReturn(false);
+        when(identities.activeGeneration(AGENT)).thenReturn(OptionalLong.of(3));
+        handler.expireIdleSessions();
+        denied(session);
+        verify(agentHandler).sendToAgent(eq(AGENT),contains("terminal_close"));
+        handler.handleTextMessage(session,new TextMessage("{\"type\":\"input\",\"data\":\"id\"}"));
+        verify(agentHandler,never()).sendToAgent(eq(AGENT),contains("terminal_input"));
+    }
+
+    @Test void missingSessionCredentialsCannotOpenTerminal() throws Exception {
+        var session=session(null);when(userSessions.isCurrent(anyMap())).thenReturn(false);
+        open(session);
+        verify(session).close(CloseStatus.POLICY_VIOLATION);
+        verify(audit).logSync(isNull(),anyString(),eq("WS_ACCESS_DENIED"),eq("agent"),eq(AGENT),anyString(),isNull(),eq("denied"));
+        verify(agentHandler,never()).sendToAgent(anyString(),anyString());
     }
 }

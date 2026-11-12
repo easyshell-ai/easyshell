@@ -5,7 +5,7 @@ import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 
-/** Per-instance gate; initially closed even when another instance has migrated. */
+/** Per-instance identity/default-data startup gate. Legacy name; no ACL dependency. */
 @Component
 public class HostAclStartupBarrier implements DisposableBean {
     enum State { CLOSED, OPEN, ABORTED }

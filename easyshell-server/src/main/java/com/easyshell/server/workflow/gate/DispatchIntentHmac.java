@@ -56,6 +56,15 @@ public final class DispatchIntentHmac {
     /** Targets are an unordered set; duplicate IDs are rejected rather than collapsed. */
     public String intentHmac(String runId, String nodeRunId, int attempt, long userId,
                              String scriptHmac, List<Target> targets, int timeoutSec) {
+        return intentHmac(runId, nodeRunId, attempt, userId, scriptHmac, targets, timeoutSec, "shell");
+    }
+
+    /** V2 binds the actual interpreter. V1 signatures are deliberately not accepted or upgraded. */
+    public String intentHmac(String runId, String nodeRunId, int attempt, long userId,
+                             String scriptHmac, List<Target> targets, int timeoutSec, String scriptType) {
+        if (!"shell".equals(scriptType) && !"bash".equals(scriptType)) {
+            throw new IllegalArgumentException("Unsupported workflow script type");
+        }
         requireText(runId);
         requireText(nodeRunId);
         if (attempt <= 0 || userId <= 0 || timeoutSec <= 0 || !validDigest(scriptHmac)
@@ -69,7 +78,8 @@ public final class DispatchIntentHmac {
             }
         }
         return sign(encoded(out -> {
-            text(out, "easyshell.dispatch.intent.v1");
+            text(out, "easyshell.dispatch.intent.v2");
+            text(out, scriptType);
             text(out, runId);
             text(out, nodeRunId);
             out.writeInt(attempt);

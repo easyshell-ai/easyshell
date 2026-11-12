@@ -99,7 +99,8 @@ class Release112MigrationMySqlTest {
 
             Flyway flyway = Flyway.configure()
                     .dataSource(dataSource)
-                    .locations("classpath:db/migration")
+                    .locations("classpath:historical/migration")
+                    .target("1.2.20") // Freeze the historical proof's versions and final table inventory.
                     .baselineOnMigrate(true)
                     .validateOnMigrate(true)
                     .cleanDisabled(true)

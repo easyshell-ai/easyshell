@@ -21,6 +21,8 @@ public class SystemConfigServiceImpl implements SystemConfigService {
 
     private final SystemConfigRepository systemConfigRepository;
     private final AiConfigRefreshService aiConfigRefreshService;
+    private final com.easyshell.server.ai.security.SensitiveDataFilter sensitiveDataFilter =
+            new com.easyshell.server.ai.security.SensitiveDataFilter();
 
     @Override
     public List<SystemConfigVO> findAll() {
@@ -46,6 +48,7 @@ public class SystemConfigServiceImpl implements SystemConfigService {
     @Override
     @Transactional
     public SystemConfigVO save(SystemConfigRequest request) {
+        rejectMaskedSecret(request);
         SystemConfig config = systemConfigRepository.findByConfigKey(request.getConfigKey())
                 .orElse(null);
 
@@ -67,7 +70,7 @@ public class SystemConfigServiceImpl implements SystemConfigService {
 
         config = systemConfigRepository.save(config);
         
-        aiConfigRefreshService.onConfigChanged(request.getConfigKey());
+        refreshAfterCommit(request.getConfigKey());
         
         return toVO(config);
     }
@@ -75,6 +78,7 @@ public class SystemConfigServiceImpl implements SystemConfigService {
     @Override
     @Transactional
     public SystemConfigVO update(Long id, SystemConfigRequest request) {
+        rejectMaskedSecret(request);
         SystemConfig config = systemConfigRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "配置项不存在"));
 
@@ -89,7 +93,7 @@ public class SystemConfigServiceImpl implements SystemConfigService {
 
         config = systemConfigRepository.save(config);
         
-        aiConfigRefreshService.onConfigChanged(request.getConfigKey());
+        refreshAfterCommit(request.getConfigKey());
         
         return toVO(config);
     }
@@ -117,10 +121,30 @@ public class SystemConfigServiceImpl implements SystemConfigService {
         return SystemConfigVO.builder()
                 .id(config.getId())
                 .configKey(config.getConfigKey())
-                .configValue(config.getConfigValue())
+                .configValue(sensitiveDataFilter.isSensitiveField(config.getConfigKey())
+                        && config.getConfigValue() != null && !config.getConfigValue().isEmpty()
+                        ? "***" : config.getConfigValue())
                 .description(config.getDescription())
                 .configGroup(config.getConfigGroup())
                 .updatedAt(config.getUpdatedAt())
                 .build();
+    }
+
+    private void rejectMaskedSecret(SystemConfigRequest request) {
+        if (sensitiveDataFilter.isSensitiveField(request.getConfigKey())
+                && "***".equals(request.getConfigValue())) {
+            throw new BusinessException(400, "Enter a new secret value; the masked placeholder cannot be saved");
+        }
+    }
+
+    private void refreshAfterCommit(String key) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { aiConfigRefreshService.onConfigChanged(key); }
+                    });
+        } else {
+            aiConfigRefreshService.onConfigChanged(key);
+        }
     }
 }

@@ -170,11 +170,16 @@ class WorkflowDefinitionH2Test {
                 new ApprovalNodeExecutor(approvalStore, new com.easyshell.server.workflow.approval.WorkflowApprovalSuspensionService(
                         approvalAttemptBinding, transactionManager), expressionEvaluator, properties,
                         mock(com.easyshell.server.workflow.service.WorkflowRunProvenanceService.class)),
-                new WaitNodeExecutor()));
+                new WaitNodeExecutor(),
+                new com.easyshell.server.workflow.node.LlmNodeExecutor(
+                        mock(com.easyshell.server.ai.service.ChatModelFactory.class), new SensitiveDataFilter(),
+                        mock(com.easyshell.server.ai.security.AiQuotaService.class), expressionEvaluator,
+                        mock(java.util.concurrent.ExecutorService.class), properties, objectMapper)));
 
         var scriptUsers = mock(com.easyshell.server.repository.UserRepository.class);
         var owner = new com.easyshell.server.model.entity.User();
         owner.setId(OWNER);
+        owner.setStatus(1);
         lenient().when(scriptUsers.findById(OWNER)).thenReturn(java.util.Optional.of(owner));
         service = new WorkflowDefinitionService(workflowRepository, versionRepository,
                 new com.easyshell.server.security.ScriptAccess(scriptRepository, scriptUsers), dagValidator,
@@ -522,6 +527,7 @@ class WorkflowDefinitionH2Test {
         var script = new com.easyshell.server.model.entity.Script();
         script.setName("snapshot-test-" + System.nanoTime());
         script.setContent("df -h");
+        script.setScriptType("bash");
         script.setCreatedBy(OWNER);
         script.setIsPublic(false);
         script = scriptRepository.saveAndFlush(script);
@@ -539,6 +545,8 @@ class WorkflowDefinitionH2Test {
         config.put("script", "df -h");
         service.saveDraft(workflow.getId(), draftFor(definition.toString(), initial, null), OWNER, authOf(OWNER), null);
         WorkflowVersion published = service.publish(workflow.getId(), publishRequest(workflow.getId(), null), OWNER, authOf(OWNER), null);
+        assertThat(objectMapper.readTree(published.getDefinitionJson()).path("nodes").get(0)
+                .path("config").path("scriptType").asText()).isEqualTo("bash");
         script.setContent("changed");
         script.setVersion(2);
         scriptRepository.saveAndFlush(script);
@@ -565,30 +573,29 @@ class WorkflowDefinitionH2Test {
         service.saveDraft(workflow.getId(), draft(definition.toString(), 0, null), OWNER, authOf(OWNER), null);
         var adminToken = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(OWNER, "",
                 java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_ADMIN")));
-        assertThatThrownBy(() -> service.publish(workflow.getId(), publishRequest(workflow.getId(), null), OWNER, adminToken, null))
-                .isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(404));
+        assertThat(service.publish(workflow.getId(), publishRequest(workflow.getId(), null), OWNER, adminToken, null)
+                .getDefinitionJson()).contains("df -h", hash);
         scriptRepository.deleteById(script.getId());
     }
 
     @Test
-    void strictAiCannotBeRemovedOrChangedByAnyDraftSaveMode() {
+    void strictAiCanBeChangedInNewDraftWithoutChangingPublishedSnapshot() {
         Workflow workflow = newWorkflow(OWNER, "private");
         String strict = """
-                {"schemaVersion":1,"nodes":[{"key":"ai","type":"llm","config":{
-                "outputMode":"json_schema_v1","jsonSchema":"{\\"type\\":\\"object\\"}"}}],"edges":[]}
+                {"schemaVersion":1,"nodes":[{"key":"ai","type":"llm","onFailure":"abort","retryMax":0,"config":{
+                "userPrompt":"review","outputMode":"json_schema_v1","jsonSchema":"{\\"type\\":\\"object\\",\\"properties\\":{},\\"additionalProperties\\":false}"}}],"edges":[]}
                 """;
         WorkflowVersion initial = service.saveDraft(workflow.getId(), draft(strict, 0, null), OWNER, authOf(OWNER), null);
-        for (String mode : List.of("reject", "overwrite", "copy")) {
-            assertThatThrownBy(() -> service.saveDraft(workflow.getId(),
-                    draftFor(VALID_DEFINITION, initial, mode), OWNER, authOf(OWNER), null))
-                    .isInstanceOf(BusinessException.class)
-                    .hasMessageContaining("STRICT_AI_CHANGE_FORBIDDEN");
-        }
-        String changed = strict.replace("object", "string");
-        assertThatThrownBy(() -> service.saveDraft(workflow.getId(), draftFor(changed, initial, "overwrite"),
-                OWNER, authOf(OWNER), null)).isInstanceOf(BusinessException.class)
-                .hasMessageContaining("STRICT_AI_CHANGE_FORBIDDEN");
+        WorkflowVersion published = service.publish(workflow.getId(), publishRequest(workflow.getId(), null),
+                OWNER, authOf(OWNER), null);
+        String originalJson = published.getDefinitionJson();
+        WorkflowVersion changed = service.saveDraft(workflow.getId(),
+                draft(VALID_DEFINITION, 0, null), OWNER, authOf(OWNER), null);
+        assertThat(changed.getDefinitionJson()).doesNotContain("json_schema_v1");
+        WorkflowVersion next = service.publish(workflow.getId(), publishRequest(workflow.getId(), null),
+                OWNER, authOf(OWNER), null);
+        assertThat(next.getVersion()).isGreaterThan(published.getVersion());
+        assertThat(versionRepository.findById(published.getId()).orElseThrow().getDefinitionJson()).isEqualTo(originalJson);
     }
 
     @Test

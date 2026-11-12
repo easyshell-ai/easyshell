@@ -41,7 +41,7 @@ export type FailurePolicyCode = 'abort' | 'skip' | 'partial' | 'compensate';
  * script-exec → `ScriptExecNodeExecutor.configString("script")` /
  *   `configMap("targets")` / `config.get("parameters")` / `config.get("rawParams")`
  * notify       → `NotifyNodeExecutor.configList("channels")` / `configString("messageTemplate")`
- * approval     → `ApprovalNodeExecutor.configString("title"|"mode"|"approverRole"|"onTimeout")`
+ * approval     → `ApprovalNodeExecutor.configString("title"|"mode"|"onTimeout")`
  * condition    → `ConditionNodeExecutor.configString("expression")`
  * wait         → `WaitNodeExecutor.configInt("durationSec")`
  */
@@ -108,7 +108,6 @@ export interface ApprovalConfig {
   /** 详情模板；缺省用执行器内置快照 */
   detailTemplate?: string;
   /** ADMIN(默认) / SUPER_ADMIN */
-  approverRole?: 'ADMIN' | 'SUPER_ADMIN';
   /** 60..604800 */
   timeoutSec?: number;
   /** approve / reject(默认) / fail */
@@ -422,7 +421,6 @@ export interface WorkflowApproval {
   /** 只存模式串，禁止存命令原文（§6.2 / B2 #13） */
   riskMatches?: string | null;
   status: ApprovalStatus;
-  approverRole: string;
   decidedBy?: number | null;
   decidedAt?: string | null;
   reason?: string | null;

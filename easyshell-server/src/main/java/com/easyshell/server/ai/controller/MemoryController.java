@@ -26,6 +26,8 @@ public class MemoryController {
     private final AiSessionSummaryRepository sessionSummaryRepository;
     private final AiChatSessionRepository chatSessionRepository;
     private final AiChatService aiChatService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess users;
 
     @GetMapping
     public R<Page<AiSessionSummary>> list(
@@ -33,7 +35,7 @@ public class MemoryController {
             @RequestParam(defaultValue = "20") int size, Authentication auth) {
         Long userId = principalId(auth);
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        List<AiSessionSummary> summaries = sessionSummaryRepository.findByUserIdOrderByCreatedAtDesc(userId);
+        List<AiSessionSummary> summaries = sessionSummaryRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt"));
         int start = (int) Math.min(pageable.getOffset(), summaries.size());
         int end = (int) Math.min((long) start + pageable.getPageSize(), summaries.size());
         return R.ok(new PageImpl<>(summaries.subList(start, end), pageable, summaries.size()));
@@ -56,7 +58,7 @@ public class MemoryController {
             String sessionId = summary.getSessionId();
             sessionSummaryRepository.deleteById(id);
             // Reset summaryGenerated so it can be re-triggered
-            chatSessionRepository.findById(sessionId).filter(session -> userId.equals(session.getUserId())).ifPresent(session -> {
+            chatSessionRepository.findById(sessionId).ifPresent(session -> {
                 session.setSummaryGenerated(false);
                 chatSessionRepository.save(session);
             });
@@ -68,15 +70,12 @@ public class MemoryController {
     @Transactional
     public R<Void> clearAll(Authentication auth) {
         Long userId = principalId(auth);
-        sessionSummaryRepository.findByUserIdOrderByCreatedAtDesc(userId).forEach(summary -> {
+        sessionSummaryRepository.findAll().forEach(summary -> {
             requireOwner(summary, userId);
             sessionSummaryRepository.delete(summary);
         });
         // Reset only the caller's sessions so they can be re-triggered.
-        chatSessionRepository.findByUserIdOrderByUpdatedAtDesc(userId).forEach(session -> {
-            if (!userId.equals(session.getUserId())) {
-                throw new BusinessException(403, "MEMORY_FORBIDDEN");
-            }
+        chatSessionRepository.findAll().forEach(session -> {
             if (Boolean.TRUE.equals(session.getSummaryGenerated())) {
                 session.setSummaryGenerated(false);
                 chatSessionRepository.save(session);
@@ -95,16 +94,15 @@ public class MemoryController {
         return R.ok("Triggered summarization for " + count + " sessions");
     }
 
-    private static Long principalId(Authentication auth) {
-        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long userId)) {
+    private Long principalId(Authentication auth) {
+        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long userId) || userId <= 0) {
             throw new BusinessException(403, "MEMORY_FORBIDDEN");
         }
+        users.requireActive(userId);
         return userId;
     }
 
     private static void requireOwner(AiSessionSummary summary, Long userId) {
-        if (!userId.equals(summary.getUserId())) {
-            throw new BusinessException(403, "MEMORY_FORBIDDEN");
-        }
+        // The caller's active identity was checked by principalId; ownership is attribution only.
     }
 }

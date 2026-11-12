@@ -293,7 +293,6 @@ public class WorkflowDefinitionService {
                     || !"reject".equals(onConflict)) {
                 throw new WorkflowVersionConflictException(WorkflowVersionConflictVO.noDraft());
             }
-            requireStrictPreserved(workflow, drafts, definition);
             WorkflowVersion draft = new WorkflowVersion();
             draft.setWorkflowId(workflowId);
             draft.setVersion(nextVersion(workflowId));
@@ -321,7 +320,6 @@ public class WorkflowDefinitionService {
                         WorkflowVersionConflictVO.currentDraft(draft.getBaseVersion(), draft.getId(),
                                 draft.getDefinitionSha256()));
             }
-            requireStrictPreserved(workflow, drafts, definition);
             WorkflowVersion copy = new WorkflowVersion();
             copy.setWorkflowId(workflowId);
             copy.setVersion(nextVersion(workflowId));
@@ -346,7 +344,6 @@ public class WorkflowDefinitionService {
                             draft.getDefinitionSha256()));
         }
 
-        requireStrictPreserved(workflow, drafts, definition);
         int updated = versionRepository.saveDraftIfBaseVersionMatches(draft.getId(), definitionJson, sha256,
                 changelog, request.getBaseVersion(), request.getDefinitionSha256());
         if (updated == 0) {
@@ -422,7 +419,6 @@ public class WorkflowDefinitionService {
             throw new BusinessException(409, "VERSION_CONFLICT: 草稿摘要不匹配");
         }
         freezeScripts(definition, userId);
-        requireStrictPreserved(lockedWorkflow, drafts, definition);
         String frozenJson = writeDefinition(definition);
         String frozenHash = sha256Hex(frozenJson);
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
@@ -472,23 +468,6 @@ public class WorkflowDefinitionService {
                 .orElseThrow(() -> new BusinessException(404, "WORKFLOW_NOT_FOUND: 工作流不存在"));
     }
 
-    private void requireStrictPreserved(Workflow workflow, List<WorkflowVersion> drafts,
-                                        WorkflowDefinition candidate) {
-        try {
-            for (WorkflowVersion draft : drafts) {
-                StrictAiDowngradeGuard.requirePreserved(parseDefinitionNode(draft.getDefinitionJson()), candidate);
-            }
-            if (workflow.getCurrentVersionId() != null) {
-                WorkflowVersion published = versionRepository.lockVersion(workflow.getCurrentVersionId(), workflow.getId())
-                        .filter(v -> Boolean.TRUE.equals(v.getIsValid()))
-                        .orElseThrow(() -> new BusinessException(409, "WORKFLOW_VERSION_INVALID: 已发布基准不存在"));
-                StrictAiDowngradeGuard.requirePreserved(parseDefinitionNode(published.getDefinitionJson()), candidate);
-            }
-        } catch (IllegalArgumentException e) {
-            throw new BusinessException(409, "STRICT_AI_CHANGE_FORBIDDEN: 不允许删除严格 AI 节点或修改其 schema；请创建新工作流");
-        }
-    }
-
     private void freezeScripts(WorkflowDefinition definition, Long userId) {
         if (definition.getNodes() == null) return;
         record ScriptReference(WorkflowNode node, long id, int version, Object hash) {}
@@ -528,7 +507,7 @@ public class WorkflowDefinitionService {
             Object hashValue = reference.hash();
             Script script = scripts.get(id);
             String hash = script.getContent() == null ? "" : sha256Hex(script.getContent());
-            if (!"shell".equals(script.getScriptType()) || !java.util.Objects.equals(version, script.getVersion())
+            if (!("shell".equals(script.getScriptType()) || "bash".equals(script.getScriptType())) || !java.util.Objects.equals(version, script.getVersion())
                     || !hash.equals(hashValue)) {
                 throw new BusinessException(409, "SCRIPT_SOURCE_CHANGED: 脚本不可用或已变更");
             }
@@ -537,6 +516,7 @@ public class WorkflowDefinitionService {
                 throw new BusinessException(409, "SCRIPT_SOURCE_CHANGED: 脚本内容不匹配");
             }
             node.getConfig().put("script", script.getContent());
+            node.getConfig().put("scriptType", script.getScriptType());
             node.getConfig().put("scriptSource", Map.of("kind", "library-v1", "scriptId", id,
                     "version", version, "sha256", hash));
         }

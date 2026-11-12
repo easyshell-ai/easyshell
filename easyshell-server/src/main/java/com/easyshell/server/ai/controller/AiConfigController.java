@@ -120,6 +120,7 @@ public class AiConfigController {
     }
 
     @PutMapping
+    @org.springframework.transaction.annotation.Transactional
     public R<Void> saveConfig(@Valid @RequestBody AiConfigSaveRequest request,
                               Authentication auth, HttpServletRequest httpRequest) {
         Long userId = (Long) auth.getPrincipal();
@@ -223,13 +224,13 @@ public class AiConfigController {
                 }
             });
             // Refresh bot channels immediately after config change
-            request.getChannels().forEach((channel, channelConfig) -> {
+            afterCommit(() -> request.getChannels().forEach((channel, channelConfig) -> {
                 try {
                     channelMessageRouter.refreshChannel(channel);
                 } catch (Exception e) {
                     log.warn("Failed to refresh channel {}: {}", channel, e.getMessage());
                 }
-            });
+            }));
         }
 
         // Save channel context settings
@@ -249,12 +250,21 @@ public class AiConfigController {
             }
         }
 
-        aiConfigRefreshService.invalidateAllCaches();
+        afterCommit(aiConfigRefreshService::invalidateAllCaches);
 
-        auditLogService.log(userId, AuditUsers.name(auth), "UPDATE_AI_CONFIG", "ai_config",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "UPDATE_AI_CONFIG", "ai_config",
                 null, "AI 配置更新", httpRequest.getRemoteAddr(), "success");
 
         return R.ok();
+    }
+
+    private void afterCommit(Runnable action) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { action.run(); }
+                    });
+        } else action.run();
     }
 
     @PostMapping("/test")

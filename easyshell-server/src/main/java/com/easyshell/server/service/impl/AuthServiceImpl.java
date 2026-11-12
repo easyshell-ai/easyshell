@@ -6,6 +6,10 @@ import com.easyshell.server.model.dto.LoginResponse;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.model.vo.UserVO;
 import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.repository.UserRefreshGenerationRepository;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.LoginFailureAudit;
 import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.security.RefreshTokenStore;
 import com.easyshell.server.service.AuthService;
@@ -33,6 +37,10 @@ public class AuthServiceImpl implements AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
     private final RefreshTokenStore refreshTokenStore;
+    private final UserRefreshGenerationRepository generations;
+    private final LiteUserAccess userAccess;
+    private final AuditLogService audit;
+    private final LoginFailureAudit failureAudit;
 
     /** In-memory login throttle keyed by "username|ip". Single-instance deployment. */
     private final ConcurrentHashMap<String, AttemptWindow> attempts = new ConcurrentHashMap<>();
@@ -42,6 +50,7 @@ public class AuthServiceImpl implements AuthService {
     public LoginResponse login(LoginRequest request, String sourceIp) {
         String key = request.getUsername() + "|" + (sourceIp == null ? "unknown" : sourceIp);
         if (isThrottled(key)) {
+            failureAudit.record(sourceIp, "Login throttled");
             throw new BusinessException(429, "Too many failed login attempts, please try again later");
         }
 
@@ -57,11 +66,13 @@ public class AuthServiceImpl implements AuthService {
 
         if (user == null || !matches) {
             registerFailure(key);
+            failureAudit.record(sourceIp, "Invalid credentials");
             throw new BusinessException(401, "Invalid username or password");
         }
 
-        if (user.getStatus() != 1) {
+        if (!Integer.valueOf(1).equals(user.getStatus())) {
             registerFailure(key);
+            failureAudit.record(sourceIp, "Account unavailable");
             throw new BusinessException(403, "Account is disabled");
         }
 
@@ -69,7 +80,10 @@ public class AuthServiceImpl implements AuthService {
         user.setLastLoginAt(LocalDateTime.now());
         userRepository.save(user);
 
-        return issueTokens(user);
+        LoginResponse response = issueTokens(user);
+        audit.logSync(user.getId(), user.getUsername(), "LOGIN", "USER", user.getId().toString(),
+                "Login successful", sourceIp, "SUCCESS");
+        return response;
     }
 
     private volatile String dummyPasswordHash;
@@ -83,8 +97,14 @@ public class AuthServiceImpl implements AuthService {
     }
 
     private LoginResponse issueTokens(User user) {
-        String accessToken = jwtUtils.generateAccessToken(user.getId(), user.getUsername(), user.getRole());
-        String refreshToken = jwtUtils.generateRefreshToken(user.getId());
+        long generation;
+        try {
+            generation = generations.read(user.getId());
+        } catch (IllegalStateException invalidState) {
+            throw new BusinessException(401, "User session state unavailable; sign in again after account recovery");
+        }
+        String accessToken = jwtUtils.generateAccessToken(user.getId(), user.getUsername(), generation);
+        String refreshToken = jwtUtils.generateRefreshToken(user.getId(), generation);
         refreshTokenStore.store(user.getId(), jwtUtils.getTokenId(refreshToken),
                 Duration.ofMillis(jwtUtils.getRefreshExpire()));
         return LoginResponse.builder()
@@ -140,6 +160,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
+    @Transactional
     public LoginResponse refresh(String refreshToken) {
         if (refreshToken == null || refreshToken.isBlank()) {
             throw new BusinessException(401, "Invalid refresh token");
@@ -151,31 +172,40 @@ public class AuthServiceImpl implements AuthService {
         String type;
         Long userId;
         String tokenId;
+        Long generation;
         try {
             type = jwtUtils.getTokenType(refreshToken);
             userId = jwtUtils.getUserIdFromToken(refreshToken);
             tokenId = jwtUtils.getTokenId(refreshToken);
+            generation = jwtUtils.getSessionGeneration(refreshToken);
         } catch (Exception e) {
             throw new BusinessException(401, "Invalid refresh token");
         }
 
         // Only dedicated refresh tokens may be used here - an access token must never work.
-        if (!JwtUtils.TOKEN_TYPE_REFRESH.equals(type) || userId == null || tokenId == null) {
+        if (!JwtUtils.TOKEN_TYPE_REFRESH.equals(type) || userId == null || userId <= 0
+                || tokenId == null || tokenId.isBlank() || generation == null) {
             throw new BusinessException(401, "Invalid refresh token");
         }
 
-        User user = userRepository.findById(userId)
+        User user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new BusinessException(401, "User not found"));
 
-        if (user.getStatus() != 1) {
-            refreshTokenStore.revokeAllForUser(userId);
+        if (!Integer.valueOf(1).equals(user.getStatus())) {
             throw new BusinessException(403, "Account is disabled");
+        }
+
+        try {
+            if (generations.read(userId) != generation) {
+                throw new BusinessException(401, "User session is no longer valid");
+            }
+        } catch (IllegalStateException invalidState) {
+            throw new BusinessException(401, "User session is no longer valid");
         }
 
         // Rotation + replay detection: the presented token must still be registered.
         if (!refreshTokenStore.consume(userId, tokenId)) {
             log.warn("Refresh token replay or revocation detected for user {}", userId);
-            refreshTokenStore.revokeAllForUser(userId);
             throw new BusinessException(401, "Refresh token is no longer valid");
         }
 
@@ -184,14 +214,13 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public UserVO getCurrentUser(Long userId) {
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new BusinessException(404, "User not found"));
+        User user = userAccess.requireActive(userId);
 
         return UserVO.builder()
                 .id(user.getId())
                 .username(user.getUsername())
                 .email(user.getEmail())
-                .role(user.getRole())
+                .role("user")
                 .status(user.getStatus())
                 .lastLoginAt(user.getLastLoginAt())
                 .createdAt(user.getCreatedAt())

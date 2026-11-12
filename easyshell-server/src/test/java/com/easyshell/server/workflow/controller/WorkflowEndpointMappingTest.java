@@ -125,23 +125,23 @@ class WorkflowEndpointMappingTest {
     private static Map<Endpoint, String> declaredEndpoints() {
         Map<Endpoint, String> endpoints = new LinkedHashMap<>();
         add(endpoints, RequestMethod.GET, "/page", null);
-        add(endpoints, RequestMethod.POST, "/", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
+        add(endpoints, RequestMethod.POST, "/", "isAuthenticated()");
         add(endpoints, RequestMethod.GET, "/{id}", null);
-        add(endpoints, RequestMethod.PUT, "/{id}", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
-        add(endpoints, RequestMethod.DELETE, "/{id}", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
+        add(endpoints, RequestMethod.PUT, "/{id}", "isAuthenticated()");
+        add(endpoints, RequestMethod.DELETE, "/{id}", "isAuthenticated()");
         add(endpoints, RequestMethod.GET, "/{id}/versions", null);
         add(endpoints, RequestMethod.GET, "/{id}/versions/{versionId}", null);
-        add(endpoints, RequestMethod.PUT, "/{id}/versions/draft", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
-        add(endpoints, RequestMethod.POST, "/{id}/validate", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
-        add(endpoints, RequestMethod.POST, "/{id}/publish", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
-        add(endpoints, RequestMethod.POST, "/{id}/runs", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
-        add(endpoints, RequestMethod.POST, "/{id}/nodes/code/test", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
+        add(endpoints, RequestMethod.PUT, "/{id}/versions/draft", "isAuthenticated()");
+        add(endpoints, RequestMethod.POST, "/{id}/validate", "isAuthenticated()");
+        add(endpoints, RequestMethod.POST, "/{id}/publish", "isAuthenticated()");
+        add(endpoints, RequestMethod.POST, "/{id}/runs", "isAuthenticated()");
+        add(endpoints, RequestMethod.POST, "/{id}/nodes/code/test", "isAuthenticated()");
         add(endpoints, RequestMethod.GET, "/runs", null);
         add(endpoints, RequestMethod.GET, "/runs/{runId}", null);
-        add(endpoints, RequestMethod.POST, "/runs/{runId}/cancel", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
-        add(endpoints, RequestMethod.POST, "/runs/{runId}/nodes/{nodeKey}/test-run", "hasAnyRole('OPERATOR','ADMIN','SUPER_ADMIN')");
-        add(endpoints, RequestMethod.GET, "/approvals/pending", "hasAnyRole('ADMIN','SUPER_ADMIN')");
-        add(endpoints, RequestMethod.POST, "/approvals/{approvalId}/decision", "hasAnyRole('ADMIN','SUPER_ADMIN')");
+        add(endpoints, RequestMethod.POST, "/runs/{runId}/cancel", "isAuthenticated()");
+        add(endpoints, RequestMethod.POST, "/runs/{runId}/nodes/{nodeKey}/test-run", "isAuthenticated()");
+        add(endpoints, RequestMethod.GET, "/approvals/pending", "isAuthenticated()");
+        add(endpoints, RequestMethod.POST, "/approvals/{approvalId}/decision", "isAuthenticated()");
         return java.util.Collections.unmodifiableMap(endpoints);
     }
 

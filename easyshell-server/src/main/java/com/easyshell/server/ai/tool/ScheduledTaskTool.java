@@ -41,18 +41,17 @@ public class ScheduledTaskTool {
         return bound;
     }
 
-    private boolean hasIdentity() { return currentUserId != null && currentUserId > 0; }
+    private boolean hasIdentity() { return currentUserId != null && currentUserId > 0
+            && users.findById(currentUserId).filter(u -> Integer.valueOf(1).equals(u.getStatus())).isPresent(); }
 
     private boolean isAdmin() {
-        return users.findById(currentUserId).filter(u -> Integer.valueOf(1).equals(u.getStatus()))
-                .map(u -> "admin".equals(u.getRole()) || "super_admin".equals(u.getRole())).orElse(false);
+        return false; // Compatibility argument; report access is global for active accounts.
     }
 
     @Tool(description = "查询所有定时巡检任务列表，包括名称、Cron 表达式、启用状态、上次执行时间等")
     public String listScheduledTasks() {
         if (!hasIdentity()) return "错误：无法确定当前用户身份，已拒绝查询。";
-        List<AiScheduledTask> tasks = isAdmin() ? scheduledTaskRepository.findAllByOrderByCreatedAtDesc()
-                : scheduledTaskRepository.findByCreatedByOrderByCreatedAtDesc(currentUserId);
+        List<AiScheduledTask> tasks = scheduledTaskRepository.findAllByOrderByCreatedAtDesc();
         if (tasks.isEmpty()) {
             return "当前没有配置任何定时巡检任务";
         }
@@ -114,8 +113,7 @@ public class ScheduledTaskTool {
             if (task == null) {
                 return "未找到 ID 为 " + id + " 的定时任务";
             }
-            if (!currentUserId.equals(task.getCreatedBy())) return "错误：无权执行该定时任务。";
-            schedulerService.executeScheduledTaskAsync(id);
+            schedulerService.executeScheduledTaskAsync(id, currentUserId);
             return String.format("已触发定时任务 [%s] (ID:%d) 立即执行，请稍后查看巡检报告。", task.getName(), id);
         } catch (Exception e) {
             return "触发定时任务失败: " + e.getMessage();

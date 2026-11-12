@@ -26,6 +26,10 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
     private final AgentWebSocketHandler agentHandler;
     private final HostAclService hostAclService;
     private final AuditLogService auditLogService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.UserSessionAccess userSessions;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.HostIdentityService hostIdentities;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private final Map<String, WebSocketSession> sessionMap = new ConcurrentHashMap<>();
@@ -48,7 +52,7 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         Object principal = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
         Long userId = principal instanceof Long id ? id : null;
         String agentId = extractAgentId(session);
-        if (userId == null) {
+        if (userId == null || !userSessions.isCurrent(session.getAttributes())) {
             denyAccess(session, null, agentId, "unauthenticated user");
             return;
         }
@@ -162,6 +166,7 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         }
 
         cleanup(sessionId);
+        auditLifecycle(session, "TERMINAL_CLOSE", agentId, "success");
         log.info("Terminal session closed: {}", sessionId);
     }
 
@@ -174,10 +179,18 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
             session.sendMessage(new TextMessage(objectMapper.writeValueAsString(
                     Map.of("type", "terminal_ready", "sessionId", sessionId)
             )));
+            auditLifecycle(session, "TERMINAL_OPEN", sessionToAgent.get(sessionId), "success");
             log.info("Terminal ready forwarded to browser: {}", sessionId);
         } catch (IOException e) {
             log.warn("Failed to send terminal_ready to browser: {}", e.getMessage());
         }
+    }
+
+    private void auditLifecycle(WebSocketSession session, String action, String agentId, String result) {
+        Object actor=session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
+        Object name=session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USERNAME);
+        auditLogService.logSync(actor instanceof Long id ? id : null, name instanceof String text ? text : "unknown",
+                action,"agent",agentId,null,null,result);
     }
 
     public void handleAgentOutput(String sessionId, String data) {
@@ -229,16 +242,29 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         bindings.remove(sessionId);
     }
 
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 10000)
+    public void expireIdleSessions() {
+        for (var entry : sessionMap.entrySet()) revalidate(entry.getKey(), entry.getValue());
+    }
+
     private boolean revalidate(String sessionId, WebSocketSession session) {
         Binding binding = bindings.get(sessionId);
         if (binding == null) return false;
         try {
-            if (hostAclService.allowedForGeneration(binding.userId(), binding.agentId(),
+            if (userSessions.isCurrent(session.getAttributes()) && hostAclService.allowedForGeneration(binding.userId(), binding.agentId(),
                     binding.generation(), Permission.TERMINAL)) return true;
         } catch (Exception e) {
             log.warn("Terminal WebSocket authorization recheck failed: {}", e.getClass().getSimpleName());
         }
-        // Remove first: the close callback must not send anything to the agent after denial.
+        // Closing the browser must also release its PTY. Only the original live host
+        // generation may receive the cleanup message; never a replacement machine.
+        try {
+            if (hostIdentities.activeGeneration(binding.agentId())
+                    .orElse(-1) == binding.generation()) {
+                agentHandler.sendToAgent(binding.agentId(), objectMapper.writeValueAsString(
+                        Map.of("type", "terminal_close", "sessionId", sessionId)));
+            }
+        } catch (Exception ignored) { log.warn("Unable to release expired terminal {}", sessionId); }
         cleanup(sessionId);
         denyAccess(session, binding.userId(), binding.agentId(), "terminal authorization lost");
         return false;

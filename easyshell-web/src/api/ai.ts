@@ -276,6 +276,10 @@ export function updateScheduledTask(id: number, data: AiScheduledTaskRequest): P
   return request.put(`/v1/ai/scheduled-tasks/${id}`, data);
 }
 
+export function rebindScheduledExecutionAccount(id: number, executionUserId: number): Promise<ApiResponse<AiScheduledTask>> {
+  return request.put(`/v1/ai/scheduled-tasks/${id}/execution-account`, { executionUserId });
+}
+
 export function deleteScheduledTask(id: number): Promise<ApiResponse<null>> {
   return request.delete(`/v1/ai/scheduled-tasks/${id}`);
 }

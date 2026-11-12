@@ -71,8 +71,9 @@ class WorkflowResumeServiceTest {
         when(runRepo.findById("run")).thenReturn(Optional.of(run));
         when(nodeRepo.findByRunIdAndStatus("run", "waiting")).thenReturn(List.of(row));
         when(store.findById(42L)).thenReturn("missingApproval".equals(scenario) ? Optional.empty() : Optional.of(approval));
+        var legacy = new WorkflowProperties(); legacy.getEngine().setDurableResumeEnabled(false);
         new WorkflowResumeService(store, runRepo, nodeRepo, engine, mock(AuditLogService.class),
-                new WorkflowProperties(), transactions).resumeIfReady("run");
+                legacy, transactions).resumeIfReady("run");
         if ("approved".equals(scenario) || "script".equals(scenario)) {
             verify(engine).resumeRun("run");
         } else {
@@ -103,6 +104,7 @@ class WorkflowResumeServiceTest {
         }).when(audit).logSync(any(), any(), any(), any(), any(), any(), any(), any());
         WorkflowResumeService service = new WorkflowResumeService(store, runs, nodes, engine, audit,
                 new WorkflowProperties(), transactions);
+        com.easyshell.server.workflow.WorkflowTestUsers.active(service);
 
         assertThatThrownBy(() -> service.decide(approval.getId(), decision, 7L, "ok"))
                 .isInstanceOf(IllegalStateException.class).hasMessage("audit failure");
@@ -128,12 +130,13 @@ class WorkflowResumeServiceTest {
         }).when(engine).submitResume(approval.getRunId());
         WorkflowResumeService service = new WorkflowResumeService(store, runs, nodes, engine, audit,
                 new WorkflowProperties(), transactions);
+        com.easyshell.server.workflow.WorkflowTestUsers.active(service);
 
         String comment = "sensitive arbitrary approval comment";
         assertThat(service.decide(approval.getId(), decision, 7L, comment).getStatus()).isEqualTo(decision);
         assertThat(approvals.findById(approval.getId()).orElseThrow().getStatus()).isEqualTo(decision);
         assertThat(approvals.findById(approval.getId()).orElseThrow().getDecisionComment()).isEqualTo(comment);
-        verify(audit).logSync(eq(7L), eq("SYSTEM"),
+        verify(audit).logSync(eq(7L), eq("user-7"),
                 eq("approved".equals(decision) ? "WORKFLOW_APPROVE" : "WORKFLOW_REJECT"),
                 eq("workflow_approval"), eq(approval.getId().toString()),
                 eq("run=" + approval.getRunId() + ", node=gate, decision=" + decision), isNull(), eq("success"));
@@ -156,6 +159,7 @@ class WorkflowResumeServiceTest {
         AuditLogService audit = mock(AuditLogService.class);
         WorkflowResumeService service = new WorkflowResumeService(store, runs, nodes, engine, audit,
                 new WorkflowProperties(), transactions);
+        com.easyshell.server.workflow.WorkflowTestUsers.active(service);
 
         assertThatThrownBy(() -> service.decide(approval.getId(), decision, 7L, null))
                 .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class)
@@ -173,6 +177,7 @@ class WorkflowResumeServiceTest {
         WorkflowApproval approval = approvalFixture(runId);
         WorkflowResumeService service = new WorkflowResumeService(store, runs, nodes, mock(WorkflowEngine.class),
                 mock(AuditLogService.class), new WorkflowProperties(), transactions);
+        com.easyshell.server.workflow.WorkflowTestUsers.active(service);
         ExecutorService executor = Executors.newSingleThreadExecutor();
         CountDownLatch started = new CountDownLatch(1);
         AtomicReference<Future<?>> future = new AtomicReference<>();

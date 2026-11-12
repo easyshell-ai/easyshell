@@ -59,6 +59,12 @@ public class WorkflowDispatchApprovalAccessService {
     }
 
     @Transactional(readOnly = true)
+    public boolean canConfirm(Long actor, WorkflowApproval approval) {
+        return canView(actor, approval);
+    }
+
+    /** Legacy entry point retained for compatibility; REST history no longer depends on this execution proof. */
+    @Transactional(readOnly = true)
     public boolean canView(Long actor, WorkflowApproval approval) {
         if (actor == null || actor <= 0 || approval == null || approval.getId() == null
                 || approval.getId() <= 0 || !properties.getApproval().isDispatchEnabled()
@@ -79,7 +85,7 @@ public class WorkflowDispatchApprovalAccessService {
                     || !Boolean.FALSE.equals(run.getCancelRequested()) || run.getStartedBy() == null
                     || run.getStartedBy() <= 0) return false;
             JsonNode input = tree(run.getInputJson());
-            if (!input.isObject() || !input.isEmpty()) return false;
+            if (!input.isObject()) return false;
             var version = versions.findById(run.getVersionId()).orElse(null);
             if (version == null) return false; // verifiedIdentity checks the immutable version and SHA.
             List<Boolean> hostRecords = jdbc.query("SELECT source_kind, completed, task_count FROM "
@@ -159,7 +165,8 @@ public class WorkflowDispatchApprovalAccessService {
         if (!(value instanceof ObjectNode detail)) return false;
         JsonNode signature = detail.remove("detailHmac");
         if (signature == null || !signature.isTextual() || !digest(signature.textValue())
-                || detail.size() != 4 || !detail.path("scriptPreview").isTextual()
+                || detail.size() != 5 || !detail.path("scriptPreview").isTextual()
+                || !Objects.equals(detail.path("scriptType").asText(), binding.getDispatchScriptType())
                 || !detail.path("targets").isArray() || detail.path("targets").isEmpty()
                 || !detail.path("timeoutSeconds").isIntegralNumber()
                 || !detail.path("timeoutSeconds").canConvertToInt() || detail.path("timeoutSeconds").intValue() <= 0
@@ -178,7 +185,7 @@ public class WorkflowDispatchApprovalAccessService {
         DispatchIntentHmac hmac = DispatchIntentHmac.fromEnvironment();
         return DispatchIntentHmac.matches(signature, hmac.intentHmac(runId, binding.getDispatchNodeRunId(),
                 binding.getDispatchAttempt(), binding.getDispatchUserId(), hmac.scriptHmac(payloadJson),
-                targets, binding.getDispatchTimeoutSec()));
+                targets, binding.getDispatchTimeoutSec(), binding.getDispatchScriptType()));
     }
 
     private List<DispatchIntentHmac.Target> targets(String json) throws java.io.IOException {
@@ -201,7 +208,7 @@ public class WorkflowDispatchApprovalAccessService {
     boolean validSignature(String runId, WorkflowDispatchApprovalBinding binding, List<DispatchIntentHmac.Target> targets) {
         return DispatchIntentHmac.matches(binding.getDispatchIntentHmac(), DispatchIntentHmac.fromEnvironment()
                 .intentHmac(runId, binding.getDispatchNodeRunId(), binding.getDispatchAttempt(), binding.getDispatchUserId(),
-                        binding.getDispatchScriptHmac(), targets, binding.getDispatchTimeoutSec()));
+                        binding.getDispatchScriptHmac(), targets, binding.getDispatchTimeoutSec(), binding.getDispatchScriptType()));
     }
 
     private boolean digest(String value) {

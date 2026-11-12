@@ -34,26 +34,28 @@ public class AiScheduledTaskController {
     private final AiSchedulerService schedulerService;
     private final AiAlertResponder alertResponder;
     private final AuditLogService auditLogService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess users;
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<List<AiScheduledTaskVO>> list(Authentication auth) {
         Long userId = requireUserId(auth);
-        List<AiScheduledTask> tasks = isAdmin(auth) ? taskRepository.findAllByOrderByCreatedAtDesc()
-                : taskRepository.findByCreatedByOrderByCreatedAtDesc(userId);
+        List<AiScheduledTask> tasks = taskRepository.findAllByOrderByCreatedAtDesc();
         List<AiScheduledTaskVO> vos = tasks.stream().map(this::toVO).collect(Collectors.toList());
         return R.ok(vos);
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<AiScheduledTaskVO> getById(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         AiScheduledTask task = requireAccess(id, auth, httpRequest, true, "VIEW_SCHEDULED_TASK");
         return R.ok(toVO(task));
     }
 
     @PostMapping
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    @PreAuthorize("hasRole('USER')")
     public R<AiScheduledTaskVO> create(@Valid @RequestBody AiScheduledTaskRequest request,
                                        Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireUserId(auth);
@@ -72,14 +74,17 @@ public class AiScheduledTaskController {
         task.setNotifyChannels(request.getNotifyChannels());
         task.setNotifyAiPrompt(request.getNotifyAiPrompt());
         task.setCreatedBy(userId);
+        Long executionActor=request.getExecutionUserId()!=null ? request.getExecutionUserId() : userId;
+        users.requireActive(executionActor);
+        task.setExecutionUserId(executionActor);
 
         task = taskRepository.save(task);
 
         if (task.getEnabled()) {
-            schedulerService.scheduleTask(task);
+            scheduleAfterCommit(task);
         }
 
-        auditLogService.log(userId, AuditUsers.name(auth), "CREATE_SCHEDULED_TASK", "ai_scheduled_task",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "CREATE_SCHEDULED_TASK", "ai_scheduled_task",
                 String.valueOf(task.getId()), "创建定时任务: " + task.getName(),
                 httpRequest.getRemoteAddr(), "success");
 
@@ -87,13 +92,18 @@ public class AiScheduledTaskController {
     }
 
     @PutMapping("/{id}")
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    @PreAuthorize("hasRole('USER')")
     public R<AiScheduledTaskVO> update(@PathVariable Long id,
                                        @Valid @RequestBody AiScheduledTaskRequest request,
                                        Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireUserId(auth);
 
         AiScheduledTask task = requireAccess(id, auth, httpRequest, false, "UPDATE_SCHEDULED_TASK");
+        if (request.getExecutionUserId()!=null) {
+            users.requireActive(request.getExecutionUserId());
+            task.setExecutionUserId(request.getExecutionUserId());
+        }
 
         task.setName(request.getName());
         task.setDescription(request.getDescription());
@@ -112,12 +122,10 @@ public class AiScheduledTaskController {
 
         task = taskRepository.save(task);
 
-        schedulerService.cancelTask(id);
-        if (task.getEnabled()) {
-            schedulerService.scheduleTask(task);
-        }
+        AiScheduledTask updated=task;
+        afterCommit(()->{schedulerService.cancelTask(id);if(Boolean.TRUE.equals(updated.getEnabled())) schedulerService.scheduleTask(updated);});
 
-        auditLogService.log(userId, AuditUsers.name(auth), "UPDATE_SCHEDULED_TASK", "ai_scheduled_task",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "UPDATE_SCHEDULED_TASK", "ai_scheduled_task",
                 String.valueOf(task.getId()), "更新定时任务: " + task.getName(),
                 httpRequest.getRemoteAddr(), "success");
 
@@ -125,16 +133,17 @@ public class AiScheduledTaskController {
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    @PreAuthorize("hasRole('USER')")
     public R<Void> delete(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireUserId(auth);
 
         AiScheduledTask task = requireAccess(id, auth, httpRequest, true, "DELETE_SCHEDULED_TASK");
 
-        schedulerService.cancelTask(id);
+        afterCommit(()->schedulerService.cancelTask(id));
         taskRepository.deleteById(id);
 
-        auditLogService.log(userId, AuditUsers.name(auth), "DELETE_SCHEDULED_TASK", "ai_scheduled_task",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "DELETE_SCHEDULED_TASK", "ai_scheduled_task",
                 String.valueOf(id), "删除定时任务: " + task.getName(),
                 httpRequest.getRemoteAddr(), "success");
 
@@ -142,39 +151,62 @@ public class AiScheduledTaskController {
     }
 
     @PostMapping("/{id}/enable")
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    @PreAuthorize("hasRole('USER')")
     public R<Void> enable(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         AiScheduledTask task = requireAccess(id, auth, httpRequest, false, "ENABLE_SCHEDULED_TASK");
         task.setEnabled(true);
         taskRepository.save(task);
-        schedulerService.scheduleTask(task);
+        scheduleAfterCommit(task);
+        auditLogService.logSync(requireUserId(auth), AuditUsers.name(auth), "ENABLE_SCHEDULED_TASK", "ai_scheduled_task",
+                String.valueOf(id), null, httpRequest.getRemoteAddr(), "success");
         return R.ok();
     }
 
     @PostMapping("/{id}/disable")
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    @PreAuthorize("hasRole('USER')")
     public R<Void> disable(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         AiScheduledTask task = requireAccess(id, auth, httpRequest, true, "DISABLE_SCHEDULED_TASK");
         task.setEnabled(false);
         taskRepository.save(task);
-        schedulerService.cancelTask(id);
+        afterCommit(()->schedulerService.cancelTask(id));
+        auditLogService.logSync(requireUserId(auth), AuditUsers.name(auth), "DISABLE_SCHEDULED_TASK", "ai_scheduled_task",
+                String.valueOf(id), null, httpRequest.getRemoteAddr(), "success");
         return R.ok();
     }
 
     @PostMapping("/{id}/run")
-    @PreAuthorize("hasAnyRole('VIEWER','OPERATOR','ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Void> runNow(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireUserId(auth);
 
         AiScheduledTask task = requireAccess(id, auth, httpRequest, false, "MANUAL_RUN_SCHEDULED_TASK");
 
-        schedulerService.executeScheduledTaskAsync(id);
+        schedulerService.executeScheduledTaskAsync(id, userId);
 
         auditLogService.log(userId, AuditUsers.name(auth), "MANUAL_RUN_SCHEDULED_TASK", "ai_scheduled_task",
                 String.valueOf(id), "手动执行定时任务: " + task.getName(),
                 httpRequest.getRemoteAddr(), "success");
 
         return R.ok();
+    }
+
+    public record ExecutionAccountRequest(Long executionUserId) { }
+
+    @PutMapping("/{id}/execution-account")
+    @PreAuthorize("hasRole('USER')")
+    @org.springframework.transaction.annotation.Transactional
+    public R<AiScheduledTaskVO> rebindExecutionAccount(@PathVariable Long id,
+            @RequestBody ExecutionAccountRequest body, Authentication auth, HttpServletRequest httpRequest) {
+        Long actor=requireUserId(auth);
+        if(body==null || body.executionUserId()==null) throw new BusinessException(400,"Execution account required");
+        users.requireActive(body.executionUserId());
+        var task=requireAccess(id,auth,httpRequest,false,"REBIND_SCHEDULED_EXECUTION_ACCOUNT");
+        task.setExecutionUserId(body.executionUserId());taskRepository.save(task);
+        auditLogService.logSync(actor,AuditUsers.name(auth),"REBIND_SCHEDULED_EXECUTION_ACCOUNT","ai_scheduled_task",
+                String.valueOf(id),"executionAccount="+body.executionUserId(),httpRequest.getRemoteAddr(),"success");
+        return R.ok(toVO(task));
     }
 
     @GetMapping("/templates")
@@ -202,6 +234,7 @@ public class AiScheduledTaskController {
         if (userId == null || !auth.isAuthenticated()) {
             throw new BusinessException(403, "Access denied");
         }
+        users.requireActive(userId);
         return userId;
     }
 
@@ -210,17 +243,21 @@ public class AiScheduledTaskController {
                 "ROLE_ADMIN".equals(a.getAuthority()) || "ROLE_SUPER_ADMIN".equals(a.getAuthority()));
     }
 
+    private void scheduleAfterCommit(AiScheduledTask task) { afterCommit(()->schedulerService.scheduleTask(task)); }
+    private void afterCommit(Runnable action) {
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive())
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization(){
+                        @Override public void afterCommit(){action.run();}
+                    });
+        else action.run();
+    }
+
     private AiScheduledTask requireAccess(Long id, Authentication auth, HttpServletRequest request,
                                           boolean adminAllowed, String action) {
         Long userId = requireUserId(auth);
         AiScheduledTask task = taskRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "定时任务不存在"));
-        if (!userId.equals(task.getCreatedBy()) && !(adminAllowed && isAdmin(auth))) {
-            log.warn("Scheduled task access denied: userId={}, taskId={}, action={}", userId, id, action);
-            auditLogService.log(userId, AuditUsers.name(auth), action, "ai_scheduled_task",
-                    String.valueOf(id), "Access denied", request.getRemoteAddr(), "denied");
-            throw new BusinessException(403, "Access denied");
-        }
         return task;
     }
 
@@ -239,6 +276,7 @@ public class AiScheduledTaskController {
                 .lastRunAt(task.getLastRunAt())
                 .nextRunAt(task.getNextRunAt())
                 .createdBy(task.getCreatedBy())
+                .executionUserId(task.executionActor())
                 .createdAt(task.getCreatedAt())
                 .notifyStrategy(task.getNotifyStrategy())
                 .notifyChannels(task.getNotifyChannels())

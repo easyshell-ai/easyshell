@@ -22,6 +22,7 @@ public class AiScheduledTaskVO {
     private LocalDateTime lastRunAt;
     private LocalDateTime nextRunAt;
     private Long createdBy;
+    private Long executionUserId;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private String notifyStrategy;

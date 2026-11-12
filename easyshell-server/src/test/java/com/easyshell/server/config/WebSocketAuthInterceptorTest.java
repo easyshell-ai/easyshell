@@ -34,6 +34,7 @@ class WebSocketAuthInterceptorTest {
     private WebSocketAuthInterceptor interceptor;
     private UserRepository userRepository;
     private AgentCredentialGenerationValidator generationValidator;
+    private com.easyshell.server.repository.UserRefreshGenerationRepository generations;
 
     @BeforeEach
     void setUp() {
@@ -46,7 +47,11 @@ class WebSocketAuthInterceptorTest {
         when(userRepository.findById(7L)).thenReturn(Optional.of(user("alice", "admin", 1)));
         generationValidator = mock(AgentCredentialGenerationValidator.class);
         when(generationValidator.permitsLegacy(org.mockito.ArgumentMatchers.any())).thenReturn(true);
-        interceptor = new WebSocketAuthInterceptor(jwtUtils, userRepository, generationValidator);
+        generations = mock(com.easyshell.server.repository.UserRefreshGenerationRepository.class);
+        when(generations.read(7L)).thenReturn(3L);
+        interceptor = new WebSocketAuthInterceptor(jwtUtils,
+                new com.easyshell.server.security.UserSessionAccess(
+                        new com.easyshell.server.security.LiteUserAccess(userRepository), generations), generationValidator);
     }
 
     @Test
@@ -80,7 +85,7 @@ class WebSocketAuthInterceptorTest {
 
     @Test
     void userToken_isRejectedOnAgentChannel() {
-        String token = jwtUtils.generateAccessToken(7L, "alice", "admin");
+        String token = jwtUtils.generateAccessToken(7L, "alice", 3L);
         assertThat(handshake("/ws/agent/ag_demo_host_01", token, null, null))
                 .isFalse();
     }
@@ -148,21 +153,21 @@ class WebSocketAuthInterceptorTest {
 
     @Test
     void oldToken_usesCurrentUserOnEveryHandshake() {
-        String token = jwtUtils.generateAccessToken(7L, "old", "superadmin");
+        String token = jwtUtils.generateAccessToken(7L, "old", 3L);
         when(userRepository.findById(7L)).thenReturn(
                 Optional.of(user("alice", "viewer", 1)), Optional.of(user("renamed", "admin", 1)));
         Map<String, Object> attributes = new java.util.HashMap<>();
         assertThat(handshake("/ws/task/log/1", token, attributes, null)).isTrue();
-        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_ROLE)).isEqualTo("viewer");
+        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_ROLE)).isEqualTo("user");
         attributes.clear();
         assertThat(handshake("/ws/task/log/1", token, attributes, null)).isTrue();
-        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_ROLE)).isEqualTo("admin");
+        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_ROLE)).isEqualTo("user");
         assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_USERNAME)).isEqualTo("renamed");
     }
 
     @Test
     void disabledDeletedAndDatabaseFailure_areRejected() {
-        String token = jwtUtils.generateAccessToken(7L, "alice", "superadmin");
+        String token = jwtUtils.generateAccessToken(7L, "alice", 3L);
         when(userRepository.findById(7L)).thenReturn(Optional.of(user("alice", "superadmin", 0)))
                 .thenReturn(Optional.empty()).thenThrow(new IllegalStateException("database unavailable"));
         for (int i = 0; i < 3; i++) {
@@ -182,17 +187,20 @@ class WebSocketAuthInterceptorTest {
 
     @Test
     void validUserToken_isAccepted_withIdentity() {
-        String token = jwtUtils.generateAccessToken(7L, "alice", "admin");
+        String token = jwtUtils.generateAccessToken(7L, "alice", 3L);
         Map<String, Object> attributes = new java.util.HashMap<>();
         assertThat(handshake("/ws/terminal/ag_demo_host_01", token, attributes, null)).isTrue();
         assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_USER_ID)).isEqualTo(7L);
         assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_USERNAME)).isEqualTo("alice");
-        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_ROLE)).isEqualTo("admin");
+        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_ROLE)).isEqualTo("user");
+        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_SESSION_GENERATION)).isEqualTo(3L);
+        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_SESSION_EXPIRES_AT))
+                .isEqualTo(jwtUtils.parseToken(token).getExpiration().toInstant());
     }
 
     @Test
     void tokenFromSubProtocolHeader_isAccepted() {
-        String token = jwtUtils.generateAccessToken(7L, "alice", "admin");
+        String token = jwtUtils.generateAccessToken(7L, "alice", 3L);
         Map<String, Object> attributes = new java.util.HashMap<>();
         assertThat(handshake("/ws/terminal/ag_demo_host_01", null, attributes, token)).isTrue();
         assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_USER_ID)).isEqualTo(7L);
@@ -210,5 +218,15 @@ class WebSocketAuthInterceptorTest {
                 new MockHttpServletResponse());
         return interceptor.beforeHandshake(request, response, mock(WebSocketHandler.class),
                 attributes != null ? attributes : new java.util.HashMap<>());
+    }
+
+    @Test
+    void legacyAndRevokedSessionsAreRejectedWithoutAttributes() {
+        Map<String, Object> attributes = new java.util.HashMap<>();
+        assertThat(handshake("/ws/task/log/1", jwtUtils.generateAccessToken(7L, "alice", "admin"), attributes, null)).isFalse();
+        assertThat(handshake("/ws/task/log/1", jwtUtils.generateAccessToken(7L, "alice", 2L), attributes, null)).isFalse();
+        when(generations.read(7L)).thenThrow(new IllegalStateException("missing generation"));
+        assertThat(handshake("/ws/task/log/1", jwtUtils.generateAccessToken(7L, "alice", 3L), attributes, null)).isFalse();
+        assertThat(attributes).isEmpty();
     }
 }

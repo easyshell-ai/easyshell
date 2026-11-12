@@ -97,6 +97,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "easyshell.workflow.engine.max-concurrent-runs=2"
 })
 class WorkflowDurableDispatchApprovalIntegrationTest {
+    @org.junit.jupiter.api.BeforeEach
+    void completeSetupFixture() {
+        jdbc.update("UPDATE lite_setup_state SET initialized = 1 WHERE id = 1");
+    }
     private static final Duration TIMEOUT = Duration.ofSeconds(40);
 
     @MockitoBean StringRedisTemplate redis;
@@ -338,7 +342,8 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
         owner.setRole("super_admin");
         owner.setStatus(1);
         users.saveAndFlush(owner);
-        String token = "Bearer " + jwt.generateAccessToken(owner.getId(), owner.getUsername(), owner.getRole());
+        jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", owner.getId());
+        String token = "Bearer " + jwt.generateAccessToken(owner.getId(), owner.getUsername(), 0L);
         String agentId = "ag-durable-" + suffix;
         Agent agent = new Agent();
         agent.setId(agentId);
@@ -348,7 +353,6 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
         agents.saveAndFlush(agent);
         identities.initializeExisting(List.of(agentId));
         for (var permission : List.of(HostAclService.Permission.VIEW, HostAclService.Permission.EXECUTE)) {
-            acl.change(owner.getId(), agentId, "USER", owner.getId().toString(), permission, true, 1L);
             assertThat(acl.allowedForGeneration(owner.getId(), agentId, 1L, permission)).isTrue();
         }
         String script = highRisk ? "chmod --help" : "df -h";

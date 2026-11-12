@@ -32,7 +32,7 @@ public class WorkflowDispatchApprovalSuspensionService {
             throw new IllegalArgumentException("Missing dispatch approval facts");
         }
         return attemptBinding.createAndBind(intent.runId(), intent.nodeRunId(), nodeKey, intent.attempt(),
-                "script-exec", "Dispatch approval", filteredDetail, "ADMIN", approvalTimeoutSec,
+                "script-exec", "Dispatch approval", filteredDetail, "USER", approvalTimeoutSec,
                 run -> {
                     if (!"running".equals(run.getStatus()) || !Boolean.FALSE.equals(run.getCancelRequested())
                             || run.getStartedBy() == null || run.getStartedBy().longValue() != intent.userId())

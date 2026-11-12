@@ -14,6 +14,24 @@ public interface TaskService {
 
     Task createAndDispatch(TaskCreateRequest request, Long userId);
 
+    /** Persist a frozen, expiring personal confirmation; never dispatches. */
+    default Task submitForConfirmation(TaskCreateRequest request, Long userId, String source, String ip) {
+        throw new UnsupportedOperationException("Dispatch confirmation unavailable");
+    }
+
+    default Task confirmExecution(String pendingTaskId, Long userId) {
+        throw new UnsupportedOperationException("Dispatch confirmation unavailable");
+    }
+
+    default void rejectExecution(String pendingTaskId, Long userId) {
+        throw new UnsupportedOperationException("Dispatch confirmation unavailable");
+    }
+
+    /** Internal read-only mapping for scheduled reports; grants no execution authority. */
+    default com.easyshell.server.model.vo.TaskDetailVO.Confirmation confirmationSummary(String pendingTaskId) {
+        throw new UnsupportedOperationException("Dispatch confirmation unavailable");
+    }
+
     /**
      * 带显式派发授权的咽喉要道重载（B1-b / C-3）。
      *

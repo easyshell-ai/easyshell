@@ -30,7 +30,11 @@ class HostControllerDeleteSecurityTest {
     @Mock HostCredentialRepository credentials;
     @Mock HostProvisionService provision;
     @Mock HostIdentityService identities;
+    @Mock AuditLogService audit;
     @InjectMocks HostController controller;
+    @org.junit.jupiter.api.BeforeEach void injectAudit() {
+        org.springframework.test.util.ReflectionTestUtils.setField(controller,"audit",audit);
+    }
 
     private final Authentication auth = UsernamePasswordAuthenticationToken.authenticated(7L, null,
             List.of(new SimpleGrantedAuthority("ROLE_SUPER_ADMIN")));
@@ -39,7 +43,7 @@ class HostControllerDeleteSecurityTest {
     void bothEndpointsRequireMethodRole() throws Exception {
         for (var method : List.of(HostController.class.getMethod("deleteHost", String.class, Authentication.class),
                 HostController.class.getMethod("deleteCredential", Long.class, Authentication.class))) {
-            assertEquals("hasRole('SUPER_ADMIN')", method.getAnnotation(PreAuthorize.class).value());
+            assertEquals("hasRole('USER')", method.getAnnotation(PreAuthorize.class).value());
         }
     }
 
@@ -47,6 +51,7 @@ class HostControllerDeleteSecurityTest {
     void staleTokenDisabledOrMissingUserCannotDelete() {
         User user = new User();
         user.setRole("admin");
+        user.setStatus(0);
         when(users.findById(7L)).thenReturn(Optional.of(user), Optional.of(user), Optional.empty());
         assertEquals(403, assertThrows(BusinessException.class, () -> controller.deleteHost("a", auth)).getCode());
         user.setRole("super_admin");

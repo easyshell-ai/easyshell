@@ -60,6 +60,8 @@ public class WorkflowRunService {
     private final ObjectMapper objectMapper;
     @Autowired
     private WorkflowRunProvenanceService provenanceService;
+    @Autowired
+    private com.easyshell.server.security.LiteUserAccess users;
 
     /** 显式事务边界（REQUIRED）：触发链路要么整段落库要么整段回滚，不留半份 run */
     private final TransactionTemplate transactionTemplate;
@@ -94,6 +96,7 @@ public class WorkflowRunService {
     @Transactional
     public WorkflowRun trigger(Long workflowId, Long versionId, Map<String, Object> input,
                                Long userId, String idempotencyKey, String triggerType) {
+        var actor = users.requireActive(userId);
         Workflow workflow = workflowRepository.findById(workflowId)
                 .orElseThrow(() -> new BusinessException(404, "WORKFLOW_NOT_FOUND"));
         WorkflowVersion version = versionRepository.findByIdAndWorkflowId(versionId, workflowId)
@@ -153,7 +156,7 @@ public class WorkflowRunService {
 
         provenanceService.initialize(run, version);
         // 触发审计（五类高危事件之一，同步写）
-        auditLogService.logSync(userId, "SYSTEM", "WORKFLOW_RUN_TRIGGER", "workflow_run", run.getId(),
+        auditLogService.logSync(userId, actor.getUsername(), "WORKFLOW_RUN_TRIGGER", "workflow_run", run.getId(),
                 "workflow=" + workflowId + ", version=" + versionId + ", trigger=" + run.getTriggerType(),
                 null, "success");
         return run;

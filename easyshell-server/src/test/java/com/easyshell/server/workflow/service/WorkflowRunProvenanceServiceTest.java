@@ -8,7 +8,6 @@ import com.easyshell.server.service.HostAclService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -21,7 +20,6 @@ import static org.mockito.Mockito.*;
 
 class WorkflowRunProvenanceServiceTest {
     private final WorkflowRunProvenanceRepository provenance = mock(WorkflowRunProvenanceRepository.class);
-    private final WorkflowRunV3BirthRepository births = mock(WorkflowRunV3BirthRepository.class);
     private final WorkflowRunRepository runs = mock(WorkflowRunRepository.class);
     private final WorkflowVersionRepository versions = mock(WorkflowVersionRepository.class);
     private final TaskTargetSnapshotRepository snapshots = mock(TaskTargetSnapshotRepository.class);
@@ -33,7 +31,6 @@ class WorkflowRunProvenanceServiceTest {
 
     @BeforeEach
     void setup() throws Exception {
-        ReflectionTestUtils.setField(service, "births", births);
         run = new WorkflowRun(); run.setId("r"); run.setVersionId(1L); run.setWorkflowId(2L);
         run.setVersionNo(1); run.setInputJson("{}");
         version = new WorkflowVersion(); version.setId(1L); version.setWorkflowId(2L); version.setVersion(1);
@@ -61,12 +58,9 @@ class WorkflowRunProvenanceServiceTest {
     }
 
     @Test
-    void verifiedLegacyRequiresCompleteBoundEvidenceAndNoBirthMarker() {
+    void verifiedLegacyRequiresCompleteBoundEvidence() {
         record("HOST", List.of());
         assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.LEGACY, service.verifiedIdentity("r"));
-        when(births.exists("r")).thenReturn(true);
-        assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r"));
-        when(births.exists("r")).thenReturn(false);
         version.setDefinitionSha256("b".repeat(64));
         assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r"));
     }
@@ -84,19 +78,15 @@ class WorkflowRunProvenanceServiceTest {
     }
 
     @Test
-    void contradictoryBirthMarkerDeniesOtherwiseViewablePureRecord() {
+    void validPureRecordEstablishesLegacyIdentityAndVisibility() {
         record("PURE", List.of());
         assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.LEGACY, service.verifiedIdentity("r"));
         assertTrue(service.canView(1L, "r"));
 
-        when(births.exists("r")).thenReturn(true);
-        assertAll(
-                () -> assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r")),
-                () -> assertFalse(service.canView(1L, "r")));
     }
 
     @Test
-    void contradictoryBirthMarkerDeniesOtherwiseViewableHostRecord() {
+    void validHostRecordEstablishesLegacyIdentityAndVisibility() {
         record("HOST", List.of("t"));
         when(snapshots.findComplete("t")).thenReturn(Optional.of(new TaskTargetSnapshot("t", List.of(
                 new TaskTargetSnapshot.Target("a", 1)))));
@@ -104,29 +94,18 @@ class WorkflowRunProvenanceServiceTest {
         assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.LEGACY, service.verifiedIdentity("r"));
         assertTrue(service.canView(1L, "r"));
 
-        when(births.exists("r")).thenReturn(true);
-        assertAll(
-                () -> assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r")),
-                () -> assertFalse(service.canView(1L, "r")));
     }
 
     @Test
-    void unavailableBirthEvidenceDeniesOtherwiseViewableLegacyRecord() {
-        record("PURE", List.of());
-        assertTrue(service.canView(1L, "r"));
-        when(births.exists("r")).thenThrow(new IllegalStateException("birth evidence unavailable"));
-        assertAll(
-                () -> assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r")),
-                () -> assertFalse(service.canView(1L, "r")));
-    }
-
-    @Test
-    void unknownAndDisabledKindsNeverEstablishIdentityOrVisibility() {
+    void unknownAndDisabledKindsNeverEstablishIdentityVisibilityOrExecution() throws Exception {
+        var definition = new ObjectMapper().readValue(version.getDefinitionJson(),
+                com.easyshell.server.workflow.model.WorkflowDefinition.class);
         for (String kind : List.of("NON_HOST_V2", "NON_HOST_V3", "NON_HOST_V4", "UNKNOWN", "")) {
             record(kind, List.of());
             assertAll(kind,
                     () -> assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r")),
-                    () -> assertFalse(service.canView(1L, "r")));
+                    () -> assertFalse(service.canView(1L, "r")),
+                    () -> assertFalse(service.matchesExecutionDefinition("r", definition)));
         }
     }
 
@@ -184,7 +163,7 @@ class WorkflowRunProvenanceServiceTest {
             """;
 
     @Test
-    void contradictoryBirthMarkerDeniesOtherwiseViewableV1Record() throws Exception {
+    void validV1RecordEstablishesLegacyIdentityAndVisibility() throws Exception {
         definition(AI_REVIEW);
         run.setTriggerType("manual");
         run.setStartedBy(1L);
@@ -193,10 +172,6 @@ class WorkflowRunProvenanceServiceTest {
         assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.LEGACY, service.verifiedIdentity("r"));
         assertTrue(service.canView(1L, "r"));
 
-        when(births.exists("r")).thenReturn(true);
-        assertAll(
-                () -> assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r")),
-                () -> assertFalse(service.canView(1L, "r")));
     }
 
     @Test
@@ -258,17 +233,7 @@ class WorkflowRunProvenanceServiceTest {
         definition(approval);
         service.initialize(run, version);
         verify(provenance).create("r", 1L, version.getDefinitionSha256(), "HOST");
-        verify(births, never()).create(anyString(), anyLong(), anyString(), anyString());
-        when(births.find("r")).thenReturn(Optional.of(new WorkflowRunV3BirthRepository.Birth(
-                "r", 1, version.getDefinitionSha256(), "NON_HOST_V3")));
         record("NON_HOST_V3", List.of());
-        assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r"));
-        when(births.find("r")).thenReturn(Optional.empty());
-        assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r"));
-        when(births.find("r")).thenReturn(Optional.of(new WorkflowRunV3BirthRepository.Birth(
-                "r", 1, "b".repeat(64), "NON_HOST_V3")));
-        assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r"));
-        when(births.find("r")).thenThrow(new IllegalStateException("unavailable"));
         assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.UNKNOWN, service.verifiedIdentity("r"));
         record("NON_HOST_V2", List.of());
         assertFalse(service.canView(1L, "r"));

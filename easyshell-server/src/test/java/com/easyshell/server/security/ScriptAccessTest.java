@@ -24,8 +24,8 @@ class ScriptAccessTest {
         when(users.findById(1L)).thenReturn(Optional.of(user));
         when(scripts.findById(7L)).thenReturn(Optional.of(script));
         when(scripts.findByIdForSnapshot(7L)).thenReturn(Optional.of(script));
-        assertNotFound(() -> access.requireRead(1L, 7L));
-        assertNotFound(() -> access.requireReadForSnapshot(1L, 7L));
+        assertThat(access.requireRead(1L, 7L)).isSameAs(script);
+        assertThat(access.requireReadForSnapshot(1L, 7L)).isSameAs(script);
         script.setIsPublic(true);
         assertThat(access.requireRead(1L, 7L)).isSameAs(script);
         script.setIsPublic(false); script.setCreatedBy(1L);

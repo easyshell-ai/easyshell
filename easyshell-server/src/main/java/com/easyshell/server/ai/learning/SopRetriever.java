@@ -74,7 +74,6 @@ public class SopRetriever {
                 if (sop.getConfidence() < threshold) continue;
                 if (sop.getSuccessCount() < minSuccess) continue;
 
-                if (sop.getUserId() != null && !sop.getUserId().equals(userId)) continue;
 
                 log.info("Found matching SOP '{}' (id={}, confidence={}) for user message",
                         sop.getTitle(), sop.getId(), sop.getConfidence());

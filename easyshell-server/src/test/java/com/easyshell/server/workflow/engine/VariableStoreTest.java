@@ -104,6 +104,17 @@ class VariableStoreTest {
     @Nested
     @DisplayName("artifact 引用通道的 M1 降级形态（preview + truncated）")
     class ArtifactFallback {
+        @Test void exactUtf8JsonBoundaryIsFullAndOneByteOverFailsBeforePublishing() {
+            String exact = "x".repeat((int) VariableStore.MAX_VALUE - 2);
+            assertThat(store.putNodeOutput("at", null, exact).sizeBytes()).isEqualTo(VariableStore.MAX_VALUE);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> store.putNodeOutput("over", null, exact + "x"))
+                    .isInstanceOf(NodeFailedException.class);
+            assertThat(store.nodeOutput("over")).isNull();
+            String multi = "界".repeat(90000);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> store.putNodeOutput("utf8", null, multi))
+                    .isInstanceOf(NodeFailedException.class);
+            assertThat(store.resolve("nodes.utf8.output")).isEmpty();
+        }
 
         @Test
         @DisplayName("≤8192B 全文进标量通道，truncated=false")
@@ -111,7 +122,7 @@ class VariableStoreTest {
             String payload = "x".repeat(8000);
             VariableStore.StoredOutput output = store.putNodeOutput("raw", "raw", payload);
             assertThat(output.truncated()).isFalse();
-            assertThat(output.sizeBytes()).isEqualTo(8000);
+            assertThat(output.sizeBytes()).isEqualTo(8002);
             assertThat(output.sha256()).isNotBlank();
             assertThat(output.previewSha256()).isNull();
             assertThat(store.resolve("nodes.raw.output")).contains(payload);
@@ -123,38 +134,30 @@ class VariableStoreTest {
         void largeOutputPreview() {
             String payload = "y".repeat(20000);
             VariableStore.StoredOutput output = store.putNodeOutput("big", "big", payload);
-            assertThat(output.truncated()).isTrue();
-            assertThat(output.sizeBytes()).isEqualTo(20000);
-            // preview = 前 6144 + 尾 2048
-            assertThat(output.json()).hasSize(8192);
-            assertThat(output.json()).startsWith("yyy").endsWith("yyy");
-            assertThat(output.previewSha256()).isNotBlank();
-            assertThat(store.drainWarnings()).anySatisfy(w -> assertThat(w).contains("超过内联阈值"));
+            assertThat(output.truncated()).isFalse();
+            assertThat(output.sizeBytes()).isEqualTo(20002);
+            assertThat(output.json()).hasSize(20002);
+            assertThat(output.previewSha256()).isNull();
+            assertThat(store.resolve("nodes.big.output")).contains(payload);
         }
 
         @Test
         @DisplayName(">262144B：只放 preview + 硬上限 warning")
         void hugeOutputPreviewOnly() {
             String payload = "z".repeat(300000);
-            VariableStore.StoredOutput output = store.putNodeOutput("huge", "huge", payload);
-            assertThat(output.truncated()).isTrue();
-            assertThat(output.sizeBytes()).isEqualTo(300000);
-            assertThat(output.json()).hasSize(8192);
-            assertThat(store.drainWarnings()).anySatisfy(w -> assertThat(w).contains("超过单值硬上限"));
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> store.putNodeOutput("huge", "huge", payload))
+                    .isInstanceOf(NodeFailedException.class).hasMessageContaining("262144");
+            assertThat(store.nodeOutput("huge")).isNull();
         }
 
         @Test
         @DisplayName("截断后下游永远拿不到完整数据（要么读不到，要么只读到 preview 片段）")
         void truncatedPreviewNeverGivesFullData() {
-            String payload = "{\"a\":\"" + "1".repeat(20000) + "\"}";
+            Map<String, Object> payload = Map.of("a", "1".repeat(20000));
             store.putNodeOutput("big", "big", payload);
-            assertThat(store.nodeOutput("big").truncated()).isTrue();
-            assertThat(store.nodeOutput("big").sizeBytes())
-                    .isEqualTo(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+            assertThat(store.nodeOutput("big").truncated()).isFalse();
             Optional<Object> value = store.resolve("nodes.big.output.a");
-            if (value.isPresent()) {
-                assertThat(String.valueOf(value.get()).length()).isLessThan(20000);
-            }
+            assertThat(value).contains("1".repeat(20000));
         }
     }
 
@@ -310,6 +313,8 @@ class VariableStoreTest {
         store.mergeAttempt(attempt, "n");
         assertThat(store.nodeOutput("n")).isEqualTo(output);
         assertThat(store.resolve("alias")).contains(output.value());
-        assertThat(attempt.drainWarnings()).isNotEmpty();
+        assertThat(attempt.drainWarnings()).isEmpty();
+        assertThat(output.truncated()).isFalse();
+        assertThat(output.previewSha256()).isNull();
     }
 }

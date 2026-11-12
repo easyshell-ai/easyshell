@@ -29,6 +29,7 @@ import {
   getScheduledTasks,
   createScheduledTask,
   updateScheduledTask,
+  rebindScheduledExecutionAccount,
   deleteScheduledTask,
   enableScheduledTask,
   disableScheduledTask,
@@ -40,6 +41,9 @@ import { getHostList } from '../../api/host';
 import { getClusterList } from '../../api/cluster';
 import { getTagList } from '../../api/tag';
 import { getScriptList } from '../../api/script';
+import { getUserList } from '../../api/system';
+import { getMe } from '../../api/auth';
+import type { UserVO } from '../../types';
 import type { AiScheduledTask, AiScheduledTaskRequest, BuiltInTemplate, Agent, ClusterVO, TagVO, Script } from '../../types';
 import { taskTypeMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
@@ -202,6 +206,14 @@ const AiScheduled: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [runningIds, setRunningIds] = useState<Set<number>>(new Set());
   const [form] = Form.useForm();
+  const [accounts, setAccounts] = useState<UserVO[]>([]);
+  const [currentAccountId, setCurrentAccountId] = useState<number>();
+  useEffect(() => {
+    let active = true;
+    getUserList().then((res) => { if (active && res.code === 200) setAccounts((res.data || []).filter((account) => account.status === 1)); }).catch(() => {});
+    getMe().then((res) => { if (active && res.code === 200) setCurrentAccountId(res.data.id); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const [hosts, setHosts] = useState<Agent[]>([]);
   const [clusters, setClusters] = useState<ClusterVO[]>([]);
@@ -308,13 +320,14 @@ const AiScheduled: React.FC = () => {
   const handleCreate = () => {
     setEditingTask(null);
     form.resetFields();
-    form.setFieldsValue({ taskType: 'inspect', targetType: 'agent', enabled: true, cronExpression: '0 0 2 * * ?', notifyStrategy: 'none' });
+    form.setFieldsValue({ executionUserId: currentAccountId, taskType: 'inspect', targetType: 'agent', enabled: true, cronExpression: '0 0 2 * * ?', notifyStrategy: 'none' });
     setModalVisible(true);
   };
 
   const handleEdit = (task: AiScheduledTask) => {
     setEditingTask(task);
     form.setFieldsValue({
+      executionUserId: task.executionUserId ?? task.createdBy,
       name: task.name,
       description: task.description,
       taskType: task.taskType,
@@ -334,8 +347,13 @@ const AiScheduled: React.FC = () => {
   const handleSubmit = async () => {
     try {
       const values = await form.validateFields();
+      if (!accounts.some((account) => account.id === values.executionUserId)) {
+        message.warning(t('scheduled.executionAccountRequired'));
+        return;
+      }
       setSubmitting(true);
       const data: AiScheduledTaskRequest = {
+        executionUserId: values.executionUserId,
         name: values.name,
         description: values.description,
         taskType: values.taskType,
@@ -353,6 +371,9 @@ const AiScheduled: React.FC = () => {
       let res;
       if (editingTask) {
         res = await updateScheduledTask(editingTask.id, data);
+        if (res.code === 200 && values.executionUserId !== (editingTask.executionUserId ?? editingTask.createdBy)) {
+          res = await rebindScheduledExecutionAccount(editingTask.id, values.executionUserId);
+        }
       } else {
         res = await createScheduledTask(data);
       }
@@ -434,6 +455,7 @@ const AiScheduled: React.FC = () => {
   };
 
   const columns = [
+    { title: t('scheduled.executionAccount'), dataIndex: 'executionUserId', key: 'executionUserId', render: (id: number | undefined, record: AiScheduledTask) => accounts.find((account) => account.id === (id ?? record.createdBy))?.username || `#${id ?? record.createdBy}` },
     {
       title: t('scheduled.col.name'),
       dataIndex: 'name',
@@ -566,6 +588,9 @@ const AiScheduled: React.FC = () => {
         destroyOnClose
       >
         <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
+          <Form.Item name="executionUserId" label={t('scheduled.executionAccount')} extra={t('scheduled.executionAccountHint')} rules={[{ required: true, message: t('scheduled.executionAccountRequired') }]}>
+            <Select options={accounts.map((account) => ({ value: account.id, label: account.username }))} />
+          </Form.Item>
           <Form.Item name="name" label={t('scheduled.field.name')} rules={[{ required: true, message: t('scheduled.field.nameRequired') }]}>
             <Input placeholder={t('scheduled.field.namePlaceholder')} />
           </Form.Item>

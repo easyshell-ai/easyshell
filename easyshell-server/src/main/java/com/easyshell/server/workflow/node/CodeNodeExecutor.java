@@ -22,7 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Code nodes are disabled until execution has a hard memory isolation boundary. */
+/** Code nodes run exclusively on the isolated remote worker. */
 @Component
 public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
 
@@ -132,7 +132,7 @@ public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
         return NodeOutcome.SUCCEEDED;
     }
 
-    /** Sample execution is disabled at the entry point, independently of request validation. */
+    /** Sample execution uses the same isolated remote worker as workflow execution. */
     public Object executeSample(WorkflowNode node, Map<String, Object> input) {
         return executeRemote(node, input);
     }
@@ -169,8 +169,8 @@ public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
             output = wrapped;
         }
         try {
-            if (objectMapper.writeValueAsBytes(output).length > 8192) {
-                throw new NodeFailedException("CODE_OUTPUT_TOO_LARGE", "代码结果超过完整变量存储上限 8192 字节");
+            if (objectMapper.writeValueAsBytes(output).length > com.easyshell.server.workflow.engine.VariableStore.MAX_VALUE) {
+                throw new NodeFailedException("CODE_OUTPUT_TOO_LARGE", "代码结果超过完整变量存储上限 262144 字节");
             }
         } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
             throw new NodeFailedException("CODE_OUTPUT_INVALID", "代码结果无法序列化");

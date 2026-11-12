@@ -40,7 +40,6 @@ import java.util.Set;
 @Component
 public class ApprovalNodeExecutor implements NodeExecutor {
 
-    private static final Set<String> APPROVER_ROLES = Set.of("ADMIN", "SUPER_ADMIN");
     private static final Set<String> ON_TIMEOUT = Set.of("approve", "reject", "fail");
     private static final int MIN_TIMEOUT_SEC = 60;
     private static final int MAX_TIMEOUT_SEC = 604800;
@@ -70,11 +69,6 @@ public class ApprovalNodeExecutor implements NodeExecutor {
     public void validate(WorkflowNode node, WorkflowDefinition def, ValidationIssue.Sink issues) {
         if (node.configString("title") == null || node.configString("title").isBlank()) {
             issues.error("NODE_CONFIG_INVALID", "approval 节点缺少 title", node.getKey());
-        }
-        String role = node.configString("approverRole", "ADMIN");
-        if (!APPROVER_ROLES.contains(role)) {
-            issues.error("NODE_CONFIG_INVALID",
-                    "approverRole 必须是 ADMIN / SUPER_ADMIN，实际 " + role, node.getKey());
         }
         String onTimeout = node.configString("onTimeout", "reject");
         if (!ON_TIMEOUT.contains(onTimeout)) {
@@ -131,7 +125,7 @@ public class ApprovalNodeExecutor implements NodeExecutor {
         timeoutSec = Math.min(timeoutSec, properties.getApproval().getMaxWaitSeconds());
         long approvalIdCreated = suspensionService.suspend(ctx,
                 (humanConfirm ? "[人工确认] " : "") + renderedTitle, detailJson,
-                node.configString("approverRole", "ADMIN"), timeoutSec);
+                "USER", timeoutSec);
         ctx.nodeRun().setApprovalId(approvalIdCreated);
         return NodeOutcome.WAITING;
     }

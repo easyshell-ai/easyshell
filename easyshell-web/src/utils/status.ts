@@ -106,6 +106,12 @@ export const softwareTypeMap: Record<string, StatusEntry> = {
  * Report status mappings
  */
 export const reportStatusMap: Record<string, StatusEntryWithLabel> = {
+  rejected: { color: 'default', label: 'reports.executionRejected' },
+  expired: { color: 'warning', label: 'reports.executionExpired' },
+  invalid: { color: 'error', label: 'reports.executionInvalid' },
+  blocked: { color: 'error', label: 'reports.executionBlocked' },
+  unknown: { color: 'warning', label: 'reports.executionUnknown' },
+  pending_confirmation: { color: 'warning', label: 'reports.pendingConfirmation' },
   running: { color: 'processing', label: 'status.report.running' },
   success: { color: 'green', label: 'status.report.success' },
   failed: { color: 'red', label: 'status.report.failed' },

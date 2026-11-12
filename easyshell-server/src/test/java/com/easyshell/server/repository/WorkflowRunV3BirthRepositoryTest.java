@@ -27,9 +27,9 @@ class WorkflowRunV3BirthRepositoryTest {
     void setup() {
         var ds = new DriverManagerDataSource("jdbc:h2:mem:birth_" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V1_2_15__workflow_run_v3_birth.sql"))
+        new ResourceDatabasePopulator(new ClassPathResource("historical/migration/V1_2_15__workflow_run_v3_birth.sql"))
                 .execute(ds);
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V1_2_12__workflow_run_provenance.sql"))
+        new ResourceDatabasePopulator(new ClassPathResource("historical/migration/V1_2_12__workflow_run_provenance.sql"))
                 .execute(ds);
         jdbc = new JdbcTemplate(ds);
         jdbc.execute("CREATE TABLE test_run (id VARCHAR(64) PRIMARY KEY)");

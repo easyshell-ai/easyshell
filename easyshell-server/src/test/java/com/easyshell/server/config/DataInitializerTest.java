@@ -3,7 +3,7 @@ package com.easyshell.server.config;
 import com.easyshell.server.ai.agent.AgentDefinitionRepository;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.model.entity.SystemConfig;
-import com.easyshell.server.repository.HostAclRepository;
+import com.easyshell.server.repository.SetupStateRepository;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.repository.UserRepository;
@@ -23,7 +23,7 @@ import static org.mockito.Mockito.*;
 class DataInitializerTest {
     @Test
     void restartPreservesExistingConfigAndDisabledBuiltinAgent() {
-        var acl = mock(HostAclRepository.class);
+        var state = mock(SetupStateRepository.class);
         var users = mock(UserRepository.class);
         var scripts = mock(ScriptRepository.class);
         var configs = mock(SystemConfigRepository.class);
@@ -31,7 +31,6 @@ class DataInitializerTest {
         var passwords = mock(PasswordEncoder.class);
         var configRecords = new HashMap<String, SystemConfig>();
         var agentRecords = new HashMap<String, AgentDefinition>();
-        when(acl.lockCompleted()).thenReturn(true);
         when(users.existsByUsername(anyString())).thenReturn(true);
         when(scripts.existsByName(anyString())).thenReturn(true);
         when(configs.findByConfigKey(anyString())).thenAnswer(call ->
@@ -48,7 +47,7 @@ class DataInitializerTest {
             agentRecords.put(agent.getName(), agent);
             return agent;
         });
-        var initializer = new DataInitializer(users, passwords, scripts, configs, agents, acl);
+        var initializer = new DataInitializer(scripts, configs, agents, state);
 
         initializer.initialize();
         SystemConfig config = configRecords.get("ai.enabled");
@@ -72,23 +71,22 @@ class DataInitializerTest {
         assertEquals("自定义 agent", agent.getDescription());
         verify(configs, never()).save(any(SystemConfig.class));
         verify(agents, never()).save(any(AgentDefinition.class));
+        verifyNoInteractions(users, passwords);
+        verify(state, times(2)).lock();
     }
 
     @Test
-    void incompleteOrUnavailableStatePreventsAllInitializationWrites() {
-        for (boolean unavailable : new boolean[]{false, true}) {
-            var acl = mock(HostAclRepository.class);
+    void unavailableIdentityStatePreventsDefaultWrites() {
+            var state = mock(SetupStateRepository.class);
             var users = mock(UserRepository.class);
             var scripts = mock(ScriptRepository.class);
             var configs = mock(SystemConfigRepository.class);
             var agents = mock(AgentDefinitionRepository.class);
             var passwords = mock(PasswordEncoder.class);
-            if (unavailable) when(acl.lockCompleted()).thenThrow(new DataAccessResourceFailureException("missing state"));
-            else when(acl.lockCompleted()).thenReturn(false);
-            var initializer = new DataInitializer(users, passwords, scripts, configs, agents, acl);
+            when(state.lock()).thenThrow(new DataAccessResourceFailureException("missing state"));
+            var initializer = new DataInitializer(scripts, configs, agents, state);
 
             assertThrows(RuntimeException.class, initializer::initialize);
             verifyNoInteractions(users, scripts, configs, agents, passwords);
-        }
     }
 }

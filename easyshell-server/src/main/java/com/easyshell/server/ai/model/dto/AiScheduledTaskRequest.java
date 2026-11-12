@@ -34,4 +34,5 @@ public class AiScheduledTaskRequest {
     private String notifyChannels;
 
     private String notifyAiPrompt;
+    private Long executionUserId;
 }

@@ -201,6 +201,7 @@ const WorkflowApprovalsPage: React.FC = () => {
         </Button>
       }
     >
+      <Alert type="info" showIcon style={{ marginBottom: 16 }} message={t('workflow.approval.confirmationKinds')} />
       {unavailable && <Alert type="warning" showIcon message={t('workflow.approval.dataUnavailable')} />}
       <Card styles={{ body: { padding: 0 } }}>
         <Table<ApprovalItem>

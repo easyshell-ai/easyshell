@@ -23,7 +23,7 @@ class WorkflowRunProvenanceRepositoryTest {
     void setup() {
         var ds = new DriverManagerDataSource("jdbc:h2:mem:prov_" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V1_2_12__workflow_run_provenance.sql"))
+        new ResourceDatabasePopulator(new ClassPathResource("historical/migration/V1_2_12__workflow_run_provenance.sql"))
                 .execute(ds);
         jdbc = new JdbcTemplate(ds);
         repository = new WorkflowRunProvenanceRepository(jdbc);

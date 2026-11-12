@@ -1,8 +1,8 @@
 package com.easyshell.server.config;
 
 import com.easyshell.server.security.JwtUtils;
+import com.easyshell.server.security.UserSessionAccess;
 import com.easyshell.server.security.AgentCredentialGenerationValidator;
-import com.easyshell.server.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.server.ServerHttpRequest;
@@ -33,6 +33,8 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
     public static final String ATTR_USER_ID = "WS_USER_ID";
     public static final String ATTR_USERNAME = "WS_USERNAME";
     public static final String ATTR_ROLE = "WS_ROLE";
+    public static final String ATTR_SESSION_GENERATION = UserSessionAccess.ATTR_SESSION_GENERATION;
+    public static final String ATTR_SESSION_EXPIRES_AT = UserSessionAccess.ATTR_SESSION_EXPIRES_AT;
     public static final String ATTR_AGENT_ID = "WS_AGENT_ID";
     public static final String ATTR_BOUND_AGENT = "WS_BOUND_AGENT";
     public static final String ATTR_AGENT_AUTH_KIND = "WS_AGENT_AUTH_KIND";
@@ -42,7 +44,7 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
     public record BoundAgent(String agentId, long generation, java.time.Instant expiresAt) { }
 
     private final JwtUtils jwtUtils;
-    private final UserRepository userRepository;
+    private final UserSessionAccess userSessions;
     private final AgentCredentialGenerationValidator generationValidator;
 
     @Override
@@ -83,18 +85,20 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
                 return true;
             }
 
-            if (type != null && !JwtUtils.TOKEN_TYPE_ACCESS.equals(type)) {
+            if (!JwtUtils.TOKEN_TYPE_ACCESS.equals(type)) {
                 return reject(response, path, "access token required");
             }
             Long userId = Long.valueOf(subject);
-            var user = userRepository.findById(userId).orElse(null);
-            if (user == null || !Integer.valueOf(1).equals(user.getStatus())
-                    || !StringUtils.hasText(user.getRole()) || !StringUtils.hasText(user.getUsername())) {
+            Long sessionGeneration = jwtUtils.getSessionGeneration(token);
+            var user = userSessions.requireCurrent(userId, sessionGeneration);
+            if (!StringUtils.hasText(user.getUsername()) || claims.getExpiration() == null) {
                 return reject(response, path, "user unavailable");
             }
             attributes.put(ATTR_USER_ID, userId);
             attributes.put(ATTR_USERNAME, user.getUsername());
-            attributes.put(ATTR_ROLE, user.getRole());
+            attributes.put(ATTR_ROLE, "user");
+            attributes.put(ATTR_SESSION_GENERATION, sessionGeneration);
+            attributes.put(ATTR_SESSION_EXPIRES_AT, claims.getExpiration().toInstant());
             return true;
         } catch (Exception e) {
             return reject(response, path, "token rejected: " + e.getClass().getSimpleName());

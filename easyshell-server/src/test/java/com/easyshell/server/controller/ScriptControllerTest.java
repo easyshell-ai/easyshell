@@ -52,9 +52,9 @@ class ScriptControllerTest {
         when(service.findUserScripts()).thenReturn(all);
         Authentication user = auth(1, "ROLE_USER");
 
-        assertThat(controller.list(user).getData()).containsExactly(own, publicScript);
-        assertThat(controller.templates(user).getData()).containsExactly(own, publicScript);
-        assertThat(controller.userScripts(user).getData()).containsExactly(own, publicScript);
+        assertThat(controller.list(user).getData()).containsExactlyElementsOf(all);
+        assertThat(controller.templates(user).getData()).containsExactlyElementsOf(all);
+        assertThat(controller.userScripts(user).getData()).containsExactlyElementsOf(all);
         assertThat(controller.list(auth(3, "ROLE_ADMIN")).getData()).containsExactlyElementsOf(all);
         assertThat(controller.list(auth(3, "ROLE_SUPER_ADMIN")).getData()).containsExactlyElementsOf(all);
     }
@@ -67,10 +67,8 @@ class ScriptControllerTest {
         when(scripts.findById(2L)).thenReturn(Optional.of(publicScript));
         Authentication other = auth(2, "ROLE_USER");
 
-        assertThatThrownBy(() -> controller.detail(1L, other)).isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(404));
-        assertThatThrownBy(() -> controller.getScriptParameters(1L, other)).isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(404));
+        assertThat(controller.detail(1L,other).getData()).isSameAs(privateScript);
+        assertThat(controller.getScriptParameters(1L,other).getData()).contains("secret");
         assertThat(controller.detail(1L, auth(1, "ROLE_USER")).getData()).isSameAs(privateScript);
         assertThat(controller.detail(1L, auth(2, "ROLE_ADMIN")).getData()).isSameAs(privateScript);
         assertThat(controller.detail(2L, other).getData()).isSameAs(publicScript);

@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Button, Input, Select, Switch, Space, Typography, message, theme, Spin, Tooltip, Alert } from 'antd';
+import { Button, Input, Select, Space, Typography, message, theme, Spin, Tooltip, Alert } from 'antd';
 import {
   ArrowLeftOutlined, SaveOutlined,
   FullscreenOutlined, FullscreenExitOutlined,
@@ -31,7 +31,6 @@ export default function ScriptWorkbench() {
   const [description, setDescription] = useState('');
   const [content, setContent] = useState('');
   const [scriptType, setScriptType] = useState('bash');
-  const [isPublic, setIsPublic] = useState(false);
 
   // Panel layout state
   const [leftPct, setLeftPct] = useState(DEFAULT_LEFT_PCT);
@@ -52,7 +51,6 @@ export default function ScriptWorkbench() {
         setDescription(script.description || '');
         setContent(script.content);
         setScriptType(script.scriptType);
-        setIsPublic(script.isPublic);
       } else {
         message.error(res.message || t('script.workbench.loadFailed'));
       }
@@ -86,7 +84,6 @@ export default function ScriptWorkbench() {
         description,
         content,
         scriptType,
-        isPublic: isPublic,
       };
 
       let res;
@@ -292,10 +289,6 @@ export default function ScriptWorkbench() {
                     { value: 'shell', label: 'Shell' }
                   ]}
                 />
-                <Space>
-                  <Switch checked={isPublic} onChange={setIsPublic} size="small" />
-                  <span style={{ fontSize: 13 }}>{t('script.publicScript')}</span>
-                </Space>
               </div>
               <Input
                 placeholder={t('script.description')}

@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Storage only; not connected to token issuance or validation.
+ * Session generation shared by user access tokens, refresh rotation and WebSocket sessions.
  * Call within the transaction that owns the sys_user row lock. Each operation
  * also obtains that lock on the JDBC connection before touching the generation.
  * ID reuse and restoring an older database remain blockers to secure use.

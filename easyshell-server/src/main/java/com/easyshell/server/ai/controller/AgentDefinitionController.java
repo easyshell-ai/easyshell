@@ -101,7 +101,8 @@ public class AgentDefinitionController {
     }
 
     @PostMapping
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    @PreAuthorize("hasRole('USER')")
     public R<AgentDefinition> create(@Valid @RequestBody AgentDefinitionRequest request) {
         if (agentDefinitionRepository.existsByName(request.getName())) {
             return R.fail("Agent name already exists: " + request.getName());
@@ -120,12 +121,14 @@ public class AgentDefinitionController {
         agent.setDescription(request.getDescription());
 
         AgentDefinition saved = agentDefinitionRepository.save(agent);
-        chatModelFactory.invalidateCache();
+        auditChange("CREATE_AI_AGENT",saved.getId());
+        invalidateAfterCommit();
         return R.ok(saved);
     }
 
     @PutMapping("/{id}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    @PreAuthorize("hasRole('USER')")
     public R<AgentDefinition> update(@PathVariable Long id, @Valid @RequestBody AgentDefinitionRequest request) {
         return agentDefinitionRepository.findById(id)
                 .map(agent -> {
@@ -139,27 +142,31 @@ public class AgentDefinitionController {
                     if (request.getEnabled() != null) agent.setEnabled(request.getEnabled());
                     agent.setDescription(request.getDescription());
                     AgentDefinition saved = agentDefinitionRepository.save(agent);
-                    chatModelFactory.invalidateCache();
+                    auditChange("UPDATE_AI_AGENT",id);
+                    invalidateAfterCommit();
                     return R.ok(saved);
                 })
                 .orElse(R.fail(404, "Agent not found"));
     }
 
     @PatchMapping("/{id}/toggle")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    @PreAuthorize("hasRole('USER')")
     public R<AgentDefinition> toggle(@PathVariable Long id) {
         return agentDefinitionRepository.findById(id)
                 .map(agent -> {
                     agent.setEnabled(!agent.getEnabled());
                     AgentDefinition saved = agentDefinitionRepository.save(agent);
-                    chatModelFactory.invalidateCache();
+                    auditChange("TOGGLE_AI_AGENT",id);
+                    invalidateAfterCommit();
                     return R.ok(saved);
                 })
                 .orElse(R.fail(404, "Agent not found"));
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    @PreAuthorize("hasRole('USER')")
     public R<Void> delete(@PathVariable Long id) {
         return agentDefinitionRepository.findById(id)
                 .map(agent -> {
@@ -167,9 +174,30 @@ public class AgentDefinitionController {
                         return R.<Void>fail("Cannot delete built-in agent: " + agent.getName());
                     }
                     agentDefinitionRepository.deleteById(id);
-                    chatModelFactory.invalidateCache();
+                    auditChange("DELETE_AI_AGENT",id);
+                    invalidateAfterCommit();
                     return R.<Void>ok();
                 })
                 .orElse(R.fail(404, "Agent not found"));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.security.LiteUserAccess users;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.AuditLogService audit;
+
+    private void auditChange(String action,Long id) {
+        var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        var actor=users.requireActive(auth);
+        audit.logSync(actor.getId(),actor.getUsername(),action,"ai_agent",String.valueOf(id),null,null,"success");
+    }
+
+    private void invalidateAfterCommit() {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { chatModelFactory.invalidateCache(); }
+                    });
+        } else chatModelFactory.invalidateCache();
     }
 }

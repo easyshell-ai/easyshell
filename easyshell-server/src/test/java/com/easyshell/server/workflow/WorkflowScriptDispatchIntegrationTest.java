@@ -94,9 +94,11 @@ class WorkflowScriptDispatchIntegrationTest {
     @Autowired TaskTargetSnapshotRepository snapshots;
     @Autowired WorkflowRunProvenanceRepository provenance;
     @Autowired NodeExecutorRegistry registry;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @Test
     void lowRiskWorkflowDispatchesAndRequiresRealHostPermissions() throws Exception {
+        jdbc.update("UPDATE lite_setup_state SET initialized = 1 WHERE id = 1");
         assertThat(registry.executorFor(NodeType.SCRIPT_EXEC)).isInstanceOf(ScriptExecNodeExecutor.class);
         User owner = user("workflow-owner", "super_admin");
         User stranger = user("workflow-stranger", "operator");
@@ -110,9 +112,8 @@ class WorkflowScriptDispatchIntegrationTest {
         agent.setStatus(1);
         agents.saveAndFlush(agent);
         identities.initializeExisting(List.of(AGENT));
-        acl.change(owner.getId(), AGENT, "USER", owner.getId().toString(), HostAclService.Permission.EXECUTE, true, 1L);
         assertThat(acl.allowedForGeneration(owner.getId(), AGENT, 1L, HostAclService.Permission.EXECUTE)).isTrue();
-        assertThat(acl.allowedForGeneration(owner.getId(), AGENT, 1L, HostAclService.Permission.VIEW)).isFalse();
+        assertThat(acl.allowedForGeneration(owner.getId(), AGENT, 1L, HostAclService.Permission.VIEW)).isTrue();
 
         var dispatched = new LinkedBlockingQueue<Job>();
         when(agentTransport.dispatchJob(eq(AGENT), any(Job.class), eq("df -h"), anyInt()))
@@ -134,7 +135,7 @@ class WorkflowScriptDispatchIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content(publish))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.estimatedRisk").value("LOW"));
         mvc.perform(get("/api/v1/workflow/{id}", workflowId).header("Authorization", strangerToken))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk());
         String runId = body(mvc.perform(post("/api/v1/workflow/{id}/runs", workflowId)
                 .header("Authorization", ownerToken).contentType(MediaType.APPLICATION_JSON).content("{\"input\":{}}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("data").path("id").asText();
@@ -167,12 +168,11 @@ class WorkflowScriptDispatchIntegrationTest {
         assertThat(provenance.findComplete(runId).orElseThrow().taskIds()).containsExactly(taskId);
 
         mvc.perform(get("/api/v1/workflow/runs/{runId}", runId).header("Authorization", ownerToken))
-                .andExpect(status().isForbidden());
-        acl.change(owner.getId(), AGENT, "USER", owner.getId().toString(), HostAclService.Permission.VIEW, true, 1L);
+                .andExpect(status().isOk());
         mvc.perform(get("/api/v1/workflow/runs/{runId}", runId).header("Authorization", ownerToken))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.run.status").value("succeeded"));
         mvc.perform(get("/api/v1/workflow/runs/{runId}", runId).header("Authorization", strangerToken))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk());
     }
 
     private User user(String name, String role) {
@@ -186,7 +186,8 @@ class WorkflowScriptDispatchIntegrationTest {
     }
 
     private String token(User user) {
-        return "Bearer " + jwt.generateAccessToken(user.getId(), user.getUsername(), user.getRole());
+        jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", user.getId());
+        return "Bearer " + jwt.generateAccessToken(user.getId(), user.getUsername(), 0L);
     }
 
     private JsonNode body(String json) throws Exception {

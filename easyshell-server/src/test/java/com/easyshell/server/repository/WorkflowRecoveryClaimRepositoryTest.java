@@ -40,7 +40,7 @@ class WorkflowRecoveryClaimRepositoryTest {
                 + ";MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE;LOCK_TIMEOUT=10000";
         keeper = DriverManager.getConnection(url, "sa", "");
         Flyway flyway = Flyway.configure().dataSource(url, "sa", "")
-                .locations("classpath:db/migration").cleanDisabled(true).load();
+                .locations("classpath:historical/migration").target("1.2.20").cleanDisabled(true).load();
         flyway.migrate();
         flyway.validate();
         assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.20");

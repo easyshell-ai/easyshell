@@ -26,7 +26,7 @@ class TaskTargetSnapshotRepositoryTest {
     void setup() {
         var dataSource = new DriverManagerDataSource(
                 "jdbc:h2:mem:target_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V1_2_11__task_target_snapshot.sql"))
+        new ResourceDatabasePopulator(new ClassPathResource("historical/migration/V1_2_11__task_target_snapshot.sql"))
                 .execute(dataSource);
         jdbc = new JdbcTemplate(dataSource);
         repository = new TaskTargetSnapshotRepository(jdbc);

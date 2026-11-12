@@ -92,13 +92,13 @@ export const TargetsEditor: React.FC<TargetsEditorProps> = ({ value, onChange, o
             showSearch
             optionFilterProp="label"
           />
-          {(!options?.hostStatus || options.hostStatus === 'loading') && <Alert type="info" showIcon message={t('workflow.form.hostsLoading', { defaultValue: 'Checking available host permissions…' })} />}
-          {options?.hostStatus === 'error' && <Alert type="warning" showIcon message={t('workflow.form.hostsFailed', { defaultValue: 'Host permissions could not be fully checked. Existing targets are preserved.' })} action={onRetryHosts && <Button size="small" onClick={onRetryHosts}>{t('workflow.form.retryHosts', { defaultValue: 'Retry' })}</Button>} />}
+          {(!options?.hostStatus || options.hostStatus === 'loading') && <Alert type="info" showIcon message={t('workflow.form.hostsLoading', { defaultValue: 'Loading hosts…' })} />}
+          {options?.hostStatus === 'error' && <Alert type="warning" showIcon message={t('workflow.form.hostsFailed', { defaultValue: 'Hosts could not be loaded. Existing targets are preserved.' })} action={onRetryHosts && <Button size="small" onClick={onRetryHosts}>{t('workflow.form.retryHosts', { defaultValue: 'Retry' })}</Button>} />}
           {options?.hostStatus === 'ready' && !hostOptions?.length && <Alert type="info" showIcon message={t('workflow.form.hostsEmpty', { defaultValue: 'No executable hosts are available.' })} />}
           {options?.hostStatus === 'ready' && current.agentIds.some((id) => !hostOptions?.some((host) => host.value === id)) && <Alert type="warning" showIcon message={t('workflow.form.hostsUnavailable', { defaultValue: 'Some saved targets are unavailable or no longer executable. They are preserved until you remove them.' })} />}
         </>
       )}
-      {current.mode !== 'explicit' && <Alert type="info" showIcon message={t('workflow.form.dynamicTargetsPermissionHint', { defaultValue: 'Targets are resolved and permissions checked for each host at runtime; selection does not grant access.' })} />}
+      {current.mode !== 'explicit' && <Alert type="info" showIcon message={t('workflow.form.dynamicTargetsPermissionHint', { defaultValue: 'Targets are resolved and each host identity is verified at runtime.' })} />}
       {current.mode === 'cluster' &&
         (clusterOptions && !options?.fallbackClusters ? (
           <Select

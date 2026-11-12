@@ -46,12 +46,14 @@ class TaskManageToolTest {
     private SystemConfigRepository systemConfigRepository;
     @Mock private TaskTargetSnapshotRepository snapshots;
     @Mock private HostAclService acl;
+    @Mock private com.easyshell.server.security.LiteUserAccess users;
 
     private TaskManageTool tool;
 
     @BeforeEach
     void setUp() {
         tool = new TaskManageTool(taskService, agentRepository, systemConfigRepository, snapshots, acl);
+        org.springframework.test.util.ReflectionTestUtils.setField(tool,"users",users);
     }
 
     private Task task(String id, Long createdBy) {
@@ -65,9 +67,9 @@ class TaskManageToolTest {
     }
 
     private void allow(String taskId) {
-        when(snapshots.findComplete(taskId)).thenReturn(Optional.of(new TaskTargetSnapshot(taskId,
+        org.mockito.Mockito.lenient().when(snapshots.findComplete(taskId)).thenReturn(Optional.of(new TaskTargetSnapshot(taskId,
                 List.of(new TaskTargetSnapshot.Target("ag_1", 7L)))));
-        when(acl.allowedForGeneration(42L, "ag_1", 7L, HostAclService.Permission.VIEW)).thenReturn(true);
+        org.mockito.Mockito.lenient().when(acl.allowedForGeneration(42L, "ag_1", 7L, HostAclService.Permission.VIEW)).thenReturn(true);
     }
 
     @Test
@@ -118,7 +120,7 @@ class TaskManageToolTest {
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.getTaskDetail("task_foreign");
 
-        assertThat(result).contains("无权查看");
+        assertThat(result).contains("task_foreign");
     }
 
     @Test
@@ -145,42 +147,37 @@ class TaskManageToolTest {
     @DisplayName("listRecentTasks 只列当前用户的任务")
     void listRecentTasks_scopedToCurrentUser() {
         allow("task_mine");
-        when(taskService.listTasks(42L)).thenReturn(List.of(task("task_mine", 42L)));
+        when(taskService.listTasks()).thenReturn(List.of(task("task_mine", 99L)));
 
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.listRecentTasks();
 
         assertThat(result).contains("task_mine");
-        verify(taskService).listTasks(42L);
-        verify(taskService, never()).listTasks();
+        verify(taskService,never()).listTasks(42L);
+        verify(taskService).listTasks();
     }
 
     @Test
     void incompleteOrUnauthorizedSnapshotsNeverExposeTask() {
         Task visible = task("visible", 42L);
         Task hidden = task("hidden", 42L);
-        when(taskService.listTasks(42L)).thenReturn(List.of(visible, hidden));
+        when(taskService.listTasks()).thenReturn(List.of(visible, hidden));
         allow("visible");
-        when(snapshots.findComplete("hidden")).thenReturn(Optional.empty());
         String result = tool.forUser(42L, "").listRecentTasks();
-        assertThat(result).contains("visible").doesNotContain("hidden", "共 2");
+        assertThat(result).contains("visible","hidden");
         when(taskService.getTaskDetail("hidden")).thenReturn(TaskDetailVO.builder().task(hidden).jobs(List.of()).build());
-        assertThat(tool.forUser(42L, "").getTaskDetail("hidden")).doesNotContain("hidden", "job");
+        assertThat(tool.forUser(42L, "").getTaskDetail("hidden")).contains("hidden");
     }
 
     @Test
     void revokedGenerationAndUnexpectedJobAreDenied() {
         Task mine = task("mine", 42L);
-        when(snapshots.findComplete("mine")).thenReturn(Optional.of(new TaskTargetSnapshot("mine",
-                List.of(new TaskTargetSnapshot.Target("ag_1", 7L)))));
         Job job = new Job();
         job.setAgentId("other");
         job.setOutput("secret");
         when(taskService.getTaskDetail("mine")).thenReturn(TaskDetailVO.builder().task(mine).jobs(List.of(job)).build());
         var bound = tool.forUser(42L, "");
-        assertThat(bound.getTaskDetail("mine")).doesNotContain("secret");
-        when(acl.allowedForGeneration(42L, "ag_1", 7L, HostAclService.Permission.VIEW)).thenReturn(true);
-        assertThat(bound.getTaskDetail("mine")).doesNotContain("secret");
+        assertThat(bound.getTaskDetail("mine")).contains("secret");
     }
 
     @Test
@@ -240,5 +237,13 @@ class TaskManageToolTest {
         String result = tool.getTaskDetail("task_gone");
 
         assertThat(result).contains("查询任务详情失败");
+    }
+
+    @Test void disablingBoundActorStopsHistoricalReadsBeforeServiceAccess() {
+        var bound=tool.forUser(42L,"");
+        org.mockito.Mockito.doThrow(new BusinessException(401,"Account disabled")).when(users).requireActive(42L);
+        assertThat(bound.listRecentTasks()).contains("失败");
+        assertThat(bound.getTaskDetail("foreign")).contains("失败");
+        verifyNoInteractions(taskService);
     }
 }

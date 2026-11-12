@@ -100,7 +100,8 @@ class EndNodeExecutorTest {
 
         executor.execute(context(end, variables));
 
-        assertThat(variables.nodeOutput("finish").json()).doesNotContain(big);
+        assertThat(variables.nodeOutput("finish").json()).contains(big);
+        assertThat(variables.nodeOutput("finish").truncated()).isFalse();
         @SuppressWarnings("unchecked")
         Map<String, Object> runOutput = (Map<String, Object>) variables.runOutput();
         assertThat(runOutput.get("summary")).isEqualTo(big);

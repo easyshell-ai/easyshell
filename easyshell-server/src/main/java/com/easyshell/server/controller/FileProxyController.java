@@ -38,7 +38,7 @@ public class FileProxyController {
     private final UserRepository users;
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<List<FileInfoVO>> listFiles(
             @PathVariable String agentId,
             @RequestParam(defaultValue = "/") String path,
@@ -51,7 +51,7 @@ public class FileProxyController {
     }
 
     @GetMapping("/download")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public ResponseEntity<StreamingResponseBody> downloadFile(
             @PathVariable String agentId,
             @RequestParam String path,
@@ -60,8 +60,6 @@ public class FileProxyController {
         long generation = requireGeneration(userId, agentId);
         try {
             ResponseEntity<StreamingResponseBody> response = fileProxyService.downloadFile(agentId, path);
-            auditLogService.log(userId, AuditUsers.name(auth), "FILE_DOWNLOAD", "FILE",
-                    agentId, path, httpRequest.getRemoteAddr(), "success");
             StreamingResponseBody body = response.getBody();
             if (body == null) return response;
             return new ResponseEntity<>(output -> {
@@ -73,7 +71,15 @@ public class FileProxyController {
                 } catch (RuntimeException ex) {
                     throw new BusinessException(403, "Access denied");
                 }
-                body.writeTo(output);
+                try {
+                    body.writeTo(output);
+                    auditLogService.log(userId, AuditUsers.name(auth), "FILE_DOWNLOAD", "FILE",
+                            agentId, path, httpRequest.getRemoteAddr(), "success");
+                } catch (Exception ex) {
+                    auditLogService.log(userId, AuditUsers.name(auth), "FILE_DOWNLOAD", "FILE",
+                            agentId, path, httpRequest.getRemoteAddr(), "failure");
+                    throw ex;
+                }
             }, response.getHeaders(), response.getStatusCode());
         } catch (Exception e) {
             auditLogService.log(userId, AuditUsers.name(auth), "FILE_DOWNLOAD", "FILE",
@@ -83,7 +89,7 @@ public class FileProxyController {
     }
 
     @PostMapping("/upload")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Void> uploadFile(
             @PathVariable String agentId,
             @RequestParam String path,
@@ -103,7 +109,7 @@ public class FileProxyController {
     }
 
     @PostMapping("/mkdir")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Void> mkdir(
             @PathVariable String agentId,
             @RequestParam String path,
@@ -122,7 +128,7 @@ public class FileProxyController {
     }
 
     @DeleteMapping
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Void> deleteFile(
             @PathVariable String agentId,
             @RequestParam String path,
@@ -141,7 +147,7 @@ public class FileProxyController {
     }
 
     @PutMapping("/rename")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Void> rename(
             @PathVariable String agentId,
             @Valid @RequestBody FileRenameRequest renameRequest,
@@ -174,7 +180,7 @@ public class FileProxyController {
         try {
             var user = users.findById(userId).orElse(null);
             if (user == null || !Integer.valueOf(1).equals(user.getStatus())
-                    || !("admin".equals(user.getRole()) || "super_admin".equals(user.getRole()))) {
+                    ) {
                 throw new BusinessException(403, "Access denied");
             }
         } catch (RuntimeException ex) {

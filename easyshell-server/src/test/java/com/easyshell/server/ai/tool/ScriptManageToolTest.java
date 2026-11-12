@@ -63,4 +63,12 @@ class ScriptManageToolTest {
         assertThat(result).contains("拒绝");
         verifyNoInteractions(scriptService);
     }
+
+    @Test void disablingActorAfterBindingPreventsScriptWrite() {
+        var bound=tool.forUser(42L,"");
+        org.mockito.Mockito.doThrow(new com.easyshell.server.common.exception.BusinessException(401,"disabled"))
+                .when(access).requireActiveUser(42L);
+        assertThat(bound.createScript("name","echo safe","description")).contains("失败");
+        verifyNoInteractions(scriptService);
+    }
 }

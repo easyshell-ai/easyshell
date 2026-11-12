@@ -10,6 +10,8 @@ services:
       JWT_SECRET: ""
       ENCRYPTION_KEY: ""
       AGENT_REGISTER_SECRET: ""
+      EASYSHELL_SETUP_TOKEN: ""
+      EASYSHELL_DISPATCH_HMAC_KEY: ""
     volumes:
       - trial_secrets:/secrets
     networks: [trial]
@@ -63,7 +65,8 @@ services:
       JWT_SECRET: ""
       ENCRYPTION_KEY: ""
       AGENT_REGISTER_SECRET: ""
-      EASYSHELL_ADMIN_PASSWORD: ""
+      EASYSHELL_SETUP_TOKEN: ""
+      EASYSHELL_DISPATCH_HMAC_KEY: ""
       EASYSHELL_SECRETS_FILE: /secrets/server.env
       REDIS_HOST: easyshell-redis
       REDIS_PORT: "6379"

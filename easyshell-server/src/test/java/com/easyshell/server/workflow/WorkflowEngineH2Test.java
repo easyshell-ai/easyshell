@@ -123,6 +123,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.doThrow;
@@ -259,6 +260,8 @@ class WorkflowEngineH2Test {
         properties = new WorkflowProperties();
         // These legacy watchdog/scanner scenarios explicitly exercise opt-in recovery behavior.
         properties.getEngine().setAutomaticRecoveryEnabled(true);
+        properties.getEngine().setDurableResumeEnabled(false);
+        properties.getApproval().setDispatchEnabled(false); // Legacy scripted executor fixtures; exact dispatch has dedicated integration tests.
         properties.getEngine().setDefaultRunTimeoutSec(3600);
         properties.getEngine().setDefaultNodeTimeoutSec(300);
         properties.getEngine().setMaxConcurrentNodes(5);
@@ -304,6 +307,9 @@ class WorkflowEngineH2Test {
         ReflectionTestUtils.setField(runService, "provenanceService", provenanceService);
         resumeService = new WorkflowResumeService(approvalStore, runRepository, nodeRunRepository, engine,
                 auditLogService, properties, transactionManager);
+        WorkflowTestUsers.active(engine);
+        WorkflowTestUsers.active(runService);
+        WorkflowTestUsers.active(resumeService);
         watchdog = new WorkflowWatchdog(runRepository, nodeRunRepository, approvalRepository,
                 versionRepository, approvalStore, engine, auditLogService, properties, objectMapper,
                 transactionManager);
@@ -377,7 +383,7 @@ class WorkflowEngineH2Test {
         version.setWorkflowId(workflowId);
         version.setVersion(1);
         version.setDefinitionJson(definitionJson);
-        version.setDefinitionSha256("a".repeat(64));
+        version.setDefinitionSha256(WorkflowTestUsers.sha256(definitionJson));
         version.setIsValid(true);
         version.setEstimatedRisk("LOW");
         Long id = versionRepository.saveAndFlush(version).getId();
@@ -1059,6 +1065,8 @@ class WorkflowEngineH2Test {
                 gatedRuns, gatedRepo, approvalRepository, gatedEngine, auditLogService, properties, objectMapper,
                 transactionManager);
         ReflectionTestUtils.setField(gatedService, "provenanceService", provenanceService);
+        WorkflowTestUsers.active(gatedEngine);
+        WorkflowTestUsers.active(gatedService);
         publishDefinition(linearDefinition("skip"));
         WorkflowRun run = gatedService.startRun(workflowId, versionId, Map.of("threshold", 90), 42L, null, "manual");
         Thread finalizer = new Thread(() -> {
@@ -1180,6 +1188,7 @@ class WorkflowEngineH2Test {
                 workflowRepository, jobRepository, registry(), dagValidator, expressionEvaluator, allocator,
                 auditLogService, new SensitiveDataFilter(), Optional.of(events::add), enginePool,
                 retryScheduler, properties, objectMapper, transactionManager);
+        WorkflowTestUsers.active(raceEngine);
         Thread starter = new Thread(() -> {
             try {
                 attempt.set(allocator.startAttempt(run.getId(), "b", "script-exec"));
@@ -1256,6 +1265,8 @@ class WorkflowEngineH2Test {
                 runRepository, conflictingRepo, approvalRepository, retryEngine, auditLogService, properties,
                 objectMapper, transactionManager);
         ReflectionTestUtils.setField(retryService, "provenanceService", provenanceService);
+        WorkflowTestUsers.active(retryEngine);
+        WorkflowTestUsers.active(retryService);
         Long versionId = publishNodes(List.of(node("check", "script-exec", Map.of("script", "echo ok")),
                 node("gate", "script-exec", Map.of("script", "echo later"))),
                 List.of(edge("check", "gate")));
@@ -1328,6 +1339,8 @@ class WorkflowEngineH2Test {
                 versionRepository, runRepository, nodeRunRepository, approvalRepository,
                 conflictingEngine, auditLogService, properties, objectMapper, transactionManager);
         ReflectionTestUtils.setField(conflictingRunService, "provenanceService", provenanceService);
+        WorkflowTestUsers.active(conflictingEngine);
+        WorkflowTestUsers.active(conflictingRunService);
 
         publishDefinition(linearDefinition("skip"));
         WorkflowRun run = conflictingRunService.startRun(workflowId, versionId, Map.of("threshold", 90),
@@ -1336,7 +1349,7 @@ class WorkflowEngineH2Test {
 
         assertThat(terminal.getStatus()).isEqualTo("failed");
         assertThat(terminal.getErrorMessage()).contains("attempt_conflict");
-        verify(auditLogService).logSync(eq(42L), any(), eq("WORKFLOW_ATTEMPT_CONFLICT"),
+        verify(auditLogService).logSync(isNull(), any(), eq("WORKFLOW_ATTEMPT_CONFLICT"),
                 eq("workflow_node_run"), anyString(), anyString(), any(), eq("error"));
     }
 
@@ -1909,6 +1922,7 @@ class WorkflowEngineH2Test {
                 localRegistry, dagValidator, expressionEvaluator, attemptAllocator,
                 auditLogService, new SensitiveDataFilter(), Optional.of(events::add), enginePool,
                 retryScheduler, properties, objectMapper, transactionManager);
+        WorkflowTestUsers.active(localEngine);
 
         String definition = """
                 {"schemaVersion":1,"defaultOnUpstreamFailure":"skip",
@@ -2046,7 +2060,7 @@ class WorkflowEngineH2Test {
             assertThat(terminal.getErrorMessage()).contains("VARIABLE_RESTORE_FAILED");
         }
         if ("missingDefinition".equals(scenario)) {
-            assertThat(terminal.getErrorMessage()).contains("definition_missing");
+            assertThat(terminal.getErrorMessage()).contains("WORKFLOW_VERSION_INVALID");
         }
         WorkflowNodeRun closed = nodeRunRepository.findById(claimed.getId()).orElseThrow();
         assertThat(closed.getStatus()).isEqualTo("cancelled");
@@ -2103,6 +2117,7 @@ class WorkflowEngineH2Test {
                 versionRepository, workflowRepository, jobRepository, registry(), dagValidator, expressionEvaluator,
                 attemptAllocator, auditLogService, new SensitiveDataFilter(), Optional.of(events::add), controlled,
                 retryScheduler, properties, objectMapper, transactionManager);
+        WorkflowTestUsers.active(testEngine);
         try {
             testEngine.resumeRun(run.getId());
             assertThat(runRepository.findById(run.getId()).orElseThrow().getStatus()).isEqualTo("failed");
@@ -2222,7 +2237,8 @@ class WorkflowEngineH2Test {
             assertThat(result.getStatus()).isEqualTo("succeeded");
             assertThat(result.getOutputJson()).contains("\"decision\":\"timeout\"");
         } else {
-            assertThat(result.getStatus()).isEqualTo("failed");
+            assertThat(result.getStatus()).as("negative attempt error=%s; events=%s", result.getErrorMessage(),
+                    events.stream().filter(event -> run.getId().equals(event.runId())).toList()).isEqualTo("failed");
             assertThat(result.getErrorMessage()).contains("approval_" + decision);
         }
         List<WorkflowEvent> starts = events.stream().filter(e -> "NODE_STARTED".equals(e.type())).toList();
@@ -2676,7 +2692,7 @@ class WorkflowEngineH2Test {
         WorkflowRun terminal = awaitTerminal(run.getId());
         assertThat(terminal.getStatus()).as(dumpRun()).isEqualTo("timeout");
         assertThat(terminal.getErrorMessage()).contains("run_timeout");
-        verify(auditLogService).logSync(eq(42L), any(), eq("WORKFLOW_RUN_TIMEOUT"), eq("workflow_run"),
+        verify(auditLogService).logSync(isNull(), any(), eq("WORKFLOW_RUN_TIMEOUT"), eq("workflow_run"),
                 eq(run.getId()), anyString(), any(), eq("warning"));
     }
 
@@ -2805,6 +2821,8 @@ class WorkflowEngineH2Test {
                 runRepository, nodeRunRepository, approvalRepository, realScriptEngine, auditLogService, properties,
                 objectMapper, transactionManager);
         ReflectionTestUtils.setField(realScriptService, "provenanceService", provenanceService);
+        WorkflowTestUsers.active(realScriptEngine);
+        WorkflowTestUsers.active(realScriptService);
         Long version = publishDefinition("""
                 {"schemaVersion":1,"nodes":[{"key":"script","type":"script-exec",
                  "retryMax":2,"retryIntervalSec":1,"timeoutSec":1,
@@ -2905,6 +2923,7 @@ class WorkflowEngineH2Test {
                 logHandler, agentHandler, mock(ClusterService.class), mock(TagService.class), riskEngine,
                 auditLogService, List.of(mock(DispatchEvidenceVerifier.class)), acl,
                 new HostIdentityService(jdbc, agentRepository), targetSnapshots);
+        WorkflowTestUsers.active(taskService);
 
         Agent agent = new Agent();
         agent.setId("ag-cancel");

@@ -62,6 +62,7 @@ class WorkflowRunServiceInputValidationTest {
                 mock(AuditLogService.class), new WorkflowProperties(), objectMapper,
                 mock(PlatformTransactionManager.class));
         ReflectionTestUtils.setField(service, "provenanceService", mock(WorkflowRunProvenanceService.class));
+        com.easyshell.server.workflow.WorkflowTestUsers.active(service);
     }
 
     @Test

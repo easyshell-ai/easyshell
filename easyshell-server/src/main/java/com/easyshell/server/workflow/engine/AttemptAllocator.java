@@ -126,7 +126,7 @@ public class AttemptAllocator {
             if (ref != null) {
                 requireMatchingRef(row, ref);
                 State outcome = recoveryState == State.UNCERTAIN
-                        ? ordinaryApprovalOutcome(row, ref, errorCode) : recoveryState;
+                        ? knownUnexecutedOutcome(row, ref, errorCode) : recoveryState;
                 if (outcome == null || !recoveryClaims.finish(ref, outcome)) {
                     throw new IllegalStateException("recovery completion conflict: " + row.getId());
                 }
@@ -180,6 +180,32 @@ public class AttemptAllocator {
     }
 
     /** A code alone is not evidence: require the persisted ordinary approval and exact attempt binding. */
+    private State knownUnexecutedOutcome(WorkflowNodeRun expected, RecoveryAttemptRef ref, String errorCode) {
+        if (!"script-exec".equals(expected.getNodeType())) return ordinaryApprovalOutcome(expected, ref, errorCode);
+        if (entityManager == null || !("DISPATCH_TRANSACTION_ROLLED_BACK".equals(errorCode)
+                || "DISPATCH_APPROVAL_REJECTED".equals(errorCode))) return State.UNCERTAIN;
+        var lock = jakarta.persistence.LockModeType.PESSIMISTIC_WRITE;
+        WorkflowNodeRun actual = entityManager.find(WorkflowNodeRun.class, ref.member().nodeRunId(), lock);
+        if (actual == null) return State.UNCERTAIN;
+        entityManager.refresh(actual, lock);
+        requireMatchingRef(actual, ref);
+        if (!"running".equals(actual.getStatus()) || actual.getTaskId() != null || actual.getApprovalId() == null
+                || !java.util.Objects.equals(actual.getApprovalId(), expected.getApprovalId())) return State.UNCERTAIN;
+        var approval = entityManager.find(com.easyshell.server.model.entity.WorkflowApproval.class,
+                actual.getApprovalId(), lock);
+        if (approval == null) return State.UNCERTAIN;
+        entityManager.refresh(approval, lock);
+        if (!java.util.Objects.equals(actual.getRunId(), approval.getRunId())
+                || !java.util.Objects.equals(actual.getNodeKey(), approval.getNodeKey())
+                || !"script-exec".equals(approval.getNodeType())) return State.UNCERTAIN;
+        Number bindings = (Number) entityManager.createNativeQuery("SELECT COUNT(*) FROM workflow_dispatch_approval_binding "
+                        + "WHERE approval_id = :approval AND dispatch_node_run_id = :node "
+                        + "AND dispatch_attempt = :attempt AND dispatch_consumed_at IS NULL AND dispatch_task_id IS NULL")
+                .setParameter("approval", approval.getId())
+                .setParameter("node", actual.getId()).setParameter("attempt", actual.getAttempt()).getSingleResult();
+        return bindings.longValue() == 1 ? State.FAILED : State.UNCERTAIN;
+    }
+
     private State ordinaryApprovalOutcome(WorkflowNodeRun expected, RecoveryAttemptRef ref, String errorCode) {
         if (!"approval".equals(expected.getNodeType()) || entityManager == null) return State.UNCERTAIN;
         String decision = switch (errorCode == null ? "" : errorCode) {

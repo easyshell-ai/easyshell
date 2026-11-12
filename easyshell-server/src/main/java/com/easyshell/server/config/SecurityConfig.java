@@ -10,6 +10,7 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
@@ -35,6 +36,8 @@ public class SecurityConfig {
             .headers(headers -> headers.frameOptions(HeadersConfigurer.FrameOptionsConfig::deny))
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
+                .requestMatchers(HttpMethod.GET, "/api/v1/setup/status").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/v1/setup/complete").permitAll()
                 .requestMatchers(
                     "/api/v1/auth/login",
                     "/api/v1/auth/refresh",
@@ -47,16 +50,16 @@ public class SecurityConfig {
                 .requestMatchers("/api/v1/agent/register").permitAll()
                 // Agent credentials: token subject must match the agentId used by the endpoint.
                 .requestMatchers("/api/v1/agent/**").hasRole("AGENT")
-                // Health probes must stay reachable; every other actuator endpoint is admin-only.
+                // Health probes stay reachable; other actuator endpoints require a user account.
                 .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
-                .requestMatchers("/actuator/**").hasRole("SUPER_ADMIN")
+                .requestMatchers("/actuator/**").hasRole("USER")
                 // WebSocket handshakes are authenticated in WebSocketAuthInterceptor
                 // (browsers cannot send an Authorization header, so the filter chain
                 // cannot do it; the interceptor rejects before any handler runs).
                 .requestMatchers("/ws/**").permitAll()
                 // Webhooks are authenticated by provider signature verification in code.
                 .requestMatchers("/api/v1/webhook/**").permitAll()
-                .anyRequest().authenticated()
+                .anyRequest().hasRole("USER")
             )
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();

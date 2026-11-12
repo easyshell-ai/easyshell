@@ -19,7 +19,6 @@ import { getToken } from '../../api/request';
 import { buildTaskLogWsUrl } from '../../utils/ws';
 import { getScriptList, getScriptParameters } from '../../api/script';
 import { getHostList } from '../../api/host';
-import { queryMyHostPermissions } from '../../api/myHostPermissions';
 import { getClusterList } from '../../api/cluster';
 import { getTagList } from '../../api/tag';
 import type { Task, TaskDetail, Script, Agent, Job, TaskCreateRequest, ClusterVO, TagVO, RiskAssessment } from '../../types';
@@ -52,10 +51,9 @@ const TaskPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [scripts, setScripts] = useState<Script[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [hostPermissions, setHostPermissions] = useState<Record<string, boolean>>({});
-  const [permissionStatus, setPermissionStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const permissionRequestRef = useRef(0);
-  const permissionSnapshotRef = useRef<{ status: 'loading' | 'ready' | 'error'; values: Record<string, boolean> }>({ status: 'loading', values: {} });
+  const [hostStatus, setHostStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const hostRequestRef = useRef(0);
+  const hostSnapshotRef = useRef<Agent[]>([]);
   const [clusters, setClusters] = useState<ClusterVO[]>([]);
   const [tags, setTags] = useState<TagVO[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -147,49 +145,22 @@ const TaskPage: React.FC = () => {
       .finally(() => { if (requestId === taskListRequestRef.current) setLoading(false); });
   }, []);
 
-  const loadHostPermissions = useCallback(async (hosts: Agent[]) => {
-    const requestId = ++permissionRequestRef.current;
-    permissionSnapshotRef.current = { status: 'loading', values: {} };
-    setPermissionStatus('loading');
-    setHostPermissions({});
-    try {
-      const ids = hosts.filter((host) => host.status === 1).map((host) => host.id);
-      const batches: (typeof ids)[] = [];
-      for (let i = 0; i < ids.length; i += 100) batches.push(ids.slice(i, i + 100));
-      const responses = await Promise.all(batches.map((batch) => queryMyHostPermissions(batch)));
-      if (responses.some((res) => res.code !== 200 || !Array.isArray(res.data))) throw new Error('Permission query failed');
-      const values: Record<string, boolean> = {};
-      responses.forEach((res, index) => res.data.forEach((permission) => {
-        if (batches[index].includes(permission.agentId) && typeof permission.execute === 'boolean') values[permission.agentId] = permission.execute;
-      }));
-      if (requestId !== permissionRequestRef.current) return;
-      permissionSnapshotRef.current = { status: 'ready', values };
-      setHostPermissions(values);
-      setPermissionStatus('ready');
-    } catch {
-      if (requestId !== permissionRequestRef.current) return;
-      permissionSnapshotRef.current = { status: 'error', values: {} };
-      setPermissionStatus('error');
-    }
-  }, []);
-
   const fetchOptions = useCallback(() => {
     getScriptList().then((res) => {
       if (res.code === 200) setScripts(res.data || []);
     });
-    const hostRequestId = ++permissionRequestRef.current;
-    permissionSnapshotRef.current = { status: 'loading', values: {} };
-    setHostPermissions({});
-    setPermissionStatus('loading');
+    const hostRequestId = ++hostRequestRef.current;
+    hostSnapshotRef.current = [];
+    setHostStatus('loading');
     getHostList().then((res) => {
-      if (hostRequestId !== permissionRequestRef.current) return;
+      if (hostRequestId !== hostRequestRef.current) return;
       if (res.code !== 200 || !Array.isArray(res.data)) throw new Error('Host list failed');
       setAgents(res.data);
-      void loadHostPermissions(res.data);
+      hostSnapshotRef.current = res.data;
+      setHostStatus('ready');
     }).catch(() => {
-      if (hostRequestId !== permissionRequestRef.current) return;
-      permissionSnapshotRef.current = { status: 'error', values: {} };
-      setPermissionStatus('error');
+      if (hostRequestId !== hostRequestRef.current) return;
+      setHostStatus('error');
     });
     getClusterList().then((res) => {
       if (res.code === 200) setClusters(res.data || []);
@@ -197,7 +168,7 @@ const TaskPage: React.FC = () => {
     getTagList().then((res) => {
       if (res.code === 200) setTags(res.data || []);
     });
-  }, [loadHostPermissions]);
+  }, []);
 
   useEffect(() => {
     fetchTasks();
@@ -260,7 +231,7 @@ const TaskPage: React.FC = () => {
       ++detailRequestRef.current;
       ++workflowRequestRef.current;
       ++taskListRequestRef.current;
-      ++permissionRequestRef.current;
+      ++hostRequestRef.current;
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -359,15 +330,7 @@ const TaskPage: React.FC = () => {
         if (requestId === workflowRequestRef.current) message.error(res.code === 403 ? t('workflow.error.403') : t('workflow.list.fetchFailed'));
         return;
       }
-      // The list includes public workflows belonging to other users. Only a successful
-      // owner/admin detail check makes a row selectable; public is not authority.
-      const checked = await Promise.all(res.data.content.map(async (workflow) => {
-        try {
-          const detail = await getWorkflowDetail(workflow.id);
-          return detail.code === 200 && detail.data?.workflow?.status === 'published' && detail.data.workflow.currentVersionId ? workflow : null;
-        } catch { return null; }
-      }));
-      if (requestId === workflowRequestRef.current) setWorkflowPage({ ...res.data, content: checked.filter((item): item is WorkflowSummary => item !== null) });
+      if (requestId === workflowRequestRef.current) setWorkflowPage(res.data);
     } catch {
       if (requestId === workflowRequestRef.current) message.error(t('workflow.list.fetchFailed'));
     } finally {
@@ -429,8 +392,7 @@ const TaskPage: React.FC = () => {
     }
     form.validateFields().then((values) => {
       if (targetModeRef.current !== targetMode) return;
-      if (targetMode === 'agent' && (permissionSnapshotRef.current.status !== 'ready' ||
-        !values.agentIds?.length || values.agentIds.some((id) => permissionSnapshotRef.current.values[id] !== true))) return;
+      if (targetMode === 'agent' && (!values.agentIds?.length || values.agentIds.some((id) => !hostSnapshotRef.current.some((host) => host.id === id && host.status === 1)))) return;
       setSubmitting(true);
       const taskRequest: TaskCreateRequest = {
         name: values.name,
@@ -481,7 +443,11 @@ const TaskPage: React.FC = () => {
           } else if (res.code === 449 && res.data) {
             // Risk detected — show confirmation dialog for approval
             const risk = res.data as RiskAssessment;
-            const riskLabel = risk.overallRisk === 'BANNED' ? t('task.risk.banned') : t('task.risk.high');
+            if (risk.overallRisk === 'BANNED') {
+              Modal.error({ title: t('task.risk.banned'), content: t('task.risk.notConfirmable') });
+              return;
+            }
+            const riskLabel = t('task.risk.high');
             Modal.confirm({
               title: t('task.risk.title'),
               content: (
@@ -521,7 +487,7 @@ const TaskPage: React.FC = () => {
 
   const onlineAgents = agents.filter((a) => a.status === 1);
   const selectedAgents = Form.useWatch('agentIds', form) || [];
-  const hostSubmitBlocked = permissionStatus !== 'ready' || selectedAgents.some((id) => hostPermissions[id] !== true);
+  const hostSubmitBlocked = hostStatus !== 'ready' || selectedAgents.some((id) => !agents.some((host) => host.id === id && host.status === 1));
 
   const taskColumns: ColumnsType<Task> = [
     { title: t('task.col.name'), dataIndex: 'name', key: 'name', width: 200 },
@@ -625,16 +591,14 @@ const TaskPage: React.FC = () => {
                     placeholder={t('task.pleaseSelectOnlineHost')}
                     options={onlineAgents.map((a) => ({
                       value: a.id,
-                      label: `${a.hostname} (${a.ip})${hostPermissions[a.id] === false ? ` — ${t('task.hostExecuteDenied', { defaultValue: 'No execute permission' })}` : hostPermissions[a.id] !== true ? ` — ${t('task.hostExecuteUnknown', { defaultValue: 'Execute permission unknown' })}` : ''}`,
-                      disabled: hostPermissions[a.id] !== true,
+                      label: `${a.hostname} (${a.ip})`,
                     }))}
                     maxTagCount={3}
                   />
                 </Form.Item>
               )}
-              {targetMode === 'agent' && permissionStatus === 'loading' && <Alert type="info" showIcon message={t('task.hostPermissionsLoading', { defaultValue: 'Checking host execute permissions…' })} />}
-              {targetMode === 'agent' && permissionStatus === 'error' && <Alert type="warning" showIcon message={t('task.hostPermissionsFailed', { defaultValue: 'Host permissions could not be checked. Retry before submitting.' })} action={<Button onClick={() => fetchOptions()}>{t('common.refresh')}</Button>} />}
-              {targetMode === 'agent' && permissionStatus === 'ready' && onlineAgents.some((a) => hostPermissions[a.id] === undefined) && <Alert type="warning" showIcon message={t('task.hostPermissionsIncomplete', { defaultValue: 'Some host permissions are unknown. Retry before selecting those hosts.' })} action={<Button onClick={() => void loadHostPermissions(agents)}>{t('common.refresh')}</Button>} />}
+              {targetMode === 'agent' && hostStatus === 'loading' && <Alert type="info" showIcon message={t('task.hostsLoading')} />}
+              {targetMode === 'agent' && hostStatus === 'error' && <Alert type="warning" showIcon message={t('task.hostsFailed')} action={<Button onClick={() => fetchOptions()}>{t('common.refresh')}</Button>} />}
               {targetMode !== 'agent' && <Alert type="info" showIcon message={t('task.dynamicTargetsPermissionHint', { defaultValue: 'Membership can change. Permissions for all resolved hosts are checked by the server when the task runs.' })} />}
               {targetMode === 'cluster' && (
                 <Form.Item name="clusterIds" label={t('task.targetCluster')}
@@ -856,6 +820,16 @@ const TaskPage: React.FC = () => {
                 {taskDetail.task.createdAt ? dayjs(taskDetail.task.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-'}
               </Descriptions.Item>
             </Descriptions>
+
+            {taskDetail.confirmation && <Alert style={{ marginTop: 16 }} showIcon
+              type={taskDetail.confirmation.dispatchedTaskId ? 'success' : taskDetail.confirmation.confirmable ? 'warning' : 'info'}
+              title={t('task.confirmation.status', { status: t(`task.confirmation.${taskDetail.confirmation.status}`, { defaultValue: taskDetail.confirmation.status }) })}
+              description={<Space direction="vertical">
+                <span>{t('task.confirmation.expiresAt')}: {dayjs(taskDetail.confirmation.expiresAt).format('YYYY-MM-DD HH:mm:ss Z')}</span>
+                {taskDetail.confirmation.dispatchedTaskId ? <Button onClick={() => handleViewDetail(taskDetail.confirmation!.dispatchedTaskId!)}>{t('task.confirmation.openDispatched')}</Button>
+                  : taskDetail.confirmation.confirmable ? <Button onClick={() => navigate('/ai/approval')}>{t('task.confirmation.review')}</Button>
+                    : <span>{t('task.confirmation.unavailable')}</span>}
+              </Space>} />}
 
             {taskDetail.task.scriptContent && (
               <>

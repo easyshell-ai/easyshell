@@ -58,7 +58,7 @@ public class WorkflowProperties {
         private boolean automaticRecoveryEnabled = false;
 
         /** Persistent approval-resume delivery; does not authorize replay of unknown tasks. */
-        private boolean durableResumeEnabled = false;
+        private boolean durableResumeEnabled = true;
 
         /** 超龄 run 放弃（小时） */
         private int maxRecoveryAgeHours = 6;
@@ -79,8 +79,8 @@ public class WorkflowProperties {
 
     @Data
     public static class Approval {
-        /** Enable only after the exact dispatch binding and runtime key are configured. */
-        private boolean dispatchEnabled = false;
+        /** Exact intent confirmation is part of the default product; missing runtime key fails explicitly. */
+        private boolean dispatchEnabled = true;
         /** 审批超时默认（秒，§3.8 边界②） */
         private int defaultTimeoutSec = 86400;
 
@@ -88,7 +88,7 @@ public class WorkflowProperties {
         private int maxWaitSeconds = 86400;
 
         /** 自审批约束（S1）：decided_by == started_by 时记 WARNING 审计 */
-        private boolean requireDifferentApprover = true;
+        private boolean requireDifferentApprover = false;
     }
 
     @Data

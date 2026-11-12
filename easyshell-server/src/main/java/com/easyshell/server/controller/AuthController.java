@@ -45,7 +45,10 @@ public class AuthController {
 
     @GetMapping("/me")
     public R<UserVO> me(Authentication authentication) {
-        Long userId = (Long) authentication.getPrincipal();
+        if (authentication == null || !authentication.isAuthenticated()
+                || !(authentication.getPrincipal() instanceof Long userId)) {
+            throw new BusinessException(401, "User authentication required");
+        }
         return R.ok(authService.getCurrentUser(userId));
     }
 }
