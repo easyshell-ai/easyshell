@@ -92,6 +92,7 @@ const ScriptPage: React.FC = () => {
       title: t('common.actions'), key: 'action', width: 140, fixed: 'right' as const,
       render: (_: unknown, record: Script) => (
         <Space>
+          <Button type="link" size="small" onClick={() => navigate(`/task?compose=1&scriptId=${record.id}`)}>{t('script.run')}</Button>
           <Button type="link" size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)}>{t('common.edit')}</Button>
           <Popconfirm title={t('script.confirmDelete')} onConfirm={() => handleDelete(record.id)} okText={t('common.confirm')} cancelText={t('common.cancel')}>
             <Button type="link" size="small" danger icon={<DeleteOutlined />}>{t('common.delete')}</Button>
@@ -101,7 +102,7 @@ const ScriptPage: React.FC = () => {
     }] : [{
       title: t('common.actions'), key: 'action', width: 100, fixed: 'right' as const,
       render: (_: unknown, record: Script) => (
-        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setViewScript(record)}>{t('common.view')}</Button>
+        <Space><Button type="link" size="small" onClick={() => navigate(`/script/new?templateId=${record.id}`)}>{t('script.useTemplate')}</Button><Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setViewScript(record)}>{t('common.view')}</Button></Space>
       ),
     }]),
   ];
@@ -124,7 +125,7 @@ const ScriptPage: React.FC = () => {
           items={[
             {
               key: 'user',
-              label: <><FileTextOutlined /> {t('script.myScripts')} ({userScripts.length})</>,
+              label: <><FileTextOutlined /> {t('script.library')} ({userScripts.length})</>,
               children: (
                 <Table<Script>
                   columns={getColumns(false)}

@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Button, Input, Select, Space, Typography, message, theme, Spin, Tooltip, Alert } from 'antd';
+import { Button, Input, Select, Space, Typography, message, theme, Spin, Tooltip, Alert, Modal } from 'antd';
 import {
   ArrowLeftOutlined, SaveOutlined,
   FullscreenOutlined, FullscreenExitOutlined,
@@ -12,6 +12,7 @@ import { StreamLanguage } from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { getScript, createScript, updateScript } from '../../api/script';
 import ScriptAiPanel from './ScriptAiPanel';
+import DraftNavigationGuard from './DraftNavigationGuard';
 
 const MIN_PANEL_PCT = 20; // minimum panel width %
 const DEFAULT_LEFT_PCT = 55;
@@ -22,6 +23,15 @@ export default function ScriptWorkbench() {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const isEdit = !!id;
+  const [searchParams] = useSearchParams();
+  const templateId = searchParams.get('templateId');
+  const [templateCopy, setTemplateCopy] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [baseline, setBaseline] = useState(JSON.stringify({ name: '', description: '', content: '', scriptType: 'bash' }));
+  const [saved, setSaved] = useState(false);
+  const saveLock = useRef(false);
+  const loadGeneration = useRef(0);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
@@ -42,32 +52,48 @@ export default function ScriptWorkbench() {
   const editorContainerRef = useRef<HTMLDivElement>(null);
 
   const loadScript = async () => {
+    const generation = ++loadGeneration.current;
     try {
       setLoading(true);
-      const res = await getScript(Number(id));
-      if (res.code === 200) {
+      setLoadError(false);
+      const resource = id || templateId;
+      if (!resource || !/^[1-9]\d*$/.test(resource)) throw new Error('id');
+      const res = await getScript(Number(resource));
+      if (generation !== loadGeneration.current) return;
+      if (res.code === 200 && res.data?.id === Number(resource)) {
         const script = res.data;
+        setTemplateCopy(script.isTemplate || !!templateId);
         setName(script.name);
         setDescription(script.description || '');
         setContent(script.content);
         setScriptType(script.scriptType);
+        setBaseline(JSON.stringify({ name: script.name, description: script.description || '', content: script.content, scriptType: script.scriptType }));
       } else {
+        setLoadError(true);
         message.error(res.message || t('script.workbench.loadFailed'));
       }
     } catch {
+      if (generation !== loadGeneration.current) return;
+      setLoadError(true);
       message.error(t('script.workbench.loadFailed'));
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (isEdit) {
+    setName(''); setDescription(''); setContent(''); setScriptType('bash');
+    setTemplateCopy(false); setLoadError(false); setSaved(false);
+    setBaseline(JSON.stringify({ name: '', description: '', content: '', scriptType: 'bash' }));
+    if (isEdit || templateId) {
       loadScript();
-    }
-  }, [id, isEdit]);
+    } else setLoading(false);
+    return () => { ++loadGeneration.current; };
+  }, [id, isEdit, templateId]);
+  useEffect(() => { if (loadAttempt > 0) void loadScript(); }, [loadAttempt]);
 
-  const handleSave = async () => {
+  const handleSave = async (run = false) => {
+    if (saveLock.current || loadError) return;
     if (!name.trim()) {
       message.error(t('script.pleaseInputName'));
       return;
@@ -78,6 +104,7 @@ export default function ScriptWorkbench() {
     }
 
     try {
+      saveLock.current = true;
       setSaving(true);
       const payload = {
         name,
@@ -87,28 +114,37 @@ export default function ScriptWorkbench() {
       };
 
       let res;
-      if (isEdit) {
+      if (isEdit && !templateCopy) {
         res = await updateScript(Number(id), payload);
       } else {
         res = await createScript(payload);
       }
 
-      if (res.code === 200) {
+      if (res.code === 200 && Number.isSafeInteger(res.data?.id) && res.data.id > 0) {
+        setSaved(true);
         message.success(isEdit ? t('common.updateSuccess') : t('common.createSuccess'));
-        navigate('/script');
+        setTimeout(() => navigate(run ? `/task?compose=1&scriptId=${res.data.id}` : '/script'), 0);
       } else {
         message.error(res.message || t('common.operationFailed'));
       }
     } catch {
       message.error(t('common.operationFailed'));
     } finally {
+      saveLock.current = false;
       setSaving(false);
     }
   };
+  const leaveWorkbench = () => {
+    if (saveLock.current) return;
+    if (!saved && (templateCopy || JSON.stringify({ name, description, content, scriptType }) !== baseline)) {
+      Modal.confirm({ title: t('script.unsavedTitle'), content: t('script.unsavedBody'), okText: t('script.discard'), cancelText: t('common.cancel'), onOk: () => { setSaved(true); setTimeout(() => navigate('/script'), 0); } });
+    } else navigate('/script');
+  };
 
   const handleAiApply = useCallback((data: { name: string; description: string; content: string }) => {
-    setName(data.name || name);
-    setDescription(data.description || description);
+    if (saveLock.current) return;
+    setName(previous => data.name || previous);
+    setDescription(previous => data.description || previous);
     setContent(data.content);
   }, []);
 
@@ -204,6 +240,8 @@ export default function ScriptWorkbench() {
       borderRadius: token.borderRadiusLG,
       overflow: 'hidden'
     }}>
+      <DraftNavigationGuard dirty={!saved && (templateCopy || saving || JSON.stringify({ name, description, content, scriptType }) !== baseline)} />
+      {loadError && <Alert type="error" title={t('script.workbench.loadFailed')} action={<Button onClick={() => setLoadAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
       {/* Header */}
       <div style={{ 
         padding: '12px 16px', 
@@ -217,7 +255,7 @@ export default function ScriptWorkbench() {
           <Button 
             type="text" 
             icon={<ArrowLeftOutlined />} 
-            onClick={() => navigate('/script')}
+            onClick={leaveWorkbench}
             title={t('script.workbench.backToList')}
           />
           <Typography.Title level={4} style={{ margin: 0 }}>
@@ -226,17 +264,18 @@ export default function ScriptWorkbench() {
           </Typography.Title>
         </Space>
         <Space>
-          <Button onClick={() => navigate('/script')}>
+          <Button disabled={saving} onClick={leaveWorkbench}>
             {t('common.cancel')}
           </Button>
           <Button 
             type="primary" 
             icon={<SaveOutlined />} 
-            onClick={handleSave} 
+            onClick={() => void handleSave()} disabled={loadError || saving}
             loading={saving}
           >
-            {saving ? t('script.workbench.saving') : t('common.confirm')}
+            {saving ? t('script.workbench.saving') : t('common.save')}
           </Button>
+          <Button disabled={loadError || saving} onClick={() => void handleSave(true)}>{t('script.saveAndRun')}</Button>
         </Space>
       </div>
 
@@ -276,12 +315,14 @@ export default function ScriptWorkbench() {
                 <Input
                   placeholder={t('script.scriptName')}
                   value={name}
+                  disabled={saving}
                   onChange={e => setName(e.target.value)}
                   style={{ flex: 1 }}
                   size="middle"
                 />
                 <Select
                   value={scriptType}
+                  disabled={saving}
                   onChange={setScriptType}
                   style={{ width: 120 }}
                   options={[
@@ -293,6 +334,7 @@ export default function ScriptWorkbench() {
               <Input
                 placeholder={t('script.description')}
                 value={description}
+                disabled={saving}
                 onChange={e => setDescription(e.target.value)}
                 size="middle"
               />
@@ -317,6 +359,7 @@ export default function ScriptWorkbench() {
             }}>
               <CodeMirror
                 value={content}
+                editable={!saving}
                 height="100%"
                 extensions={extensions}
                 onChange={setContent}

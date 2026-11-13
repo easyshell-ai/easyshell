@@ -54,7 +54,7 @@ beforeAll(() => {
 beforeEach(() => { vi.resetAllMocks(); mocks.discard.mockReturnValue(true); mocks.begin.mockResolvedValue({ epoch: 1, generation: 1 }); mocks.memoryIds.mockReturnValue([]); });
 afterEach(async () => {
   cleanup();
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
 });
 
 describe('workflow editor discard and detail loading', () => {

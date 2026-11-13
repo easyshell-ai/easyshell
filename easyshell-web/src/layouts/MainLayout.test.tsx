@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useEffect } from 'react';
 import MainLayout from './MainLayout';
 import { getMe } from '../api/auth';
 
 const session = vi.hoisted(() => ({ epoch: 0, token: 'present' as string | null, navigate: vi.fn(), listeners: new Set<() => void>(), unmount: vi.fn() }));
+const appearance = vi.hoisted(() => ({ dark: false, language: 'en-US' }));
+const responsive = vi.hoisted(() => ({ mobile: false }));
 vi.mock('../api/request', () => ({
   getToken: () => session.token,
   clearSession: vi.fn(),
@@ -13,9 +15,9 @@ vi.mock('../api/request', () => ({
 }));
 vi.mock('../api/auth', () => ({ getMe: vi.fn() }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => session.navigate, useLocation: () => ({ pathname: '/' }), Link: ({ children }: { children: React.ReactNode }) => <>{children}</>, Outlet: () => <TestOutlet /> }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }) }));
-vi.mock('../contexts/themeContext', () => ({ useTheme: () => ({ isDark: false, toggleTheme: vi.fn(), resetTheme: vi.fn() }) }));
-vi.mock('../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: false }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: appearance.language, changeLanguage: vi.fn() } }) }));
+vi.mock('../contexts/themeContext', () => ({ useTheme: () => ({ isDark: appearance.dark, toggleTheme: vi.fn(), resetTheme: vi.fn() }) }));
+vi.mock('../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: responsive.mobile }) }));
 vi.mock('../hooks/useVersion', () => ({ useVersion: () => undefined }));
 
 function TestOutlet() {
@@ -42,6 +44,30 @@ beforeEach(() => { session.epoch = 0; session.token = 'present'; vi.resetAllMock
 afterEach(cleanup);
 
 describe('MainLayout session epoch', () => {
+  it('uses a native collapse button and preserves its expanded state', async () => {
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
+    render(<MainLayout />);
+    await screen.findByText('same-user');
+    const collapse = screen.getByRole('button', { name: 'header.collapse_sidebar' });
+    expect(collapse.tagName).toBe('BUTTON');
+    expect(collapse.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(collapse);
+    expect(screen.getByRole('button', { name: 'header.expand_sidebar' }).getAttribute('aria-expanded')).toBe('false');
+  });
+  it('does not remount the Outlet or reverify the session on theme/language changes', async () => {
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
+    const view = render(<MainLayout />);
+    await screen.findByText('same-user');
+    const outlet = screen.getByText('private outlet');
+    appearance.dark = true;
+    appearance.language = 'zh-CN';
+    view.rerender(<MainLayout />);
+    expect(screen.getByText('private outlet')).toBe(outlet);
+    expect(session.unmount).not.toHaveBeenCalled();
+    expect(getMe).toHaveBeenCalledOnce();
+    appearance.dark = false;
+    appearance.language = 'en-US';
+  });
   it('isolates and unmounts the old session until the new session is verified', async () => {
     const next = deferred();
     vi.mocked(getMe).mockResolvedValueOnce({ code: 200, data: { username: 'old-user', role: 'admin' } } as never).mockReturnValueOnce(next.promise);

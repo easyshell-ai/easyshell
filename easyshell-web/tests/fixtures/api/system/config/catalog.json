@@ -1,0 +1,7 @@
+{
+  "code": 200,
+  "data": [
+    { "key": "server.external-url", "type": "url", "minimum": null, "maximum": null, "allowedValues": [], "consumer": "Server URL consumers", "applicationTiming": "NEXT_READ", "supportStatus": "SUPPORTED", "writeSurfaces": ["GENERIC"], "secret": false, "applicability": null },
+    { "key": "agent.heartbeat.interval", "type": "integer", "minimum": 1, "maximum": 3600, "allowedValues": [], "consumer": "Agent heartbeat", "applicationTiming": "AGENT_POLL_10_SECONDS", "supportStatus": "SUPPORTED", "writeSurfaces": ["GENERIC"], "secret": false, "applicability": null }
+  ]
+}

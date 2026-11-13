@@ -7,6 +7,7 @@ import type {
   PasswordResetRequest,
   SystemConfigVO,
   SystemConfigRequest,
+  SettingDefinitionVO,
 } from '../types';
 
 export function getUserList(): Promise<ApiResponse<UserVO[]>> {
@@ -46,6 +47,9 @@ export function getSystemConfigList(
 ): Promise<ApiResponse<SystemConfigVO[]>> {
   const params = group ? { group } : {};
   return request.get('/v1/system/config', { params });
+}
+export function getSettingCatalog(): Promise<ApiResponse<SettingDefinitionVO[]>> {
+  return request.get('/v1/system/config/catalog');
 }
 
 export function saveSystemConfig(

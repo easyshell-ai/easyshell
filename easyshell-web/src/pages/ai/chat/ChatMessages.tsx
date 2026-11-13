@@ -301,7 +301,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 <AgentStatusHeader agent={streamingAgent} stepDescription={streamingStepDescription} />
                 <ThinkingLog messages={streamingThinkingLog} />
                 {streamingToolCalls.map((tc, i) => (
-                  <ToolCallView key={i} toolName={tc.toolName} toolArgs={tc.toolArgs} toolResult={tc.toolResult} />
+                  <ToolCallView active key={i} toolName={tc.toolName} toolArgs={tc.toolArgs} toolResult={tc.toolResult} />
                 ))}
                 {parallelProgress.length > 0 && (
                   <ParallelTaskPanel groups={parallelProgress} />

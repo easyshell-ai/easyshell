@@ -1,0 +1,6 @@
+.es-header-control { display: inline-flex; align-items: center; justify-content: center; }
+.es-header-account { padding-inline: 6px; }
+.es-header-username { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 767px) {
+  .es-header-control { min-width: 40px; min-height: 40px; }
+}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Card,
   Table,
@@ -13,6 +13,7 @@ import {
   Typography,
   Descriptions,
   theme,
+  Alert,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -26,8 +27,11 @@ import { useResponsive } from '../../hooks/useResponsive';
 import {
   getSystemConfigList,
   saveSystemConfig,
+  getSettingCatalog,
 } from '../../api/system';
-import type { SystemConfigVO } from '../../types';
+import type { SystemConfigVO, SettingDefinitionVO } from '../../types';
+import { Link } from 'react-router-dom';
+import { settingEditable } from './settingMetadata';
 
 const { Title, Text } = Typography;
 
@@ -42,26 +46,42 @@ const SystemConfig: React.FC = () => {
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
   const [configs, setConfigs] = useState<SystemConfigVO[]>([]);
+  const [allConfigValues, setAllConfigValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingConfig, setEditingConfig] = useState<SystemConfigVO | null>(null);
   const [filterGroup, setFilterGroup] = useState<string | undefined>(undefined);
   const [form] = Form.useForm();
+  const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
+  const [fetchError, setFetchError] = useState(false);
+  const requestGeneration = useRef(0);
+  const pending = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const selectedKey = Form.useWatch('configKey', form);
+  const selectedDefinition = catalog.find(item => item.key === selectedKey);
+  const writable = (key: string) => {
+    const definition = catalog.find(item => item.key === key);
+    const modelKey = definition?.applicability?.modelKey;
+    return Boolean(definition && !definition.secret && (!modelKey || Object.hasOwn(allConfigValues, modelKey)) && settingEditable(catalog, key, 'GENERIC', modelKey ? allConfigValues[modelKey] : ''));
+  };
 
   const fetchConfigs = useCallback(() => {
+    const generation = ++requestGeneration.current;
     setLoading(true);
-    getSystemConfigList(filterGroup)
-      .then((res) => {
-        if (res.code === 200) {
-          setConfigs(res.data || []);
-        }
+    setFetchError(false);
+    Promise.all([getSystemConfigList(), getSettingCatalog()])
+      .then(([res, metadata]) => {
+        if (generation !== requestGeneration.current) return;
+        if (res.code !== 200 || !Array.isArray(res.data) || metadata.code !== 200 || !Array.isArray(metadata.data)) throw new Error('catalog');
+        setConfigs(res.data.filter(item => !filterGroup || item.configGroup === filterGroup)); setAllConfigValues(Object.fromEntries(res.data.map(item => [item.configKey, item.configValue]))); setCatalog(metadata.data);
       })
-      .catch(() => message.error(t('config.fetchError')))
-      .finally(() => setLoading(false));
+      .catch(() => { if (generation === requestGeneration.current) { setFetchError(true); setCatalog([]); } })
+      .finally(() => { if (generation === requestGeneration.current) setLoading(false); });
   }, [filterGroup]);
 
   useEffect(() => {
     fetchConfigs();
+    return () => { ++requestGeneration.current; };
   }, [fetchConfigs]);
 
   const handleSave = async (values: {
@@ -70,10 +90,13 @@ const SystemConfig: React.FC = () => {
     description?: string;
     configGroup?: string;
   }) => {
-    if (editingConfig?.configValue === '***' && (!values.configValue?.trim() || values.configValue === '***')) {
-      message.info(t('config.secretUnchanged'));
-      return;
+    if (pending.current || !writable(values.configKey)) return;
+    const definition = catalog.find(item => item.key === values.configKey)!;
+    const numeric = Number(values.configValue);
+    if ((definition.type === 'integer' && !Number.isInteger(numeric)) || (['number', 'integer'].includes(definition.type) && (!Number.isFinite(numeric) || definition.minimum != null && numeric < definition.minimum || definition.maximum != null && numeric > definition.maximum)) || (definition.allowedValues?.length > 0 && !definition.allowedValues.includes(values.configValue)) || (definition.type === 'boolean' && !['true', 'false'].includes(values.configValue))) {
+      message.error(t('config.constraintFailed')); return;
     }
+    pending.current = true; setSaving(true);
     try {
       const res = await saveSystemConfig(values);
       if (res.code === 200) {
@@ -87,6 +110,8 @@ const SystemConfig: React.FC = () => {
       }
     } catch {
       message.error(t('config.saveError'));
+    } finally {
+      pending.current = false; setSaving(false);
     }
   };
 
@@ -97,10 +122,11 @@ const SystemConfig: React.FC = () => {
   };
 
   const openEdit = (config: SystemConfigVO) => {
+    if (pending.current || !writable(config.configKey)) return;
     setEditingConfig(config);
     form.setFieldsValue({
       configKey: config.configKey,
-      configValue: config.configValue === '***' ? '' : config.configValue,
+      configValue: config.configValue,
       description: config.description,
       configGroup: config.configGroup,
     });
@@ -110,6 +136,10 @@ const SystemConfig: React.FC = () => {
   const agentConfigs = configs.filter((c) => c.configGroup === 'agent');
 
   const columns: ColumnsType<SystemConfigVO> = [
+    { title: t('config.supportAndTiming'), key: 'metadata', width: 220, render: (_, record) => {
+      const definition = catalog.find(item => item.key === record.configKey);
+      return <Space orientation="vertical" size={2}><Tag>{definition?.supportStatus || t('common.unknown')}</Tag><Text type="secondary">{definition?.applicationTiming || '—'}</Text>{definition?.secret && <Link to={record.configKey.startsWith('ai.channel.') ? '/system/bot' : '/system/ai'}>{t('config.dedicatedSettings')}</Link>}</Space>;
+    } },
     {
       title: t('config.col.group'),
       dataIndex: 'configGroup',
@@ -168,6 +198,8 @@ const SystemConfig: React.FC = () => {
             type="link"
             size="small"
             icon={<EditOutlined />}
+            disabled={!writable(record.configKey)}
+            title={!writable(record.configKey) ? t('config.metadataReadOnly') : undefined}
             onClick={() => openEdit(record)}
           >
             {!isMobile && t('common.edit')}
@@ -179,6 +211,7 @@ const SystemConfig: React.FC = () => {
 
   return (
     <div>
+      {fetchError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={fetchConfigs}>{t('common.retry')}</Button>} />}
       <div style={{ 
         marginBottom: 16, 
         display: 'flex', 
@@ -208,6 +241,7 @@ const SystemConfig: React.FC = () => {
             size={isMobile ? 'small' : 'middle'}
             icon={<PlusOutlined />}
             onClick={openCreate}
+            disabled={!catalog.some(item => writable(item.key))}
           >
             {t('config.createConfig')}
           </Button>
@@ -236,10 +270,7 @@ const SystemConfig: React.FC = () => {
                 }
               >
                 <Text strong style={{ color: token.colorPrimary }}>
-                  {c.configValue}
-                  {c.configKey.includes('interval') || c.configKey.includes('timeout')
-                    ? ` ${t('common.seconds')}`
-                    : ''}
+                    {c.configValue} · {catalog.find(item => item.key === c.configKey)?.supportStatus || t('common.unknown')}
                 </Text>
               </Descriptions.Item>
             ))}
@@ -263,31 +294,30 @@ const SystemConfig: React.FC = () => {
         title={editingConfig ? t('config.editConfig') : t('config.createConfig')}
         open={modalOpen}
         onCancel={() => {
+          if (pending.current) return;
           setModalOpen(false);
           setEditingConfig(null);
         }}
         footer={null}
+        closable={!saving} keyboard={!saving} mask={{ closable: !saving }}
         destroyOnClose
       >
-        <Form form={form} layout="vertical" onFinish={handleSave}>
+        <Form form={form} disabled={saving} layout="vertical" onFinish={handleSave}>
           <Form.Item
             name="configKey"
             label={t('config.field.key')}
             rules={[{ required: true, message: t('config.field.keyRequired') }]}
           >
-            <Input
-              placeholder={t('config.field.keyPlaceholder')}
-              disabled={!!editingConfig}
-            />
+            <Select disabled={!!editingConfig} showSearch options={catalog.filter(item => writable(item.key)).map(item => ({ value: item.key, label: item.key }))} />
           </Form.Item>
           <Form.Item
             name="configValue"
             label={t('config.field.value')}
-            rules={[{ required: editingConfig?.configValue !== '***', message: t('config.field.valueRequired') }]}
-            extra={editingConfig?.configValue === '***' ? t('config.secretHint') : undefined}
+            rules={[{ required: true, message: t('config.field.valueRequired') }]}
           >
-            {editingConfig?.configValue === '***' ? <Input.Password autoComplete="new-password" placeholder={t('config.secretPlaceholder')} /> : <Input placeholder={t('config.field.valuePlaceholder')} />}
+            <Input placeholder={t('config.field.valuePlaceholder')} />
           </Form.Item>
+          {selectedDefinition && <Typography.Paragraph type="secondary">{selectedDefinition.consumer} · {selectedDefinition.applicationTiming}{selectedDefinition.minimum != null ? ` · min ${selectedDefinition.minimum}` : ''}{selectedDefinition.maximum != null ? ` · max ${selectedDefinition.maximum}` : ''}{selectedDefinition.allowedValues?.length ? ` · ${selectedDefinition.allowedValues.join(', ')}` : ''}</Typography.Paragraph>}
           <Form.Item name="description" label={t('config.field.description')}>
             <Input placeholder={t('config.field.descriptionPlaceholder')} />
           </Form.Item>
@@ -300,10 +330,11 @@ const SystemConfig: React.FC = () => {
           </Form.Item>
           <Form.Item>
             <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-              <Button onClick={() => setModalOpen(false)}>{t('common.cancel')}</Button>
+              <Button disabled={saving} onClick={() => setModalOpen(false)}>{t('common.cancel')}</Button>
               <Button
                 type="primary"
                 htmlType="submit"
+                loading={saving}
               >
                 {t('common.save')}
               </Button>

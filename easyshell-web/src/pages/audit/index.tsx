@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback } from 'react';
-import { Table, Tag, Select, Space, Typography, Card, theme } from 'antd';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { Table, Tag, Select, Space, Typography, Card, theme, Alert, Button } from 'antd';
+import { Link } from 'react-router-dom';
 import type { ColumnsType } from 'antd/es/table';
 import { AuditOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -58,9 +59,13 @@ const AuditPage: React.FC = () => {
   const [pageSize, setPageSize] = useState(20);
   const [filterAction, setFilterAction] = useState<string | undefined>(undefined);
   const [filterResourceType, setFilterResourceType] = useState<string | undefined>(undefined);
+  const [error, setError] = useState(false);
+  const generation = useRef(0);
 
   const fetchData = useCallback(() => {
+    const request = ++generation.current;
     setLoading(true);
+    setError(false);
     getAuditLogList({
       action: filterAction,
       resourceType: filterResourceType,
@@ -68,16 +73,19 @@ const AuditPage: React.FC = () => {
       size: pageSize,
     })
       .then((res) => {
+        if (request !== generation.current) return;
         if (res.code === 200 && res.data) {
           setData(res.data.content || []);
           setTotal(res.data.totalElements || 0);
-        }
+        } else throw new Error('audit');
       })
-      .finally(() => setLoading(false));
+      .catch(() => { if (request === generation.current) setError(true); })
+      .finally(() => { if (request === generation.current) setLoading(false); });
   }, [page, pageSize, filterAction, filterResourceType]);
 
   useEffect(() => {
     fetchData();
+    return () => { ++generation.current; };
   }, [fetchData]);
 
   const columns: ColumnsType<AuditLog> = [
@@ -88,18 +96,19 @@ const AuditPage: React.FC = () => {
       title: t('audit.col.action'), dataIndex: 'action', key: 'action', width: 140,
       render: (action: string) => (
         <Tag color={actionColorMap[action] || 'default'}>
-          {t(actionLabelMap[action]) || action}
+          {actionLabelMap[action] ? t(actionLabelMap[action]) : action}
         </Tag>
       ),
     },
     {
       title: t('audit.col.resourceType'), dataIndex: 'resourceType', key: 'resourceType', width: 100,
       render: (type: string) => (
-        <Tag>{t(resourceTypeLabelMap[type]) || type}</Tag>
+        <Tag>{resourceTypeLabelMap[type] ? t(resourceTypeLabelMap[type]) : type}</Tag>
       ),
     },
     {
       title: t('audit.col.resourceId'), dataIndex: 'resourceId', key: 'resourceId', width: 120, ellipsis: true,
+      render: (id: string, record) => !id ? '—' : record.resourceType === 'task' ? <Link to={`/task?taskId=${encodeURIComponent(id)}`}>{id}</Link> : record.resourceType === 'workflow_run' ? <Link to={`/workflow/run/${encodeURIComponent(id)}`}>{id}</Link> : id,
     },
     {
       title: t('audit.col.detail'), dataIndex: 'detail', key: 'detail', ellipsis: true,
@@ -110,8 +119,8 @@ const AuditPage: React.FC = () => {
     {
       title: t('audit.col.result'), dataIndex: 'result', key: 'result', width: 80,
       render: (result: string) => (
-        <Tag color={result === 'success' ? 'green' : 'red'}>
-          {result === 'success' ? t('audit.result.success') : t('audit.result.failed')}
+        <Tag color={result === 'success' ? 'green' : result === 'failed' ? 'red' : 'default'}>
+          {result === 'success' ? t('audit.result.success') : result === 'failed' ? t('audit.result.failed') : result || '—'}
         </Tag>
       ),
     },
@@ -147,6 +156,7 @@ const AuditPage: React.FC = () => {
         </Space>
       </div>
 
+      {error && <Alert type="error" title={t('audit.fetchFailed')} action={<Button onClick={fetchData}>{t('common.retry')}</Button>} />}
       <Card styles={{ body: { padding: 0 } }}>
         <Table<AuditLog>
           columns={columns}

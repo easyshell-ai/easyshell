@@ -103,25 +103,25 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
   );
 };
 
-export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolResult?: string }> = ({ toolName, toolArgs, toolResult }) => {
+export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolResult?: string; active?: boolean }> = ({ toolName, toolArgs, toolResult, active = false }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const isComplete = toolResult !== undefined;
   return (
     <Collapse
       size="small"
-      style={{ marginBottom: 6, border: `1px solid ${isComplete ? token.colorSuccessBorder : token.colorWarningBorder}`, overflow: 'hidden', width: '100%' }}
+      style={{ marginBottom: 6, border: `1px solid ${token.colorBorder}`, overflow: 'hidden', width: '100%' }}
       items={[{
         key: '1',
         label: (
           <span style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <ThunderboltOutlined style={{ color: isComplete ? token.colorSuccess : token.colorWarning }} />
+            <ThunderboltOutlined style={{ color: token.colorTextSecondary }} />
             <span style={{ fontFamily: "'SFMono-Regular', Consolas, monospace", fontWeight: 500 }}>{toolName}</span>
             {isComplete ? (
-              <CheckCircleOutlined style={{ color: token.colorSuccess, marginLeft: 'auto' }} />
-            ) : (
+              <span style={{ color: token.colorTextSecondary, marginLeft: 'auto' }}>{t('components.toolCall.received')}</span>
+            ) : active ? (
               <SyncOutlined spin style={{ color: token.colorPrimary, marginLeft: 'auto' }} />
-            )}
+            ) : <span style={{ color: token.colorTextSecondary, marginLeft: 'auto' }}>{t('components.toolCall.noResult')}</span>}
           </span>
         ),
         children: (

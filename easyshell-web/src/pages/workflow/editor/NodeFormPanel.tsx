@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
   Button,
@@ -267,6 +267,8 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
   // 而 parameters/channels 的增删行也不适合走 Form store
   const [targets, setTargets] = useState<TargetsValue>(EMPTY_TARGETS);
   const [parameters, setParameters] = useState<Record<string, string>>({});
+  const [parametersValid, setParametersValid] = useState(true);
+  const parameterValidity = useRef(true);
   const [rawParams, setRawParams] = useState<string[]>([]);
   const [channels, setChannels] = useState<string[]>([...NOTIFY_CHANNELS.slice(0, 1)]);
   const [startRows, setStartRows] = useState<StartVariableRow[]>([]);
@@ -286,6 +288,11 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
   const sourceRequest = useRef(0);
   const [cacheEpoch, setCacheEpoch] = useState(renderEpoch);
   const editRevision = useRef(0);
+  const parameterValidityChanged = useCallback((valid: boolean) => {
+    parameterValidity.current = valid;
+    setParametersValid(valid);
+    editRevision.current++;
+  }, []);
   const submitting = useRef(false);
   const context = useMemo(() => ({ node, open, workflowId, variables: definition.variables, targets, parameters, rawParams, channels, startRows, endRows, transformRows, classifierClasses, codeInputs, scriptSource, sourceMode, sourceLoading }), [node, open, workflowId, definition.variables, targets, parameters, rawParams, channels, startRows, endRows, transformRows, classifierClasses, codeInputs, scriptSource, sourceMode, sourceLoading]);
   const committedContext = useRef<object | null>(null);
@@ -377,6 +384,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     setSourceError('');
     setTargets(targetsOf(config));
     setParameters(strMap(config.parameters));
+    setParametersValid(true);
     setRawParams(strList(config.rawParams));
     setChannels(strList(config.channels).length > 0 ? strList(config.channels) : ['telegram']);
     setStartRows(variablesToRows(definition.variables));
@@ -494,11 +502,12 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
   }, [remoteOptions, open, nodeType, node?.key, hostAttempt, renderEpoch, sessionValid]);
 
   const handleSubmit = async () => {
+    if (!parametersValid) return;
     if (!node || !open || submitting.current || initialEpoch !== getSessionEpoch()) return;
     const epoch = renderEpoch;
     const revision = editRevision.current;
     const current = () => epoch === getSessionEpoch() && committedContext.current === context && revision === editRevision.current;
-    if (!current()) return;
+    if (!current() || !parameterValidity.current) return;
     submitting.current = true;
     try {
     let values: FormValues;
@@ -507,7 +516,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     } catch {
       return; // 校验失败：antd 已在字段上标红，不再静默提交
     }
-    if (!current()) return;
+    if (!current() || !parameterValidity.current) return;
 
     if (nodeType === 'start') {
       if (invalidVariableNames(startRows).length > 0) {
@@ -563,6 +572,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
       Object.assign(config, notify);
     }
     if (nodeType === 'approval') {
+      delete config.detailTemplate;
       const approval: ApprovalConfig = {
         mode: values.mode || 'approval',
         title: values.title || '',
@@ -728,7 +738,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
       )}
 
       {nodeType === 'code' && (
-        <CodeFields key={`${workflowId ?? ''}:${node.key}`} workflowId={workflowId} groups={groups} inputs={codeInputs} onInputsChange={setCodeInputs} />
+        <CodeFields key={`${workflowId ?? ''}:${node.key}`} workflowId={workflowId} groups={groups} inputs={codeInputs} onInputsChange={setCodeInputs} onInputsValidityChange={parameterValidityChanged} />
       )}
 
       {nodeType === 'script-exec' && (
@@ -777,7 +787,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
             <TargetsEditor value={targets} onChange={setTargets} options={cacheEpoch === renderEpoch ? targetOptions : undefined} groups={groups} onRetryHosts={remoteOptions ? () => setHostAttempt((attempt) => attempt + 1) : undefined} />
           </Form.Item>
           <Form.Item label={t('workflow.form.parameters')} tooltip={t('workflow.form.parametersHint')}>
-            <ParametersEditor value={parameters} onChange={setParameters} ariaLabel={t('workflow.form.parameters')} groups={groups} />
+            <ParametersEditor value={parameters} onChange={setParameters} onValidityChange={parameterValidityChanged} ariaLabel={t('workflow.form.parameters')} groups={groups} />
           </Form.Item>
           <Form.Item label={t('workflow.form.rawParams')} tooltip={t('workflow.form.rawParamsHint')}>
             <Select
@@ -849,7 +859,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
             />
           </Form.Item>
           <Form.Item label={t('workflow.form.parameters')} tooltip={t('workflow.form.parametersHint')}>
-            <ParametersEditor value={parameters} onChange={setParameters} ariaLabel={t('workflow.form.parameters')} groups={groups} />
+            <ParametersEditor value={parameters} onChange={setParameters} onValidityChange={parameterValidityChanged} ariaLabel={t('workflow.form.parameters')} groups={groups} />
           </Form.Item>
           <Form.Item name="level" label={t('workflow.form.level')} tooltip={t('workflow.form.levelHint')}>
             <Select
@@ -913,7 +923,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
             />
           </Form.Item>
           <Form.Item label={t('workflow.form.parameters')} tooltip={t('workflow.form.parametersHint')}>
-            <ParametersEditor value={parameters} onChange={setParameters} ariaLabel={t('workflow.form.parameters')} groups={groups} />
+            <ParametersEditor value={parameters} onChange={setParameters} onValidityChange={parameterValidityChanged} ariaLabel={t('workflow.form.parameters')} groups={groups} />
           </Form.Item>
         </>
       )}
@@ -940,15 +950,16 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
       <Row gutter={12}>
         <Col span={12}>
           <Form.Item name="retryMax" label={t('workflow.form.retryMax')}>
-            <InputNumber min={0} max={10} style={{ width: '100%' }} />
+            <InputNumber disabled={['script-exec', 'notify', 'code'].includes(nodeType)} min={0} max={10} style={{ width: '100%' }} />
           </Form.Item>
         </Col>
         <Col span={12}>
           <Form.Item name="retryIntervalSec" label={t('workflow.form.retryInterval')}>
-            <InputNumber min={1} max={3600} style={{ width: '100%' }} addonAfter="s" />
+            <InputNumber disabled={['script-exec', 'notify', 'code'].includes(nodeType)} min={1} max={3600} style={{ width: '100%' }} addonAfter="s" />
           </Form.Item>
         </Col>
       </Row>
+      {['script-exec', 'notify', 'code'].includes(nodeType) && <Alert type="info" showIcon title={t('workflow.form.sideEffectRetryHint')} />}
 
       <Row gutter={12}>
         <Col span={12}>

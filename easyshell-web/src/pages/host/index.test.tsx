@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import Host from './index';
 import { getHostList } from '../../api/host';
 import { getMe } from '../../api/auth';
-import { getProvisionList } from '../../api/provision';
+import { getProvisionList, getProvisionById, retryProvision } from '../../api/provision';
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -13,6 +13,7 @@ vi.mock('../../api/provision', () => ({ getProvisionList: vi.fn(), getProvisionB
 vi.mock('../../api/system', () => ({ getSystemConfigList: vi.fn().mockResolvedValue({ code: 200, data: [{ configKey: 'server.external-url', configValue: 'url' }] }) }));
 vi.mock('../../hooks/useVersion', () => ({ useVersion: () => undefined }));
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }) });
+globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 vi.mock('@ant-design/pro-components', async () => {
   const React = await import('react');
   return { ProTable: ({ request, toolBarRender }: { request: (params: object) => Promise<{ data: { agentId: string }[]; total: number }>; toolBarRender: () => React.ReactNode }) => {
@@ -23,6 +24,28 @@ vi.mock('@ant-design/pro-components', async () => {
 });
 
 describe('deployment history', () => {
+  it('replaces a timer when an authoritative reload returns a newer attempt', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
+    const record = { id: 10, ip: '192.0.2.10', provisionStatus: 'QUEUED', latestAttemptId: 'attempt-1' };
+    vi.mocked(getProvisionList).mockReset().mockResolvedValueOnce({ code: 200, data: [record] } as never)
+      .mockResolvedValueOnce({ code: 200, data: [{ ...record, latestAttemptId: 'attempt-2' }] } as never);
+    vi.mocked(getProvisionById).mockReset().mockResolvedValue({ code: 200, data: { ...record, latestAttemptId: 'attempt-2', provisionStatus: 'INSTALLED_UNVERIFIED' } } as never);
+    render(<Host />);
+    fireEvent.click(await screen.findByRole('button', { name: /host.deployHistory/ }));
+    await screen.findByText('192.0.2.10');
+    fireEvent.click(screen.getByRole('button', { name: /common.refresh/ }));
+    await screen.findByText(/attempt-2/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 3100)); });
+    expect(getProvisionById).toHaveBeenCalledExactlyOnceWith(10);
+    expect(screen.getByText('host.provisionStates.INSTALLED_UNVERIFIED')).toBeTruthy();
+    expect(retryProvision).not.toHaveBeenCalled();
+  });
+  it('shows registered-Agent refresh failures independently from connection records', async () => {
+    vi.mocked(getHostList).mockRejectedValueOnce(new Error('offline'));
+    render(<Host />);
+    expect(await screen.findByText('host.agentsLoadFailed')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'common.refresh' })).toBeTruthy();
+  });
   it('clears stale history on failure and retries to a genuinely empty result', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { role: 'admin' } } as never);
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
@@ -60,6 +83,20 @@ describe('deployment history', () => {
 afterEach(() => cleanup());
 
 describe('host list', () => {
+  it('does not poll historical or terminal unverified records', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
+    vi.mocked(getProvisionList).mockReset().mockResolvedValue({ code: 200, data: [
+      { id: 5, ip: '192.0.2.5', provisionStatus: 'INSTALLED_UNVERIFIED', latestAttemptId: 'attempt-5' },
+      { id: 6, ip: '192.0.2.6', provisionStatus: 'CONNECTING', latestAttemptId: null },
+    ] } as never);
+    const { getProvisionById } = await import('../../api/provision');
+    vi.mocked(getProvisionById).mockClear();
+    render(<Host />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'host.connectionRecords' }));
+    await screen.findByText('192.0.2.5');
+    expect(getProvisionById).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'host.reinstall' })).toBeNull();
+  });
   it('loads authorized agents independently of credentials and slices the requested page', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { role: 'viewer' } } as never);
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: Array.from({ length: 5 }, (_, i) => ({ id: `agent-${i}` })) } as never);
@@ -67,6 +104,6 @@ describe('host list', () => {
     vi.mocked(getAgentTags).mockResolvedValue({ code: 200, data: [] } as never);
     render(<Host />);
     await waitFor(() => expect(screen.getByText('5:agent-2,agent-3')).toBeTruthy());
-    expect(screen.getByText('host.credentialListUnavailable')).toBeTruthy();
+    expect(screen.getByText('host.separateIdentity')).toBeTruthy();
   });
 });

@@ -101,7 +101,15 @@
     "copyFailed": "复制失败"
   },
   "nav": {
+    "script_library": "脚本库",
+    "ai_schedules": "AI 定时任务",
+    "task_confirmations": "任务确认",
+    "workflow_confirmations": "工作流确认",
+    "run_detail": "运行详情",
     "group": {
+      "automation": "自动化",
+      "ai_workspace": "AI 工作空间",
+      "operations": "操作与追踪",
       "overview": "概览",
       "infrastructure": "基础设施",
       "devops": "运维操作",
@@ -116,27 +124,33 @@
     "cluster": "集群管理",
     "audit": "审计日志",
     "ai": "AI 运维",
-    "ai_chat": "AI 对话",
+    "ai_chat": "AI 助手",
     "ai_scheduled": "定时任务",
-    "ai_reports": "巡检报告",
+    "ai_reports": "AI 巡检报告",
     "ai_approval": "任务审批",
-    "system": "系统管理",
-    "system_users": "用户管理",
+    "system": "设置",
+    "system_users": "账号管理",
     "system_config": "系统配置",
-    "system_ai": "AI 配置",
-    "system_bot": "渠道机器人",
+    "system_ai": "模型与供应商",
+    "system_bot": "渠道集成",
     "system_risk": "风险管控",
-    "system_agents": "Agent 管理",
+    "system_agents": "AI 智能体",
     "system_memory": "记忆管理",
     "system_sop": "SOP 管理",
     "terminal": "终端",
     "host_detail": "主机详情",
     "workflow": "工作流",
     "workflow_editor": "工作流编辑",
-    "workflow_run": "运行记录",
+    "workflow_run": "工作流运行",
     "workflow_approvals": "工作流审批"
   },
   "header": {
+    "help": "帮助",
+    "external_link": "外部链接",
+    "account_menu": "账号菜单：{{username}}",
+    "sidebar_navigation": "侧边导航",
+    "top_navigation": "顶部导航",
+    "main_content": "主要内容",
     "switch_to_en": "Switch to English",
     "switch_to_zh": "切换到中文",
     "theme_light": "切换浅色模式",
@@ -223,6 +237,13 @@
     }
   },
   "config": {
+    "supportAndTiming": "支持状态／生效时机",
+    "dedicatedSettings": "打开专用设置",
+    "secretConfigured": "已配置，保持不变将保留原值；仅在替换时输入新值。",
+    "unsupportedControl": "当前目录或模型不支持，保存其他设置时保留原值。",
+    "constraintFailed": "此值不符合配置目录规定的类型、范围或可选值。",
+    "metadataReadOnly": "此处只读：仅支持目录中允许通用写入的配置，凭据请通过专用设置页修改。",
+    "catalogFailed": "无法核对配置元数据，重新加载成功前不能编辑。",
     "secretHint": "留空保留已有秘密；输入新值才会替换。留空时不会保存此配置项。",
     "secretPlaceholder": "输入新秘密以替换已保存值",
     "secretUnchanged": "秘密未更改，请输入新值后再保存此配置项。",
@@ -414,6 +435,7 @@
     }
   },
   "aiConfig": {
+    "admissionHint": "影响新进入的对话及嵌入调用，已经进入的操作可能继续执行。",
     "title": "AI 模型配置",
     "saveConfig": "保存配置",
     "fetchError": "获取 AI 配置失败",
@@ -791,6 +813,8 @@
   },
   "components": {
     "toolCall": {
+      "received": "已收到结果",
+      "noResult": "未收到结果",
       "params": "参数:",
       "result": "结果:"
     },
@@ -804,6 +828,7 @@
     }
   },
   "chat": {
+    "stopped": "已在本地停止响应，内容可能不完整；已启动的操作可能继续执行。",
     "stopStreamBeforeDelete": "请先停止正在生成的回复，再删除此对话。",
     "waitForSessionDelete": "请等待对话删除完成后再发送消息。",
     "prompt1": "检查所有服务器的系统状态",
@@ -828,7 +853,7 @@
     "chat": {
       "input_placeholder": "输入消息，按 Enter 发送...",
       "send": "发送",
-      "stop": "停止",
+      "stop": "停止响应",
       "thinking": "思考中...",
       "iteration": "迭代 {{current}}/{{max}}",
       "reflection": "反思",
@@ -1090,6 +1115,49 @@
     "heartbeat": "心跳时间"
   },
   "host": {
+    "eligibilityUnavailable": "当前资格证据不可用或已有活动尝试，请刷新连接记录；Agent ID 不能证明托管安装归属。",
+    "inspectTarget": "只读检查目标",
+    "attemptHistory": "尝试历史",
+    "attemptHistoryFailed": "无法核对尝试历史，请刷新重试。",
+    "olderAttempts": "更早的尝试",
+    "attemptActor": "发起账号",
+    "targetRevision": "目标修订号",
+    "operation": "操作",
+    "attemptDeadline": "截止时间",
+    "attemptFinished": "结束时间",
+    "stageHistory": "阶段记录（公开代码）",
+    "reviewReinstall": "核对重装资格",
+    "reviewUninstall": "核对卸载资格",
+    "managedReview": "核对冻结的托管操作",
+    "managedUnavailable": "操作不可用或结果无法核对，需要有可信证据的托管安装；历史记录不能通过 Agent ID 自动接管。请刷新后再操作。",
+    "batchResult": "已接受 {{accepted}} 条部署请求，{{rejected}} 条未接受，请逐条核对后再重试。",
+    "writeUncertain": "请求结果无法核实，草稿已保留。重试前请重新读取连接记录，部分记录可能已经保存。",
+    "agentsLoadFailed": "已注册 Agent 刷新失败，已显示的数据可能过期，请重试核对。",
+    "noMatchingRecords": "没有匹配的记录",
+    "serverUrlAdvisory": "设置中未保存服务地址，也可能由环境变量提供；部署预检将核对运行时实际配置。",
+    "registeredAgents": "已注册 Agent",
+    "connectionRecords": "连接记录",
+    "separateIdentity": "SSH 连接记录与已注册 Agent 是独立身份，安装完成不代表 Agent 已注册核验。",
+    "searchRecords": "搜索名称或地址",
+    "archiveRecord": "归档记录",
+    "archived": "已归档",
+    "attempt": "最近尝试",
+    "attemptSummary": "尝试结果",
+    "legacyUnverified": "历史记录／未核验",
+    "pollUnknown": "当前尝试状态未知，请刷新核对后再操作，系统未自动重试派发。",
+    "importSaved": "已保存 {{count}} 条连接记录，{{errors}} 行需修正。导入不会部署。",
+    "provisionStates": {
+      "CHECKING_TARGET": "核对目标中",
+      "FRESH_INSTALL_ELIGIBLE": "检查允许全新安装",
+      "EXISTING_INSTALLATION": "检测到已有安装",
+      "RECONCILIATION_INCONCLUSIVE": "检查结果不确定",
+      "SAVED": "已保存",
+      "QUEUED": "排队中",
+      "PREFLIGHT": "安装预检中",
+      "INSTALLED_UNVERIFIED": "已安装，Agent 未核验",
+      "BLOCKED_EXISTING_INSTALLATION": "已有安装，需核对",
+      "INTERRUPTED_UNKNOWN": "已中断，结果未知"
+    },
     "title": "主机管理",
     "credentialListUnavailable": "这里显示已接入的 Agent；历史凭据无法与当前主机身份可靠关联。",
     "credentialOwnershipUnknown": "历史凭据不能仅凭 IP 绑定到当前主机，请核实主机身份后操作。",
@@ -1198,6 +1266,13 @@
     "confirmDeleteCredential": "确认删除此待部署主机记录？"
   },
   "script": {
+    "unsavedTitle": "放弃未保存的修改？",
+    "unsavedBody": "草稿尚未保存，离开将丢失这些修改。",
+    "discard": "放弃并离开",
+    "saveAndRun": "保存并运行",
+    "run": "运行",
+    "useTemplate": "使用模板",
+    "library": "脚本库",
     "title": "脚本管理",
     "create": "新建脚本",
     "edit": "编辑脚本",
@@ -1246,6 +1321,8 @@
       "generate": "生成",
       "generating": "生成中...",
       "apply": "应用到编辑器",
+      "applyPartial": "应用部分草稿",
+      "stoppedPartial": "已在本地停止生成，部分内容可能不完整；应用仅复制到编辑器草稿。",
       "applySuccess": "已成功应用到编辑器",
       "parseFailed": "AI 响应解析失败，请重试",
       "noContent": "暂无生成内容",
@@ -1276,6 +1353,23 @@
     }
   },
   "cluster": {
+    "unresolvedChanges": "未完成的成员变更",
+    "pendingAdd": "添加",
+    "pendingRemove": "移除",
+    "noDescription": "暂无描述",
+    "memberCount": "{{count}} 台主机",
+    "selectedCount": "已选择 {{count}} 台（含筛选隐藏项）",
+    "search": "搜索集群",
+    "searchMembers": "搜索主机名、地址或 ID",
+    "tableView": "表格",
+    "cardView": "卡片",
+    "noMatchingMembers": "没有匹配的主机，已选中的隐藏项仍保留。",
+    "listLoadFailed": "集群加载失败，请重试以查看当前数据。",
+    "detailLoadFailed": "集群详情加载失败，当前成员不可用。",
+    "membersLoadFailed": "无法核对成员和主机列表，重新加载成功前不能保存。",
+    "partial": "部分变更未确认成功，已重新读取当前成员，请核对后再保存。",
+    "unresolved": "仍有 {{count}} 项成员变更未完成。",
+    "reconcileFailed": "变更可能已生效，但无法核对当前成员。请重新加载后再提交。",
     "title": "集群管理",
     "create": "新建集群",
     "edit": "编辑集群",
@@ -1319,6 +1413,7 @@
     }
   },
   "audit": {
+    "fetchFailed": "审计记录加载失败，请重试核对当前数据。",
     "title": "审计日志",
     "fetchError": "获取审计日志失败",
     "filterAction": "筛选操作",
@@ -1536,6 +1631,12 @@
     "executionHistory": "执行历史"
   },
   "task": {
+    "composer": {
+      "newTask": "新建任务", "source": "脚本来源", "targets": "执行目标", "options": "参数与选项", "review": "核对请求", "back": "上一步", "next": "下一步",
+      "catalogFailed": "执行选项加载失败，请重试后继续。", "scriptFailed": "无法核对所选脚本或参数，请选择可用脚本。", "targetsRequired": "请至少选择一个目标。",
+      "dynamicTargets": "此处为当前成员选择，并非冻结的执行目标；服务端派发时将解析并核对目标。", "noParameters": "此脚本未检测到参数。",
+      "explicitExecute": "请核对此请求，明确执行前不会运行；修改内容后需重新核对。", "showValues": "显示参数值", "hideValues": "隐藏参数值", "listFailed": "任务历史加载失败，请重试查看当前记录。"
+    },
     "confirmation": {
       "status": "风险确认：{{status}}",
       "pending": "等待本人确认",
@@ -1750,6 +1851,9 @@
         "code": "使用 JavaScript / Python 进行数据转换（目前不可运行或发布）"
       },
       "category": {
+        "host": "主机操作",
+        "data": "数据处理",
+        "ai": "AI",
         "entry": "入口",
         "execute": "执行",
         "flow": "流程",
@@ -1967,6 +2071,8 @@
       "durationSecRequired": "请输入等待时长",
       "durationSecHint": "1..3600 秒；每 500ms 检查一次取消，取消不会被 sleep 卡住",
       "advanced": "高级",
+      "sideEffectRetryHint": "主机执行、通知和代码不提供自动重试。历史值暂保留，外部执行结果未知时不能重复操作。",
+      "duplicateParameter": "参数名去除首尾空格后不能重复，请修正后保存。",
       "outputVar": "输出变量名",
       "outputVarHint": "以 nodes.<key>.output 形式被下游引用，不得与节点 key 相同",
       "retryMax": "重试次数",
@@ -2068,6 +2174,7 @@
       "discarded": "已重载服务端草稿"
     },
     "run": {
+      "previewIncomplete": "预览不完整：仅展示可用输入，不代表上游输出、解析后的执行详情或执行成功。",
       "outputPreview": "当前仅有已保存的预览，不是完整节点输出。",
       "outputDamaged": "已保存的节点输出损坏，无法读取；这不表示节点没有输出。",
       "title": "运行记录",
@@ -2143,6 +2250,20 @@
     "approval": {
       "title": "工作流审批",
       "confirmationKinds": "业务确认用于继续计划中的工作流步骤。危险执行需单独核对最终执行意图和目标，由本人确认；风险确认有有效期，且只能消费一次。",
+      "actionUnavailable": "当前操作不可用，请刷新核对确认状态。",
+      "frozenScript": "冻结的脚本预览",
+      "frozenTargets": "冻结的目标及代次",
+      "interpreter": "冻结的解释器",
+      "timeout": "冻结的超时（秒）",
+      "unavailable": {
+        "APPROVAL_DATA_UNAVAILABLE": "无法核对确认数据。",
+        "APPROVAL_NOT_PENDING": "此确认已经结束。",
+        "APPROVAL_EXPIRED": "此确认已经过期。",
+        "RUN_NOT_ACTIONABLE": "当前运行无法接受确认。",
+        "CONFIRMATION_ACCOUNT_MISMATCH": "仅发起此运行的账号可确认该执行意图。",
+        "DISPATCH_INTENT_UNVERIFIABLE": "无法核对冻结的执行意图，请勿重建或重新提交。"
+      },
+      "missingContext": "确认上下文不完整，仍可查看已有详情。",
       "fetchError": "获取待审批列表失败",
       "dataUnavailable": "审批数据不可用，无法确认审批内容。请稍后重试或联系管理员。",
       "restrictedReason": "无权查看审批详情，可以拒绝但不能批准。",

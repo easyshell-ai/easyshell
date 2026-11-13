@@ -34,14 +34,14 @@ describe('task list failures', () => {
     else vi.mocked(getTaskList).mockRejectedValueOnce(kind === 'http' ? { response: { data: { code: 503 } } } : new Error('offline'));
     vi.mocked(getTaskList).mockResolvedValueOnce({ code: 200, data: [] } as never);
     render(<MemoryRouter><TaskPage /></MemoryRouter>);
-    const error = kind === 'network' ? 'Unable to load data. Check your connection and retry; contact an administrator if the problem persists.' : 'Permissions or resource identity cannot currently be verified. Please contact an administrator.';
+    const error = 'task.composer.listFailed';
     const alert = (await screen.findByText(error)).closest('[role="alert"]') as HTMLElement;
     expect(alert).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.queryByText(/Historical tasks whose identity/)).toBeNull();
     fireEvent.click(within(alert).getByRole('button', { name: /refresh/i }));
     expect(await screen.findByRole('table')).toBeTruthy();
-    expect(screen.getByText(/Historical tasks whose identity/)).toBeTruthy();
+    expect(screen.queryByText(/Historical tasks whose identity/)).toBeNull();
     expect(getTaskList).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(error)).toBeNull();
   });
@@ -49,11 +49,11 @@ describe('task list failures', () => {
   it.each([
     ['empty', []],
     ['non-empty', [{ id: 'task-1', name: 'Visible task', status: 0, successCount: 0, failedCount: 0, totalCount: 1 }]],
-  ])('shows the visibility notice for a successful %s list', async (_label, tasks) => {
+  ])('shows global history without obsolete visibility claims for a successful %s list', async (_label, tasks) => {
     vi.mocked(getTaskList).mockResolvedValue({ code: 200, data: tasks } as never);
     render(<MemoryRouter><TaskPage /></MemoryRouter>);
-    expect(await screen.findByText('Historical tasks whose identity has not been verified and workflow tasks are temporarily not shown in this list. The data has not been deleted.')).toBeTruthy();
-    expect(screen.getByRole('table')).toBeTruthy();
+    expect(await screen.findByRole('table')).toBeTruthy();
+    expect(screen.queryByText(/Historical tasks whose identity/)).toBeNull();
     if (tasks.length) expect(screen.getByText('Visible task')).toBeTruthy();
   });
 });

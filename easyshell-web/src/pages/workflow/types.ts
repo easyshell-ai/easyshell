@@ -392,8 +392,8 @@ export interface WorkflowRunDetail {
 export interface WorkflowTestRun {
   nodeKey: string;
   nodeType: WorkflowNodeType | string;
-  /** ok / blocked */
-  status: string;
+  /** incomplete is input-only preview, not execution proof. */
+  status: 'ok' | 'blocked' | 'incomplete' | 'unavailable' | string;
   riskLevel?: string | null;
   /** 只存模式串，禁止存命令原文（§6.2 / B2 #13） */
   riskMatches?: string[] | null;
@@ -409,6 +409,10 @@ export interface WorkflowTestRun {
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timeout' | 'cancelled';
 
 export interface WorkflowApproval {
+  canApprove?: boolean;
+  canReject?: boolean;
+  approveUnavailableReason?: string | null;
+  rejectUnavailableReason?: string | null;
   id: number;
   runId: string;
   workflowId?: number | null;

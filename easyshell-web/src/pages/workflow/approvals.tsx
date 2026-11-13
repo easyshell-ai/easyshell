@@ -24,7 +24,7 @@ import './workflow.css';
 
 const { Text } = Typography;
 type ApprovalItem = WorkflowApproval & { canApprove?: boolean; canReject?: boolean };
-const isRestricted = (item: ApprovalItem) => item.canApprove === false || !item.title || !item.nodeType || !item.runId;
+const missingContext = (item: ApprovalItem) => !item.title || !item.nodeType || !item.runId;
 
 /** 工作流审批中心（仿 pages/ai/approval.tsx：待我审批 + 通过/拒绝） */
 const WorkflowApprovalsPage: React.FC = () => {
@@ -35,6 +35,10 @@ const WorkflowApprovalsPage: React.FC = () => {
   const [detail, setDetail] = useState<ApprovalItem | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const generation = useRef(0);
+  const pendingRef = useRef(new Set<number>());
+  const [pendingIds, setPendingIds] = useState<number[]>([]);
+  const [staleIds, setStaleIds] = useState<number[]>([]);
+  const reason = (item: ApprovalItem, action: 'approve' | 'reject') => t(`workflow.approval.unavailable.${action === 'approve' ? item.approveUnavailableReason : item.rejectUnavailableReason}`, { defaultValue: t('workflow.approval.actionUnavailable') });
 
   const fetchApprovals = useCallback(() => {
     const current = ++generation.current;
@@ -47,13 +51,12 @@ const WorkflowApprovalsPage: React.FC = () => {
           setApprovals(items);
           setDetail((previous) => previous ? items.find((item) => item.id === previous.id) ?? null : null);
           setUnavailable(false);
+          setStaleIds([]);
         } else {
-          setApprovals([]);
-          setDetail(null);
           setUnavailable(true);
         }
       })
-      .catch(() => { if (current === generation.current) { setApprovals([]); setDetail(null); setUnavailable(true); } })
+      .catch(() => { if (current === generation.current) setUnavailable(true); })
       .finally(() => { if (current === generation.current) setLoading(false); });
   }, [t]);
 
@@ -65,32 +68,31 @@ const WorkflowApprovalsPage: React.FC = () => {
 
   const decide = useCallback(
     async (approval: ApprovalItem, decision: 'approved' | 'rejected') => {
-      if (decision === 'approved' && isRestricted(approval) || decision === 'rejected' && approval.canReject === false) return;
+      const current = approvals.find(item => item.id === approval.id);
+      if (!current || pendingRef.current.has(approval.id) || staleIds.includes(approval.id) || current.status !== 'pending' || (decision === 'approved' ? current.canApprove !== true : current.canReject !== true)) return;
+      pendingRef.current.add(approval.id); setPendingIds([...pendingRef.current]);
       try {
       const res = await decideWorkflowApproval(approval.id, { decision });
       if (res.code === 200) {
+        setStaleIds(ids => [...ids, approval.id]);
         message.success(decision === 'approved' ? t('workflow.approval.approveSuccess') : t('workflow.approval.rejectSuccess'));
         fetchApprovals();
       } else if (res.code === 409) {
         message.warning(t('workflow.approval.decided'));
+        setStaleIds(ids => [...ids, approval.id]); fetchApprovals();
       } else if (res.code === 403) {
-        generation.current++;
-        setLoading(false);
-        setApprovals([]);
-        setDetail(null);
-        setUnavailable(true);
+        setStaleIds(ids => [...ids, approval.id]); fetchApprovals();
       } else {
         message.error(res.message || t('workflow.approval.decideFailed'));
       }
       } catch {
-        generation.current++;
-        setLoading(false);
-        setApprovals([]);
-        setDetail(null);
-        setUnavailable(true);
+        message.error(t('workflow.approval.decideFailed'));
+        setStaleIds(ids => [...ids, approval.id]); fetchApprovals();
+      } finally {
+        pendingRef.current.delete(approval.id); setPendingIds([...pendingRef.current]);
       }
     },
-    [fetchApprovals, t]
+    [fetchApprovals, t, approvals, staleIds]
   );
 
   const columns: ColumnsType<ApprovalItem> = [
@@ -101,7 +103,7 @@ const WorkflowApprovalsPage: React.FC = () => {
       ellipsis: true,
       render: (title: string, record) => (
         <Space direction="vertical" size={0}>
-          {isRestricted(record) ? <Text>{t('workflow.approval.restrictedReason')}</Text> : <>
+          {missingContext(record) ? <Text>{t('workflow.approval.missingContext')}</Text> : <>
           <Text strong style={{ color: token.colorText }}>{title}</Text>
           <Text type="secondary" style={{ fontSize: 12 }}>
             {record.workflowName || `#${record.workflowId ?? '-'}`} · {record.nodeKey}
@@ -115,15 +117,15 @@ const WorkflowApprovalsPage: React.FC = () => {
       dataIndex: 'nodeType',
       key: 'nodeType',
       width: 110,
-      render: (type: string, record) => isRestricted(record) ? '-' : t(`workflow.node.type.${type}`, type),
+      render: (type: string) => type ? t(`workflow.node.type.${type}`, type) : '—',
     },
     {
       title: t('workflow.approval.col.risk'),
       dataIndex: 'riskLevel',
       key: 'riskLevel',
       width: 110,
-      render: (level: string | null, record) =>
-        !isRestricted(record) && level ? (
+      render: (level: string | null) =>
+        level ? (
           <Tag color={level === 'BANNED' ? 'purple' : level === 'HIGH' ? 'red' : level === 'MEDIUM' ? 'orange' : 'green'}>
             {level}
           </Tag>
@@ -157,24 +159,16 @@ const WorkflowApprovalsPage: React.FC = () => {
       key: 'action',
       width: 200,
       render: (_, record) => (
-        <Space>
-          <Button type="link" size="small" disabled={isRestricted(record)} onClick={() => setDetail(record)}>
+        <Space orientation="vertical" size={6}>
+          <Button type="link" size="small" onClick={() => setDetail(record)}>
             {t('common.detail')}
           </Button>
-          <Popconfirm
-            disabled={isRestricted(record)}
-            title={t('workflow.approval.confirmApprove')}
-            description={t('workflow.approval.confirmApproveDesc')}
-            okText={t('common.confirm')}
-            cancelText={t('common.cancel')}
-            onConfirm={() => void decide(record, 'approved')}
-          >
-            <Button type="primary" size="small" disabled={isRestricted(record)} icon={<CheckCircleOutlined />}>
+            <Button onClick={() => setDetail(record)} title={record.canApprove !== true ? reason(record, 'approve') : undefined} type="primary" size="small" loading={pendingIds.includes(record.id)} disabled={record.canApprove !== true || staleIds.includes(record.id) || record.status !== 'pending'} icon={<CheckCircleOutlined />}>
               {t('workflow.approval.approve')}
             </Button>
-          </Popconfirm>
+          {record.canApprove !== true && <Text type="secondary" style={{ display: 'block', minWidth: 180, whiteSpace: 'normal' }}>{reason(record, 'approve')}</Text>}
           <Popconfirm
-            disabled={record.canReject === false}
+            disabled={record.canReject !== true || pendingIds.includes(record.id) || staleIds.includes(record.id)}
             title={t('workflow.approval.confirmReject')}
             description={t('workflow.approval.confirmRejectDesc')}
             okText={t('common.confirm')}
@@ -182,7 +176,7 @@ const WorkflowApprovalsPage: React.FC = () => {
             okButtonProps={{ danger: true }}
             onConfirm={() => void decide(record, 'rejected')}
           >
-            <Button danger size="small" disabled={record.canReject === false} icon={<CloseCircleOutlined />}>
+            <Button title={record.canReject !== true ? reason(record, 'reject') : undefined} danger size="small" disabled={record.canReject !== true || pendingIds.includes(record.id) || staleIds.includes(record.id) || record.status !== 'pending'} icon={<CloseCircleOutlined />}>
               {t('workflow.approval.reject')}
             </Button>
           </Popconfirm>
@@ -217,12 +211,12 @@ const WorkflowApprovalsPage: React.FC = () => {
 
       <Modal
         title={t('workflow.approval.detailTitle')}
-        open={!!detail && !isRestricted(detail)}
+        open={!!detail}
         onCancel={() => setDetail(null)}
         footer={null}
         width={640}
       >
-        {detail && !isRestricted(detail) && (
+        {detail && (
           <Descriptions size="small" column={1}>
             <Descriptions.Item label={t('workflow.approval.col.title')}>{detail.title}</Descriptions.Item>
             <Descriptions.Item label={t('workflow.run.col.nodeKey')}>{detail.nodeKey}</Descriptions.Item>
@@ -233,11 +227,17 @@ const WorkflowApprovalsPage: React.FC = () => {
             </Descriptions.Item>
             <Descriptions.Item label={t('workflow.approval.detail')}>
               {detail.detail ? (
-                <pre className="wf-inline-json">{JSON.stringify(detail.detail, null, 2)}</pre>
+                <pre className="wf-inline-json">{detail.detail.format === 'text' && typeof detail.detail.text === 'string' ? detail.detail.text : JSON.stringify(Object.fromEntries(Object.entries(detail.detail).filter(([key]) => key !== 'detailHmac')), null, 2)}</pre>
               ) : (
                 t('workflow.approval.dataUnavailable')
               )}
             </Descriptions.Item>
+            {detail.nodeType === 'script-exec' && <>
+              <Descriptions.Item label={t('workflow.approval.frozenScript')}><pre className="wf-inline-json">{typeof detail.detail?.scriptPreview === 'string' ? detail.detail.scriptPreview : t('workflow.approval.missingContext')}</pre></Descriptions.Item>
+              <Descriptions.Item label={t('workflow.approval.frozenTargets')}><pre className="wf-inline-json">{Array.isArray(detail.detail?.targets) ? JSON.stringify(detail.detail.targets, null, 2) : t('workflow.approval.missingContext')}</pre></Descriptions.Item>
+              <Descriptions.Item label={t('workflow.approval.interpreter')}>{typeof detail.detail?.scriptType === 'string' ? detail.detail.scriptType : '—'}</Descriptions.Item>
+              <Descriptions.Item label={t('workflow.approval.timeout')}>{typeof detail.detail?.timeoutSeconds === 'number' ? detail.detail.timeoutSeconds : '—'}</Descriptions.Item>
+            </>}
             {detail.status === 'pending' && (
               <Descriptions.Item label={t('common.actions')}>
                 <Alert
@@ -247,13 +247,15 @@ const WorkflowApprovalsPage: React.FC = () => {
                   style={{ marginBottom: 12 }}
                 />
                 <Space>
-                  <Button type="primary" onClick={() => { void decide(detail, 'approved'); setDetail(null); }}>
+                  <Button type="primary" disabled={detail.canApprove !== true || pendingIds.includes(detail.id) || staleIds.includes(detail.id)} onClick={() => { void decide(detail, 'approved'); }}>
                     {t('workflow.approval.approve')}
                   </Button>
-                  <Button danger disabled={detail.canReject === false} onClick={() => { void decide(detail, 'rejected'); setDetail(null); }}>
+                  <Button danger disabled={detail.canReject !== true || pendingIds.includes(detail.id) || staleIds.includes(detail.id)} onClick={() => { void decide(detail, 'rejected'); }}>
                     {t('workflow.approval.reject')}
                   </Button>
                 </Space>
+                {detail.canApprove !== true && <Alert type="info" title={reason(detail, 'approve')} />}
+                {detail.canReject !== true && <Alert type="info" title={reason(detail, 'reject')} />}
               </Descriptions.Item>
             )}
           </Descriptions>

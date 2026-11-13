@@ -47,6 +47,16 @@ export const hostStatusMap: Record<number, StatusEntry> = {
  * Provision status for host deployment
  */
 export const provisionStatusMap: Record<string, StatusEntry> = {
+  SAVED: { color: 'default', text: 'host.provisionStates.SAVED' },
+  QUEUED: { color: 'processing', text: 'host.provisionStates.QUEUED' },
+  PREFLIGHT: { color: 'processing', text: 'host.provisionStates.PREFLIGHT' },
+  CHECKING_TARGET: { color: 'processing', text: 'host.provisionStates.CHECKING_TARGET' },
+  FRESH_INSTALL_ELIGIBLE: { color: 'default', text: 'host.provisionStates.FRESH_INSTALL_ELIGIBLE' },
+  EXISTING_INSTALLATION: { color: 'warning', text: 'host.provisionStates.EXISTING_INSTALLATION' },
+  RECONCILIATION_INCONCLUSIVE: { color: 'warning', text: 'host.provisionStates.RECONCILIATION_INCONCLUSIVE' },
+  INSTALLED_UNVERIFIED: { color: 'warning', text: 'host.provisionStates.INSTALLED_UNVERIFIED' },
+  BLOCKED_EXISTING_INSTALLATION: { color: 'warning', text: 'host.provisionStates.BLOCKED_EXISTING_INSTALLATION' },
+  INTERRUPTED_UNKNOWN: { color: 'warning', text: 'host.provisionStates.INTERRUPTED_UNKNOWN' },
   PENDING: { color: 'default', text: 'status.provision.pending', icon: React.createElement(SyncOutlined, { spin: true }) },
   CONNECTING: { color: 'processing', text: 'status.provision.connecting', icon: React.createElement(LoadingOutlined) },
   UPLOADING: { color: 'processing', text: 'status.provision.uploading', icon: React.createElement(LoadingOutlined) },

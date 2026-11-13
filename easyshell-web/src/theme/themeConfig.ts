@@ -379,7 +379,7 @@ export const darkTheme: ThemeConfig = {
       blockRadius: 6,
       paragraphLiHeight: 12,
     },
-    Tooltip: { colorBgSpotlight: '#121212', maxWidth: 250 },
+    Tooltip: { colorBgSpotlight: '#121212', colorTextLightSolid: '#f4f4f6', maxWidth: 250 },
     Divider: { colorSplit: '#1b1c1e' },
     Steps: { colorBgContainer: '#0d0d0d', navArrowColor: '#9c9c9d' },
     Timeline: { itemPaddingBottom: 16, tailColor: '#1b1c1e', dotBg: '#101111' },
@@ -659,7 +659,7 @@ export const lightTheme: ThemeConfig = {
       blockRadius: 6,
       paragraphLiHeight: 12,
     },
-    Tooltip: { colorBgSpotlight: '#ffffff', maxWidth: 250 },
+    Tooltip: { colorBgSpotlight: '#171717', colorTextLightSolid: '#ffffff', maxWidth: 250 },
     Divider: { colorSplit: '#f0f0f0' },
   },
 };

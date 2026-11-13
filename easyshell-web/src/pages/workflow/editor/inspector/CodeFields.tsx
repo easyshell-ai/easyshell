@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Form, Input, InputNumber, Select, Typography } from 'antd';
 import { CodeOutlined } from '@ant-design/icons';
 import CodeMirror from '@uiw/react-codemirror';
@@ -21,6 +21,7 @@ export interface CodeFieldsProps {
   groups: WorkflowVariableGroup[];
   inputs: Record<string, string>;
   onInputsChange: (next: Record<string, string>) => void;
+  onInputsValidityChange?: (valid: boolean) => void;
 }
 
 const SKELETONS: Record<'javascript' | 'python', string> = {
@@ -54,7 +55,9 @@ const CodeEditor: React.FC<CodeEditorProps> = ({ value, onChange, id, language, 
   />
 );
 
-export const CodeFields: React.FC<CodeFieldsProps> = ({ workflowId: providedId, groups, inputs, onInputsChange }) => {
+export const CodeFields: React.FC<CodeFieldsProps> = ({ workflowId: providedId, groups, inputs, onInputsChange, onInputsValidityChange }) => {
+  const [inputsValid, setInputsValid] = useState(true);
+  const validityChanged = useCallback((valid: boolean) => { setInputsValid(valid); onInputsValidityChange?.(valid); }, [onInputsValidityChange]);
   const { t } = useTranslation();
   const { id } = useParams();
   const workflowId = providedId ?? Number(id);
@@ -95,7 +98,7 @@ export const CodeFields: React.FC<CodeFieldsProps> = ({ workflowId: providedId, 
   }, [workflowId, code, language, sample, timeoutSec]);
 
   const runSample = async () => {
-    if (pending.current || !validId || !code?.trim() || !input) return;
+    if (pending.current || !inputsValid || !validId || !code?.trim() || !input) return;
     setOutput(undefined);
     setError('');
     if (typeof timeoutSec !== 'number' || !Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 5) {
@@ -140,6 +143,7 @@ export const CodeFields: React.FC<CodeFieldsProps> = ({ workflowId: providedId, 
         <ParametersEditor
           value={inputs}
           onChange={onInputsChange}
+          onValidityChange={validityChanged}
           groups={groups}
           ariaLabel={t('workflow.code.inputs')}
           addLabel={t('workflow.code.addInput')}
@@ -180,7 +184,7 @@ export const CodeFields: React.FC<CodeFieldsProps> = ({ workflowId: providedId, 
       <Form.Item label={t('workflow.code.sampleInput', { defaultValue: 'Sample input (JSON object)' })} validateStatus={input ? undefined : 'error'} help={input ? undefined : t('workflow.code.sampleInvalid')}>
         <Input.TextArea aria-label={t('workflow.code.sampleInput', { defaultValue: 'Sample input (JSON object)' })} value={sample} onChange={(event) => setSample(event.target.value)} rows={4} style={{ fontFamily: 'monospace' }} />
       </Form.Item>
-      <Button htmlType="button" loading={loading} disabled={loading || !validId || !code?.trim() || !input} onClick={() => void runSample()}>
+      <Button htmlType="button" loading={loading} disabled={loading || !inputsValid || !validId || !code?.trim() || !input} onClick={() => void runSample()}>
         {t('workflow.code.sampleRun', { defaultValue: 'Run sample' })}
       </Button>
       {error && <Alert type="error" showIcon message={error} />}

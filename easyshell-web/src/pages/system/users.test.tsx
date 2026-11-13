@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanupSystemTest } from './cleanupSystemTest';
 import Users from './users';
 import { createUser, getUserList } from '../../api/system';
 
@@ -9,10 +10,14 @@ vi.mock('../../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: 
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
 });
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(async () => {
+  await cleanupSystemTest();
+  vi.resetAllMocks();
+});
 describe('equal global accounts', () => {
   it('creates an account without role configuration or a role payload', async () => {
-    vi.mocked(getUserList).mockResolvedValue({ code: 200, data: [{ id: 1, username: 'Existing', role: 'viewer', status: 1 }] } as never);
+    vi.mocked(getUserList).mockResolvedValueOnce({ code: 200, data: [{ id: 1, username: 'Existing', role: 'viewer', status: 1 }] } as never)
+      .mockResolvedValueOnce({ code: 200, data: [{ id: 1, username: 'Existing', status: 1 }, { id: 2, username: 'new-account', status: 1 }] } as never);
     vi.mocked(createUser).mockResolvedValue({ code: 200 } as never);
     render(<Users />);
     await screen.findByText('Existing');
@@ -24,5 +29,10 @@ describe('equal global accounts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'common.create' }));
     await waitFor(() => expect(createUser).toHaveBeenCalled());
     expect(vi.mocked(createUser).mock.calls[0][0]).not.toHaveProperty('role');
+    // The POST call alone does not prove its continuation has finished: it
+    // creates a static success message and starts a second list request.
+    await screen.findByText('users.createSuccess');
+    await screen.findByText('new-account');
+    expect(getUserList).toHaveBeenCalledTimes(2);
   });
 });

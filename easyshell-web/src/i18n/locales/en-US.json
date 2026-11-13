@@ -101,7 +101,15 @@
     "copyFailed": "Copy failed"
   },
   "nav": {
+    "script_library": "Script library",
+    "ai_schedules": "AI schedules",
+    "task_confirmations": "Task confirmations",
+    "workflow_confirmations": "Workflow confirmations",
+    "run_detail": "Run details",
     "group": {
+      "automation": "Automation",
+      "ai_workspace": "AI workspace",
+      "operations": "Operations",
       "overview": "OVERVIEW",
       "infrastructure": "INFRASTRUCTURE",
       "devops": "OPERATIONS",
@@ -116,27 +124,33 @@
     "cluster": "Clusters",
     "audit": "Audit Log",
     "ai": "AI Ops",
-    "ai_chat": "AI Chat",
+    "ai_chat": "Assistant",
     "ai_scheduled": "Scheduled Tasks",
-    "ai_reports": "Inspect Reports",
+    "ai_reports": "AI reports",
     "ai_approval": "Approvals",
-    "system": "System",
-    "system_users": "Users",
+    "system": "Settings",
+    "system_users": "Accounts",
     "system_config": "Configuration",
-    "system_ai": "AI Settings",
-    "system_bot": "Bot Channels",
+    "system_ai": "Models and providers",
+    "system_bot": "Integrations",
     "system_risk": "Risk Control",
-    "system_agents": "Agent Manager",
+    "system_agents": "AI agents",
     "system_memory": "Memory Store",
     "system_sop": "SOP Manager",
     "terminal": "Terminal",
     "host_detail": "Host Detail",
     "workflow": "Workflows",
     "workflow_editor": "Workflow editor",
-    "workflow_run": "Runs",
+    "workflow_run": "Workflow runs",
     "workflow_approvals": "Workflow approvals"
   },
   "header": {
+    "help": "Help",
+    "external_link": "External link",
+    "account_menu": "Account menu: {{username}}",
+    "sidebar_navigation": "Sidebar navigation",
+    "top_navigation": "Top navigation",
+    "main_content": "Main content",
     "switch_to_en": "Switch to English",
     "switch_to_zh": "切换到中文",
     "theme_light": "Switch to light mode",
@@ -223,6 +237,13 @@
     }
   },
   "config": {
+    "supportAndTiming": "Support / application timing",
+    "dedicatedSettings": "Open dedicated settings",
+    "secretConfigured": "Configured. Leave untouched to preserve it; enter a new value only to replace it.",
+    "unsupportedControl": "Unavailable for the current catalog/model. The original value is preserved when saving other settings.",
+    "constraintFailed": "This value does not meet the catalog type, range or allowed-value constraints.",
+    "metadataReadOnly": "Read only here: this key requires a supported catalog definition and generic write surface. Credentials use their dedicated settings page.",
+    "catalogFailed": "Settings metadata could not be verified. Editing is disabled until a successful reload.",
     "secretHint": "Leave blank to keep the existing secret. Enter a new value to replace it; this item is not saved while blank.",
     "secretPlaceholder": "Enter a new secret to replace the stored value",
     "secretUnchanged": "Secret unchanged. Enter a new value before saving this item.",
@@ -414,6 +435,7 @@
     }
   },
   "aiConfig": {
+    "admissionHint": "Applies to newly admitted chat and embedding calls. Operations already admitted may continue.",
     "title": "AI Model Configuration",
     "saveConfig": "Save Config",
     "fetchError": "Failed to fetch AI configuration",
@@ -791,6 +813,8 @@
   },
   "components": {
     "toolCall": {
+      "received": "Result received",
+      "noResult": "No result received",
       "params": "Params:",
       "result": "Result:"
     },
@@ -804,6 +828,7 @@
     }
   },
   "chat": {
+    "stopped": "Response stopped locally. This answer may be incomplete; operations already started may continue.",
     "stopStreamBeforeDelete": "Stop the active response before deleting this conversation.",
     "waitForSessionDelete": "Wait for the conversation deletion to finish before sending a message.",
     "prompt1": "Check system status on all servers",
@@ -828,7 +853,7 @@
     "chat": {
       "input_placeholder": "Type a message, press Enter to send...",
       "send": "Send",
-      "stop": "Stop",
+      "stop": "Stop response",
       "thinking": "Thinking...",
       "iteration": "Iteration {{current}}/{{max}}",
       "reflection": "Reflection",
@@ -1090,6 +1115,49 @@
     "heartbeat": "Heartbeat"
   },
   "host": {
+    "eligibilityUnavailable": "Current eligibility evidence is unavailable or an attempt is active. Refresh the connection record; Agent IDs do not establish managed installation ownership.",
+    "inspectTarget": "Inspect target (read only)",
+    "attemptHistory": "Attempt history",
+    "attemptHistoryFailed": "Attempt history could not be verified. Refresh to retry.",
+    "olderAttempts": "Older attempts",
+    "attemptActor": "Initiated by",
+    "targetRevision": "Target revision",
+    "operation": "Operation",
+    "attemptDeadline": "Deadline",
+    "attemptFinished": "Finished at",
+    "stageHistory": "Stage history (public codes)",
+    "reviewReinstall": "Review reinstall eligibility",
+    "reviewUninstall": "Review uninstall eligibility",
+    "managedReview": "Review frozen managed operation",
+    "managedUnavailable": "This operation is unavailable or its result cannot be verified. A proven managed installation is required; legacy records cannot be adopted by Agent ID. Refresh before retrying.",
+    "batchResult": "Deployment accepted for {{accepted}} records; {{rejected}} records were not accepted. Review each record before retrying.",
+    "writeUncertain": "The request outcome could not be verified. Your draft is retained. Reload connection records before retrying; records may already have been saved.",
+    "agentsLoadFailed": "Unable to refresh registered Agents. Previously loaded data may be stale; retry to verify it.",
+    "noMatchingRecords": "No matching records",
+    "serverUrlAdvisory": "No server URL is stored in these settings. An environment value may apply; deployment preflight checks the effective runtime configuration.",
+    "registeredAgents": "Registered Agents",
+    "connectionRecords": "Connection records",
+    "separateIdentity": "SSH connection records and registered Agents are separate identities. Installation does not prove Agent registration.",
+    "searchRecords": "Search name or address",
+    "archiveRecord": "Archive record",
+    "archived": "Archived",
+    "attempt": "Latest attempt",
+    "attemptSummary": "Attempt result",
+    "legacyUnverified": "Historical / unverified",
+    "pollUnknown": "Current attempt status is unknown. Refresh before taking further action; no automatic retry was submitted.",
+    "importSaved": "Saved {{count}} connection records; {{errors}} rows need correction. Import does not deploy.",
+    "provisionStates": {
+      "CHECKING_TARGET": "Checking target",
+      "FRESH_INSTALL_ELIGIBLE": "Inspection allows fresh installation",
+      "EXISTING_INSTALLATION": "Existing installation detected",
+      "RECONCILIATION_INCONCLUSIVE": "Inspection inconclusive",
+      "SAVED": "Saved",
+      "QUEUED": "Queued",
+      "PREFLIGHT": "Checking installation",
+      "INSTALLED_UNVERIFIED": "Installed; Agent not verified",
+      "BLOCKED_EXISTING_INSTALLATION": "Existing installation requires review",
+      "INTERRUPTED_UNKNOWN": "Interrupted; outcome unknown"
+    },
     "title": "Host Management",
     "credentialListUnavailable": "Connected agents are shown. Historical credentials cannot be reliably associated with these host identities.",
     "credentialOwnershipUnknown": "Historical credentials cannot be bound to a current host by IP alone. Verify the host identity before taking action.",
@@ -1198,6 +1266,13 @@
     "confirmDeleteCredential": "Confirm delete this pending host record?"
   },
   "script": {
+    "unsavedTitle": "Discard unsaved changes?",
+    "unsavedBody": "Your draft has not been saved. Leaving will discard these changes.",
+    "discard": "Discard and leave",
+    "saveAndRun": "Save and run",
+    "run": "Run",
+    "useTemplate": "Use template",
+    "library": "Script library",
     "title": "Script Management",
     "create": "New Script",
     "edit": "Edit Script",
@@ -1246,6 +1321,8 @@
       "generate": "Generate",
       "generating": "Generating...",
       "apply": "Apply to Editor",
+      "applyPartial": "Apply partial draft",
+      "stoppedPartial": "Generation stopped locally. Partial output may be incomplete; applying it only copies it into your editor draft.",
       "applySuccess": "Applied to editor successfully",
       "parseFailed": "Failed to parse AI response, please try again",
       "noContent": "No content generated yet",
@@ -1276,6 +1353,23 @@
     }
   },
   "cluster": {
+    "unresolvedChanges": "Unresolved membership changes",
+    "pendingAdd": "Add",
+    "pendingRemove": "Remove",
+    "noDescription": "No description",
+    "memberCount": "{{count}} hosts",
+    "selectedCount": "{{count}} selected (including hidden matches)",
+    "search": "Search clusters",
+    "searchMembers": "Search hostname, address or ID",
+    "tableView": "Table",
+    "cardView": "Cards",
+    "noMatchingMembers": "No matching hosts. Hidden selections are preserved.",
+    "listLoadFailed": "Unable to load clusters. Retry to view current data.",
+    "detailLoadFailed": "Unable to load this cluster. Membership is unavailable.",
+    "membersLoadFailed": "Unable to verify membership and host catalog. Saving is blocked until reloaded.",
+    "partial": "Some changes were not confirmed. Current membership has been reloaded; review before saving again.",
+    "unresolved": "{{count}} membership changes remain unresolved.",
+    "reconcileFailed": "Changes may have been applied, but current membership could not be verified. Reload before submitting again.",
     "title": "Cluster Management",
     "create": "New Cluster",
     "edit": "Edit Cluster",
@@ -1319,6 +1413,7 @@
     }
   },
   "audit": {
+    "fetchFailed": "Unable to load audit records. Retry to verify current data.",
     "title": "Audit Log",
     "fetchError": "Failed to fetch audit log",
     "filterAction": "Filter Action",
@@ -1536,6 +1631,12 @@
     "executionHistory": "Execution History"
   },
   "task": {
+    "composer": {
+      "newTask": "New task", "source": "Script source", "targets": "Targets", "options": "Parameters and options", "review": "Review", "back": "Back", "next": "Next",
+      "catalogFailed": "Unable to load execution options. Retry before continuing.", "scriptFailed": "The selected script or its parameters could not be verified. Choose an available script.", "targetsRequired": "Select at least one target.",
+      "dynamicTargets": "These are current membership selections, not frozen execution targets. The server resolves and verifies targets when dispatching.", "noParameters": "This script has no detected parameters.",
+      "explicitExecute": "Review this request. Nothing runs until you explicitly execute; edits invalidate this review.", "showValues": "Reveal parameter values", "hideValues": "Hide parameter values", "listFailed": "Unable to load task history. Retry to view current records."
+    },
     "confirmation": {
       "status": "Risk confirmation: {{status}}",
       "pending": "Awaiting your confirmation",
@@ -1750,6 +1851,9 @@
         "code": "Transform data with JavaScript or Python (currently unavailable to run or publish)"
       },
       "category": {
+        "host": "Host operations",
+        "data": "Data processing",
+        "ai": "AI",
         "entry": "Entry",
         "execute": "Execute",
         "flow": "Flow",
@@ -1967,6 +2071,8 @@
       "durationSecRequired": "Please enter a duration",
       "durationSecHint": "1..3600 seconds; cancellation is checked every 500ms so it is never stuck behind a sleep",
       "advanced": "Advanced",
+      "sideEffectRetryHint": "Automatic retry is unavailable for host execution, notifications and code. Existing legacy values are preserved; unknown effects must not be repeated.",
+      "duplicateParameter": "Parameter names must be unique, including after trimming spaces. Resolve the duplicate before saving.",
       "outputVar": "Output variable",
       "outputVarHint": "Referenced downstream as nodes.<key>.output; must differ from the node key",
       "retryMax": "Retries",
@@ -2068,6 +2174,7 @@
       "discarded": "Server draft reloaded"
     },
     "run": {
+      "previewIncomplete": "Incomplete preview: only available input is shown. This does not prove upstream output, resolved execution details or successful execution.",
       "outputPreview": "Only a stored preview is available; this is not the complete node output.",
       "outputDamaged": "The saved node output is damaged and cannot be read. This is not an empty output.",
       "title": "Runs",
@@ -2142,6 +2249,20 @@
     },
     "approval": {
       "title": "Workflow approvals",
+      "actionUnavailable": "This action is unavailable. Refresh to verify the current confirmation state.",
+      "frozenScript": "Frozen script preview",
+      "frozenTargets": "Frozen targets and generations",
+      "interpreter": "Frozen interpreter",
+      "timeout": "Frozen timeout (seconds)",
+      "unavailable": {
+        "APPROVAL_DATA_UNAVAILABLE": "Confirmation data cannot be verified.",
+        "APPROVAL_NOT_PENDING": "This confirmation has already ended.",
+        "APPROVAL_EXPIRED": "This confirmation has expired.",
+        "RUN_NOT_ACTIONABLE": "The run cannot currently accept a confirmation.",
+        "CONFIRMATION_ACCOUNT_MISMATCH": "Only the account that started this run can confirm this intent.",
+        "DISPATCH_INTENT_UNVERIFIABLE": "The frozen execution intent cannot be verified. Do not reconstruct or resubmit it."
+      },
+      "missingContext": "Confirmation context is incomplete; details remain available for review.",
       "confirmationKinds": "Business confirmation resumes a planned workflow step. Risk confirmation is separate: review the exact execution intent and targets before confirming your dangerous operation. It is time limited and can be consumed once.",
       "fetchError": "Failed to load pending approvals",
       "dataUnavailable": "Approval data is unavailable, so its contents cannot be verified. Try again later or contact an administrator.",

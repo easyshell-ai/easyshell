@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Card,
   Button,
@@ -27,6 +27,9 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useResponsive } from '../../hooks/useResponsive';
 import { getAiConfig, saveAiConfig } from '../../api/ai';
+import { getSettingCatalog } from '../../api/system';
+import type { SettingDefinitionVO } from '../../types';
+import { settingEditable } from './settingMetadata';
 
 const { Title, Text } = Typography;
 
@@ -92,6 +95,20 @@ const BotConfig: React.FC = () => {
   const { isMobile } = useResponsive();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savePending = useRef(false);
+  const fetchGeneration = useRef(0);
+  const dirty = useRef(false);
+  const [fetchError, setFetchError] = useState(false);
+  const [configReady, setConfigReady] = useState(false);
+  const [catalogError, setCatalogError] = useState(false);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
+  useEffect(() => { let active = true; setCatalog([]); setCatalogLoading(true); setCatalogError(false); getSettingCatalog().then(response => {
+    if (!active) return;
+    if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('catalog');
+    setCatalog(response.data);
+  }).catch(() => { if (active) { setCatalog([]); setCatalogError(true); } }).finally(() => { if (active) setCatalogLoading(false); }); return () => { active = false; }; }, [catalogAttempt]);
   const [channelForms, setChannelForms] = useState<Record<string, { enabled: boolean; settings: Record<string, string> }>>({});
   const [channelContextMode, setChannelContextMode] = useState<string>('persistent');
   const [channelSessionTimeout, setChannelSessionTimeout] = useState<number>(30);
@@ -100,11 +117,18 @@ const BotConfig: React.FC = () => {
   const [providers, setProviders] = useState<{ key: string; label: string }[]>([]);
 
   const fetchConfig = useCallback(() => {
+    const request = ++fetchGeneration.current;
     setLoading(true);
+    setFetchError(false);
+    setConfigReady(false);
     getAiConfig()
       .then((res) => {
+        if (request !== fetchGeneration.current) return;
         if (res.code === 200 && res.data) {
           const data = res.data;
+          setConfigReady(true);
+          // Successful reads restore readiness without replacing newer edits.
+          if (dirty.current) return;
 
           const channels: Record<string, { enabled: boolean; settings: Record<string, string> }> = {};
           Object.entries(data.channels || {}).forEach(([key, ch]) => {
@@ -128,17 +152,20 @@ const BotConfig: React.FC = () => {
             providerList.push({ key, label: key });
           });
           setProviders(providerList);
-        }
+        } else throw new Error('config');
       })
-      .catch(() => message.error(t('aiConfig.fetchError')))
-      .finally(() => setLoading(false));
-  }, [t]);
+      .catch(() => { if (request === fetchGeneration.current) setFetchError(true); })
+      .finally(() => { if (request === fetchGeneration.current) setLoading(false); });
+  }, []);
 
   useEffect(() => {
     fetchConfig();
+    return () => { ++fetchGeneration.current; };
   }, [fetchConfig]);
 
   const handleSave = async () => {
+    if (savePending.current || !configReady || catalogError || catalogLoading || !catalog.length) return;
+    savePending.current = true;
     setSaving(true);
     try {
       // Fetch the full current config first, then overlay channel changes
@@ -150,45 +177,18 @@ const BotConfig: React.FC = () => {
       }
       const current = currentRes.data;
 
-      const providerPayload: Record<string, { apiKey?: string; baseUrl?: string; model?: string; temperature?: number; topP?: number; maxTokens?: number }> = {};
-      Object.entries(current.providers || {}).forEach(([key, p]) => {
-        providerPayload[key] = {
-          baseUrl: p.baseUrl,
-          model: p.model,
-          temperature: p.temperature,
-          topP: p.topP,
-          maxTokens: p.maxTokens,
-        };
-      });
-
       const res = await saveAiConfig({
         enabled: current.enabled,
         defaultProvider: current.defaultProvider,
-        providers: providerPayload,
-        quota: current.quota,
-        channels: channelForms,
-        channelContext: {
-          contextMode: channelContextMode,
-          sessionTimeout: channelSessionTimeout,
-          defaultProvider: channelDefaultProvider,
-          defaultModel: channelDefaultModel,
-        },
-        embedding: current.embedding ? {
-          provider: current.embedding.provider,
-          model: current.embedding.model,
-          baseUrl: current.embedding.baseUrl,
-        } : undefined,
-        orchestrator: current.orchestrator ? {
-          maxIterations: current.orchestrator.maxIterations,
-          maxToolCalls: current.orchestrator.maxToolCalls,
-          maxConsecutiveErrors: current.orchestrator.maxConsecutiveErrors,
-          sopEnabled: current.orchestrator.sopEnabled,
-          memoryEnabled: current.orchestrator.memoryEnabled,
-          systemPromptOverride: current.orchestrator.systemPromptOverride,
-        } : undefined,
+        channels: Object.fromEntries(Object.entries(channelForms).map(([channel, form]) => [channel, { ...form, settings: Object.fromEntries(Object.entries(form.settings || {}).filter(([key, value]) => {
+          const secret = CHANNEL_SETTINGS_META[channel]?.some(field => field.key === key && field.sensitive);
+          return !secret || Boolean(value) && value !== '***';
+        })) }])),
+        channelContext: current.channelContext,
       });
 
       if (res.code === 200) {
+        dirty.current = false;
         message.success(t('aiConfig.saveSuccess'));
         fetchConfig();
       } else {
@@ -197,11 +197,13 @@ const BotConfig: React.FC = () => {
     } catch {
       message.error(t('aiConfig.saveError'));
     } finally {
+      savePending.current = false;
       setSaving(false);
     }
   };
 
   const updateChannelEnabled = (channel: string, value: boolean) => {
+    dirty.current = true;
     setChannelForms((prev) => ({
       ...prev,
       [channel]: { ...prev[channel], enabled: value },
@@ -209,6 +211,7 @@ const BotConfig: React.FC = () => {
   };
 
   const updateChannelSetting = (channel: string, key: string, value: string) => {
+    dirty.current = true;
     setChannelForms((prev) => ({
       ...prev,
       [channel]: {
@@ -270,9 +273,9 @@ const BotConfig: React.FC = () => {
     return (
       <div>
         {renderStreamConfigTips(channel, currentMode)}
-        <Form layout="vertical" style={{ maxWidth: 600 }}>
+        <Form disabled={saving} layout="vertical" style={{ maxWidth: 600 }}>
           <Form.Item label={t('aiConfig.channel.enabled')}>
-            <Switch checked={form.enabled} onChange={(v) => updateChannelEnabled(channel, v)} />
+            <Switch disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.enabled`, 'AI_CONFIG')} checked={form.enabled} onChange={(v) => updateChannelEnabled(channel, v)} />
           </Form.Item>
           {meta.map((field) => {
             // Handle visibleWhen conditional display
@@ -284,18 +287,21 @@ const BotConfig: React.FC = () => {
               <Form.Item key={field.key} label={t(field.labelKey)} extra={field.extraKey ? t(field.extraKey) : undefined}>
                 {field.type === 'select' && field.optionKeys ? (
                   <Select
+                    disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.${field.key}`, 'AI_CONFIG')}
                     value={form.settings?.[field.key] || (field.optionKeys[0]?.value ?? '')}
                     onChange={(v) => updateChannelSetting(channel, field.key, v)}
                     options={field.optionKeys.map((o) => ({ label: t(o.labelKey), value: o.value }))}
                   />
                 ) : field.sensitive ? (
                   <Input.Password
-                    value={form.settings?.[field.key] || ''}
+                    disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.${field.key}`, 'AI_CONFIG')}
+                    value={form.settings?.[field.key] === '***' ? '' : form.settings?.[field.key] || ''}
                     onChange={(e) => updateChannelSetting(channel, field.key, e.target.value)}
                     placeholder={field.placeholderKey ? t(field.placeholderKey) : ''}
                   />
                 ) : (
                   <Input
+                    disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.${field.key}`, 'AI_CONFIG')}
                     value={form.settings?.[field.key] || ''}
                     onChange={(e) => updateChannelSetting(channel, field.key, e.target.value)}
                     placeholder={field.placeholderKey ? t(field.placeholderKey) : ''}
@@ -307,6 +313,7 @@ const BotConfig: React.FC = () => {
           <Divider dashed />
           <Form.Item label={t('aiConfig.channel.channelProvider')} extra={t('aiConfig.channel.channelProviderHint')}>
             <Select
+              disabled={!settingEditable(catalog, `ai.channel.${channel}.provider`, 'AI_CONFIG')}
               value={form.settings?.['provider'] || ''}
               onChange={(v) => updateChannelSetting(channel, 'provider', v)}
               allowClear
@@ -319,6 +326,7 @@ const BotConfig: React.FC = () => {
           </Form.Item>
           <Form.Item label={t('aiConfig.channel.channelModel')} extra={t('aiConfig.channel.channelModelHint')}>
             <Input
+              disabled={!settingEditable(catalog, `ai.channel.${channel}.model`, 'AI_CONFIG')}
               value={form.settings?.['model'] || ''}
               onChange={(e) => updateChannelSetting(channel, 'model', e.target.value)}
               placeholder={t('aiConfig.channel.channelModelPlaceholder')}
@@ -330,7 +338,11 @@ const BotConfig: React.FC = () => {
   };
 
   return (
-    <div style={{ padding: isMobile ? 16 : 24 }}>
+    <div onChangeCapture={() => { dirty.current = true; }} onPointerDownCapture={event => {
+      if ((event.target as HTMLElement).closest('.ant-select, .ant-switch')) dirty.current = true;
+    }} style={{ padding: isMobile ? 16 : 24 }}>
+      {fetchError && <Alert type="error" title={t('aiConfig.fetchError')} action={<Button onClick={() => { fetchConfig(); setCatalogAttempt(value => value + 1); }}>{t('common.retry')}</Button>} />}
+      {catalogError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={() => setCatalogAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
       <Spin spinning={loading}>
         <Space direction="vertical" size="large" style={{ width: '100%' }}>
           <Card
@@ -341,7 +353,7 @@ const BotConfig: React.FC = () => {
               </Space>
             }
             extra={
-              <Button type="primary" icon={<SaveOutlined />} onClick={handleSave} loading={saving}>
+              <Button disabled={saving || !configReady || catalogError || catalogLoading || !catalog.length} type="primary" icon={<SaveOutlined />} onClick={handleSave} loading={saving}>
                 {t('common.save')}
               </Button>
             }
@@ -363,13 +375,14 @@ const BotConfig: React.FC = () => {
                     </Space>
                   ),
                   children: (
-                    <Form layout="vertical" style={{ maxWidth: 600 }}>
+                    <Form disabled={saving} layout="vertical" style={{ maxWidth: 600 }}>
                       <Row gutter={16}>
                         <Col xs={24} sm={12}>
                           <Form.Item label={t('aiConfig.channel.contextMode')} extra={t('aiConfig.channel.contextModeHint')}>
                             <Select
                               value={channelContextMode}
-                              onChange={setChannelContextMode}
+                              disabled
+                              onChange={value => { dirty.current = true; setChannelContextMode(value); }}
                               options={[
                                 { label: t('aiConfig.channel.contextModePersistent'), value: 'persistent' },
                                 { label: t('aiConfig.channel.contextModeStateless'), value: 'stateless' },
@@ -381,6 +394,7 @@ const BotConfig: React.FC = () => {
                           <Form.Item label={t('aiConfig.channel.sessionTimeout')} extra={t('aiConfig.channel.sessionTimeoutHint')}>
                             <InputNumber
                               value={channelSessionTimeout}
+                              disabled
                               onChange={(v) => setChannelSessionTimeout(v ?? 30)}
                               min={0}
                               max={1440}
@@ -395,7 +409,8 @@ const BotConfig: React.FC = () => {
                           <Form.Item label={t('aiConfig.channel.defaultProvider')} extra={t('aiConfig.channel.defaultProviderHint')}>
                             <Select
                               value={channelDefaultProvider}
-                              onChange={setChannelDefaultProvider}
+                              disabled
+                              onChange={value => { dirty.current = true; setChannelDefaultProvider(value); }}
                               allowClear
                               placeholder={t('aiConfig.channel.defaultProviderPlaceholder')}
                               options={[
@@ -409,6 +424,7 @@ const BotConfig: React.FC = () => {
                           <Form.Item label={t('aiConfig.channel.defaultModel')} extra={t('aiConfig.channel.defaultModelHint')}>
                             <Input
                               value={channelDefaultModel}
+                              disabled
                               onChange={(e) => setChannelDefaultModel(e.target.value)}
                               placeholder={t('aiConfig.channel.defaultModelPlaceholder')}
                             />

@@ -1,7 +1,7 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Card, Table, Button, Modal, Form, Input, Popconfirm, Tag, Space, message,
-  Drawer, Transfer, Descriptions, Empty, Typography, theme,
+  Drawer, Descriptions, Empty, Typography, theme, Alert, Segmented, Row, Col,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -12,9 +12,10 @@ import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import {
   getClusterList, createCluster, updateCluster, deleteCluster,
-  getClusterDetail, addClusterAgents, removeClusterAgent,
+  getClusterDetail,
 } from '../../api/cluster';
-import { getHostList } from '../../api/host';
+import ClusterCard from './ClusterCard';
+import ClusterMemberEditor from './ClusterMemberEditor';
 import type { ClusterVO, ClusterDetailVO, ClusterRequest, Agent } from '../../types';
 
 const { TextArea } = Input;
@@ -27,44 +28,61 @@ const ClusterPage: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCluster, setEditingCluster] = useState<ClusterVO | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const mutationPending = useRef(false);
+  const deleting = useRef(new Set<number>());
   const [form] = Form.useForm<ClusterRequest>();
 
   // Drawer for detail/agent management
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [clusterDetail, setClusterDetail] = useState<ClusterDetailVO | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState(false);
+  const [listError, setListError] = useState(false);
+  const [view, setView] = useState<'table' | 'cards'>('table');
+  const [search, setSearch] = useState('');
+  const detailRequest = useRef(0);
+  const activeId = useRef<number | null>(null);
 
   // Agent assignment
-  const [allAgents, setAllAgents] = useState<Agent[]>([]);
   const [assignModalOpen, setAssignModalOpen] = useState(false);
-  const [targetKeys, setTargetKeys] = useState<string[]>([]);
+  const listRequest = useRef(0);
 
   const fetchClusters = useCallback(() => {
+    const request = ++listRequest.current;
     setLoading(true);
+    setListError(false);
     getClusterList()
       .then((res) => {
-        if (res.code === 200) setClusters(res.data || []);
+        if (request !== listRequest.current) return;
+        if (res.code !== 200 || !Array.isArray(res.data)) throw new Error('list');
+        setClusters(res.data);
       })
-      .finally(() => setLoading(false));
+      .catch(() => { if (request === listRequest.current) setListError(true); })
+      .finally(() => { if (request === listRequest.current) setLoading(false); });
   }, []);
 
   useEffect(() => {
     fetchClusters();
+    return () => { ++listRequest.current; ++detailRequest.current; activeId.current = null; };
   }, [fetchClusters]);
 
   const handleCreate = () => {
+    if (mutationPending.current) return;
     setEditingCluster(null);
     form.resetFields();
     setModalOpen(true);
   };
 
   const handleEdit = (record: ClusterVO) => {
+    if (mutationPending.current) return;
     setEditingCluster(record);
     form.setFieldsValue({ name: record.name, description: record.description });
     setModalOpen(true);
   };
 
   const handleDelete = (id: number) => {
+    if (deleting.current.has(id)) return;
+    deleting.current.add(id);
     deleteCluster(id).then((res) => {
       if (res.code === 200) {
         message.success(t('common.deleteSuccess'));
@@ -72,17 +90,19 @@ const ClusterPage: React.FC = () => {
       } else {
         message.error(res.message || t('common.deleteFailed'));
       }
-    });
+    }).catch(() => message.error(t('common.deleteFailed'))).finally(() => deleting.current.delete(id));
   };
 
   const handleSubmit = () => {
+    if (mutationPending.current) return;
+    mutationPending.current = true;
+    setSubmitting(true);
     form.validateFields().then((values) => {
-      setSubmitting(true);
       const action = editingCluster
         ? updateCluster(editingCluster.id, values)
         : createCluster(values);
 
-      action
+      return action
         .then((res) => {
           if (res.code === 200) {
             message.success(editingCluster ? t('common.updateSuccess') : t('common.createSuccess'));
@@ -92,59 +112,43 @@ const ClusterPage: React.FC = () => {
             message.error(res.message || t('common.operationFailed'));
           }
         })
-        .finally(() => setSubmitting(false));
+        .catch(() => message.error(t('common.operationFailed')));
+    }).catch(() => { /* Field validation remains visible in the form. */ }).finally(() => {
+      mutationPending.current = false;
+      setSubmitting(false);
     });
   };
 
   const handleViewDetail = (id: number) => {
+    const request = ++detailRequest.current;
+    activeId.current = id;
     setDrawerOpen(true);
+    setAssignModalOpen(false);
+    setClusterDetail(null);
+    setDetailError(false);
     setDetailLoading(true);
     getClusterDetail(id)
       .then((res) => {
-        if (res.code === 200) setClusterDetail(res.data);
+        if (request !== detailRequest.current || activeId.current !== id) return;
+        if (res.code !== 200 || res.data?.id !== id || !Array.isArray(res.data.agents)) throw new Error('detail');
+        setClusterDetail(res.data);
       })
-      .finally(() => setDetailLoading(false));
+      .catch(() => { if (request === detailRequest.current) setDetailError(true); })
+      .finally(() => { if (request === detailRequest.current) setDetailLoading(false); });
   };
-
-  const handleOpenAssign = () => {
-    getHostList().then((res) => {
-      if (res.code === 200) setAllAgents(res.data || []);
-    });
-    setTargetKeys(clusterDetail?.agents?.map((a) => a.id) || []);
-    setAssignModalOpen(true);
-  };
-
-  const handleAssignSubmit = () => {
-    if (!clusterDetail) return;
-    const existingIds = clusterDetail.agents?.map((a) => a.id) || [];
-    const toAdd = targetKeys.filter((k) => !existingIds.includes(k));
-    const toRemove = existingIds.filter((k) => !targetKeys.includes(k));
-
-    const promises: Promise<unknown>[] = [];
-    if (toAdd.length > 0) {
-      promises.push(addClusterAgents(clusterDetail.id, toAdd));
-    }
-    toRemove.forEach((agentId) => {
-      promises.push(removeClusterAgent(clusterDetail.id, agentId));
-    });
-
-    Promise.all(promises)
-      .then(() => {
-        message.success(t('cluster.agentAssignUpdated'));
-        setAssignModalOpen(false);
-        handleViewDetail(clusterDetail.id);
-        fetchClusters();
-      })
-      .catch(() => message.error(t('common.operationFailed')));
-  };
+  const reconciled = useCallback((detail: ClusterDetailVO) => {
+    if (activeId.current !== detail.id) return;
+    setClusterDetail(detail);
+    fetchClusters();
+  }, [fetchClusters]);
 
   const columns: ColumnsType<ClusterVO> = [
     {
       title: t('cluster.col.name'), dataIndex: 'name', key: 'name', width: 200,
       render: (name: string, record) => (
-        <a onClick={() => handleViewDetail(record.id)}>
+        <Button type="link" onClick={() => handleViewDetail(record.id)}>
           <ClusterOutlined style={{ marginRight: 6, color: token.colorPrimary }} />{name}
-        </a>
+        </Button>
       ),
     },
     { title: t('cluster.col.description'), dataIndex: 'description', key: 'description', ellipsis: true },
@@ -184,25 +188,6 @@ const ClusterPage: React.FC = () => {
       render: (s: number) => <Tag color={s === 1 ? 'green' : 'red'}>{s === 1 ? t('cluster.agent.online') : t('cluster.agent.offline')}</Tag>,
     },
     { title: t('cluster.agent.os'), dataIndex: 'os', key: 'os', width: 100 },
-    {
-      title: t('cluster.col.actions'), key: 'action', width: 80,
-      render: (_, record) => (
-        <Popconfirm
-          title={t('cluster.confirmRemoveAgent')}
-          onConfirm={() => {
-            if (!clusterDetail) return;
-            removeClusterAgent(clusterDetail.id, record.id).then(() => {
-              message.success(t('cluster.removed'));
-              handleViewDetail(clusterDetail.id);
-              fetchClusters();
-            });
-          }}
-          okText={t('common.confirm')} cancelText={t('common.cancel')}
-        >
-          <Button type="link" size="small" danger>{t('cluster.remove')}</Button>
-        </Popconfirm>
-      ),
-    },
   ];
 
   return (
@@ -214,29 +199,40 @@ const ClusterPage: React.FC = () => {
         <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('cluster.create')}</Button>
       </div>
 
-      <Card styles={{ body: { padding: 0 } }}>
+      <Space wrap style={{ marginBottom: 16 }}>
+        <Input placeholder={t('cluster.search')} aria-label={t('cluster.search')} value={search} onChange={event => setSearch(event.target.value)} allowClear />
+        <Segmented value={view} onChange={value => setView(value as 'table' | 'cards')} options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} />
+      </Space>
+      {listError ? <Alert type="error" showIcon message={t('cluster.listLoadFailed')} action={<Button onClick={fetchClusters}>{t('common.refresh')}</Button>} /> : view === 'cards' && loading ? <Typography.Paragraph>{t('common.loading')}</Typography.Paragraph> : view === 'cards' ? <Row gutter={[16, 16]}>
+        {!loading && !clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase())).length && <Col span={24}><Empty /></Col>}
+        {clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase())).map(cluster => <Col xs={24} md={12} xl={8} key={cluster.id}><ClusterCard cluster={cluster} onOpen={() => handleViewDetail(cluster.id)} onEdit={() => handleEdit(cluster)} /></Col>)}
+      </Row> : <Card styles={{ body: { padding: 0 } }}>
         <Table<ClusterVO>
           columns={columns}
-          dataSource={clusters}
+          dataSource={clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase()))}
           rowKey="id"
           loading={loading}
           scroll={{ x: 900 }}
           pagination={{ pageSize: 20 }}
         />
-      </Card>
+      </Card>}
 
       {/* Create/Edit Modal */}
       <Modal
         title={editingCluster ? t('cluster.editTitle') : t('cluster.createTitle')}
         open={modalOpen}
         onOk={handleSubmit}
-        onCancel={() => setModalOpen(false)}
+        onCancel={() => { if (!mutationPending.current) setModalOpen(false); }}
+        closable={!submitting}
+        keyboard={!submitting}
+        mask={{ closable: !submitting }}
+        cancelButtonProps={{ disabled: submitting }}
         confirmLoading={submitting}
         okText={t('common.confirm')}
         cancelText={t('common.cancel')}
         destroyOnClose
       >
-        <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
+        <Form form={form} disabled={submitting} layout="vertical" style={{ marginTop: 16 }}>
           <Form.Item name="name" label={t('cluster.field.name')} rules={[{ required: true, message: t('cluster.field.nameRequired') }]}>
             <Input placeholder={t('cluster.field.namePlaceholder')} />
           </Form.Item>
@@ -252,13 +248,13 @@ const ClusterPage: React.FC = () => {
         placement="right"
         width={700}
         open={drawerOpen}
-        onClose={() => { setDrawerOpen(false); setClusterDetail(null); }}
+        onClose={() => { ++detailRequest.current; activeId.current = null; setDrawerOpen(false); setAssignModalOpen(false); setClusterDetail(null); }}
         destroyOnClose
         extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAssign}>{t('cluster.assignAgents')}</Button>
+          <Button type="primary" icon={<PlusOutlined />} disabled={!clusterDetail || detailLoading || detailError} onClick={() => setAssignModalOpen(true)}>{t('cluster.assignAgents')}</Button>
         }
       >
-        {clusterDetail ? (
+        {detailError ? <Alert type="error" showIcon message={t('cluster.detailLoadFailed')} action={<Button onClick={() => { if (activeId.current !== null) handleViewDetail(activeId.current); }}>{t('common.refresh')}</Button>} /> : clusterDetail ? (
           <>
             <Descriptions bordered size="small" column={2}>
               <Descriptions.Item label={t('cluster.field.name')}>{clusterDetail.name}</Descriptions.Item>
@@ -286,30 +282,7 @@ const ClusterPage: React.FC = () => {
       </Drawer>
 
       {/* Agent Assignment Modal */}
-      <Modal
-        title={t('cluster.assignAgentsTitle')}
-        open={assignModalOpen}
-        onOk={handleAssignSubmit}
-        onCancel={() => setAssignModalOpen(false)}
-        width={700}
-        okText={t('common.confirm')}
-        cancelText={t('common.cancel')}
-      >
-        <Transfer
-          dataSource={allAgents.map((a) => ({
-            key: a.id,
-            title: `${a.hostname} (${a.ip})`,
-            description: a.status === 1 ? t('cluster.agent.online') : t('cluster.agent.offline'),
-            disabled: false,
-          }))}
-          targetKeys={targetKeys}
-          onChange={(keys) => setTargetKeys(keys as string[])}
-          render={(item) => item.title || ''}
-          titles={[t('cluster.availableAgents'), t('cluster.assignedAgents')]}
-          showSearch
-          listStyle={{ width: 280, height: 360 }}
-        />
-      </Modal>
+      {assignModalOpen && clusterDetail && <ClusterMemberEditor key={clusterDetail.id} clusterId={clusterDetail.id} onClose={() => setAssignModalOpen(false)} onReconciled={reconciled} />}
     </>
   );
 };

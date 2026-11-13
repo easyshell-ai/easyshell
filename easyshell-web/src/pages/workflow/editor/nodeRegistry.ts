@@ -10,7 +10,7 @@
 
 import type { WorkflowNodeType } from '../types';
 
-export type NodeCategory = 'entry' | 'execute' | 'flow' | 'human';
+export type NodeCategory = 'entry' | 'host' | 'data' | 'ai' | 'flow' | 'human';
 
 export interface NodeRegistryEntry {
   type: WorkflowNodeType;
@@ -19,17 +19,17 @@ export interface NodeRegistryEntry {
   fixed?: boolean;
 }
 
-export const NODE_CATEGORIES: NodeCategory[] = ['entry', 'execute', 'flow', 'human'];
+export const NODE_CATEGORIES: NodeCategory[] = ['entry', 'host', 'data', 'ai', 'flow', 'human'];
 
 export const NODE_REGISTRY: NodeRegistryEntry[] = [
   { type: 'start', category: 'entry', fixed: true },
   { type: 'end', category: 'entry', fixed: true },
-  { type: 'script-exec', category: 'execute' },
-  { type: 'transform', category: 'execute' },
-  { type: 'ai-analyze', category: 'execute' },
-  { type: 'llm', category: 'execute' },
-  { type: 'classifier', category: 'execute' },
-  { type: 'code', category: 'execute' },
+  { type: 'script-exec', category: 'host' },
+  { type: 'transform', category: 'data' },
+  { type: 'ai-analyze', category: 'ai' },
+  { type: 'llm', category: 'ai' },
+  { type: 'classifier', category: 'ai' },
+  { type: 'code', category: 'data' },
   { type: 'condition', category: 'flow' },
   { type: 'wait', category: 'flow' },
   { type: 'approval', category: 'human' },
@@ -37,12 +37,14 @@ export const NODE_REGISTRY: NodeRegistryEntry[] = [
 ];
 
 export function nodeRegistryEntry(type: WorkflowNodeType): NodeRegistryEntry {
-  return NODE_REGISTRY.find((entry) => entry.type === type) ?? { type, category: 'execute' };
+  return NODE_REGISTRY.find((entry) => entry.type === type) ?? { type, category: 'data' };
 }
 
 export const NODE_CATEGORY_LABEL_KEY: Record<NodeCategory, string> = {
   entry: 'workflow.node.category.entry',
-  execute: 'workflow.node.category.execute',
+  host: 'workflow.node.category.host',
+  data: 'workflow.node.category.data',
+  ai: 'workflow.node.category.ai',
   flow: 'workflow.node.category.flow',
   human: 'workflow.node.category.human',
 };

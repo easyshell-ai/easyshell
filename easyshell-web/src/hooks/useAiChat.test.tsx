@@ -74,6 +74,14 @@ describe('decision isolation', () => {
     if (kind === 'plan') expect(hook.result.current.planConfirmationStatus).toBe(status);
   });
 
+  it('anchors a stopped response before the first token without reviving action state', () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('hello'));
+    act(() => hook.result.current.handleStop());
+    expect(hook.result.current.messages.some(message => message.role === 'assistant' && message.content.includes('chat.stopped'))).toBe(true);
+    expect(hook.result.current.pendingApprovals).toEqual([]);
+  });
   it('clears all actionable state on stop and ignores late decisions after epoch change', async () => {
     let resolve!: (value: unknown) => void;
     mocks.approve.mockReturnValue(new Promise(res => { resolve = res; }));

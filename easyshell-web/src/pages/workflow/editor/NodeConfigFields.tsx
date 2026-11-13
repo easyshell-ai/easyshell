@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Input, Select, Space, Typography } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -171,6 +171,7 @@ export interface ParametersEditorProps {
   keyPlaceholder?: string;
   keyAriaLabel?: string;
   valueAriaLabel?: string;
+  onValidityChange?: (valid: boolean) => void;
 }
 
 /**
@@ -190,19 +191,38 @@ export const ParametersEditor: React.FC<ParametersEditorProps> = ({
   keyPlaceholder,
   keyAriaLabel,
   valueAriaLabel,
+  onValidityChange,
 }) => {
   const { t } = useTranslation();
-  const entries = Object.entries(value || {});
+  const [entries, setEntries] = useState<Array<[string, string]>>(() => Object.entries(value || {}));
+  const emitted = useRef(value);
+  useEffect(() => {
+    if (value !== emitted.current) {
+      const rows = Object.entries(value || {});
+      setEntries(rows);
+      const keys = rows.map(([key]) => key.trim()).filter(Boolean);
+      onValidityChange?.(new Set(keys).size === keys.length);
+    }
+  }, [value, onValidityChange]);
   const hasUnnamed = entries.some(([key]) => !key.trim());
+  const normalizedKeys = entries.map(([key]) => key.trim()).filter(Boolean);
+  const duplicate = new Set(normalizedKeys).size !== normalizedKeys.length;
+  useEffect(() => { onValidityChange?.(!duplicate); }, [duplicate, onValidityChange]);
 
   const emit = (next: Array<[string, string]>) => {
+    setEntries(next);
+    const keys = next.map(([key]) => key.trim()).filter(Boolean);
+    onValidityChange?.(new Set(keys).size === keys.length);
+    if (new Set(keys).size !== keys.length) return;
     const record: Record<string, string> = {};
-    for (const [key, item] of next) record[key] = item;
+    for (const [key, item] of next) record[key.trim()] = item;
+    emitted.current = record;
     onChange?.(record);
   };
 
   return (
     <Space direction="vertical" size={8} style={{ width: '100%' }} role="group" aria-label={ariaLabel}>
+      {duplicate && <Alert type="error" title={t('workflow.form.duplicateParameter')} />}
       {entries.length === 0 && <Text type="secondary">{emptyText || t('workflow.form.parametersEmpty')}</Text>}
       {entries.map(([key, item], index) => (
         <Space key={index} size={4} style={{ width: '100%' }} align="start">

@@ -278,6 +278,13 @@ export interface HostCredentialVO {
   createdAt: string;
   updatedAt: string;
   // Agent-merged fields (from unified list)
+  latestAttemptId?: string | null;
+  attemptSummary?: string | null;
+  archived?: boolean;
+  queueErrorCode?: string | null;
+  targetRevision?: number | null;
+  eligibleRevision?: number | null;
+  inspectedAt?: string | null;
   hostname: string | null;
   os: string | null;
   arch: string | null;
@@ -295,6 +302,57 @@ export interface HostCredentialVO {
 }
 
 export type HostInfo = Agent;
+
+export interface HostImportResult {
+  saved: HostCredentialVO[];
+  errors: { row: number; code: string }[];
+}
+export interface HostDeployResult {
+  credentialId: number;
+  accepted: boolean;
+  attemptId: string | null;
+  code: string | null;
+  target: HostCredentialVO;
+}
+export interface HostProvisionAttemptVO {
+  id: string;
+  credentialId: number;
+  initiatedBy: number;
+  actorName: string;
+  operation: string;
+  targetRevision: number;
+  status: string;
+  summary: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deadlineAt: string;
+  finishedAt: string | null;
+  auditPending: boolean;
+  stages: { at: string; code: string }[];
+}
+/** Mirrors HostProvisionAttempts.Confirmation; contains no additional preview/effect fields. */
+export interface HostManagedConfirmation {
+  id: string;
+  operation: string;
+  installId: string;
+  installRevision: number;
+  targetRevision: number;
+  artifactSha256: string;
+  expiresAt: string;
+}
+export interface SettingDefinitionVO {
+  key: string;
+  type: string;
+  minimum: number | null;
+  maximum: number | null;
+  allowedValues: string[];
+  consumer: string;
+  applicationTiming: string;
+  supportStatus: string;
+  writeSurfaces: string[];
+  secret: boolean;
+  applicability: { modelKey: string; excludedModels: string[]; excludedModelPrefixes: string[]; whenExcluded: string } | null;
+}
 
 export interface AiProviderConfig {
   provider: string;

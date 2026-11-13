@@ -493,9 +493,10 @@ const WorkflowRunMonitorPage: React.FC = () => {
 
               {testResult && (
                 <div className="wf-test-result" data-testid="run-node-test-result">
+                  {testResult.status === 'incomplete' && <Alert type="warning" showIcon title={t('workflow.run.previewIncomplete')} />}
                   <Descriptions size="small" column={1} bordered title={t('workflow.run.inspector.testResult')}>
                     <Descriptions.Item label={t('workflow.run.inspector.testStatus')}>
-                      <Tag color={testResult.status === 'ok' ? 'green' : 'red'}>{testResult.status}</Tag>
+                      <Tag color={testResult.status === 'ok' ? 'green' : testResult.status === 'blocked' ? 'red' : 'warning'}>{testResult.status}</Tag>
                     </Descriptions.Item>
                     <Descriptions.Item label={t('workflow.run.inspector.riskLevel')}>
                       {testResult.riskLevel || '-'}
@@ -523,7 +524,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
                     <Descriptions.Item label={t('workflow.run.inspector.warnings')}>
                       {testResult.warnings && testResult.warnings.length > 0 ? (
                         <Space direction="vertical" size={2}>
-                          {testResult.warnings.map((warning, index) => (
+                          {[...new Set(testResult.warnings)].map((warning, index) => (
                             <Text key={index} type="warning">
                               {warning}
                             </Text>

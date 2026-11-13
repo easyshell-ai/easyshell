@@ -1089,13 +1089,11 @@ export function useAiChat() {
     stoppedStream.isStreaming = false;
     const msgId = Date.now() + 1;
     const stoppedMessages = [...stoppedStream.messages];
-    if (stoppedStream.content) {
-      stoppedMessages.push({
+    stoppedMessages.push({
         id: msgId, sessionId: stoppedStream.sessionId, role: 'assistant',
-        content: stoppedStream.content + '\n\n*[' + t('chat.stopped') + ']*',
+        content: (stoppedStream.content || '') + '\n\n*[' + t('chat.stopped') + ']*',
         createdAt: new Date().toISOString(),
       });
-    }
     const processDataMap: Record<number, ProcessData> = {};
     if (stoppedStream.plan || stoppedStream.thinkingLog.length || stoppedStream.toolCalls.length) {
       processDataMap[msgId] = { plan: stoppedStream.plan, thinkingLog: [...stoppedStream.thinkingLog], toolCalls: [...stoppedStream.toolCalls] };

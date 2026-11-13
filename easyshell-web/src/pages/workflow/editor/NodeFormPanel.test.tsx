@@ -11,6 +11,7 @@ import { getHostList } from '../../../api/host';
 import { getClusterList } from '../../../api/cluster';
 import { getTagList } from '../../../api/tag';
 import { setToken } from '../../../api/request';
+import { Form } from 'antd';
 
 vi.mock('../../../api/script', () => ({ getScriptList: vi.fn(), getScriptParameters: vi.fn() }));
 vi.mock('../../../api/host', () => ({ getHostList: vi.fn() }));
@@ -97,6 +98,32 @@ function renderPanel(target: WorkflowNode) {
   );
   return { onSave, onRequestDelete };
 }
+
+it.each(['', '   '])('clears an old detail template with %j while preserving unrelated config', async value => {
+  const { onSave } = renderPanel(node('approval', { title: 'Keep title', mode: 'approval', detailTemplate: 'Old detail', customEvidence: 'preserve' }));
+  fireEvent.change(screen.getByLabelText('Detail template'), { target: { value } });
+  const patch = await submitAndCapture(onSave);
+  expect(patch.config.detailTemplate).toBeUndefined();
+  expect(patch.config.customEvidence).toBe('preserve');
+});
+
+it('does not save when a parameter becomes duplicate during async validation', async () => {
+  const original = Form.useForm;
+  let formInstance: ReturnType<typeof Form.useForm>[0] | undefined;
+  const spy = vi.spyOn(Form, 'useForm').mockImplementation((...args) => {
+    const result = original(...args); formInstance = result[0]; return result;
+  });
+  const { onSave } = renderPanel(node('approval', { title: 'Confirm', parameters: { alpha: 'one', beta: 'two' } }));
+  let resolve!: (value: unknown) => void;
+  const validation = vi.spyOn(formInstance!, 'validateFields').mockReturnValue(new Promise(done => { resolve = done; }) as never);
+  fireEvent.click(screen.getByRole('button', { name: /Save/ }));
+  const keys = screen.getAllByLabelText('Parameter name');
+  fireEvent.change(keys[1], { target: { value: ' alpha ' } });
+  await act(async () => resolve({ name: 'Confirm', title: 'Confirm', mode: 'approval' }));
+  expect(onSave).not.toHaveBeenCalled();
+  expect(screen.getAllByLabelText('Parameter name')).toHaveLength(2);
+  validation.mockRestore(); spy.mockRestore();
+});
 
 /** 点保存并把 onSave 收到的 patch 取出来（校验失败时 onSave 不会被调用） */
 async function submitAndCapture(onSave: ReturnType<typeof vi.fn>) {

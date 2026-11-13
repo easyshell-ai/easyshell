@@ -1,0 +1,22 @@
+import { expect, test } from '@playwright/test';
+import { bootstrap, waitStable } from './helpers';
+test('host: connection records remain separate from Agents', async ({ page }, info) => {
+  test.skip(info.project.name !== 'dark-1440', 'Bounded typed-contract UI scenario');
+  await bootstrap(page, 'dark');
+  await page.route('**/api/v1/host/provision/list', route => route.fulfill({ json: { code: 200, data: [
+    { id: 1, ip: '10.0.1.11', sshPort: 22, sshUsername: 'root', hostName: 'Saved connection', agentId: null, provisionStatus: 'FRESH_INSTALL_ELIGIBLE', latestAttemptId: null, attemptSummary: null, archived: false, targetRevision: 1, eligibleRevision: 1, inspectedAt: '2026-11-12T00:00:00Z' },
+    { id: 2, ip: '10.0.1.12', sshPort: 22, sshUsername: 'root', hostName: 'Unverified install', agentId: null, provisionStatus: 'INSTALLED_UNVERIFIED', latestAttemptId: 'attempt-2', attemptSummary: 'INSTALL_COMPLETED', archived: false },
+  ] } }));
+  await page.goto('/host');
+  await page.getByRole('tab', { name: '连接记录' }).click();
+  await expect(page.getByText('Saved connection')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^部\s*署$/ }).first()).toBeEnabled();
+  await expect(page.getByRole('button', { name: /^部\s*署$/ }).last()).toBeDisabled();
+  await expect(page.getByRole('button', { name: '重装', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '核对重装资格', exact: true }).last()).toBeDisabled();
+  await waitStable(page);
+  await expect(page).toHaveScreenshot('host-connections.png');
+  await page.getByText('卡片', { exact: true }).click();
+  await expect(page.getByText('Unverified install')).toBeVisible();
+  await expect(page).toHaveScreenshot('host-connection-cards.png');
+});

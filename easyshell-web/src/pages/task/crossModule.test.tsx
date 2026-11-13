@@ -49,6 +49,11 @@ describe('global task targets', () => {
   it('offers all online hosts without ACL setup', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: hosts } as never);
     showPage();
+    fireEvent.click(screen.getByRole('button', { name: name => name.endsWith(i18next.t('task.composer.newTask')) }));
+    fireEvent.mouseDown(screen.getByLabelText(i18next.t('task.scriptSource')));
+    fireEvent.click(await screen.findByText(i18next.t('task.manualInput'), { selector: '.ant-select-item-option-content' }));
+    fireEvent.change(screen.getByRole('textbox', { name: i18next.t('task.scriptContent') }), { target: { value: 'echo ok' } });
+    fireEvent.click(screen.getByRole('button', { name: i18next.t('task.composer.next') }));
     await waitFor(() => expect(getHostList).toHaveBeenCalled());
     fireEvent.mouseDown(screen.getByLabelText(i18next.t('task.targetHost')));
     expect(await screen.findByText('View only (2)')).toBeTruthy();
@@ -60,20 +65,23 @@ describe('global task targets', () => {
   it('blocks unavailable host catalogs and explains dynamic target identity validation', async () => {
     vi.mocked(getHostList).mockRejectedValue(new Error('offline'));
     showPage();
-    await screen.findByText(i18next.t('task.hostsFailed'));
-    expect((screen.getByRole('button', { name: (name) => name.endsWith(i18next.t('task.executeTask')) }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: (name) => name.endsWith(i18next.t('task.byCluster')) }));
-    expect(screen.getByText(i18next.t('task.dynamicTargetsPermissionHint'))).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: name => name.endsWith(i18next.t('task.composer.newTask')) }));
+    await screen.findByText(i18next.t('task.composer.catalogFailed'));
+    expect((screen.getByRole('button', { name: i18next.t('task.composer.next') }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('retries failed host catalogs and excludes offline hosts', async () => {
     vi.mocked(getHostList).mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ code: 200, data: [...hosts, { id: 'offline', hostname: 'Offline', ip: '3', status: 0 }] } as never);
     showPage();
-    await screen.findByText(i18next.t('task.hostsFailed'));
+    fireEvent.click(screen.getByRole('button', { name: name => name.endsWith(i18next.t('task.composer.newTask')) }));
+    await screen.findByText(i18next.t('task.composer.catalogFailed'));
     fireEvent.click(screen.getByRole('button', { name: i18next.t('common.refresh') }));
     await waitFor(() => expect(getHostList).toHaveBeenCalledTimes(2));
-    expect((screen.getByRole('button', { name: (name) => name.endsWith(i18next.t('task.executeTask')) }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.mouseDown(screen.getByLabelText(i18next.t('task.scriptSource')));
+    fireEvent.click(await screen.findByText(i18next.t('task.manualInput'), { selector: '.ant-select-item-option-content' }));
+    fireEvent.change(screen.getByRole('textbox', { name: i18next.t('task.scriptContent') }), { target: { value: 'echo ok' } });
+    fireEvent.click(screen.getByRole('button', { name: i18next.t('task.composer.next') }));
     fireEvent.mouseDown(screen.getByLabelText(i18next.t('task.targetHost')));
     expect(await screen.findByText('Allowed (1)')).toBeTruthy();
     expect(screen.queryByText('Offline (3)')).toBeNull();
@@ -100,6 +108,13 @@ function showPage(path = '/task') {
 }
 
 describe('task cross-module entry', () => {
+  it('rejects a detail response for a different task ID', async () => {
+    vi.mocked(getTaskDetail).mockResolvedValue({ code: 200, data: { task: { id: 'wrong', name: 'Wrong detail', status: 2 }, jobs: [] } } as never);
+    showPage('/task?taskId=requested');
+    await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('requested'));
+    await screen.findByText(i18next.t('task.detailLoadFailed'));
+    expect(screen.queryByText('Wrong detail')).toBeNull();
+  });
   it('shows a confirmed request and opens its actual dispatched task', async () => {
     vi.mocked(getTaskDetail).mockResolvedValueOnce({ code: 200, data: { task: { id: 'request-1', name: 'Risk request', status: 0 }, jobs: [], confirmation: { id: 'c1', status: 'consumed', dispatchedTaskId: 'actual-1', expiresAt: '2026-11-12T12:00:00', confirmable: false } } } as never)
       .mockResolvedValue({ code: 200, data: { task: { id: 'actual-1', name: 'Real dispatch', status: 2 }, jobs: [] } } as never);
