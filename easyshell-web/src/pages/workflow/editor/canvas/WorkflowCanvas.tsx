@@ -225,6 +225,8 @@ export interface WorkflowCanvasProps {
   onDuplicateNodes: (nodeKeys: string[]) => void;
   /** @deprecated 选中态由 React Flow 的 node.selected 派生；保留仅为运行监控页兼容 */
   onSelectionChange?: (nodeKeys: string[], edgeIds: string[]) => void;
+  /** 只读场景的节点打开回调；不接管 React Flow 的选中态。 */
+  onNodeClick?: (payload: WorkflowCanvasNodeClick) => void;
   onOpenNodeConfig: (key: string) => void;
   onEditEdge: (edgeId: string) => void;
   onUndo: () => void;
@@ -233,6 +235,11 @@ export interface WorkflowCanvasProps {
   readOnly?: boolean;
   /** 只读态（运行监控）下的节点状态着色 */
   statuses?: Record<string, string>;
+}
+
+export interface WorkflowCanvasNodeClick {
+  nodeRunId?: string;
+  nodeKey: string;
 }
 
 const KEY_MOVE = 20;
@@ -252,7 +259,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
   const {
     nodes, edges, onNodesChange, onEdgesChange, onConnect, connectionContext,
     onDropNode, onMoveNodes, onRequestDelete, onCopyNodes, onPasteNodes, onDuplicateNodes,
-    onOpenNodeConfig, onEditEdge, onUndo, onRedo, onSave,
+    onNodeClick, onOpenNodeConfig, onEditEdge, onUndo, onRedo, onSave,
     readOnly = false, statuses,
   } = props;
   const { t } = useTranslation();
@@ -492,6 +499,11 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     [onOpenNodeConfig]
   );
 
+  const handleNodeClick = useCallback<NodeMouseHandler<WorkflowFlowNode>>(
+    (_event, node) => onNodeClick?.({ nodeRunId: node.data.nodeRunId, nodeKey: node.data.key }),
+    [onNodeClick]
+  );
+
   const handleEdgeDoubleClick = useCallback<EdgeMouseHandler<WorkflowFlowEdge>>(
     (_event, edge) => onEditEdge(edge.id),
     [onEditEdge]
@@ -544,6 +556,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
         isValidConnection={readOnly ? undefined : isValidConnection}
         onNodeDrag={readOnly ? undefined : handleNodeDrag}
         onNodeDragStop={readOnly ? undefined : handleNodeDragStop}
+        onNodeClick={readOnly ? handleNodeClick : undefined}
         onNodeDoubleClick={readOnly ? undefined : handleNodeDoubleClick}
         onEdgeDoubleClick={readOnly ? undefined : handleEdgeDoubleClick}
         onPaneClick={handlePaneClick}

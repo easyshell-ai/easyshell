@@ -11,13 +11,14 @@ const miniMap = vi.hoisted(() => ({ props: undefined as undefined | {
   zoomable: boolean;
   nodeStrokeWidth: number;
 } }));
+const reactFlow = vi.hoisted(() => ({ props: undefined as Record<string, unknown> | undefined }));
 
 vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>();
   return {
     ...actual,
     ReactFlowProvider: ({ children }: { children: React.ReactNode }) => children,
-    ReactFlow: ({ children }: { children: React.ReactNode }) => children,
+    ReactFlow: (props: { children: React.ReactNode }) => { reactFlow.props = props; return props.children; },
     MiniMap: (props: typeof miniMap.props) => { miniMap.props = props; return null; },
     Background: () => null,
     Controls: () => null,
@@ -57,6 +58,23 @@ describe('WorkflowCanvas MiniMap nodeColor', () => {
 
     view.rerender(<WorkflowCanvas {...props} statuses={undefined} />);
     expect(miniMap.props!.nodeColor({ id: 'a' })).toBe('var(--es-color-border)');
+  });
+});
+
+describe('WorkflowCanvas read-only node click', () => {
+  it('forwards node clicks without changing React Flow selection ownership', () => {
+    const onNodeClick = vi.fn();
+    const node = { id: 'n1', data: { key: 'n1' } } as WorkflowCanvasProps['nodes'][number];
+    const props = {
+      nodes: [node], edges: [], statuses: {}, readOnly: true, onNodeClick,
+      connectionContext: {},
+    } as unknown as WorkflowCanvasProps;
+    render(<WorkflowCanvas {...props} />);
+
+    expect(reactFlow.props?.onNodeClick).toBeTypeOf('function');
+    (reactFlow.props?.onNodeClick as (event: unknown, clicked: typeof node) => void)({}, node);
+    expect(onNodeClick).toHaveBeenCalledWith({ nodeRunId: undefined, nodeKey: 'n1' });
+    expect(reactFlow.props?.onNodesChange).toBeUndefined();
   });
 });
 

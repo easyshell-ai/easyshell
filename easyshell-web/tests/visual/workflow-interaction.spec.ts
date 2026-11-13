@@ -104,6 +104,36 @@ test('节点检查器 / 帮助 / 模板可以打开（信息架构冒烟）', as
   expect(pageErrors).toEqual([]);
 });
 
+test('运行监控：画布节点打开运行检查器，与表格切换并在刷新后保持一致', async ({ page }) => {
+  const pageErrors: Error[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error));
+
+  await bootstrap(page, 'dark');
+  await page.goto('/workflow/run/run-demo-001');
+  await waitStable(page);
+
+  const canvas = page.getByTestId('workflow-canvas');
+  await expect(canvas).toBeVisible();
+  await canvas.locator('.react-flow__node[data-id="n1"]').click({ force: true });
+  const inspector = page.getByTestId('run-node-inspector');
+  await expect(inspector).toBeVisible();
+  await expect(inspector).toContainText('n1');
+  await expect(inspector).toContainText('"usage": 91');
+
+  await page.locator('.ant-drawer-close').click();
+  await page.locator('.ant-table-tbody tr').filter({ hasText: 'n2' }).click();
+  await expect(inspector).toContainText('n2');
+  await expect(inspector).toContainText('"result": true');
+
+  await page.locator('.ant-drawer-close').click();
+  await expect(inspector).toBeHidden();
+  await page.getByRole('button', { name: /刷新|Refresh/ }).click({ force: true });
+  await page.locator('.ant-table-tbody tr').filter({ hasText: 'n2' }).click();
+  await expect(inspector).toContainText('n2');
+  await expect(inspector).toContainText('"result": true');
+  expect(pageErrors).toEqual([]);
+});
+
 test('LLM 检查器：配置 / 说明各自滚动，footer 固定（工作流 2.1）', async ({ page }) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (error) => pageErrors.push(error));

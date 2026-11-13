@@ -260,6 +260,8 @@ export interface WorkflowNodeData {
   key: string;
   nodeType: WorkflowNodeType;
   name: string;
+  /** 运行态画布节点对应的精确 node run；编辑态为空 */
+  nodeRunId?: string;
   /** 运行态着色（编辑器态为 undefined） */
   status?: string;
   outputVar?: string;

@@ -27,7 +27,7 @@ import type { WorkflowDefinition, WorkflowNodeRun, WorkflowRunDetail, WorkflowTe
 import { definitionToFlow } from '../graph';
 import { nodeRunStatusMap } from '../status';
 import { formatDateTime } from '../../../utils/format';
-import WorkflowCanvas from '../editor/canvas/WorkflowCanvas';
+import WorkflowCanvas, { type WorkflowCanvasNodeClick } from '../editor/canvas/WorkflowCanvas';
 import RunLogPanel from './RunLogPanel';
 import '../workflow.css';
 
@@ -50,7 +50,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
-  const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
+  const [inspectedNodeRun, setInspectedNodeRun] = useState<WorkflowNodeRun | null>(null);
   const [onlyFailed, setOnlyFailed] = useState(false);
   const [testRunning, setTestRunning] = useState(false);
   const [testResult, setTestResult] = useState<WorkflowTestRun | null>(null);
@@ -70,7 +70,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
       } else {
         setDetail(null);
         setDefinition(null);
-        setSelectedNodeKey(null);
+        setInspectedNodeRun(null);
         setTestResult(null);
         setTestError(null);
         setError(res.code === 404 ? '404' : res.code === 403 ? '403' : 'unavailable');
@@ -79,7 +79,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
       if (requestGeneration !== generation.current) return;
       setDetail(null);
       setDefinition(null);
-      setSelectedNodeKey(null);
+      setInspectedNodeRun(null);
       setTestResult(null);
       setTestError(null);
       setError('unavailable');
@@ -138,20 +138,36 @@ const WorkflowRunMonitorPage: React.FC = () => {
   const { nodes, edges } = useMemo(() => {
     if (!definition) return { nodes: [], edges: [] };
     const flow = definitionToFlow(definition);
+    const nodeRunByKey = new Map<string, WorkflowNodeRun>();
+    for (const nodeRun of detail?.nodeRuns || []) nodeRunByKey.set(nodeRun.nodeKey, nodeRun);
     return {
       nodes: flow.nodes.map((node) => ({
         ...node,
-        selected: node.id === selectedNodeKey,
-        data: { ...node.data, status: statuses[node.id] || 'pending' },
+        data: {
+          ...node.data,
+          nodeRunId: nodeRunByKey.get(node.id)?.id,
+          status: statuses[node.id] || 'pending',
+        },
       })),
       edges: flow.edges,
     };
-  }, [definition, statuses, selectedNodeKey]);
+  }, [definition, detail?.nodeRuns, statuses]);
 
-  const selectedNodeRun = useMemo(
-    () => (detail?.nodeRuns || []).find((nodeRun) => nodeRun.nodeKey === selectedNodeKey) || null,
-    [detail?.nodeRuns, selectedNodeKey]
-  );
+  const openNodeRun = useCallback((nodeRun: WorkflowNodeRun | null) => {
+    setInspectedNodeRun(nodeRun);
+    setTestResult(null);
+    setTestError(null);
+  }, []);
+
+  const openNodeRunFromCanvas = useCallback((payload: WorkflowCanvasNodeClick) => {
+    const nodeRuns = detail?.nodeRuns || [];
+    const nodeRun = payload.nodeRunId
+      ? nodeRuns.find((candidate) => candidate.id === payload.nodeRunId)
+      : nodeRuns.filter((candidate) => candidate.nodeKey === payload.nodeKey).length === 1
+        ? nodeRuns.find((candidate) => candidate.nodeKey === payload.nodeKey)
+        : undefined;
+    openNodeRun(nodeRun || null);
+  }, [detail?.nodeRuns, openNodeRun]);
 
   const visibleNodeRuns = useMemo(
     () => (detail?.nodeRuns || []).filter((nodeRun) => !onlyFailed || nodeRun.status === 'failed'),
@@ -159,13 +175,13 @@ const WorkflowRunMonitorPage: React.FC = () => {
   );
 
   const runNodeTest = useCallback(async () => {
-    if (!detail?.run.id || !selectedNodeRun) return;
+    if (!detail?.run.id || !inspectedNodeRun) return;
     setTestRunning(true);
     setTestError(null);
     setTestResult(null);
     const requestGeneration = generation.current;
     try {
-      const res = await testRunNode(detail.run.id, selectedNodeRun.nodeKey);
+      const res = await testRunNode(detail.run.id, inspectedNodeRun.nodeKey);
       if (requestGeneration !== generation.current) return;
       if (res.code === 200 && res.data) {
         setTestResult(res.data);
@@ -177,7 +193,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
     } finally {
       setTestRunning(false);
     }
-  }, [detail, selectedNodeRun, t]);
+  }, [detail, inspectedNodeRun, t]);
 
   const nodeColumns: ColumnsType<WorkflowNodeRun> = useMemo(
     () => [
@@ -330,6 +346,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
                 onPasteNodes={() => undefined}
                 onDuplicateNodes={() => undefined}
                 onSelectionChange={() => undefined}
+                onNodeClick={openNodeRunFromCanvas}
                 onOpenNodeConfig={() => undefined}
                 onEditEdge={() => undefined}
                 onUndo={() => undefined}
@@ -383,9 +400,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
               scroll={{ x: 900 }}
               onRow={(record) => ({
                 onClick: () => {
-                  setSelectedNodeKey(record.nodeKey);
-                  setTestResult(null);
-                  setTestError(null);
+                  openNodeRun(record);
                 },
                 style: { cursor: 'pointer' },
               })}
@@ -430,46 +445,46 @@ const WorkflowRunMonitorPage: React.FC = () => {
 
       <Drawer
         title={t('workflow.run.inspector.title')}
-        open={!!selectedNodeRun}
-        onClose={() => setSelectedNodeKey(null)}
+        open={!!inspectedNodeRun}
+        onClose={() => openNodeRun(null)}
         width={520}
         styles={{ body: { padding: 0 } }}
       >
-        {selectedNodeRun && (
+        {inspectedNodeRun && (
           <div className="wf-run-inspector" data-testid="run-node-inspector">
             <Descriptions size="small" column={1} bordered>
               <Descriptions.Item label={t('workflow.run.col.nodeKey')}>
-                <Text code>{selectedNodeRun.nodeKey}</Text>
+                <Text code>{inspectedNodeRun.nodeKey}</Text>
               </Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.col.nodeType')}>
-                {t(`workflow.node.type.${selectedNodeRun.nodeType}`)}
+                {t(`workflow.node.type.${inspectedNodeRun.nodeType}`)}
               </Descriptions.Item>
               <Descriptions.Item label={t('common.status')}>
-                <Tag color={nodeRunStatusMap[selectedNodeRun.status]?.color}>
-                  {t(nodeRunStatusMap[selectedNodeRun.status]?.text || 'workflow.nodeStatus.pending')}
+                <Tag color={nodeRunStatusMap[inspectedNodeRun.status]?.color}>
+                  {t(nodeRunStatusMap[inspectedNodeRun.status]?.text || 'workflow.nodeStatus.pending')}
                 </Tag>
               </Descriptions.Item>
-              <Descriptions.Item label={t('workflow.run.col.attempt')}>{selectedNodeRun.attempt}</Descriptions.Item>
+              <Descriptions.Item label={t('workflow.run.col.attempt')}>{inspectedNodeRun.attempt}</Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.col.task')}>
-                {selectedNodeRun.taskId ? (
-                  <Typography.Link href={`/task?taskId=${selectedNodeRun.taskId}`}>{selectedNodeRun.taskId}</Typography.Link>
+                {inspectedNodeRun.taskId ? (
+                  <Typography.Link href={`/task?taskId=${inspectedNodeRun.taskId}`}>{inspectedNodeRun.taskId}</Typography.Link>
                 ) : (
                   '-'
                 )}
               </Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.inspector.input')}>
-                {selectedNodeRun.input == null ? t('workflow.run.dataUnavailable') : <pre className="wf-inline-json">{JSON.stringify(selectedNodeRun.input, null, 2)}</pre>}
+                {inspectedNodeRun.input == null ? t('workflow.run.dataUnavailable') : <pre className="wf-inline-json">{JSON.stringify(inspectedNodeRun.input, null, 2)}</pre>}
               </Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.inspector.output')}>
-                {selectedNodeRun.output?._outputState === 'preview' && <Alert type="warning" showIcon message={t('workflow.run.outputPreview')} />}
-                {selectedNodeRun.output?._outputState === 'damaged' ? <Alert type="error" showIcon message={t('workflow.run.outputDamaged')} />
-                  : selectedNodeRun.output == null ? t('workflow.run.dataUnavailable') : <pre className="wf-inline-json">{JSON.stringify(selectedNodeRun.output, null, 2)}</pre>}
+                {inspectedNodeRun.output?._outputState === 'preview' && <Alert type="warning" showIcon message={t('workflow.run.outputPreview')} />}
+                {inspectedNodeRun.output?._outputState === 'damaged' ? <Alert type="error" showIcon message={t('workflow.run.outputDamaged')} />
+                  : inspectedNodeRun.output == null ? t('workflow.run.dataUnavailable') : <pre className="wf-inline-json">{JSON.stringify(inspectedNodeRun.output, null, 2)}</pre>}
               </Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.col.error')}>
-                {selectedNodeRun.errorMessage ? <Text type="danger">{selectedNodeRun.errorMessage}</Text> : '-'}
+                {inspectedNodeRun.errorMessage ? <Text type="danger">{inspectedNodeRun.errorMessage}</Text> : '-'}
               </Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.inspector.warning')}>
-                {selectedNodeRun.warningMessage ? <Text type="warning">{selectedNodeRun.warningMessage}</Text> : '-'}
+                {inspectedNodeRun.warningMessage ? <Text type="warning">{inspectedNodeRun.warningMessage}</Text> : '-'}
               </Descriptions.Item>
             </Descriptions>
 
