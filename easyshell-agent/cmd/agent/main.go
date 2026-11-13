@@ -22,7 +22,8 @@ import (
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/ws"
 )
 
-var version = "1.0"
+// Release builds may override this using -X main.version; direct builds keep the same candidate version.
+var version = "1.2.1-lite-rc.2"
 
 func main() {
 	configPath := flag.String("config", "configs/agent.yaml", "path to config file")
