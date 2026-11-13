@@ -177,13 +177,20 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
 
     private boolean existing(ProvisionSshConnection session,AttemptContext c)throws Exception {
         // Inspection ambiguity is an exception, never a fresh result. Query systemd separately.
-        String units=required(session,c,"systemctl list-unit-files --no-legend --no-pager easyshell-agent.service",10000);
+        var units=command(session,c,"systemctl list-unit-files --no-legend --no-pager easyshell-agent.service",10000);
+        if(units.exit()!=0){
+            // Ubuntu/systemd returns 1 for no matching files. Accept only that exact empty
+            // result corroborated by a successful, explicit not-found LoadState query.
+            if(units.exit()!=1 || !units.output().isBlank())throw new ProvisionFailure("UNIT_INSPECTION_FAILED");
+            var load=command(session,c,"systemctl show --property=LoadState --value easyshell-agent.service",10000);
+            if(load.exit()!=0 || !load.output().trim().equals("not-found"))throw new ProvisionFailure("UNIT_ABSENCE_NOT_PROVEN");
+        }
         var paths=command(session,c,"if test -e "+ROOT+" || test -L "+ROOT+" || test -e "+UNIT+" || test -L "+UNIT+" || test -e /etc/init.d/easyshell-agent || test -L /etc/init.d/easyshell-agent || test -e /etc/systemd/system/easyshell-agent.service.d || test -L /etc/systemd/system/easyshell-agent.service.d || test -e /etc/systemd/system/multi-user.target.wants/easyshell-agent.service || test -L /etc/systemd/system/multi-user.target.wants/easyshell-agent.service; then printf existing; else printf absent; fi",10000);
         if(paths.exit()!=0)throw new IllegalStateException("INSPECTION_FAILED");
         var processes=command(session,c,"pgrep -x easyshell-agent >/dev/null",10000);
         if(processes.exit()!=0&&processes.exit()!=1)throw new IllegalStateException("INSPECTION_FAILED");
         if(!Set.of("existing","absent").contains(paths.output()))throw new IllegalStateException("INSPECTION_FAILED");
-        return !units.isBlank()||paths.output().equals("existing")||processes.exit()==0;
+        return !units.output().isBlank()||paths.output().equals("existing")||processes.exit()==0;
     }
 
     private void prepareRecord(AttemptContext c,String id,String nonce,String agent,String arch,String key,String binary,String config,String unit)throws Exception {

@@ -15,6 +15,9 @@ class HostProvisionProtocolTest {
         boolean existing,closed,denyKey,privateConfig,unitPublished,configStaging,stopped;
         int writes,uploads,links;
         String failAt;
+        int unitExit;
+        int loadExit;
+        String loadState="not-found";
         final Set<String> files=new HashSet<>();
         public void connect(int timeout){if(denyKey)throw new IllegalStateException("HOST_KEY_REJECTED");}
         public String hostKeySha256(){return "a".repeat(64);}
@@ -24,7 +27,8 @@ class HostProvisionProtocolTest {
             if(failAt!=null&&cmd.contains(failAt))throw new IllegalStateException("SYNTHETIC_CHANNEL_INTERRUPTION");
             if(cmd.equals("uname -m"))return new Reply(0,"x86_64");
             if(cmd.equals("systemctl show -p ActiveState --value easyshell-agent.service"))return new Reply(0,stopped?"inactive":"active");
-            if(cmd.startsWith("systemctl list-unit-files"))return new Reply(0,existing?"easyshell-agent.service enabled":"");
+            if(cmd.startsWith("systemctl list-unit-files"))return new Reply(unitExit,existing?"easyshell-agent.service enabled":"");
+            if(cmd.equals("systemctl show --property=LoadState --value easyshell-agent.service"))return new Reply(loadExit,loadState);
             if(cmd.startsWith("if test -e /opt/easyshell"))return new Reply(0,existing?"existing":"absent");
             if(cmd.startsWith("pgrep -x"))return new Reply(existing?0:1,"");
             if(cmd.contains("mkdir -m 700 -- /opt/easyshell &&")){writes++;if(existing)return new Reply(1,"");existing=true;}
@@ -61,6 +65,20 @@ class HostProvisionProtocolTest {
         remote=new Remote();remote.existing=true;
         assertThat(installer(remote).execute(context("INSTALL")).status()).isEqualTo("BLOCKED_EXISTING_INSTALLATION");
         assertThat(remote.writes).isZero();assertThat(lifecycle).isEmpty();
+    }
+    @Test void ubuntuAbsentUnitExitOneRequiresSuccessfulNotFoundCorroboration()throws Exception{
+        var fresh=new Remote();fresh.unitExit=1;
+        assertThat(installer(fresh).execute(context("INSPECT")).status()).isEqualTo("FRESH_INSTALL_ELIGIBLE");
+        assertThat(fresh.writes).isZero();assertThat(fresh.uploads).isZero();
+        for(String failure:List.of("permission","unsupported","loaded","unknown")){
+            var remote=new Remote();remote.unitExit=1;
+            if(failure.equals("permission"))remote.loadExit=1;
+            if(failure.equals("unsupported"))remote.unitExit=4;
+            if(failure.equals("loaded"))remote.loadState="loaded";
+            if(failure.equals("unknown"))remote.loadState="";
+            assertThatThrownBy(()->installer(remote).execute(context("INSPECT"))).isInstanceOf(ProvisionFailure.class);
+            assertThat(remote.writes).isZero();
+        }
     }
     @Test void trustRejectionClosesChannelWithoutCommandsOrSecretUpload() {
         for(String kind:List.of("unknown","changed")){

@@ -180,7 +180,7 @@ public class HostProvisionAttempts {
             finishCurrent(id,token,outcome,code);
         } catch (Exception ex) {
             String outcome=context!=null && context.operation.equals("INSPECT")?"RECONCILIATION_INCONCLUSIVE":context!=null&&!context.mutated()?"FAILED":"INTERRUPTED_UNKNOWN";
-            finishCurrent(id,token,outcome,outcome);
+            finishCurrent(id,token,outcome,ProvisionFailure.classify(ex));
         } finally {
             if(context!=null)context.cancel();
             contexts.remove(id); snapshots.remove(id);pendingManagedSuccess.remove(id);
