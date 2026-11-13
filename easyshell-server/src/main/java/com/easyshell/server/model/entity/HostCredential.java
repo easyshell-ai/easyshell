@@ -58,12 +58,26 @@ public class HostCredential extends BaseEntity {
     /**
      * PENDING, CONNECTING, UPLOADING, INSTALLING, STARTING, SUCCESS, FAILED
      */
-    @Column(name = "provision_status", nullable = false, length = 20)
-    private String provisionStatus = "PENDING";
+    @Column(name = "provision_status", nullable = false, length = 40)
+    private String provisionStatus = "SAVED";
 
     @Column(name = "provision_log", columnDefinition = "TEXT")
     private String provisionLog;
 
     @Column(name = "error_message", length = 500)
     private String errorMessage;
+
+    // Mapped so isolated Hibernate create-drop contexts retain the migrated credential contract.
+    @Column(name="archived_at")
+    private java.time.LocalDateTime archivedAt;
+    @Column(name="active_attempt_id",length=36)
+    private String activeAttemptId;
+    @Column(name="latest_attempt_id",length=36)
+    private String latestAttemptId;
+    @Column(name="target_revision",nullable=false)
+    private Long targetRevision=1L;
+    @Column(name="eligible_revision")
+    private Long eligibleRevision;
+    @Column(name="inspected_at")
+    private java.time.LocalDateTime inspectedAt;
 }

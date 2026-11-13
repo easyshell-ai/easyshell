@@ -1,0 +1,282 @@
+package com.easyshell.server.service.provision;
+
+import com.easyshell.server.util.CryptoUtils;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jcraft.jsch.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.*;
+
+/** Fresh-only installer and read-only inspector. Never adopts a pre-existing installation. */
+@Component
+public class JschHostProvisionTransport implements HostProvisionTransport {
+    static final String ROOT="/opt/easyshell";
+    static final String UNIT="/etc/systemd/system/easyshell-agent.service";
+    private final CryptoUtils crypto;
+    private final HostAgentArtifacts artifacts;
+    private final HostProvisionSettings settings;
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper json;
+    private final java.util.function.Function<AttemptContext,ProvisionSshConnection> connections;
+    @org.springframework.beans.factory.annotation.Autowired
+    public JschHostProvisionTransport(CryptoUtils crypto,HostAgentArtifacts artifacts,HostProvisionSettings settings,JdbcTemplate jdbc,ObjectMapper json){
+        this.crypto=crypto;this.artifacts=artifacts;this.settings=settings;this.jdbc=jdbc;this.json=json;
+        this.connections=this::connection;
+    }
+    JschHostProvisionTransport(CryptoUtils crypto,HostAgentArtifacts artifacts,HostProvisionSettings settings,JdbcTemplate jdbc,ObjectMapper json,
+                               java.util.function.Function<AttemptContext,ProvisionSshConnection> connections){
+        this.crypto=crypto;this.artifacts=artifacts;this.settings=settings;this.jdbc=jdbc;this.json=json;this.connections=connections;
+    }
+
+    @Override public Result execute(AttemptContext context) throws Exception {
+        context.step("PREFLIGHT");
+        boolean inspect=context.operation.equals("INSPECT");
+        boolean needsArtifact=!inspect&&!context.operation.equals("UNINSTALL");
+        HostProvisionSettings.validate(context.settings,needsArtifact);
+        HostAgentArtifacts.Binary binary=null;
+        if(needsArtifact){settings.validateHttp(context.settings);binary=artifacts.load(context.settings,"amd64");}
+        try (ProvisionSshConnection session=connections.apply(context)) {
+            context.registerCloser(session::close);
+            context.step("CONNECTING"); session.connect(context.budget(20000));
+            String hostKey=session.hostKeySha256();
+            context.step("CHECKING_TARGET");
+            String arch=required(session,context,"uname -m",10000).trim();
+            arch=switch(arch){case "x86_64","amd64"->"amd64";case "aarch64","arm64"->"arm64";default->throw new IllegalStateException("UNSUPPORTED_ARCHITECTURE");};
+            required(session,context,"test \"$(id -u)\" = 0 && test \"$(uname -s)\" = Linux && test -d /run/systemd/system && test \"$(ps -p 1 -o comm= | tr -d ' ')\" = systemd && test -d /opt && test ! -L /opt && test -d /etc/systemd/system && test ! -L /etc/systemd/system && command -v systemctl >/dev/null && command -v sha256sum >/dev/null && command -v readlink >/dev/null && command -v pgrep >/dev/null && command -v stat >/dev/null",10000);
+            if(context.operation.equals("REINSTALL")||context.operation.equals("UNINSTALL")){
+                if(needsArtifact&&!arch.equals("amd64"))binary=artifacts.load(context.settings,arch);
+                return managed(session,context,hostKey,binary);
+            }
+            boolean existing=existing(session,context);
+            if(inspect)return new Result(existing?"EXISTING_INSTALLATION":"FRESH_INSTALL_ELIGIBLE","READ_ONLY_INSPECTION_COMPLETE");
+            if(existing)return new Result("BLOCKED_EXISTING_INSTALLATION","EXISTING_INSTALLATION");
+            if(!arch.equals("amd64"))binary=artifacts.load(context.settings,arch);
+            String installId=UUID.randomUUID().toString();
+            String nonce=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");
+            String agentId="ag_"+UUID.randomUUID().toString().replace("-","");
+            byte[] config=config(context,agentId);
+            byte[] unit=unit().getBytes(StandardCharsets.UTF_8);
+            prepareRecord(context,installId,nonce,agentId,arch,hostKey,binary.sha256(),HostAgentArtifacts.sha(config),HostAgentArtifacts.sha(unit));
+            // Repeat read-only guard immediately before the exclusive mkdir; no existing path is removed.
+            if(existing(session,context))return new Result("BLOCKED_EXISTING_INSTALLATION","EXISTING_INSTALLATION");
+            context.beforeMutation();
+            required(session,context,parents(false)+" && umask 077 && mkdir -m 700 -- "+ROOT+" && mkdir -m 700 -- "+ROOT+"/configs && (set -C; printf '%s' '"+nonce+"' > "+ROOT+"/.install-marker)",10000);
+            String guard=guard(nonce);
+            context.step("UPLOADING");
+            upload(session,context,guard,binary.bytes(),ROOT+"/.binary-new", "700");
+            upload(session,context,guard,config,ROOT+"/configs/.agent-new", "600");
+            String unitStage=unitStage(installId);
+            required(session,context,guard+" && "+parents(false)+" && mkdir -m 700 -- "+unitStage,10000);
+            upload(session,context,guard+" && "+directoryProof(unitStage,"700"),unit,unitStage+"/unit", "600");
+            required(session,context,guard+" && "+parents(false)+" && test \"$(sha256sum "+ROOT+"/.binary-new | cut -d' ' -f1)\" = '"+binary.sha256()+"' && ln -T -- "+ROOT+"/.binary-new "+ROOT+"/easyshell-agent && ln -T -- "+ROOT+"/configs/.agent-new "+ROOT+"/configs/agent.yaml && ln -T -- "+unitStage+"/unit "+UNIT,30000);
+            // Remove every temporary config link before reporting installation completion.
+            required(session,context,guard+fileProof(ROOT+"/configs/.agent-new",HostAgentArtifacts.sha(config),"600")
+                    +fileProof(ROOT+"/.binary-new",binary.sha256(),"700")+" && unlink -- "+ROOT+"/configs/.agent-new && unlink -- "+ROOT+"/.binary-new && "+parents(false)
+                    +fileProof(unitStage+"/unit",HostAgentArtifacts.sha(unit),"600")+" && unlink -- "+unitStage+"/unit && rmdir -- "+unitStage,10000);
+            context.step("STARTING");
+            required(session,context,guard+fileProof(ROOT+"/easyshell-agent",binary.sha256(),"700")
+                    +fileProof(ROOT+"/configs/agent.yaml",HostAgentArtifacts.sha(config),"600")+fileProof(UNIT,HostAgentArtifacts.sha(unit),"600")
+                    +" && "+parents(true)+" && systemctl daemon-reload && systemctl enable easyshell-agent.service && systemctl start easyshell-agent.service",30000);
+            verifyService(session,context,nonce,binary.sha256());
+            context.managed(new AttemptContext.ManagedChange(installId,1,"PREPARED","INSTALLED",null,null));
+            return new Result("INSTALLED_UNVERIFIED","LOCAL_SERVICE_VERIFIED_REGISTRATION_UNBOUND");
+        }
+    }
+
+    private Result managed(ProvisionSshConnection session,AttemptContext c,String key,HostAgentArtifacts.Binary binary)throws Exception {
+        var rows=jdbc.queryForList("SELECT i.*,a.artifact_sha256 FROM host_managed_install i JOIN host_provision_attempt a ON a.managed_install_id=i.id WHERE a.id=? AND i.credential_id=? AND i.lifecycle='INSTALLED'",c.id,c.credentialId);
+        if(rows.size()!=1)throw new IllegalStateException("PROVEN_MANAGED_INSTALL_REQUIRED");
+        var install=rows.get(0);
+        if(!key.equals(install.get("host_key_sha256")))throw new IllegalStateException("MANAGED_HOST_KEY_CHANGED");
+        String nonce=(String)install.get("install_nonce");
+        String oldSha=(String)install.get("binary_sha256");
+        if(c.operation.equals("REINSTALL")&&!binary.sha256().equals(install.get("artifact_sha256")))throw new IllegalStateException("CONFIRMED_ARTIFACT_CHANGED");
+        String proof=guard(nonce)+" && "+parents(true)+" && "+directoryProof(ROOT+"/configs","700")
+                + fileProof(ROOT+"/easyshell-agent",oldSha,"700")+fileProof(ROOT+"/configs/agent.yaml",(String)install.get("config_sha256"),"600")
+                +fileProof(UNIT,(String)install.get("unit_sha256"),"600")
+                +" && test \"$(systemctl show -p FragmentPath --value easyshell-agent.service)\" = "+UNIT
+                +" && test -z \"$(systemctl show -p DropInPaths --value easyshell-agent.service)\"";
+        required(session,c,proof,10000);
+        boolean active=activeOrProvenStopped(session,c,nonce,oldSha);
+        // Persistent remote claim is intentionally not reclaimed after uncertainty.
+        c.beforeMutation();
+        required(session,c,proof+" && mkdir -m 700 -- "+ROOT+"/.operation-lock",10000);
+        long revision=((Number)install.get("revision")).longValue();
+        c.managed(new AttemptContext.ManagedChange((String)install.get("id"),revision,"INSTALLED","OPERATING",null,null));
+        String owned=proof+" && test -d "+ROOT+"/.operation-lock && test ! -L "+ROOT+"/.operation-lock";
+        if(c.operation.equals("REINSTALL")){
+            String staged=ROOT+"/.replacement-"+c.id;
+            upload(session,c,owned,binary.bytes(),staged,"700");
+            required(session,c,owned+" && ln -T -- "+ROOT+"/easyshell-agent "+ROOT+"/.backup-"+c.id,10000);
+            if(active)stopExact(session,c,owned);else proveStopped(session,c,owned);
+            // Replacement is explicitly confirmed; fresh publication remains no-clobber.
+            required(session,c,owned+" && test \"$(sha256sum "+staged+" | cut -d' ' -f1)\" = '"+binary.sha256()+"' && mv -T -- "+staged+" "+ROOT+"/easyshell-agent && systemctl start easyshell-agent.service",30000);
+            verifyService(session,c,nonce,binary.sha256());
+            required(session,c,guard(nonce)+" && rmdir -- "+ROOT+"/.operation-lock",10000);
+            c.managed(new AttemptContext.ManagedChange((String)install.get("id"),revision+1,"OPERATING","INSTALLED",binary.sha256(),null));
+            return new Result("INSTALLED_UNVERIFIED","REINSTALL_LOCALLY_VERIFIED");
+        }
+        if(active)stopExact(session,c,owned);else proveStopped(session,c,owned);
+        String enable="/etc/systemd/system/multi-user.target.wants/easyshell-agent.service";
+        required(session,c,owned+" && "+parents(true)+" && if test -L "+enable+"; then test \"$(readlink "+enable+")\" = "+UNIT+" && unlink -- "+enable+"; elif test -e "+enable+"; then exit 1; fi",10000);
+        // Compatibility with interrupted/earlier staging: never leave another owned secret link.
+        optionalUnlink(session,c,nonce,ROOT+"/configs/.agent-new",(String)install.get("config_sha256"),"600");
+        // Each file is individually revalidated. No recursive removal and no symlink following.
+        for(var entry:List.of(new String[]{ROOT+"/easyshell-agent",oldSha,"700"},new String[]{ROOT+"/configs/agent.yaml",(String)install.get("config_sha256"),"600"},new String[]{UNIT,(String)install.get("unit_sha256"),"600"})){
+            required(session,c,guard(nonce)+" && "+parents(true)+fileProof(entry[0],entry[1],entry[2])+" && unlink -- "+entry[0],10000);
+        }
+        required(session,c,guard(nonce)+" && systemctl daemon-reload && rmdir -- "+ROOT+"/.operation-lock",10000);
+        c.managed(new AttemptContext.ManagedChange((String)install.get("id"),revision+1,"OPERATING","UNINSTALLED_RESIDUALS",null,null));
+        // Staging, backups, marker and diagnostics retained honestly; no claim of a clean directory.
+        return new Result("UNINSTALLED","UNINSTALLED_WITH_RETAINED_RESIDUALS");
+    }
+
+    private String fileProof(String path,String hash,String mode){
+        if(!hash.matches("[a-f0-9]{64}"))throw new IllegalStateException("INVALID_MANAGED_DIGEST");
+        return " && test -f "+path+" && test ! -L "+path+" && test \"$(stat -c %u:%a "+path+")\" = 0:"+mode+" && test \"$(sha256sum "+path+" | cut -d' ' -f1)\" = '"+hash+"'";
+    }
+    private static String unitStage(String installId){
+        if(!installId.matches("[a-f0-9-]{36}"))throw new IllegalArgumentException("INVALID_INSTALL_ID");
+        return "/etc/systemd/system/.easyshell-stage-"+installId;
+    }
+    private static String directoryProof(String path,String mode){
+        return "test -d "+path+" && test ! -L "+path+" && test \"$(stat -c %u:%a "+path+")\" = 0:"+mode;
+    }
+    static String parents(boolean wants){
+        var checks=new ArrayList<String>();
+        for(String path:List.of("/","/opt","/etc","/etc/systemd","/etc/systemd/system"))
+            checks.add("test -d "+path+" && test ! -L "+path+" && test \"$(stat -c %u "+path+")\" = 0 && test $((0$(stat -c %a "+path+") & 022)) -eq 0");
+        if(wants)checks.add("if test -e /etc/systemd/system/multi-user.target.wants || test -L /etc/systemd/system/multi-user.target.wants; then test -d /etc/systemd/system/multi-user.target.wants && test ! -L /etc/systemd/system/multi-user.target.wants && test \"$(stat -c %u /etc/systemd/system/multi-user.target.wants)\" = 0 && test $((0$(stat -c %a /etc/systemd/system/multi-user.target.wants) & 022)) -eq 0; else true; fi");
+        return String.join(" && ",checks);
+    }
+    private void optionalUnlink(ProvisionSshConnection s,AttemptContext c,String nonce,String path,String digest,String mode)throws Exception{
+        required(s,c,guard(nonce)+" && "+parents(true)+" && if test -e "+path+" || test -L "+path+"; then true"+fileProof(path,digest,mode)+" && unlink -- "+path+"; fi",10000);
+    }
+    private boolean activeOrProvenStopped(ProvisionSshConnection s,AttemptContext c,String nonce,String sha)throws Exception {
+        String state=required(s,c,"systemctl show -p ActiveState --value easyshell-agent.service",10000).trim();
+        if(state.equals("active")){verifyService(s,c,nonce,sha);return true;}
+        if(!Set.of("inactive","failed").contains(state))throw new IllegalStateException("SERVICE_STATE_AMBIGUOUS");
+        proveStopped(s,c,guard(nonce));return false;
+    }
+    private void proveStopped(ProvisionSshConnection s,AttemptContext c,String proof)throws Exception {
+        required(s,c,proof+" && test \"$(systemctl show -p MainPID --value easyshell-agent.service)\" = 0 && state=$(systemctl show -p ActiveState --value easyshell-agent.service) && { test \"$state\" = inactive || test \"$state\" = failed; } && "+noOwnedProcess(),10000);
+    }
+    static String noOwnedProcess(){
+        // exe is legitimately absent for kernel threads and zombies. Inspect the kernel PF_KTHREAD
+        // flag/state; unreadable live userspace remains ambiguous and blocks mutation.
+        return "test -d /proc/1 && for proc in /proc/[0-9]*; do p=$proc/exe; target=$(readlink \"$p\" 2>/dev/null) || { test ! -d \"$proc\" && continue; statline=$(cat \"$proc/stat\" 2>/dev/null) || { test ! -d \"$proc\" && continue; exit 1; }; tail=${statline##*) }; set -- $tail; test $# -ge 7 || exit 1; state=$1; shift 6; flags=$1; case \"$flags\" in ''|*[!0-9]*) exit 1;; esac; if test \"$state\" = Z || test $((flags & 2097152)) -ne 0; then continue; fi; exit 1; }; case \"$target\" in /opt/easyshell/easyshell-agent|'/opt/easyshell/easyshell-agent (deleted)') exit 1;; esac; done";
+    }
+    private void stopExact(ProvisionSshConnection session,AttemptContext c,String proof)throws Exception {
+        required(session,c,proof+" && oldpid=$(systemctl show -p MainPID --value easyshell-agent.service) && test \"$oldpid\" -gt 1 && systemctl stop easyshell-agent.service && test \"$(systemctl show -p MainPID --value easyshell-agent.service)\" = 0 && ! systemctl is-active --quiet easyshell-agent.service && ! kill -0 \"$oldpid\" 2>/dev/null",30000);
+        proveStopped(session,c,proof);
+    }
+
+    private boolean existing(ProvisionSshConnection session,AttemptContext c)throws Exception {
+        // Inspection ambiguity is an exception, never a fresh result. Query systemd separately.
+        String units=required(session,c,"systemctl list-unit-files --no-legend --no-pager easyshell-agent.service",10000);
+        var paths=command(session,c,"if test -e "+ROOT+" || test -L "+ROOT+" || test -e "+UNIT+" || test -L "+UNIT+" || test -e /etc/init.d/easyshell-agent || test -L /etc/init.d/easyshell-agent || test -e /etc/systemd/system/easyshell-agent.service.d || test -L /etc/systemd/system/easyshell-agent.service.d || test -e /etc/systemd/system/multi-user.target.wants/easyshell-agent.service || test -L /etc/systemd/system/multi-user.target.wants/easyshell-agent.service; then printf existing; else printf absent; fi",10000);
+        if(paths.exit()!=0)throw new IllegalStateException("INSPECTION_FAILED");
+        var processes=command(session,c,"pgrep -x easyshell-agent >/dev/null",10000);
+        if(processes.exit()!=0&&processes.exit()!=1)throw new IllegalStateException("INSPECTION_FAILED");
+        if(!Set.of("existing","absent").contains(paths.output()))throw new IllegalStateException("INSPECTION_FAILED");
+        return !units.isBlank()||paths.output().equals("existing")||processes.exit()==0;
+    }
+
+    private void prepareRecord(AttemptContext c,String id,String nonce,String agent,String arch,String key,String binary,String config,String unit)throws Exception {
+        c.step("CHECKING_TARGET");
+        String inventory=json.writeValueAsString(List.of(ROOT+"/.install-marker",ROOT+"/.binary-new",ROOT+"/configs/.agent-new",unitStage(id)+"/unit",ROOT+"/easyshell-agent",ROOT+"/configs/agent.yaml",UNIT));
+        var prepared=new HashMap<String,Object>();
+        prepared.put("nonce",nonce);prepared.put("agent",agent);prepared.put("arch",arch);prepared.put("key",key);
+        prepared.put("binary",binary);prepared.put("config",config);prepared.put("unit",unit);prepared.put("unitPath",UNIT);prepared.put("inventory",inventory);
+        c.managed(new AttemptContext.ManagedChange(id,0,null,"PREPARED",null,Map.copyOf(prepared)));
+    }
+
+    static String guard(String nonce){
+        if(!nonce.matches("[a-f0-9]{64}"))throw new IllegalArgumentException("Invalid install nonce");
+        return "test -d "+ROOT+" && test ! -L "+ROOT+" && test \"$(stat -c %u:%a "+ROOT+")\" = 0:700 && test -f "+ROOT+"/.install-marker && test ! -L "+ROOT+"/.install-marker && test \"$(stat -c %u:%a "+ROOT+"/.install-marker)\" = 0:600 && test \"$(cat "+ROOT+"/.install-marker)\" = '"+nonce+"'";
+    }
+
+    private void upload(ProvisionSshConnection session,AttemptContext c,String guard,byte[] bytes,String destination,String mode)throws Exception {
+        required(session,c,guard+" && umask 077 && (set -C; : > "+destination+") && chmod "+mode+" -- "+destination,10000);
+        c.step("UPLOADING");
+        session.upload(bytes,destination,c.budget(90000),c);
+        required(session,c,guard+" && test ! -L "+destination+" && test \"$(stat -c %a "+destination+")\" = "+mode+" && test \"$(sha256sum "+destination+" | cut -d' ' -f1)\" = '"+HostAgentArtifacts.sha(bytes)+"'",10000);
+    }
+
+    private byte[] config(AttemptContext c,String agent)throws Exception {
+        // JSON string scalars are valid YAML scalars. Secret bytes travel only through SFTP.
+        return ("server:\n  url: "+json.writeValueAsString(c.settings.url)+"\n  registration-secret: "+json.writeValueAsString(c.settings.bootstrap)
+                +"\nagent:\n  id: "+json.writeValueAsString(agent)+"\n  file:\n    enabled: true\n    root: /var/lib/easyshell\n    readonly: false\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
+    }
+    static String unit(){return "[Unit]\nDescription=EasyShell Agent\nAfter=network.target\n[Service]\nType=simple\nExecStart=/opt/easyshell/easyshell-agent --config /opt/easyshell/configs/agent.yaml\nWorkingDirectory=/opt/easyshell\nRestart=on-failure\nRestartSec=10\n[Install]\nWantedBy=multi-user.target\n";}
+
+    private void verifyService(ProvisionSshConnection session,AttemptContext c,String nonce,String sha)throws Exception {
+        c.step("VERIFYING");
+        required(session,c,guard(nonce)+" && systemctl is-active --quiet easyshell-agent.service && test \"$(systemctl show -p FragmentPath --value easyshell-agent.service)\" = "+UNIT
+                +" && test -z \"$(systemctl show -p DropInPaths --value easyshell-agent.service)\" && pid=$(systemctl show -p MainPID --value easyshell-agent.service) && test \"$pid\" -gt 1 && test \"$(readlink /proc/$pid/exe)\" = "+ROOT+"/easyshell-agent && test \"$(sha256sum /proc/$pid/exe | cut -d' ' -f1)\" = '"+sha+"'",30000);
+    }
+
+    private String required(ProvisionSshConnection session,AttemptContext c,String command,int budget)throws Exception {
+        var result=command(session,c,command,budget);
+        if(result.exit()!=0)throw new IllegalStateException("REQUIRED_REMOTE_STEP_FAILED");
+        return result.output();
+    }
+    private ProvisionSshConnection.Reply command(ProvisionSshConnection session,AttemptContext c,String command,int budget)throws Exception {
+        return session.command(command,c.budget(budget),c);
+    }
+
+    private ProvisionSshConnection connection(AttemptContext context){
+        try{
+            JSch jsch=new JSch();jsch.setKnownHosts(new ByteArrayInputStream(context.settings.trustBytes()));
+            String secret=crypto.decrypt(context.encryptedSecret);
+            if(context.authType.equals("key"))jsch.addIdentity("provision",secret.getBytes(StandardCharsets.UTF_8),null,null);
+            Session session=jsch.getSession(context.username,context.address,context.port);
+            if(context.authType.equals("password"))session.setPassword(secret);
+            session.setConfig("StrictHostKeyChecking","yes");
+            session.setConfig("PreferredAuthentications",context.authType.equals("key")?"publickey":"password,keyboard-interactive");
+            session.setTimeout(10000);
+            return new ProvisionSshConnection(){
+                public void connect(int timeout)throws Exception{session.connect(timeout);}
+                public String hostKeySha256()throws Exception{return HostAgentArtifacts.sha(Base64.getDecoder().decode(session.getHostKey().getKey()));}
+                public Reply command(String command,int timeout,AttemptContext c)throws Exception{return channelCommand(session,c,command,timeout);}
+                public void upload(byte[] bytes,String destination,int timeout,AttemptContext c)throws Exception{
+                    ChannelSftp channel=(ChannelSftp)session.openChannel("sftp");
+                    long until=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeout);
+                    try{
+                        channel.connect(Math.min(timeout,20000));
+                        channel.put(new ByteArrayInputStream(bytes),destination,new SftpProgressMonitor(){
+                            public void init(int op,String src,String dest,long max){}
+                            public boolean count(long count){if(System.nanoTime()>=until)return false;try{c.step("UPLOADING");return true;}catch(Exception failed){return false;}}
+                            public void end(){}
+                        },ChannelSftp.OVERWRITE);
+                        if(System.nanoTime()>=until)throw new IllegalStateException("UPLOAD_TIMEOUT");
+                    }finally{channel.disconnect();}
+                }
+                public void close(){session.disconnect();try{jsch.removeAllIdentity();}catch(JSchException ignored){}}
+            };
+        }catch(Exception failed){throw new IllegalStateException("SSH_CONFIGURATION_FAILED");}
+    }
+    private ProvisionSshConnection.Reply channelCommand(Session session,AttemptContext c,String command,int milliseconds)throws Exception {
+        ChannelExec channel=(ChannelExec)session.openChannel("exec");
+        BoundedOutput output=new BoundedOutput();
+        channel.setCommand(command);channel.setInputStream(null);channel.setOutputStream(output);channel.setErrStream(new BoundedOutput());
+        long until=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(milliseconds);
+        try {
+            channel.connect(milliseconds);
+            while(!channel.isClosed()){
+                c.step("CHECKING_TARGET");
+                if(System.nanoTime()>=until)throw new IllegalStateException("REMOTE_COMMAND_TIMEOUT");
+                Thread.sleep(50);
+            }
+            return new ProvisionSshConnection.Reply(channel.getExitStatus(),output.toString(StandardCharsets.UTF_8));
+        }finally{channel.disconnect();}
+    }
+    static class BoundedOutput extends ByteArrayOutputStream {
+        @Override public synchronized void write(byte[] bytes,int off,int len){if(count+len>16384)throw new IllegalStateException("REMOTE_OUTPUT_LIMIT");super.write(bytes,off,len);}
+        @Override public synchronized void write(int value){if(count>=16384)throw new IllegalStateException("REMOTE_OUTPUT_LIMIT");super.write(value);}
+    }
+}

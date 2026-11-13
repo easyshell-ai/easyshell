@@ -1,7 +1,6 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.config.LiteSetupMigrationCallback;
 import com.easyshell.server.model.dto.UserUpdateRequest;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.*;
@@ -92,7 +91,7 @@ class LiteIdentityMySqlTest {
     void identityTransactionsOnGuardedMySql8() throws Exception {
         var source = new ProofDataSource();
         String scenario = System.getenv().getOrDefault("EASYSHELL_LITE_MYSQL_SCENARIO", "fresh");
-        assertTrue(Set.of("fresh", "legacy").contains(scenario), "Scenario must be fresh or legacy");
+        assertTrue(Set.of("fresh", "legacy", "existinglite").contains(scenario), "Scenario must be fresh, legacy or existinglite");
         try (var guard = source.getConnection()) {
             source.requireGuardOnly(guard);
             try (var statement = guard.createStatement(); var lock = statement.executeQuery(
@@ -100,6 +99,18 @@ class LiteIdentityMySqlTest {
                 assertTrue(lock.next()); assertEquals(1, lock.getInt(1), "Proof lock unavailable");
             }
             var jdbc = new JdbcTemplate(source);
+            if(scenario.equals("existinglite")){
+                var previous=Flyway.configure().dataSource(source).locations("classpath:db/migration").baselineOnMigrate(true).baselineVersion("0").target("1.2.0").cleanDisabled(true).load();
+                assertEquals(2,previous.migrate().migrationsExecuted);
+                jdbc.update("INSERT INTO host_credential(ip,ssh_port,ssh_username,auth_type,provision_status,provision_log) VALUES('synthetic-existing-lite',22,'root','password','PENDING','preserved historical evidence')");
+                var upgrade=Flyway.configure().dataSource(source).cleanDisabled(true).load();
+                assertEquals(1,upgrade.migrate().migrationsExecuted);assertEquals("1.2.1",upgrade.info().current().getVersion().getVersion());
+                assertEquals("PENDING",jdbc.queryForObject("SELECT provision_status FROM host_credential WHERE ip='synthetic-existing-lite'",String.class));
+                assertEquals("preserved historical evidence",jdbc.queryForObject("SELECT provision_log FROM host_credential WHERE ip='synthetic-existing-lite'",String.class));
+                assertEquals(0,count(jdbc,"host_provision_attempt"));assertEquals(0,upgrade.migrate().migrationsExecuted);
+                provisionSchemaProof(jdbc,source);
+                return;
+            }
             if (scenario.equals("legacy")) {
                 new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
                         new org.springframework.core.io.ClassPathResource("db/released-1.1.2.sql")).execute(source);
@@ -117,13 +128,14 @@ class LiteIdentityMySqlTest {
                             ? new org.flywaydb.core.api.callback.Callback[]{new com.easyshell.server.config.ReleasedSchemaBaselineGuard(true)}
                             : new org.flywaydb.core.api.callback.Callback[0])
                     .cleanDisabled(true).load();
-            assertEquals(scenario.equals("legacy") ? 1 : 2, latest.migrate().migrationsExecuted);
+            assertEquals(scenario.equals("legacy") ? 2 : 3, latest.migrate().migrationsExecuted);
             assertEquals(0, latest.migrate().migrationsExecuted);
             assertEquals(0, latest.info().pending().length);
             latest.validate();
-            assertEquals(scenario.equals("legacy") ? 1 : 2, java.util.Arrays.stream(latest.info().applied())
+            assertEquals(scenario.equals("legacy") ? 2 : 3, java.util.Arrays.stream(latest.info().applied())
                     .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL).count());
-            assertEquals("1.2.0", latest.info().current().getVersion().getVersion());
+            assertEquals("1.2.1", latest.info().current().getVersion().getVersion());
+            provisionSchemaProof(jdbc,source);
             assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() "
                     + "AND table_name IN ('host_acl_state','host_acl_grant','workflow_run_v3_birth')", Integer.class));
             assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=SCHEMA() "
@@ -226,6 +238,20 @@ class LiteIdentityMySqlTest {
         assertTrue(state.isInitialized());
     }
 
+    private static void provisionSchemaProof(JdbcTemplate jdbc,DataSource source)throws Exception{
+        jdbc.update("INSERT INTO host_credential(ip,ssh_port,ssh_username,auth_type,provision_status) VALUES('synthetic-status-proof',22,'root','password','SAVED')");
+        for(String outcome:List.of("BLOCKED_EXISTING_INSTALLATION","RECONCILIATION_INCONCLUSIVE","FRESH_INSTALL_ELIGIBLE","INSTALLED_UNVERIFIED","INTERRUPTED_UNKNOWN")){
+            jdbc.update("UPDATE host_credential SET provision_status=? WHERE ip='synthetic-status-proof'",outcome);
+            assertEquals(outcome,jdbc.queryForObject("SELECT provision_status FROM host_credential WHERE ip='synthetic-status-proof'",String.class));
+        }
+        var first=new com.easyshell.server.service.provision.HostProvisionOwner(source);
+        var competing=new com.easyshell.server.service.provision.HostProvisionOwner(source);
+        try{first.acquire();assertTrue(first.valid());assertThrows(Exception.class,competing::acquire);}
+        finally{competing.close();first.close();}
+        var next=new com.easyshell.server.service.provision.HostProvisionOwner(source);
+        try{next.acquire();assertTrue(next.valid());}finally{next.close();}
+    }
+
     private static void createLegacyScheduledFixture(JdbcTemplate jdbc) {
         jdbc.update("INSERT INTO audit_log(id,user_id,username,action,detail,result,created_at) "
                 + "VALUES (401,101,'legacy-enabled','SYNTHETIC_RELEASED_EVENT','synthetic historical audit','success','2026-01-02 03:04:05')");
@@ -300,19 +326,21 @@ class LiteIdentityMySqlTest {
         private final String database = databaseName(url);
         private final String password = secret("PASSWORD");
         private final String nonce = secret("NONCE");
+        private final String username=System.getenv().getOrDefault("EASYSHELL_LITE_MYSQL_USER","proof");
         private String serverUuid;
         @Override public synchronized Connection getConnection() throws SQLException {
             require(database != null, "Use an isolated loopback URL and easyshell_lite_proof_<random-hex> database");
             require(password != null && nonce != null && nonce.matches("[0-9a-fA-F]{64}"), "Proof password and 64-hex guard nonce are required");
             require(DriverManager.getLogWriter() == null, "Disable DriverManager logging");
+            require(username.equals("proof")||username.matches("easyshell_experience_proof_[a-z0-9]+"),"Use the exact scoped proof username");
             Connection connection;
-            try { connection = DriverManager.getConnection(url, "proof", password); }
+            try { connection = DriverManager.getConnection(url, username, password); }
             catch (Exception failure) { throw new SQLException("Cannot open isolated lite proof connection"); }
             try {
                 try (var statement = connection.createStatement(); var row = statement.executeQuery(
                         "SELECT DATABASE(), VERSION(), CURRENT_USER(), @@server_uuid, @@transaction_isolation")) {
                     require(row.next() && database.equals(row.getString(1)) && row.getString(2).startsWith("8.")
-                            && row.getString(3).startsWith("proof@"), "Unexpected MySQL proof identity");
+                            && Set.of(username+"@127.0.0.1",username+"@localhost").contains(row.getString(3)), "Unexpected MySQL proof identity");
                     require("REPEATABLE-READ".equals(row.getString(5)), "Proof requires MySQL REPEATABLE READ");
                     if (serverUuid == null) serverUuid = row.getString(4);
                     require(Objects.equals(serverUuid, row.getString(4)), "MySQL server identity changed");

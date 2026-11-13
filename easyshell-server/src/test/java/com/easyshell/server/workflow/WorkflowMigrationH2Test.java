@@ -241,6 +241,19 @@ class WorkflowMigrationH2Test {
             String withoutApprovedAdditions = sql.replaceAll("(?i)alter\\s+table\\s+ai_scheduled_task\\s+add\\s+column\\s+execution_user_id\\s+bigint\\s+null\\s*;", "")
                     .replaceAll("(?i)alter\\s+table\\s+ai_inspect_report\\s+add\\s+column\\s+(?:pending_task_id|execution_task_id|postprocess_state|postprocess_config_json)\\s+(?:varchar\\((?:32|64)\\)|text)\\s+null\\s*;", "")
                     .replaceAll("(?i)update\\s+ai_scheduled_task\\s+set\\s+execution_user_id\\s*=\\s*created_by\\s*;", "");
+            if("V1_2_1__host_provision_attempt.sql".equals(script.getFilename())){
+                for(String approved:List.of(
+                        "ALTER TABLE host_credential MODIFY COLUMN provision_status VARCHAR(40) NOT NULL;",
+                        "ALTER TABLE host_credential ADD COLUMN archived_at TIMESTAMP(6) NULL;",
+                        "ALTER TABLE host_credential ADD COLUMN active_attempt_id VARCHAR(36) NULL;",
+                        "ALTER TABLE host_credential ADD COLUMN latest_attempt_id VARCHAR(36) NULL;",
+                        "ALTER TABLE host_credential ADD COLUMN target_revision BIGINT NOT NULL DEFAULT 1;",
+                        "ALTER TABLE host_credential ADD COLUMN eligible_revision BIGINT NULL;",
+                        "ALTER TABLE host_credential ADD COLUMN inspected_at TIMESTAMP(6) NULL;")){
+                    assertThat(withoutApprovedAdditions).contains(approved);
+                    withoutApprovedAdditions=withoutApprovedAdditions.replace(approved,"");
+                }
+            }
             assertThat(withoutApprovedAdditions).as("%s 除明确的lite新增字段外不得ALTER", script.getFilename()).doesNotContainPattern("(?i)\\balter\\b");
             assertThat(sql).as("%s 不得包含 DROP", script.getFilename()).doesNotContainPattern("(?i)\\bdrop\\b");
             for (String legacy : LEGACY_TABLES) {

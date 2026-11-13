@@ -90,7 +90,8 @@ public class ReleasedSchemaBaselineGuard implements Callback {
                 throw new IllegalStateException("Released 1.1.2 required columns are missing; baseline refused");
             }
         }
-        if (actual.get("ai_scheduled_task").contains("execution_user_id")
+        if (actual.get("host_credential").stream().anyMatch(Set.of("archived_at", "active_attempt_id", "latest_attempt_id", "target_revision", "eligible_revision", "inspected_at")::contains)
+                || actual.get("ai_scheduled_task").contains("execution_user_id")
                 || actual.get("ai_inspect_report").stream().anyMatch(Set.of(
                 "pending_task_id", "execution_task_id", "postprocess_state", "postprocess_config_json")::contains)) {
             throw new IllegalStateException("Unreleased lite columns already exist; baseline refused before business DDL");

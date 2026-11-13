@@ -42,10 +42,10 @@ class ReleasedSchemaBaselineGuardTest {
     @Test void completeReleasedDatabaseIsAdoptedAndEmptyDatabaseStillRunsBothSqlMigrations() {
         var legacy = source();
         new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(legacy);
-        assertEquals(1, flyway(legacy).migrate().migrationsExecuted);
+        assertEquals(2, flyway(legacy).migrate().migrationsExecuted);
         assertEquals(1, new JdbcTemplate(legacy).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
         var fresh = source();
-        assertEquals(2, flyway(fresh).migrate().migrationsExecuted);
+        assertEquals(3, flyway(fresh).migrate().migrationsExecuted);
         assertEquals(0, new JdbcTemplate(fresh).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
     }
 
@@ -77,6 +77,17 @@ class ReleasedSchemaBaselineGuardTest {
             assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=SCHEMA() "
                     + "AND LOWER(table_name)=? AND LOWER(column_name)=?", Integer.class, table, column),
                     "Rejected migration must preserve the pre-existing column");
+        }
+    }
+
+    @Test void experimentalProvisionTablesAndColumnsCannotBeAdoptedAsReleased112() {
+        for (String name : new String[]{"host_provision_attempt", "host_provision_owner", "host_managed_install", "host_provision_confirmation", "archived_at", "active_attempt_id", "latest_attempt_id", "target_revision", "eligible_revision", "inspected_at"}) {
+            var source = source(); var jdbc = new JdbcTemplate(source);
+            new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(source);
+            if (name.startsWith("host_provision_")||name.equals("host_managed_install")) jdbc.execute("CREATE TABLE " + name + "(id INTEGER PRIMARY KEY)");
+            else jdbc.execute("ALTER TABLE host_credential ADD COLUMN " + name + " VARCHAR(36)");
+            assertThrows(RuntimeException.class, () -> flyway(source).migrate(), name);
+            assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() AND LOWER(table_name)='workflow'", Integer.class));
         }
     }
 }

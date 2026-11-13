@@ -23,7 +23,7 @@ public interface HostProvisionService {
 
     // New methods for host deployment enhancement
     List<HostCredentialVO> listUnified();
-    List<HostCredentialVO> batchDeploy(List<Long> credentialIds);
-    List<HostCredentialVO> importFromCsv(InputStream csvInputStream);
+    List<com.easyshell.server.model.vo.HostDeployResult> batchDeploy(List<Long> credentialIds);
+    com.easyshell.server.model.vo.HostImportResult importFromCsv(InputStream csvInputStream);
     byte[] generateCsvTemplate();
 }

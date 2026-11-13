@@ -36,7 +36,7 @@ public class HostProvisionRequest {
     private String hostName;
 
     /**
-     * Whether to deploy immediately after adding (default: true for backward compatibility)
+     * Save only by default. Explicit deployment uses the durable attempt lifecycle.
      */
-    private Boolean deployNow = true;
+    private Boolean deployNow = false;
 }

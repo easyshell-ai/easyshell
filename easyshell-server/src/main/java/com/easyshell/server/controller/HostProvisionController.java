@@ -22,14 +22,20 @@ public class HostProvisionController {
 
     private final HostProvisionService hostProvisionService;
     private final com.easyshell.server.service.UnifiedHostQueryService unifiedHosts;
+    private final com.easyshell.server.service.provision.HostProvisionAttempts attempts;
 
     @PostMapping
     @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> provision(@Valid @RequestBody HostProvisionRequest request) {
         HostCredentialVO vo = hostProvisionService.provision(request);
         // Only start async deploy if deployNow is true (default)
-        if (request.getDeployNow() == null || request.getDeployNow()) {
-            hostProvisionService.startProvisionAsync(vo.getId());
+        if (Boolean.TRUE.equals(request.getDeployNow())) {
+            try { hostProvisionService.startProvisionAsync(vo.getId()); }
+            catch(com.easyshell.server.common.exception.BusinessException rejected){
+                vo.setQueueErrorCode("DEPLOY_NOT_ACCEPTED_"+rejected.getCode());
+                return R.ok(vo);
+            }
+            vo=hostProvisionService.getById(vo.getId());
         }
         return R.ok(vo);
     }
@@ -57,7 +63,6 @@ public class HostProvisionController {
     @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> retry(@PathVariable Long id) {
         HostCredentialVO vo = hostProvisionService.retry(id);
-        hostProvisionService.startRetryAsync(vo.getId());
         return R.ok(vo);
     }
 
@@ -65,7 +70,6 @@ public class HostProvisionController {
     @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> reinstall(@PathVariable String agentId) {
         HostCredentialVO vo = hostProvisionService.reinstall(agentId);
-        hostProvisionService.startReinstallAsync(vo.getId());
         return R.ok(vo);
     }
 
@@ -73,7 +77,6 @@ public class HostProvisionController {
     @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> reinstallByCredential(@PathVariable Long credentialId) {
         HostCredentialVO vo = hostProvisionService.reinstallByCredentialId(credentialId);
-        hostProvisionService.startProvisionAsync(vo.getId());
         return R.ok(vo);
     }
 
@@ -93,13 +96,16 @@ public class HostProvisionController {
 
     @PostMapping("/deploy/batch")
     @PreAuthorize("hasRole('USER')")
-    public R<List<HostCredentialVO>> batchDeploy(@RequestBody List<Long> credentialIds) {
+    public R<List<com.easyshell.server.model.vo.HostDeployResult>> batchDeploy(@RequestBody List<Long> credentialIds) {
         return R.ok(hostProvisionService.batchDeploy(credentialIds));
     }
 
     @PostMapping("/import/csv")
     @PreAuthorize("hasRole('USER')")
-    public R<List<HostCredentialVO>> importCsv(@RequestParam("file") MultipartFile file) throws Exception {
+    public R<com.easyshell.server.model.vo.HostImportResult> importCsv(@RequestParam("file") MultipartFile file) throws Exception {
+        if (file.getSize() > 1024 * 1024) {
+            throw new com.easyshell.server.common.exception.BusinessException(400, "CSV_TOO_LARGE");
+        }
         return R.ok(hostProvisionService.importFromCsv(file.getInputStream()));
     }
 
@@ -118,6 +124,40 @@ public class HostProvisionController {
     public R<List<HostCredentialVO>> unifiedList(org.springframework.security.core.Authentication auth) {
         if (auth==null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long actor))
             throw new com.easyshell.server.common.exception.BusinessException(401,"Authentication required");
-        return R.ok(unifiedHosts.list(actor));
+        return R.ok(hostProvisionService.listAll());
+    }
+
+    @PostMapping("/{id}/reconcile")
+    @PreAuthorize("hasRole('USER')")
+    public R<HostCredentialVO> reconcile(@PathVariable Long id){
+        attempts.queue(id,"INSPECT");
+        return R.ok(hostProvisionService.getById(id));
+    }
+
+    @GetMapping("/{id}/attempts")
+    @PreAuthorize("hasRole('USER')")
+    public R<List<com.easyshell.server.model.vo.HostProvisionAttemptVO>> history(@PathVariable Long id,
+            @RequestParam(defaultValue="20") int limit,@RequestParam(required=false) String before){
+        return R.ok(attempts.history(id,limit,before));
+    }
+
+    @GetMapping("/{id}/attempts/{attemptId}")
+    @PreAuthorize("hasRole('USER')")
+    public R<com.easyshell.server.model.vo.HostProvisionAttemptVO> attempt(@PathVariable Long id,@PathVariable String attemptId){
+        return R.ok(attempts.detail(id,attemptId));
+    }
+
+    public record ManagedIntent(String operation){}
+    public record ManagedConfirmation(String confirmationId){}
+    @PostMapping("/{id}/managed-confirmations")
+    @PreAuthorize("hasRole('USER')")
+    public R<com.easyshell.server.service.provision.HostProvisionAttempts.Confirmation> confirmable(@PathVariable Long id,@RequestBody ManagedIntent intent){
+        return R.ok(attempts.prepareConfirmation(id,intent.operation()));
+    }
+    @PostMapping("/{id}/managed-operations")
+    @PreAuthorize("hasRole('USER')")
+    public R<HostCredentialVO> managed(@PathVariable Long id,@RequestBody ManagedConfirmation confirmation){
+        attempts.consumeConfirmation(id,confirmation.confirmationId());
+        return R.ok(hostProvisionService.getById(id));
     }
 }

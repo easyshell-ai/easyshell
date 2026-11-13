@@ -1,48 +1,132 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.model.dto.AiChatRequest;
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
+import com.easyshell.server.ai.repository.AiChatMessageRepository;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.security.LiteUserAccess;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
-import java.util.function.Supplier;
+
+import java.lang.reflect.Method;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AiSharedSessionLeaseTest {
-    @Test void rejectedSynchronousRequestCannotPersistUserMessage() throws Exception {
-        var ctor=AiChatService.class.getConstructors()[0];Object[] args=new Object[ctor.getParameterCount()];
-        com.easyshell.server.ai.repository.AiChatSessionRepository sessions=null;
-        com.easyshell.server.ai.repository.AiChatMessageRepository messages=null;
-        for(int i=0;i<args.length;i++) {
-            args[i]=mock(ctor.getParameterTypes()[i]);
-            if(args[i] instanceof com.easyshell.server.ai.repository.AiChatSessionRepository value) sessions=value;
-            if(args[i] instanceof com.easyshell.server.ai.repository.AiChatMessageRepository value) messages=value;
-        }
-        var service=(AiChatService)ctor.newInstance(args);
-        org.springframework.test.util.ReflectionTestUtils.setField(service,"liteUsers",mock(com.easyshell.server.security.LiteUserAccess.class));
-        var session=new com.easyshell.server.ai.model.entity.AiChatSession();session.setId("s");session.setUserId(1L);
-        when(sessions.findById("s")).thenReturn(java.util.Optional.of(session));
-        var method=AiChatService.class.getDeclaredMethod("withSessionActor",String.class,Long.class,Supplier.class);method.setAccessible(true);
-        @SuppressWarnings("unchecked") Flux<String> owner=(Flux<String>)method.invoke(service,"s",1L,(Supplier<Flux<String>>)Flux::never);
-        var subscription=owner.subscribe();
+    @Test
+    void rejectedSynchronousRequestCannotPersistUserMessage() throws Exception {
+        Fixture fixture = new Fixture();
+        var subscription = fixture.leased(1L, ignored -> Flux.never()).subscribe();
         try {
-            var request=new com.easyshell.server.ai.model.dto.AiChatRequest();request.setSessionId("s");request.setMessage("must-not-save");
-            assertThrows(com.easyshell.server.common.exception.BusinessException.class,()->service.chat(request,2L,null));
-            verifyNoInteractions(messages);
-        } finally {subscription.dispose();}
+            AiChatRequest request = new AiChatRequest();
+            request.setSessionId("s");
+            request.setMessage("must-not-save");
+            BusinessException error = assertThrows(BusinessException.class,
+                    () -> fixture.service.chat(request, 2L, null));
+            assertEquals(409, error.getCode());
+            verifyNoInteractions(fixture.messages);
+        } finally { subscription.dispose(); }
     }
-    @Test void crossActorConcurrentSubscriptionFailsAndCancelReleasesOnlyItsLease() throws Exception {
-        var ctor=AiChatService.class.getConstructors()[0];Object[] args=new Object[ctor.getParameterCount()];
-        for(int i=0;i<args.length;i++) args[i]=mock(ctor.getParameterTypes()[i]);
-        var service=(AiChatService)ctor.newInstance(args);
-        var method=AiChatService.class.getDeclaredMethod("withSessionActor",String.class,Long.class,Supplier.class);method.setAccessible(true);
-        @SuppressWarnings("unchecked") Flux<String> first=(Flux<String>)method.invoke(service,"s",1L,(Supplier<Flux<String>>)Flux::never);
-        @SuppressWarnings("unchecked") Flux<String> second=(Flux<String>)method.invoke(service,"s",2L,(Supplier<Flux<String>>)Flux::never);
-        var active=first.subscribe();var error=new AtomicReference<Throwable>();second.subscribe(value->{},error::set);
-        assertInstanceOf(com.easyshell.server.common.exception.BusinessException.class,error.get());
-        // A rejected subscriber must not release A's lease.
-        error.set(null);second.subscribe(value->{},error::set);assertNotNull(error.get());
-        active.dispose();
-        error.set(null);var current=second.subscribe(value->{},error::set);assertNull(error.get());current.dispose();
-        var again=first.subscribe(value->{},error::set);assertNull(error.get());again.dispose();
+
+    @Test
+    void crossActorCancellationRetainsLeaseUntilActualWorkerExit() throws Exception {
+        Fixture fixture = new Fixture();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<OrchestratorRequest> running = new AtomicReference<>();
+        var first = fixture.leased(1L, request -> Flux.create(sink -> {
+            running.set(request);
+            request.getRun().start(worker, () -> {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("worker release timeout");
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(error);
+                }
+            });
+        }));
+        var active = first.subscribe();
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertConflict(fixture.leased(2L, ignored -> fail("rejected actor work started")));
+            // Rejection must leave the original lease intact, even for another subscriber.
+            assertConflict(fixture.leased(2L, ignored -> fail("rejected actor work started")));
+            active.dispose();
+            assertTrue(running.get().getRun().isCancelled());
+            assertFalse(running.get().getRun().quiescence().isDone());
+            assertConflict(fixture.leased(2L, ignored -> fail("cancelled worker still owns lease")));
+
+            release.countDown();
+            // The same worker executes this barrier only after its exit finalizer, persistence and audit.
+            worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertTrue(running.get().getRun().quiescence().isDone());
+            var next = fixture.leased(2L, ignored -> Flux.never()).subscribe();
+            try {
+                assertConflict(fixture.leased(1L, ignored -> fail("new actor lease was lost")));
+                // Disposing the old subscription again must not release the replacement lease.
+                active.dispose();
+                assertConflict(fixture.leased(1L, ignored -> fail("old cancellation removed new lease")));
+            } finally { next.dispose(); }
+            assertEquals("accepted", fixture.leased(1L, ignored -> Flux.just("accepted")).blockLast());
+            verifyNoInteractions(fixture.messages);
+        } finally {
+            release.countDown();
+            active.dispose();
+            worker.shutdownNow();
+        }
+    }
+
+    private static void assertConflict(Flux<String> stream) {
+        BusinessException error = assertThrows(BusinessException.class, stream::blockLast);
+        assertEquals(409, error.getCode());
+    }
+
+    private static class Fixture {
+        final AiChatService service;
+        final AiChatMessageRepository messages;
+        final Method lease;
+
+        Fixture() throws Exception {
+            var constructor = AiChatService.class.getConstructors()[0];
+            Object[] args = new Object[constructor.getParameterCount()];
+            AiChatSessionRepository sessions = null;
+            AiChatMessageRepository messageRepository = null;
+            for (int i = 0; i < args.length; i++) {
+                args[i] = mock(constructor.getParameterTypes()[i]);
+                if (args[i] instanceof AiChatSessionRepository value) sessions = value;
+                if (args[i] instanceof AiChatMessageRepository value) messageRepository = value;
+            }
+            service = (AiChatService) constructor.newInstance(args);
+            messages = messageRepository;
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "liteUsers", mock(LiteUserAccess.class));
+            AiChatSession session = new AiChatSession();
+            session.setId("s");
+            session.setUserId(1L);
+            when(sessions.findById("s")).thenReturn(Optional.of(session));
+            lease = AiChatService.class.getDeclaredMethod("withSessionActor", String.class,
+                    OrchestratorRequest.class, String.class, Supplier.class);
+            lease.setAccessible(true);
+        }
+
+        @SuppressWarnings("unchecked")
+        Flux<String> leased(Long actor, java.util.function.Function<OrchestratorRequest, Flux<String>> work) throws Exception {
+            OrchestratorRequest request = new OrchestratorRequest();
+            request.setSessionId("s");
+            request.setUserId(actor);
+            return (Flux<String>) lease.invoke(service, "s", request, "actor-" + actor,
+                    (Supplier<Flux<String>>) () -> work.apply(request));
+        }
     }
 }

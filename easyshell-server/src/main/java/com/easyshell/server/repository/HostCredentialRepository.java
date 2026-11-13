@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Optional;
 
 public interface HostCredentialRepository extends JpaRepository<HostCredential, Long> {
+    boolean existsByIpIgnoreCaseAndSshPort(String ip, Integer sshPort);
     Optional<HostCredential> findByIp(String ip);
     List<HostCredential> findAllByOrderByCreatedAtDesc();
     List<HostCredential> findAllByProvisionStatusIn(List<String> statuses);

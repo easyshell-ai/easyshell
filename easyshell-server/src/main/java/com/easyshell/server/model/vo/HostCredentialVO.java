@@ -31,6 +31,13 @@ public class HostCredentialVO {
     private String errorMessage;
     private String createdAt;
     private String updatedAt;
+    private String latestAttemptId;
+    private String attemptSummary;
+    private Boolean archived;
+    private String queueErrorCode;
+    private Long targetRevision;
+    private Long eligibleRevision;
+    private String inspectedAt;
 
     // Agent-merged fields (null when no agent registered yet)
     /** 统一列表字段（agent.hostname）；与 hostName 同时填充，兼容两代前端读取。 */
