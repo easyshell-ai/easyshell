@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Radio, Empty, message, Tabs,
+  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Radio, Empty, message, Tabs, Input,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -48,20 +48,17 @@ const formatBytes = (bytes: number) => {
   return `${gb.toFixed(2)} GB`;
 };
 
-const ResourceGauge: React.FC<{ title: string; value: number; color: string }> = ({ title, value, color }) => {
+const MetricCard: React.FC<{ title: string; value: number; color: string; history: number[] }> = ({ title, value, color, history }) => {
   const { token } = theme.useToken();
-  return (
-    <div style={{ textAlign: 'center' }}>
-      <Progress
-        type="dashboard"
-        percent={Number((value ?? 0).toFixed(1))}
-        size={120}
-        strokeColor={value > 80 ? token.colorError : value > 60 ? token.colorWarning : color}
-        format={(p) => <span style={{ fontSize: 20, fontWeight: 700, color: token.colorText }}>{p}%</span>}
-      />
-      <div style={{ marginTop: 8, fontSize: 14, color: token.colorTextSecondary, fontWeight: 500 }}>{title}</div>
-    </div>
-  );
+  const { t } = useTranslation();
+  const current = value ?? 0;
+  const peak = history.length ? Math.max(...history) : current;
+  return <Card size="small" styles={{ body: { padding: 16 } }} style={{ height: '100%' }}>
+    <Typography.Text type="secondary" style={{ fontSize: 12 }}>{title}</Typography.Text>
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, margin: '6px 0 10px' }}><Typography.Title level={3} style={{ margin: 0 }}>{current.toFixed(1)}</Typography.Title><Typography.Text type="secondary">%</Typography.Text></div>
+    <Progress percent={Number(current.toFixed(1))} showInfo={false} strokeColor={current > 80 ? token.colorError : current > 60 ? token.colorWarning : color} />
+    <Typography.Text type="secondary" style={{ fontSize: 11 }}>{t('hostDetail.peak', { defaultValue: '峰值' })}: {peak.toFixed(1)}%</Typography.Text>
+  </Card>;
 };
 
 const timeRangeOptions = [
@@ -80,6 +77,8 @@ const HostDetail: React.FC = () => {
   const [agent, setAgent] = useState<Agent | null>(null);
   const [tags, setTags] = useState<TagVO[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobSearch, setJobSearch] = useState('');
+  const [softwareSearch, setSoftwareSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [metricsRange, setMetricsRange] = useState('1h');
@@ -218,7 +217,7 @@ const HostDetail: React.FC = () => {
   const terminalHint = agent.status !== 1 ? t('hostDetail.terminalOffline') : undefined;
 
   const jobColumns: ColumnsType<Job> = [
-    { title: t('hostDetail.taskId'), dataIndex: 'taskId', key: 'taskId', width: 200, ellipsis: true },
+    { title: t('hostDetail.taskId'), dataIndex: 'taskId', key: 'taskId', width: 200, ellipsis: true, render: (id: string) => <Typography.Link href={`/task?taskId=${encodeURIComponent(id)}`}>{id}</Typography.Link> },
     {
       title: t('host.status'), dataIndex: 'status', key: 'status', width: 100,
       render: (status: number) => {
@@ -309,7 +308,7 @@ const HostDetail: React.FC = () => {
 
   return (
     <div>
-      <Space style={{ marginBottom: 16 }}>
+      <Space wrap style={{ marginBottom: 24 }}>
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/host')}>{t('common.back')}</Button>
         <Button type="primary" icon={<CodeOutlined />} onClick={() => navigate(`/terminal/${agentId}`)} disabled={!terminalEnabled} title={terminalHint}>
           {t('hostDetail.webTerminal')}
@@ -326,13 +325,13 @@ const HostDetail: React.FC = () => {
       <Card
         size="small"
         title={<span style={{ color: token.colorText }}><HddOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('hostDetail.resourceUsage')}</span>}
-        extra={<ReloadOutlined spin={refreshing} onClick={() => fetchData(true)} style={{ cursor: 'pointer', color: token.colorTextTertiary }} />}
+        extra={<Button type="text" icon={<ReloadOutlined />} loading={refreshing} onClick={() => fetchData(true)} aria-label={t('common.refresh')} />}
         style={{ marginBottom: 16 }}
       >
-        <Row gutter={24} justify="center">
-          <Col><ResourceGauge title={t('hostDetail.cpuUsage')} value={agent.cpuUsage} color={token.colorPrimary} /></Col>
-          <Col><ResourceGauge title={t('hostDetail.memoryUsage')} value={agent.memUsage} color={token.colorSuccess} /></Col>
-          <Col><ResourceGauge title={t('hostDetail.diskUsage')} value={agent.diskUsage} color={token.colorWarning} /></Col>
+        <Row gutter={[16, 16]}>
+          <Col xs={24} md={8}><MetricCard title={t('hostDetail.cpuUsage')} value={agent.cpuUsage} color={token.colorPrimary} history={metrics.map(m => m.cpuUsage ?? 0)} /></Col>
+          <Col xs={24} md={8}><MetricCard title={t('hostDetail.memoryUsage')} value={agent.memUsage} color={token.colorSuccess} history={metrics.map(m => m.memUsage ?? 0)} /></Col>
+          <Col xs={24} md={8}><MetricCard title={t('hostDetail.diskUsage')} value={agent.diskUsage} color={token.colorWarning} history={metrics.map(m => m.diskUsage ?? 0)} /></Col>
         </Row>
       </Card>
 
@@ -356,20 +355,19 @@ const HostDetail: React.FC = () => {
           {metrics.length === 0 ? (
             <Empty description={t('hostDetail.noHistoryData')} style={{ padding: '16px 0' }} />
           ) : (
-            <Line
-              data={metrics.flatMap((m) => [
-                { time: m.recordedAt, value: m.cpuUsage ?? 0, metric: 'CPU' },
-                { time: m.recordedAt, value: m.memUsage ?? 0, metric: t('host.memory') },
-                { time: m.recordedAt, value: m.diskUsage ?? 0, metric: t('host.disk') },
-              ])}
+            <Row gutter={[24, 16]}>{([
+              { key: 'cpuUsage', title: 'CPU', color: token.colorPrimary },
+              { key: 'memUsage', title: t('host.memory'), color: token.colorSuccess },
+              { key: 'diskUsage', title: t('host.disk'), color: token.colorWarning },
+            ] as const).map(metric => <Col xs={24} xl={8} key={metric.key}><Typography.Text type="secondary">{metric.title}</Typography.Text><Line
+              data={metrics.filter(m => m[metric.key] != null).map(m => ({ time: m.recordedAt, value: m[metric.key] }))}
               xField={(d: { time: string }) => new Date(d.time)}
               yField="value"
-              colorField="metric"
               smooth
-              height={320}
+              height={200}
               scale={{
                 y: { nice: true, min: 0, max: 100 },
-                color: { range: [token.colorPrimary, token.colorSuccess, token.colorWarning] },
+                color: { range: [metric.color] },
               }}
               axis={{
                 x: { title: false },
@@ -379,8 +377,8 @@ const HostDetail: React.FC = () => {
                 title: (d: { time: string }) => dayjs(d.time).format('YYYY-MM-DD HH:mm:ss'),
               }}
               style={{ lineWidth: 2 }}
-              legend={{ position: 'top' }}
-            />
+              legend={false}
+            /></Col>)}</Row>
           )}
         </Spin>
       </Card>
@@ -391,7 +389,7 @@ const HostDetail: React.FC = () => {
         title={<span style={{ color: token.colorText }}><InfoCircleOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('hostDetail.systemInfo')}</span>}
         style={{ marginBottom: 16 }}
       >
-        <Descriptions bordered size="small" column={{ xxl: 3, xl: 3, lg: 2, md: 2, sm: 1, xs: 1 }}>
+        <Descriptions size="middle" column={{ xxl: 3, xl: 3, lg: 2, md: 2, sm: 1, xs: 1 }}>
           <Descriptions.Item label={t('host.hostname')}>{agent.hostname}</Descriptions.Item>
           <Descriptions.Item label={t('host.ipAddress')}>{agent.ip}</Descriptions.Item>
           <Descriptions.Item label={t('host.os')}>{agent.os}</Descriptions.Item>
@@ -431,15 +429,13 @@ const HostDetail: React.FC = () => {
             >
               {detecting ? t('hostDetail.detecting') : t('hostDetail.startDetect')}
             </Button>
-            <ReloadOutlined
-              onClick={fetchSoftwareInventory}
-              style={{ cursor: 'pointer', color: token.colorTextTertiary }}
-            />
+            <Button type="text" icon={<ReloadOutlined />} onClick={fetchSoftwareInventory} aria-label={t('common.refresh')} />
           </Space>
         }
         style={{ marginBottom: 16 }}
       >
         <Spin spinning={softwareLoading}>
+          <Input.Search allowClear value={softwareSearch} onChange={event => setSoftwareSearch(event.target.value)} placeholder={t('hostDetail.searchSoftware', { defaultValue: '搜索软件、版本或容器镜像' })} style={{ maxWidth: 360, marginBottom: 16 }} />
           <Tabs
             defaultActiveKey="software"
             items={[
@@ -451,7 +447,7 @@ const HostDetail: React.FC = () => {
                 ) : (
                   <Table<HostSoftwareInventory>
                     columns={softwareColumns}
-                    dataSource={software}
+                    dataSource={software.filter(item => `${item.softwareName} ${item.softwareVersion}`.toLowerCase().includes(softwareSearch.toLowerCase()))}
                     rowKey="id"
                     size="small"
                     pagination={false}
@@ -467,7 +463,7 @@ const HostDetail: React.FC = () => {
                 ) : (
                   <Table<HostSoftwareInventory>
                     columns={containerColumns}
-                    dataSource={containers}
+                    dataSource={containers.filter(item => `${item.dockerContainerName} ${item.dockerImage}`.toLowerCase().includes(softwareSearch.toLowerCase()))}
                     rowKey="id"
                     size="small"
                     pagination={false}
@@ -485,13 +481,15 @@ const HostDetail: React.FC = () => {
         size="small"
         title={<span style={{ color: token.colorText }}><HistoryOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('hostDetail.executionHistory')}</span>}
       >
+        <Input.Search allowClear value={jobSearch} onChange={event => setJobSearch(event.target.value)} placeholder={t('hostDetail.searchExecutions', { defaultValue: '搜索任务 ID 或执行输出' })} style={{ maxWidth: 360, marginBottom: 16 }} />
         <Table<Job>
           columns={jobColumns}
-          dataSource={jobs}
+          dataSource={jobs.filter(job => `${job.taskId} ${job.output || ''}`.toLowerCase().includes(jobSearch.toLowerCase()))}
           rowKey="id"
           size="small"
           scroll={{ x: 1000 }}
           pagination={{ pageSize: 10 }}
+          expandable={{ rowExpandable: job => !!job.output, expandedRowRender: job => <pre style={{ margin: 0, padding: 16, maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: token.colorFillTertiary, borderRadius: 8 }}>{job.output}</pre> }}
         />
       </Card>
     </div>

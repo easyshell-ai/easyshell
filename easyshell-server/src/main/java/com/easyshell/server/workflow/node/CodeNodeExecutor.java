@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
 @Component
 public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
 
-    private static final String RUNTIME_UNAVAILABLE = "code 节点运行时不可用：缺少硬内存隔离，代码未执行";
+    private static final String RUNTIME_UNAVAILABLE = "code 节点独立沙箱运行时不可用，代码未执行";
 
     static final int MAX_CODE_CHARS = 20_000;
     static final int MIN_TIMEOUT_SEC = 1;
@@ -40,10 +40,10 @@ public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
     private final ExpressionEvaluator expressionEvaluator;
     private final ObjectMapper objectMapper;
     private final SensitiveDataFilter sensitiveDataFilter;
-    private com.easyshell.server.workflow.code.WorkflowCodeWorkerClient workerClient;
+    private com.easyshell.server.workflow.code.CodeExecutionBackend workerClient;
 
     @org.springframework.beans.factory.annotation.Autowired
-    void setWorkerClient(com.easyshell.server.workflow.code.WorkflowCodeWorkerClient workerClient) {
+    void setWorkerClient(com.easyshell.server.workflow.code.CodeExecutionBackend workerClient) {
         this.workerClient = workerClient;
     }
 

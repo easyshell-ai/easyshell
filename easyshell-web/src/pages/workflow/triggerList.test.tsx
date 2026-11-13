@@ -34,6 +34,22 @@ beforeEach(() => {
 afterEach(async () => { cleanup(); await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 describe('list trigger published version', () => {
+  it('labels authoritative status counts without treating active or cancelled runs as failures', async () => {
+    vi.mocked(getWorkflowPage).mockResolvedValueOnce({ code: 200, data: {
+      content: [{ ...workflow, runCount: 18, successCount: 3, failedCount: 2, cancelledCount: 4, timeoutCount: 1, runningCount: 7, unknownCount: 1 }],
+      totalElements: 1, totalPages: 1, size: 20, number: 0,
+    } } as never);
+    render(<MemoryRouter><WorkflowListPage /></MemoryRouter>);
+    for (const [key, count] of [
+      ['workflow.list.stats.total', 18], ['workflow.nodeStatus.succeeded', 3],
+      ['workflow.nodeStatus.failed', 2], ['workflow.nodeStatus.cancelled', 4],
+      ['workflow.nodeStatus.timeout', 1], ['workflow.list.stats.inProgress', 7],
+      ['workflow.list.stats.unknown', 1],
+    ] as const) {
+      expect(await screen.findByText(`${i18next.t(key)}: ${count}`)).toBeTruthy();
+    }
+  });
+
   it('shows published inputs and pins the confirmed version after a republish', async () => {
     render(<MemoryRouter><WorkflowListPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: (name) => name.endsWith(i18next.t('workflow.trigger.action')) }));

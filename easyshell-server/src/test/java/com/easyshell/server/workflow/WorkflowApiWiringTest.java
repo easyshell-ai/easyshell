@@ -1,6 +1,10 @@
 package com.easyshell.server.workflow;
 
 import com.easyshell.server.workflow.controller.WorkflowAccess;
+import com.easyshell.server.workflow.code.CodeExecutionBackend;
+import com.easyshell.server.workflow.node.CodeNodeExecutor;
+import com.easyshell.server.workflow.service.WorkflowCodeSampleService;
+import com.easyshell.server.workflow.service.WorkflowRunProvenanceService;
 import com.easyshell.server.workflow.controller.WorkflowController;
 import com.easyshell.server.workflow.engine.WorkflowEngine;
 import com.easyshell.server.workflow.engine.NodeExecutorRegistry;
@@ -59,6 +63,22 @@ class WorkflowApiWiringTest {
     private WorkflowTestRunService testRunService;
     @Autowired
     private NodeExecutorRegistry nodeExecutorRegistry;
+    @Autowired
+    private CodeExecutionBackend codeBackend;
+    @Autowired
+    private CodeNodeExecutor codeExecutor;
+    @Autowired
+    private WorkflowCodeSampleService codeSamples;
+    @Autowired
+    private WorkflowRunProvenanceService runProvenance;
+
+    @Test
+    void disabledCodeRuntimeHasOneSharedBackendAcrossAllConsumers() {
+        assertThat(codeBackend.isAvailable()).isFalse();
+        assertThat(ReflectionTestUtils.getField(codeExecutor, "workerClient")).isSameAs(codeBackend);
+        assertThat(ReflectionTestUtils.getField(codeSamples, "worker")).isSameAs(codeBackend);
+        assertThat(ReflectionTestUtils.getField(runProvenance, "codeWorker")).isSameAs(codeBackend);
+    }
 
     @Test
     @DisplayName("17 个端点所属的 bean 全部装得起来（上下文启动即回归）")

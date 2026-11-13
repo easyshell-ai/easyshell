@@ -10,8 +10,16 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "easyshell.workflow.code-worker")
 public class WorkflowCodeWorkerProperties {
     private boolean enabled = false;
-    /** HTTPS origin only, without credentials, query or fragment. */
+    /** Explicit deployment choice: hardened (mTLS) or lite (private HTTP with file token). */
+    private String backend = "hardened";
+    /** Deployment-owned origin, never workflow supplied. Lite trusts the exact Compose service
+     * name easyshell-code-sandbox or private/loopback IP literals; no arbitrary HTTP DNS names. */
     private String endpoint;
+    /** Absolute regular secret file, used only by the lite backend. */
+    private String apiKeyFile;
+    /** Lite client admission bounds; runtime admission is independently bounded. */
+    private int concurrency = 2;
+    private int queueCapacity = 8;
     /** Absolute, trusted local PKCS12 file paths, outside task-controlled storage. */
     private String clientKeyStore;
     private String trustStore;

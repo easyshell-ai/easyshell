@@ -1,4 +1,8 @@
-# Linux 隔离 code 部署与验收
+# 可选 Hardened Linux 隔离 code 部署与历史验收
+
+> 本目录为旧 Hardened 后端部署参考，备份分支 `archive/hardened-code-worker`（`2f809f9`），不是当前 Lite 默认安装流程。以下五服务、mTLS、逐任务容器、release清单和命令仅在明确选择该后端时适用，历史“当前”表述对应当时验收状态。业务用户的Lite同等全局能力不改变Hardened基础设施服务身份绑定。
+
+当前Lite默认使用独立Sandbox容器内Python监督服务逐请求启动受限Graal JVM，专用API key文件、默认guest禁网、无Docker socket；默认并发2（可配置1..16）、容器总预算2GiB、每JVM heap256MiB，总预算不是每任务硬RSS限制。安装见 [Lite部署](../../docs/lite-code-sandbox-deployment.md)，独立验收见[验收记录](../../docs/lite-code-sandbox-verification.md)，已切换的测试环境及保留演示16/17/18见[测试环境更新](../../docs/lite-sandbox-test-environment.md)。不据此声称所有构建或物理宿主冷启动通过。
 
 本目录提供固定 native launcher、严格依赖构建、受保护发布清单校验及五服务模板。
 2026-11-12 在专用测试运行时完成五服务启动、整链停止再启动和完整 mTLS 验收；

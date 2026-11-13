@@ -23,6 +23,7 @@ public class SetupController {
         @NotBlank @Size(min = 3, max = 64) public String username;
         @NotBlank @Size(min = 6, max = 128) public String password;
         @Size(max = 128) public String email;
+        @NotBlank @Size(max = 512) public String externalUrl;
     }
 
     @GetMapping("/status")
@@ -32,7 +33,7 @@ public class SetupController {
 
     @PostMapping("/complete")
     public R<Void> complete(@Valid @RequestBody CompleteRequest request, HttpServletRequest http) {
-        setup.complete(request.setupToken, request.username, request.password, request.email, http.getRemoteAddr());
+        setup.complete(request.setupToken, request.username, request.password, request.email, request.externalUrl, http.getRemoteAddr());
         return R.ok();
     }
 }

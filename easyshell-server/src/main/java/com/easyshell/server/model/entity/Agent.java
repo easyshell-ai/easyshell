@@ -24,6 +24,17 @@ public class Agent extends BaseEntity {
     @Column(nullable = false, length = 64)
     private String ip;
 
+    /** Address reported by the agent's own interface enumeration; never inferred from SSH/HTTP. */
+    @Column(name = "reported_ip", length = 64)
+    private String reportedIp;
+
+    /** Network peer observed by the API (may be a proxy/loopback address). */
+    @Column(name = "connection_ip", length = 64)
+    private String connectionIp;
+
+    @Column(name = "ip_source", length = 32)
+    private String ipSource;
+
     @Column(length = 64)
     private String os;
 

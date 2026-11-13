@@ -2,7 +2,7 @@ package com.easyshell.server.workflow.service;
 
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.workflow.code.WorkflowCodeWorkerClient;
+import com.easyshell.server.workflow.code.CodeExecutionBackend;
 import com.easyshell.server.workflow.engine.NodeFailedException;
 import com.easyshell.server.workflow.model.WorkflowNode;
 import com.easyshell.server.workflow.node.CodeNodeExecutor;
@@ -30,13 +30,13 @@ import static org.mockito.Mockito.*;
 /** Service boundary only; executor filtering and remote execution have separate tests. */
 class WorkflowCodeSampleRemoteServiceTest {
     private CodeNodeExecutor executor;
-    private WorkflowCodeWorkerClient worker;
+    private CodeExecutionBackend worker;
     private WorkflowCodeSampleService service;
 
     @BeforeEach
     void setUp() {
         executor = mock(CodeNodeExecutor.class);
-        worker = mock(WorkflowCodeWorkerClient.class);
+        worker = mock(CodeExecutionBackend.class);
         when(worker.isAvailable()).thenReturn(true);
         service = new WorkflowCodeSampleService(executor, new ObjectMapper(), new SensitiveDataFilter());
         service.setWorker(worker);

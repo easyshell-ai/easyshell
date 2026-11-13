@@ -7,7 +7,7 @@ import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.repository.WorkflowVersionRepository;
 import com.easyshell.server.service.HostAclService;
-import com.easyshell.server.workflow.code.WorkflowCodeWorkerClient;
+import com.easyshell.server.workflow.code.CodeExecutionBackend;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,7 +38,7 @@ class WorkflowCodeProvenanceTest {
     private final WorkflowVersionRepository versions = mock(WorkflowVersionRepository.class);
     private final TaskTargetSnapshotRepository snapshots = mock(TaskTargetSnapshotRepository.class);
     private final HostAclService acl = mock(HostAclService.class);
-    private final WorkflowCodeWorkerClient worker = mock(WorkflowCodeWorkerClient.class);
+    private final CodeExecutionBackend worker = mock(CodeExecutionBackend.class);
     // Direct construction deliberately avoids the MANDATORY transaction interceptor.
     // Repository writes are mocked; this suite checks classification and view decisions only.
     private final WorkflowRunProvenanceService service = new WorkflowRunProvenanceService(

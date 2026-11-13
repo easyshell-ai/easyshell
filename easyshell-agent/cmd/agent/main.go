@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,9 +17,9 @@ import (
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/collector"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/config"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/executor"
+	"github.com/easyshell-org/easyshell/easyshell-agent/internal/fileserver"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/heartbeat"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/ws"
-	"github.com/easyshell-org/easyshell/easyshell-agent/internal/fileserver"
 )
 
 var version = "1.0"
@@ -68,16 +69,17 @@ func main() {
 	}
 
 	regReq := &client.RegisterRequest{
-		AgentID:      agentID,
-		Hostname:     sysInfo.Hostname,
-		IP:           sysInfo.IP,
-		OS:           sysInfo.OS,
-		Arch:         sysInfo.Arch,
-		Kernel:       sysInfo.Kernel,
-		CPUModel:     sysInfo.CPUModel,
-		CPUCores:     sysInfo.CPUCores,
-		MemTotal:     sysInfo.MemTotal,
-		AgentVersion: version,
+		AgentID:           agentID,
+		Hostname:          sysInfo.Hostname,
+		IP:                sysInfo.IP,
+		OS:                sysInfo.OS,
+		Arch:              sysInfo.Arch,
+		Kernel:            sysInfo.Kernel,
+		CPUModel:          sysInfo.CPUModel,
+		CPUCores:          sysInfo.CPUCores,
+		MemTotal:          sysInfo.MemTotal,
+		AgentVersion:      version,
+		InstallationProof: cfg.Agent.InstallationProof,
 	}
 
 	if err := httpClient.Register(regReq); err != nil {
@@ -95,6 +97,10 @@ func main() {
 
 	// Initialize file server handler
 	fileCfg := cfg.Agent.File
+	if err := ensureFileRoot(fileCfg.Root); err != nil {
+		slog.Error("refusing to start: unsafe or unavailable file root", "error", err)
+		os.Exit(1)
+	}
 	secCfg, err := fileserver.NewSecurityConfig(&fileCfg)
 	if err != nil {
 		slog.Error("refusing to start: unsafe file server configuration", "error", err)
@@ -118,6 +124,33 @@ func main() {
 	cancel()
 
 	slog.Info("easyshell-agent stopped")
+}
+
+func ensureFileRoot(root string) error {
+	if root == "" {
+		root = config.DefaultFileRoot
+	}
+	root = filepath.Clean(root)
+	if root == "/" {
+		return fmt.Errorf("file root must not be /")
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("file root is not a directory")
+	}
+	if err := os.Chmod(root, 0700); err != nil {
+		return err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != 0 {
+		return fmt.Errorf("file root is not root-owned")
+	}
+	return nil
 }
 
 func pollConfig(ctx context.Context, httpClient *client.HTTPClient, agentID string, hbService *heartbeat.Service) {

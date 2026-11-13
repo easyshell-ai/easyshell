@@ -58,6 +58,8 @@ public class AgentController {
     private final HostAclService hostAclService;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess liteUsers;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.provision.RegistrationDetectionService registrationDetection;
 
     @Value("${easyshell.agent.register-secret:}")
     private String registerSecret;
@@ -92,6 +94,7 @@ public class AgentController {
 
         String clientIp = extractClientIp(httpRequest);
         Agent agent = agentService.register(request, clientIp);
+        registrationDetection.registered(request.getAgentId(), request.getInstallationProof());
         String agentToken = jwtUtils.generateAgentToken(request.getAgentId());
         log.info("Issued agent token for {}", request.getAgentId());
         return R.ok(new AgentRegisterVO(agent, agentToken));

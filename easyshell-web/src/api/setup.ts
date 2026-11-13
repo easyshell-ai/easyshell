@@ -6,6 +6,7 @@ export interface SetupRequest {
   username: string;
   password: string;
   email?: string;
+  externalUrl: string;
 }
 
 export const getSetupStatus = (): Promise<ApiResponse<{ initialized: boolean }>> => request.get('/v1/setup/status');

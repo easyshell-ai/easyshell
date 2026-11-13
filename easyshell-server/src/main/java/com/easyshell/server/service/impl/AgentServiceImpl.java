@@ -51,7 +51,10 @@ public class AgentServiceImpl implements AgentService {
         }
 
         agent.setHostname(request.getHostname());
-        agent.setIp(remoteIp);
+        agent.setReportedIp(request.getIp());
+        agent.setConnectionIp(remoteIp);
+        agent.setIp(request.getIp());
+        agent.setIpSource("agent_report");
         agent.setOs(request.getOs());
         agent.setArch(request.getArch());
         agent.setKernel(request.getKernel());
@@ -73,7 +76,7 @@ public class AgentServiceImpl implements AgentService {
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + request.getAgentId()));
 
         agent.setStatus(1);
-        agent.setIp(remoteIp);
+        agent.setConnectionIp(remoteIp);
         agent.setLastHeartbeat(LocalDateTime.now());
         agent.setCpuUsage(request.getCpuUsage());
         agent.setMemUsage(request.getMemUsage());

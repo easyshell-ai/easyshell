@@ -77,7 +77,7 @@ class LiteIdentityMySqlTest {
         @Bean SetupService setup(SetupStateRepository state, UserRepository users,
                 UserRefreshGenerationRepository generations, PasswordEncoder passwords, AuditLogService audit) {
             var setup = new SetupService(state, users, generations, passwords, audit,
-                    mock(HostIdentityService.class), mock(AgentRepository.class));
+                    mock(HostIdentityService.class), mock(AgentRepository.class), mock(com.easyshell.server.repository.SystemConfigRepository.class));
             return setup;
         }
         @Bean UserService users(UserRepository users, PasswordEncoder passwords, SetupStateRepository state,
@@ -157,7 +157,7 @@ class LiteIdentityMySqlTest {
 
                 // Real MySQL trigger error, after user and generation inserts, must roll back all three.
                 jdbc.update("UPDATE lite_proof_fault SET reject_audit = 1");
-                assertThrows(RuntimeException.class, () -> setup.complete(PROOF, "first-user", "synthetic-password", null, null));
+                assertThrows(RuntimeException.class, () -> setup.complete(PROOF, "first-user", "synthetic-password", null, "https://example.test", null));
                 assertEquals(0, count(jdbc, "sys_user"));
                 assertEquals(0, count(jdbc, "user_refresh_generation"));
                 assertFalse(setup.isInitialized());
@@ -296,7 +296,7 @@ class LiteIdentityMySqlTest {
         return jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Long.class);
     }
     private static int complete(SetupService setup, String username) {
-        try { setup.complete(PROOF, username, "synthetic-password", null, null); return 200; }
+         try { setup.complete(PROOF, username, "synthetic-password", null, "https://example.test", null); return 200; }
         catch (BusinessException expected) { return expected.getCode(); }
     }
     private static int disable(UserService users, long actor, long target) throws Exception {

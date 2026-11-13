@@ -10,6 +10,10 @@
     "tokenRequired": "Enter the deployment setup token",
     "tokenHint": "Use the setup token configured for this deployment.",
     "emailInvalid": "Enter a valid email address",
+    "externalUrl": "EasyShell URL",
+    "externalUrlRequired": "Enter the EasyShell URL",
+    "externalUrlInvalid": "Enter a valid URL with a scheme, such as https://easyshell.example.com",
+    "externalUrlHint": "Used for Agent installation and callbacks. Use an address reachable from other hosts, not localhost.",
     "submit": "Complete setup and sign in",
     "failed": "Setup could not be completed. Check your token and details, then retry.",
     "statusFailed": "Unable to check setup status. Check your connection and retry."
@@ -101,6 +105,19 @@
     "copyFailed": "Copy failed"
   },
   "nav": {
+    "taskCenter": {
+      "title": "Task center",
+      "viewAll": "View all",
+      "active": "In progress",
+      "completed": "Completed",
+      "history": "History",
+      "loadFailed": "Task data is temporarily unavailable. Try again.",
+      "pendingApprovals": "{{count}} pending confirmation/review item(s)",
+      "empty": "No tasks",
+      "workflowRun": "Workflow run",
+      "allHistory": "Open task history",
+      "riskReview": "Review risks"
+    },
     "script_library": "Script library",
     "ai_schedules": "AI schedules",
     "task_confirmations": "Task confirmations",
@@ -109,7 +126,7 @@
     "group": {
       "automation": "Automation",
       "ai_workspace": "AI workspace",
-      "operations": "Operations",
+      "operations": "Review & audit",
       "overview": "OVERVIEW",
       "infrastructure": "INFRASTRUCTURE",
       "devops": "OPERATIONS",
@@ -120,7 +137,9 @@
     "dashboard": "Dashboard",
     "host": "Hosts",
     "script": "Scripts",
-    "task": "Tasks",
+    "task": "Task center",
+    "task_center": "Task center",
+    "approval_center": "Review center",
     "cluster": "Clusters",
     "audit": "Audit Log",
     "ai": "AI Ops",
@@ -1076,6 +1095,9 @@
     }
   },
   "dashboard": {
+    "overview": "Operations overview",
+    "overviewHint": "Infrastructure status, resource usage, and recent executions at a glance.",
+    "allExecutions": "View all executions",
     "title": "Dashboard",
     "statisticsUnavailable": "Statistics unavailable",
     "totalHosts": "Total Hosts",
@@ -1567,6 +1589,9 @@
     }
   },
   "hostDetail": {
+    "peak": "Peak",
+    "searchSoftware": "Search software, versions, or container images",
+    "searchExecutions": "Search task ID or execution output",
     "terminalPermissionUnknown": "Checking terminal permission.",
     "terminalPermissionError": "Unable to verify terminal permission. Retry or contact an administrator.",
     "terminalPermissionDenied": "You do not have terminal permission for this host.",
@@ -1773,6 +1798,7 @@
       "rawSchema": "Raw schema"
     },
     "list": {
+      "stats": { "total": "Total", "inProgress": "In progress", "unknown": "Status unresolved" },
       "title": "Workflows",
       "create": "New workflow",
       "created": "Workflow created",
@@ -1792,7 +1818,7 @@
         "visibility": "Visibility",
         "category": "Category",
         "version": "Version",
-        "runs": "Runs / succeeded",
+        "runs": "Run statistics",
         "lastRunAt": "Last run"
       },
       "template": "Starter template",

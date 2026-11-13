@@ -44,12 +44,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /**
- * Internal mTLS JSON client. No retries, local execution or output masking.
+ * Internal strict JSON client with explicitly selected mTLS or private Lite HTTP transport.
+ * No retries, local execution or output masking.
  * Callers must apply SensitiveDataFilter before exposing or persisting output.
  * The control plane must authorize the certificate identity, verify request ownership,
  * and reject reuse of request IDs; an unknown POST outcome is never replayed here.
  */
-public final class WorkflowCodeWorkerClient implements AutoCloseable {
+public final class WorkflowCodeWorkerClient implements CodeExecutionBackend {
     static final int MAX_BODY_BYTES = 65_536;
     static final int MAX_REQUEST_BYTES = 61_440;
     static final int MAX_SOURCE_BYTES = 32_768;
@@ -69,37 +70,51 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
             .build()).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final Transport transport;
     // Cancellation must not queue behind the POSTs it is trying to terminate.
-    private final ThreadPoolExecutor cancellations = new ThreadPoolExecutor(0, 2, 30, TimeUnit.SECONDS,
+    private final ThreadPoolExecutor cancellations = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(8), runnable -> {
                 Thread thread = new Thread(runnable, "workflow-code-worker-cancel");
                 thread.setDaemon(true);
                 return thread;
             }, new ThreadPoolExecutor.AbortPolicy());
-    private final ThreadPoolExecutor operations = new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(16), runnable -> {
-                Thread thread = new Thread(runnable, "workflow-code-worker-http");
-                thread.setDaemon(true);
-                return thread;
-            }, new ThreadPoolExecutor.AbortPolicy());
+    private final ThreadPoolExecutor operations;
 
     public WorkflowCodeWorkerClient(WorkflowCodeWorkerProperties properties,
                                     String clientPassword, String trustPassword) {
         this(properties, clientPassword, trustPassword, null);
     }
 
-    /** Package-only test seam; production always constructs the mTLS transport. */
+    /** Package-only protocol test seam; production uses the deployment-selected transport. */
     WorkflowCodeWorkerClient(WorkflowCodeWorkerProperties properties,
                              String clientPassword, String trustPassword, Transport injected) {
-        URI origin = validEndpoint(properties.getEndpoint());
+        boolean lite = "lite".equals(properties.getBackend());
+        if (!lite && !"hardened".equals(properties.getBackend()))
+            throw new IllegalArgumentException("Unknown code execution backend");
+        if (lite && (hasText(properties.getClientKeyStore()) || hasText(properties.getTrustStore())
+                || hasText(clientPassword) || hasText(trustPassword))
+                || !lite && hasText(properties.getApiKeyFile()))
+            throw new IllegalArgumentException("Conflicting code execution backend settings");
+        if (lite && (properties.getConcurrency() < 1 || properties.getConcurrency() > 16
+                || properties.getQueueCapacity() < 1 || properties.getQueueCapacity() > 64))
+            throw new IllegalArgumentException("Invalid code execution admission settings");
+        int concurrency = lite ? properties.getConcurrency() : 4;
+        this.operations = new ThreadPoolExecutor(concurrency, concurrency, 30, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(lite ? properties.getQueueCapacity() : 16), runnable -> {
+                    Thread thread = new Thread(runnable, "workflow-code-worker-http");
+                    thread.setDaemon(true);
+                    return thread;
+                }, new ThreadPoolExecutor.AbortPolicy());
+        this.operations.allowCoreThreadTimeOut(true);
+        this.cancellations.allowCoreThreadTimeOut(true);
+        URI origin = validEndpoint(properties.getEndpoint(), lite);
         this.endpoint = origin;
         this.requestTimeoutMs = Math.min(25_000, Math.max(1, properties.getRequestTimeoutMs()));
         this.configured = properties.isEnabled() && origin != null
-                && validPath(properties.getClientKeyStore()) && validPath(properties.getTrustStore())
-                && clientPassword != null && !clientPassword.isBlank()
-                && trustPassword != null && !trustPassword.isBlank()
+                && (lite ? validPath(properties.getApiKeyFile())
+                : validPath(properties.getClientKeyStore()) && validPath(properties.getTrustStore())
+                && hasText(clientPassword) && hasText(trustPassword))
                 && properties.getRequestTimeoutMs() > 0;
-        this.transport = injected != null ? injected : new MtlsTransport(
-                properties.getClientKeyStore(), properties.getTrustStore(), clientPassword, trustPassword);
+        this.transport = injected != null ? injected : lite ? new LiteTransport(properties.getApiKeyFile())
+                : new MtlsTransport(properties.getClientKeyStore(), properties.getTrustStore(), clientPassword, trustPassword);
     }
 
     /** Configuration check only: no I/O and no claim that runtime policy is healthy. */
@@ -144,14 +159,14 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
     /** Internal recovery only. A result from a different client identity is rejected locally. */
     ExecutionResult queryStatus(ExecutionResult previous) {
         requireOwner(previous);
-        return perform(previous.requestId, "GET", EXECUTIONS + "/" + previous.requestId,
+        return perform(previous.requestId(), "GET", EXECUTIONS + "/" + previous.requestId(),
                 null, deadline(), false);
     }
 
     /** Cancellation only succeeds when the control plane reports the terminal cancelled status. */
     ExecutionResult cancel(ExecutionResult previous) {
         requireOwner(previous);
-        return perform(previous.requestId, "DELETE", EXECUTIONS + "/" + previous.requestId,
+        return perform(previous.requestId(), "DELETE", EXECUTIONS + "/" + previous.requestId(),
                 null, deadline(), false);
     }
 
@@ -212,12 +227,12 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
         try {
             while (true) {
                 if (cancelled.getAsBoolean())
-                    return cancelInFlight(id, phaseDeadline.get(), submitted, stopped, future, activeBody);
+                    return cancelInFlight(id, submitted, stopped, future, activeBody);
                 try {
                     ExecutionResult result = future.get(Math.min(remaining(phaseDeadline.get()),
                             TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS);
                     if (cancelled.getAsBoolean())
-                        return cancelInFlight(id, phaseDeadline.get(), submitted, stopped, future, activeBody);
+                        return cancelInFlight(id, submitted, stopped, future, activeBody);
                     return result;
                 } catch (TimeoutException polling) {
                     remaining(phaseDeadline.get());
@@ -228,7 +243,7 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
         } catch (ExecutionException | IOException failed) {
             // Exception messages/causes may contain request data or local paths. Never expose them.
             if (cancelled.getAsBoolean())
-                return cancelInFlight(id, phaseDeadline.get(), submitted, stopped, future, activeBody);
+                return cancelInFlight(id, submitted, stopped, future, activeBody);
         } finally {
             synchronized (submitted) {
                 stopped.set(true);
@@ -238,7 +253,7 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
         return failure(id, submitted.get() ? "CODE_EXECUTION_UNCERTAIN" : "CODE_RUNTIME_UNAVAILABLE", 503);
     }
 
-    private ExecutionResult cancelInFlight(UUID id, long deadline, AtomicBoolean submitted,
+    private ExecutionResult cancelInFlight(UUID id, AtomicBoolean submitted,
                                            AtomicBoolean stopped, Future<?> future,
                                            AtomicReference<InputStream> activeBody) {
         boolean posted;
@@ -248,7 +263,7 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
         }
         stopRequest(future, activeBody);
         if (!posted) return failure(id, "CODE_CANCELLED_CONFIRMED", 422);
-        long cancelDeadline = Math.min(deadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(3));
+        long cancelDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
         ExecutionResult result = perform(id, "DELETE", EXECUTIONS + "/" + id, null,
                 cancelDeadline, false, () -> false, cancellations);
         return failure(id, "cancelled".equals(result.status())
@@ -394,10 +409,13 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
         return new ExecutionResult(this, id, "failed", null, code, httpStatus);
     }
 
-    private static URI validEndpoint(String value) {
+    private static boolean hasText(String value) { return value != null && !value.isBlank(); }
+
+    private static URI validEndpoint(String value, boolean lite) {
         try {
             URI uri = URI.create(value);
-            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+            return (lite ? "http" : "https").equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+                    && (!lite || trustedLiteHost(uri.getHost()))
                     && uri.getRawUserInfo() == null && uri.getRawQuery() == null && uri.getRawFragment() == null
                     && (uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))
                     && (uri.getPort() == -1 || (uri.getPort() > 0 && uri.getPort() <= 65535)) ? uri : null;
@@ -409,34 +427,34 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
         catch (RuntimeException invalid) { return false; }
     }
 
+    /** Compose service DNS is deployment-controlled trust, not a DNS-pinning guarantee.
+     * Other destinations must be literal private/loopback addresses, never arbitrary DNS names. */
+    private static boolean trustedLiteHost(String host) {
+        if ("easyshell-code-sandbox".equals(host)) return true;
+        String literal = host.startsWith("[") && host.endsWith("]")
+                ? host.substring(1, host.length() - 1) : host;
+        if (!(literal.matches("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+")
+                || literal.contains(":") && literal.matches("[0-9a-fA-F:.]+"))) return false;
+        try {
+            var address = java.net.InetAddress.getByName(literal); // Literal only: no DNS resolution.
+            return address.isLoopbackAddress() || address.isSiteLocalAddress()
+                    || address instanceof java.net.Inet6Address && (address.getAddress()[0] & 0xfe) == 0xfc;
+        } catch (java.net.UnknownHostException invalid) { return false; }
+    }
+
     @Override public void close() {
         operations.shutdownNow();
         cancellations.shutdownNow();
         transport.close();
     }
 
-    public static final class ExecutionResult {
+    public static final class ExecutionResult extends CodeExecutionBackend.ExecutionResult {
         private final WorkflowCodeWorkerClient owner;
-        private final UUID requestId;
-        private final String status;
-        private final Object output;
-        private final String errorCode;
-        private final int httpStatus;
         private ExecutionResult(WorkflowCodeWorkerClient owner, UUID requestId, String status,
                                 Object output, String errorCode, int httpStatus) {
+            super(requestId, status, output, errorCode, httpStatus);
             this.owner = owner;
-            this.requestId = requestId;
-            this.status = status;
-            this.output = output;
-            this.errorCode = errorCode;
-            this.httpStatus = httpStatus;
         }
-        public UUID requestId() { return requestId; }
-        public String status() { return status; }
-        public Object output() { return output; }
-        public String errorCode() { return errorCode; }
-        public int httpStatus() { return httpStatus; }
-        public boolean succeeded() { return "succeeded".equals(status); }
     }
 
     interface Transport extends AutoCloseable {
@@ -448,6 +466,47 @@ public final class WorkflowCodeWorkerClient implements AutoCloseable {
         @Override public void close() throws IOException { body.close(); }
     }
     private record WireResponse(int status, byte[] body) { }
+
+    /** Secret is read only from the configured file and never retained in printable state. */
+    private static final class LiteTransport implements Transport {
+        private final String keyFile;
+        private final HttpClient client = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5))
+                .proxy(new java.net.ProxySelector() {
+                    @Override public List<java.net.Proxy> select(URI uri) { return List.of(java.net.Proxy.NO_PROXY); }
+                    @Override public void connectFailed(URI uri, java.net.SocketAddress address, IOException error) { }
+                }).build();
+
+        private LiteTransport(String keyFile) { this.keyFile = keyFile; }
+
+        @Override public Response send(HttpRequest request) throws Exception {
+            // Endpoint validation restricts this to the Compose service name or private literals.
+            Path path = Path.of(keyFile);
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || !Files.isReadable(path))
+                throw new IOException("Code sandbox authentication unavailable");
+            byte[] bytes;
+            try (InputStream stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+                bytes = stream.readNBytes(4097);
+            }
+            try {
+                int length = bytes.length;
+                if (length > 4096) throw new IOException("Code sandbox authentication unavailable");
+                while (length > 0 && (bytes[length - 1] == '\n' || bytes[length - 1] == '\r')) length--;
+                if (length == 0) throw new IOException("Code sandbox authentication unavailable");
+                for (int i = 0; i < length; i++) {
+                    if (bytes[i] < 33 || bytes[i] > 126)
+                        throw new IOException("Code sandbox authentication unavailable");
+                }
+                HttpRequest authenticated = HttpRequest.newBuilder(request, (name, value) -> true)
+                        .setHeader("X-EasyShell-Code-Key", new String(bytes, 0, length, StandardCharsets.US_ASCII))
+                        .build();
+                HttpResponse<InputStream> response = client.send(authenticated, HttpResponse.BodyHandlers.ofInputStream());
+                return new Response(response.statusCode(), response.body());
+            } finally {
+                Arrays.fill(bytes, (byte) 0);
+            }
+        }
+    }
 
     private static final class MtlsTransport implements Transport {
         private final String keyPath;

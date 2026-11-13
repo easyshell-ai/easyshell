@@ -34,7 +34,7 @@ public class WorkflowRunProvenanceService {
     private static final String NON_HOST_V3 = "NON_HOST_V3";
     private static final String NON_HOST_CODE = "NON_HOST_CODE";
     @Autowired
-    private com.easyshell.server.workflow.code.WorkflowCodeWorkerClient codeWorker;
+    private com.easyshell.server.workflow.code.CodeExecutionBackend codeWorker;
     private final WorkflowRunProvenanceRepository provenance;
     private final WorkflowRunRepository runs;
     private final WorkflowVersionRepository versions;

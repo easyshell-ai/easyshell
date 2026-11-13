@@ -38,7 +38,7 @@ const ClusterPage: React.FC = () => {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState(false);
   const [listError, setListError] = useState(false);
-  const [view, setView] = useState<'table' | 'cards'>('table');
+  const [view, setView] = useState<'table' | 'cards'>('cards');
   const [search, setSearch] = useState('');
   const detailRequest = useRef(0);
   const activeId = useRef<number | null>(null);
@@ -192,7 +192,7 @@ const ClusterPage: React.FC = () => {
 
   return (
     <>
-      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ marginBottom: 24, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
         <Typography.Title level={4} style={{ margin: 0, color: token.colorText }}>
           <ClusterOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('cluster.title')}
         </Typography.Title>
@@ -205,7 +205,7 @@ const ClusterPage: React.FC = () => {
       </Space>
       {listError ? <Alert type="error" showIcon message={t('cluster.listLoadFailed')} action={<Button onClick={fetchClusters}>{t('common.refresh')}</Button>} /> : view === 'cards' && loading ? <Typography.Paragraph>{t('common.loading')}</Typography.Paragraph> : view === 'cards' ? <Row gutter={[16, 16]}>
         {!loading && !clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase())).length && <Col span={24}><Empty /></Col>}
-        {clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase())).map(cluster => <Col xs={24} md={12} xl={8} key={cluster.id}><ClusterCard cluster={cluster} onOpen={() => handleViewDetail(cluster.id)} onEdit={() => handleEdit(cluster)} /></Col>)}
+        {clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase())).map(cluster => <Col xs={24} md={12} xl={8} key={cluster.id}><ClusterCard cluster={cluster} onOpen={() => handleViewDetail(cluster.id)} onEdit={() => handleEdit(cluster)} onDelete={() => handleDelete(cluster.id)} /></Col>)}
       </Row> : <Card styles={{ body: { padding: 0 } }}>
         <Table<ClusterVO>
           columns={columns}

@@ -9,8 +9,9 @@ import { PlayCircleOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/ico
 import dayjs from 'dayjs';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getWorkflowPage, getWorkflowDetail, getWorkflowVersion, triggerWorkflowRun } from '../workflow/api';
+import { getRecentWorkflowRuns } from '../../api/taskHistory';
 import { TriggerModal } from '../workflow/editor/modals';
-import type { WorkflowDefinition, WorkflowSummary } from '../workflow/types';
+import type { WorkflowDefinition, WorkflowSummary, WorkflowRunControlSummary } from '../workflow/types';
 import { getTaskList, getTaskDetail } from '../../api/task';
 import { getToken } from '../../api/request';
 import { buildTaskLogWsUrl } from '../../utils/ws';
@@ -50,6 +51,7 @@ const TaskPage: React.FC = () => {
   const detailRequestRef = useRef(0);
   const taskListRequestRef = useRef(0);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunControlSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [taskListError, setTaskListError] = useState<'identity' | 'fetch' | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -95,6 +97,9 @@ const TaskPage: React.FC = () => {
         setTaskListError(code === 503 ? 'identity' : 'fetch');
       })
       .finally(() => { if (requestId === taskListRequestRef.current) setLoading(false); });
+    getRecentWorkflowRuns()
+      .then((res) => { if (requestId === taskListRequestRef.current && res.code === 200) setWorkflowRuns(res.data?.content || []); })
+      .catch(() => { /* Workflow history remains independently unavailable; script history is still truthful. */ });
   }, []);
 
   useEffect(() => { fetchTasks(); }, [fetchTasks]);
@@ -264,6 +269,7 @@ const TaskPage: React.FC = () => {
     finally { setTriggerLoading(false); }
   };
 
+  /* Kept as a reference for the task detail contract; the unified history table below is the list view. */
   const taskColumns: ColumnsType<Task> = [
     { title: t('task.col.name'), dataIndex: 'name', key: 'name', width: 200 },
     {
@@ -298,6 +304,7 @@ const TaskPage: React.FC = () => {
       ),
     },
   ];
+  void taskColumns;
 
   const jobColumns: ColumnsType<Job> = [
     { title: t('task.job.agentId'), dataIndex: 'agentId', key: 'agentId', width: 200, ellipsis: true },
@@ -322,6 +329,11 @@ const TaskPage: React.FC = () => {
     },
   ];
 
+  const historyRows = [
+    ...tasks.map(task => ({ kind: 'task' as const, createdAt: task.createdAt || '', id: task.id, name: task.name, status: task.status, task })),
+    ...workflowRuns.map(run => ({ kind: 'workflow' as const, createdAt: run.createdAt || '', id: run.id, name: `#${run.workflowId} · ${run.id.slice(0, 8)}`, status: run.status, run })),
+  ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
   return (
     <>
       <Space wrap style={{ marginBottom: 20 }}>
@@ -329,15 +341,21 @@ const TaskPage: React.FC = () => {
         <Button icon={<PlayCircleOutlined />} onClick={() => { setWorkflowPickerOpen(true); void loadWorkflows(0); }}>{t('task.runWorkflow')}</Button>
       </Space>
       {composerOpen && !taskIdFromUrl && <TaskComposer scriptId={searchParams.get('scriptId')} onClose={closeComposer} onCreated={id => { closeComposer(); fetchTasks(); if (id) handleViewDetail(id); }} />}
-      <Card title={<span style={{ color: token.colorText }}>{t('task.taskList')}</span>} size="small">
+       <Card title={<span style={{ color: token.colorText }}>{t('taskCenter.allHistory', { defaultValue: '全局执行历史' })}</span>} size="small">
         {loading ? <Spin /> : taskListError ? (
           <Alert type="error" showIcon message={t('task.composer.listFailed')}
           action={<Button onClick={fetchTasks}>{t('common.refresh')}</Button>} />
         ) : <>
-        <Table<Task>
-          columns={taskColumns}
-          dataSource={tasks}
-          rowKey="id"
+        <Table
+           columns={[
+             { title: t('task.col.name'), key: 'name', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? row.name : <><Tag color="blue">{t('taskCenter.workflowRun', { defaultValue: '工作流运行' })}</Tag> {row.name}</> },
+             { title: t('task.col.status'), key: 'status', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <Tag color={(taskStatusMap[row.status] || taskStatusMap[0]).color}>{t((taskStatusMap[row.status] || taskStatusMap[0]).text)}</Tag> : <Tag>{t(`workflow.nodeStatus.${row.status}`, { defaultValue: row.status })}</Tag> },
+             { title: t('task.col.progress'), key: 'progress', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <span><Tag color="green">{row.task.successCount}</Tag>{row.task.failedCount > 0 && <Tag color="red">{row.task.failedCount}</Tag>}<span style={{ color: token.colorTextTertiary }}>/ {row.task.totalCount}</span></span> : <span style={{ color: token.colorTextTertiary }}>—</span> },
+             { title: t('task.col.createdAt'), key: 'createdAt', render: (_: unknown, row: typeof historyRows[number]) => row.createdAt ? dayjs(row.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-' },
+             { title: t('task.col.actions'), key: 'action', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(row.id)}>{t('task.detail')}</Button> : <Button type="link" size="small" onClick={() => navigate(`/workflow/run/${row.id}`)}>{t('common.view')}</Button> },
+           ]}
+           dataSource={historyRows}
+           rowKey={row => `${row.kind}-${row.id}`}
           loading={loading}
           scroll={{ x: 1000 }}
           pagination={{ pageSize: 15 }}

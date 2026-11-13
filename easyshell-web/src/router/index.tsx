@@ -31,6 +31,7 @@ import {
   WorkflowRunList,
   WorkflowRunMonitor,
   WorkflowApprovals,
+  ApprovalCenter,
 } from './lazyPages';
 
 const router = createBrowserRouter([
@@ -44,6 +45,7 @@ const router = createBrowserRouter([
     path: '/',
     element: <MainLayout />,
     children: [
+      { path: 'approvals', element: <LazyLoad><ApprovalCenter /></LazyLoad> },
       {
         index: true,
         element: <LazyLoad><Dashboard /></LazyLoad>,

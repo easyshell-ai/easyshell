@@ -22,21 +22,22 @@ type ServerConfig struct {
 }
 
 type AgentConfig struct {
-	ID   string     `yaml:"id"`
-	File FileConfig `yaml:"file"`
+	ID                string     `yaml:"id"`
+	InstallationProof string     `yaml:"installation-proof"`
+	File              FileConfig `yaml:"file"`
 }
 
 type FileConfig struct {
-	Enabled        bool     `yaml:"enabled"`
-	Root           string   `yaml:"root"`
-	ReadOnly       bool     `yaml:"readonly"`
+	Enabled  bool   `yaml:"enabled"`
+	Root     string `yaml:"root"`
+	ReadOnly bool   `yaml:"readonly"`
 	// AllowSystemRoot must be set to true to keep using "/" (or another system
 	// directory) as the file root. Without it the agent refuses to start.
 	AllowSystemRoot bool     `yaml:"allow-system-root"`
-	MaxSizeMB      int      `yaml:"max-size-mb"`
-	MaxListEntries int      `yaml:"max-list-entries"`
-	Blacklist      []string `yaml:"blacklist"`
-	Whitelist      []string `yaml:"whitelist"`
+	MaxSizeMB       int      `yaml:"max-size-mb"`
+	MaxListEntries  int      `yaml:"max-list-entries"`
+	Blacklist       []string `yaml:"blacklist"`
+	Whitelist       []string `yaml:"whitelist"`
 }
 
 type HeartbeatConfig struct {

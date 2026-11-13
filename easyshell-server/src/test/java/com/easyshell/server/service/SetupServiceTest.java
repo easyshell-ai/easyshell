@@ -6,6 +6,7 @@ import com.easyshell.server.repository.SetupStateRepository;
 import com.easyshell.server.repository.UserRefreshGenerationRepository;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.repository.SystemConfigRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -14,6 +15,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import java.util.Optional;
 
 class SetupServiceTest {
     private final SetupStateRepository state = mock(SetupStateRepository.class);
@@ -23,7 +25,8 @@ class SetupServiceTest {
     private final AuditLogService audit = mock(AuditLogService.class);
     private final HostIdentityService identities = mock(HostIdentityService.class);
     private final AgentRepository agents = mock(AgentRepository.class);
-    private final SetupService service = new SetupService(state, users, generations, passwords, audit, identities, agents);
+    private final SystemConfigRepository configs = mock(SystemConfigRepository.class);
+    private final SetupService service = new SetupService(state, users, generations, passwords, audit, identities, agents, configs);
 
     @BeforeEach
     void configure() {
@@ -31,6 +34,7 @@ class SetupServiceTest {
         when(users.saveAndFlush(any())).thenAnswer(call -> {
             User user = call.getArgument(0); user.setId(7L); return user;
         });
+        when(configs.findByConfigKey("server.external-url")).thenReturn(Optional.empty());
     }
 
     @Test
@@ -78,6 +82,6 @@ class SetupServiceTest {
     }
 
     private void complete(String token) {
-        service.complete(token, "first-user", "synthetic-password", null, "192.0.2.1");
+        service.complete(token, "first-user", "synthetic-password", null, "https://example.test", "192.0.2.1");
     }
 }

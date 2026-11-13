@@ -24,6 +24,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 
@@ -107,6 +108,55 @@ class WorkflowRepositoryTest {
         nodeRun.setAttempt(attempt);
         nodeRun.setStatus(status);
         return nodeRun;
+    }
+
+    @Test
+    void workflowStatistics_countFullHistoryAcrossVersionsAndUsersAndKeepStatusesDistinct() {
+        LocalDateTime historyTime = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS).minusDays(1);
+        // Auditing supplies nanoseconds on persist; explicitly seed database-compatible fixture times.
+        entityManager.createQuery("update WorkflowRun r set r.createdAt = :createdAt where r.id = :id")
+                .setParameter("createdAt", historyTime.minusSeconds(1)).setParameter("id", runId).executeUpdate();
+        List<String> statuses = List.of("succeeded", "succeeded", "failed", "cancelled", "timeout",
+                "queued", "running", "waiting", "interrupted", "legacy-unknown");
+        for (int i = 0; i < statuses.size(); i++) {
+            WorkflowRun row = new WorkflowRun();
+            row.setId("history-" + i);
+            row.setWorkflowId(workflowId);
+            row.setVersionId(versionId + i);
+            row.setVersionNo(i + 1);
+            row.setStartedBy(100L + i);
+            row.setStatus(statuses.get(i));
+            workflowRunRepository.saveAndFlush(row);
+            entityManager.createQuery("update WorkflowRun r set r.createdAt = :createdAt where r.id = :id")
+                    .setParameter("createdAt", historyTime.plusSeconds(i)).setParameter("id", row.getId()).executeUpdate();
+        }
+        WorkflowRun unrelated = new WorkflowRun();
+        unrelated.setId("unrelated"); unrelated.setWorkflowId(9999L);
+        unrelated.setVersionId(versionId); unrelated.setVersionNo(1); unrelated.setStatus("succeeded");
+        workflowRunRepository.saveAndFlush(unrelated);
+        var rows = workflowRunRepository.aggregateByWorkflowIds(List.of(workflowId, 8888L));
+        assertThat(rows).hasSize(1);
+        var row = rows.get(0);
+        assertThat(row.getWorkflowId()).isEqualTo(workflowId);
+        assertThat(row.getRunCount()).isEqualTo(11); // Includes the pending fixture.
+        assertThat(row.getSuccessCount()).isEqualTo(2);
+        assertThat(row.getFailedCount()).isEqualTo(1);
+        assertThat(row.getCancelledCount()).isEqualTo(1);
+        assertThat(row.getTimeoutCount()).isEqualTo(1);
+        assertThat(row.getRunningCount()).isEqualTo(4);
+        assertThat(row.getUnknownCount()).isEqualTo(2);
+        assertThat(row.getLastRunAt()).isEqualTo(historyTime.plusSeconds(9));
+
+        assertThat(workflowRunRepository.finishRunAtomically(runId, "succeeded", LocalDateTime.now(), 0L,
+                null, null, List.of("succeeded", "failed", "cancelled", "timeout"))).isEqualTo(1);
+        assertThat(workflowRunRepository.finishRunAtomically(runId, "failed", LocalDateTime.now(), 0L,
+                null, null, List.of("succeeded", "failed", "cancelled", "timeout"))).isZero();
+        var finished = workflowRunRepository.aggregateByWorkflowIds(List.of(workflowId)).get(0);
+        assertThat(finished.getRunCount()).isEqualTo(11);
+        assertThat(finished.getSuccessCount()).isEqualTo(3);
+        assertThat(finished.getFailedCount()).isEqualTo(1);
+        assertThat(finished.getRunningCount()).isEqualTo(3);
+        assertThat(finished.getUnknownCount()).isEqualTo(2);
     }
 
     @Test

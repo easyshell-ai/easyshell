@@ -48,7 +48,7 @@ class WorkflowCodeWorkerClientTest {
 
     @ParameterizedTest
     @ValueSource(ints = {500, 25_000})
-    void cancellationBudgetIsThreeSecondsCappedByTaskRemaining(int taskBudgetMs) {
+    void cancellationBudgetIsThreeSecondsIndependentOfTaskRemaining(int taskBudgetMs) {
         var properties = properties();
         properties.setRequestTimeoutMs(taskBudgetMs);
         var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
@@ -63,13 +63,94 @@ class WorkflowCodeWorkerClientTest {
             }
             deletes.incrementAndGet();
             long budget = request.timeout().orElseThrow().toNanos();
-            assertTrue(budget <= TimeUnit.MILLISECONDS.toNanos(Math.min(3000, taskBudgetMs)));
-            if (taskBudgetMs == 25_000) assertTrue(budget > TimeUnit.SECONDS.toNanos(1));
+            assertTrue(budget <= TimeUnit.SECONDS.toNanos(3));
+            assertTrue(budget > TimeUnit.SECONDS.toNanos(1));
             return response(200, "{\"requestId\":\"" + id.get() + "\",\"status\":\"cancelled\"}");
         })) {
             var result = client.execute("python", "x", Map.of(), 1, cancelled::get);
             assertEquals("CODE_CANCELLED_CONFIRMED", result.errorCode());
             assertEquals(1, deletes.get());
+        }
+    }
+
+    @Test
+    void cancellationAfterPhaseDeadlineStillSendsDeleteWithIndependentBudget() {
+        var properties = properties();
+        properties.setRequestTimeoutMs(100);
+        var posted = new java.util.concurrent.atomic.AtomicBoolean();
+        var caller = Thread.currentThread();
+        AtomicInteger deletes = new AtomicInteger();
+        CountDownLatch closed = new CountDownLatch(1);
+        try (var client = client(properties, request -> {
+            if (isHealth(request)) return response(200, HEALTH);
+            if (request.method().equals("DELETE")) {
+                deletes.incrementAndGet();
+                assertTrue(request.timeout().orElseThrow().toMillis() > 1000);
+                String id = request.uri().getPath().substring("/internal/v1/code-executions/".length());
+                return response(200, "{\"requestId\":\"" + id + "\",\"status\":\"cancelled\"}");
+            }
+            posted.set(true);
+            return new WorkflowCodeWorkerClient.Response(200, new InputStream() {
+                @Override public int read() throws IOException {
+                    try { closed.await(3, TimeUnit.SECONDS); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                    throw new IOException("POST closed");
+                }
+                @Override public void close() { closed.countDown(); }
+            });
+        })) {
+            var result = client.execute("python", "x", Map.of(), 1, () -> {
+                if (Thread.currentThread() != caller || !posted.get()) return false;
+                // Hold the caller across the 100ms phase deadline, then deliver cancellation.
+                try { new CountDownLatch(1).await(200, TimeUnit.MILLISECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                return true;
+            });
+            assertEquals("CODE_CANCELLED_CONFIRMED", result.errorCode());
+            assertEquals(1, deletes.get());
+        }
+    }
+
+    @Test
+    void secondCancellationReachesTransportWhileFirstDeleteIsBlocked() throws Exception {
+        CountDownLatch firstDelete = new CountDownLatch(1);
+        CountDownLatch secondDelete = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger deletes = new AtomicInteger();
+        var callers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var postedCallers = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+        try (var client = client(properties(), request -> {
+            if (isHealth(request)) return response(200, HEALTH);
+            if (request.method().equals("POST")) {
+                var payload = JSON.readTree(body(request));
+                postedCallers.add(payload.path("input").path("caller").asText());
+                return response(200, success(payload.path("requestId").asText(), "null"));
+            }
+            if (deletes.incrementAndGet() == 1) {
+                firstDelete.countDown();
+                assertTrue(release.await(2, TimeUnit.SECONDS));
+            } else {
+                secondDelete.countDown();
+            }
+            String id = request.uri().getPath().substring("/internal/v1/code-executions/".length());
+            return response(200, "{\"requestId\":\"" + id + "\",\"status\":\"cancelled\"}");
+        })) {
+            java.util.concurrent.Callable<WorkflowCodeWorkerClient.ExecutionResult> execute = () -> {
+                Thread caller = Thread.currentThread();
+                return client.execute("python", "x", Map.of("caller", caller.getName()), 1, () ->
+                        Thread.currentThread() == caller && postedCallers.contains(caller.getName()));
+            };
+            var first = callers.submit(execute);
+            assertTrue(firstDelete.await(1, TimeUnit.SECONDS));
+            var second = callers.submit(execute);
+            assertTrue(secondDelete.await(1, TimeUnit.SECONDS));
+            assertFalse(first.isDone());
+            assertEquals("CODE_CANCELLED_CONFIRMED", second.get(1, TimeUnit.SECONDS).errorCode());
+            release.countDown();
+            assertEquals("CODE_CANCELLED_CONFIRMED", first.get(1, TimeUnit.SECONDS).errorCode());
+        } finally {
+            release.countDown();
+            callers.shutdownNow();
         }
     }
 

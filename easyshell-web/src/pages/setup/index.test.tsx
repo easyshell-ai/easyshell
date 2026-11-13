@@ -16,6 +16,7 @@ function fill() {
   fireEvent.change(screen.getByLabelText('setup.token'), { target: { value: 'deployment-proof' } });
   fireEvent.change(screen.getByLabelText('users.field.username'), { target: { value: 'first-user' } });
   fireEvent.change(screen.getByLabelText('users.field.password'), { target: { value: 'new-password' } });
+  fireEvent.change(screen.getByLabelText('setup.externalUrl'), { target: { value: 'https://easyshell.example.com' } });
   fireEvent.click(screen.getByRole('button', { name: 'setup.submit' }));
 }
 describe('setup completion', () => {

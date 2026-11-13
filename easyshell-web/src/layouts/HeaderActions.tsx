@@ -2,6 +2,8 @@ import { Avatar, Button, Dropdown, Space, Tooltip } from 'antd';
 import { useRef } from 'react';
 import { GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCircleOutlined, ReloadOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import TaskCenter from '../components/task-center/TaskCenter';
+import '../components/task-center/TaskCenter.css';
 
 interface HeaderActionsProps {
   username: string;
@@ -40,6 +42,7 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
     {!isMobile && <Tooltip title={languageLabel} trigger={['hover', 'focus']}>
       <Button className="es-header-control" icon={<GlobalOutlined />} aria-label={languageLabel} onClick={switchLanguage} />
     </Tooltip>}
+    <TaskCenter />
     <Tooltip title={themeLabel} trigger={['hover', 'focus']}>
       <Button className="es-header-control" icon={isDark ? <SunOutlined /> : <MoonOutlined />} aria-label={themeLabel} onClick={onToggleTheme} data-testid="theme-toggle" />
     </Tooltip>

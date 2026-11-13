@@ -254,6 +254,18 @@ class WorkflowMigrationH2Test {
                     withoutApprovedAdditions=withoutApprovedAdditions.replace(approved,"");
                 }
             }
+            if("V1_2_2__agent_address_provenance.sql".equals(script.getFilename())){
+                for(String approved:List.of(
+                        "ALTER TABLE agent ADD COLUMN reported_ip VARCHAR(64);",
+                        "ALTER TABLE agent ADD COLUMN connection_ip VARCHAR(64);",
+                        "ALTER TABLE agent ADD COLUMN ip_source VARCHAR(32);")){
+                    assertThat(withoutApprovedAdditions).contains(approved);
+                    withoutApprovedAdditions=withoutApprovedAdditions.replace(approved,"");
+                }
+                String approvedBackfill = "UPDATE agent SET reported_ip=ip, ip_source='' WHERE reported_ip IS NULL;";
+                assertThat(withoutApprovedAdditions).contains(approvedBackfill);
+                withoutApprovedAdditions = withoutApprovedAdditions.replace(approvedBackfill, "");
+            }
             assertThat(withoutApprovedAdditions).as("%s 除明确的lite新增字段外不得ALTER", script.getFilename()).doesNotContainPattern("(?i)\\balter\\b");
             assertThat(sql).as("%s 不得包含 DROP", script.getFilename()).doesNotContainPattern("(?i)\\bdrop\\b");
             for (String legacy : LEGACY_TABLES) {

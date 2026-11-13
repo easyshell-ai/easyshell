@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Row, Col, Card, Spin, Table, Tag, Progress, Typography, theme, Tooltip } from 'antd';
+import { Row, Col, Card, Spin, Table, Tag, Progress, Typography, theme, Tooltip, Button } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   DesktopOutlined,
@@ -52,7 +52,8 @@ const StatTile: React.FC<{
     <Card
       size="small"
       data-testid={testId}
-      styles={{ body: { padding: '14px 16px' } }}
+      style={{ height: '100%', borderRadius: 12 }}
+      styles={{ body: { padding: '20px 24px' } }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         <span style={{
@@ -114,7 +115,7 @@ const Dashboard: React.FC = () => {
   }
 
   const recentTaskColumns: ColumnsType<Task> = [
-    { title: t('dashboard.taskName'), dataIndex: 'name', key: 'name', ellipsis: true },
+    { title: t('dashboard.taskName'), dataIndex: 'name', key: 'name', ellipsis: true, render: (name: string, task) => <Typography.Link href={`/task?taskId=${encodeURIComponent(task.id)}`}>{name}</Typography.Link> },
     {
       title: t('dashboard.status'), dataIndex: 'status', key: 'status', width: 90,
       render: (status: number) => {
@@ -124,7 +125,7 @@ const Dashboard: React.FC = () => {
     },
     {
       title: t('dashboard.progress'), key: 'progress', width: 120,
-      render: (_, r) => <span><Tag color="green">{r.successCount}</Tag>/{r.totalCount}</span>,
+      render: (_, r) => <Tooltip title={`${t('dashboard.todaySuccess')}: ${r.successCount} · ${t('dashboard.todayFailed')}: ${r.failedCount}`}><span><Progress percent={r.totalCount ? Math.round(r.successCount / r.totalCount * 100) : 0} showInfo={false} size="small" strokeColor={token.colorSuccess} style={{ width: 64, marginRight: 8 }} />{r.successCount}/{r.totalCount}</span></Tooltip>,
     },
     {
       title: t('dashboard.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 160,
@@ -133,7 +134,7 @@ const Dashboard: React.FC = () => {
   ];
 
   const agentColumns: ColumnsType<AgentBriefVO> = [
-    { title: t('dashboard.hostname'), dataIndex: 'hostname', key: 'hostname', ellipsis: true },
+    { title: t('dashboard.hostname'), dataIndex: 'hostname', key: 'hostname', ellipsis: true, render: (name: string, agent) => <Typography.Link href={`/host/${encodeURIComponent(agent.id)}`}>{name}</Typography.Link> },
     { title: t('dashboard.ip'), dataIndex: 'ip', key: 'ip', width: 130 },
     {
       title: t('dashboard.cpu'), dataIndex: 'cpuUsage', key: 'cpuUsage', width: 100,
@@ -181,8 +182,9 @@ const Dashboard: React.FC = () => {
   const alertCount = (stats?.highCpuAgents ?? 0) + (stats?.highMemAgents ?? 0) + (stats?.highDiskAgents ?? 0);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <Row gutter={[12, 12]}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}><div><Typography.Title level={3} style={{ margin: 0 }}>{t('dashboard.overview', { defaultValue: '运行概览' })}</Typography.Title><Typography.Text type="secondary">{t('dashboard.overviewHint', { defaultValue: '基础设施状态、资源使用与最近执行，一目了然。' })}</Typography.Text></div><Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => fetchStats(true)}>{t('common.refresh')}</Button></div>
+      <Row gutter={[16, 16]}>
         {statCards.map((s) => (
           <Col xs={12} sm={8} lg={4} key={s.title}>
             <StatTile
@@ -196,7 +198,7 @@ const Dashboard: React.FC = () => {
         ))}
       </Row>
 
-      <Row gutter={[12, 12]}>
+      <Row gutter={[16, 16]}>
         {todayCards.map((s) => (
           <Col xs={12} sm={8} lg={6} key={s.title}>
             <StatTile title={s.title} value={s.value} icon={s.icon} accent={s.color} />
@@ -245,7 +247,7 @@ const Dashboard: React.FC = () => {
             size="small"
             data-testid="resource-usage-card"
             title={<span style={{ color: token.colorText }}><DashboardOutlined style={{ marginRight: 8 }} />{t('dashboard.avgResourceUsage')}</span>}
-            extra={<Typography.Text style={{ fontSize: 12, color: token.colorTextSecondary }}>{lastUpdated ? t('dashboard.updated', { time: lastUpdated }) : ''} <ReloadOutlined spin={refreshing} onClick={() => fetchStats(true)} style={{ cursor: 'pointer', marginLeft: 4, color: token.colorTextSecondary }} /></Typography.Text>}
+             extra={<Typography.Text style={{ fontSize: 12, color: token.colorTextSecondary }}>{lastUpdated ? t('dashboard.updated', { time: lastUpdated }) : ''}</Typography.Text>}
             style={{ height: '100%' }}
           >
             <Row gutter={8}>
@@ -283,7 +285,7 @@ const Dashboard: React.FC = () => {
         size="small"
         data-testid="recent-tasks-card"
         title={<span style={{ color: token.colorText }}>{t('dashboard.recentTasks')}</span>}
-        extra={stats?.tasksAvailable === true && stats.recentTasks != null ? <Typography.Text style={{ fontSize: 12, color: token.colorTextSecondary }}>{t('dashboard.last10')}</Typography.Text> : null}
+        extra={<SpaceForHistory />}
       >
         {stats?.tasksAvailable === true && stats.recentTasks != null ? <Table<Task>
           columns={recentTaskColumns}
@@ -291,10 +293,16 @@ const Dashboard: React.FC = () => {
           rowKey="id"
           size="small"
           pagination={false}
+          scroll={{ x: 640 }}
         /> : <Typography.Text>{unavailable}</Typography.Text>}
       </Card>
     </div>
   );
 };
+
+function SpaceForHistory() {
+  const { t } = useTranslation();
+  return <Typography.Link href="/task">{t('dashboard.allExecutions', { defaultValue: '全部执行记录' })} →</Typography.Link>;
+}
 
 export default Dashboard;

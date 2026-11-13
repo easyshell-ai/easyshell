@@ -27,6 +27,7 @@ const WorkflowEditor = lazy(() => import('../pages/workflow/editor'));
 const WorkflowRunList = lazy(() => import('../pages/workflow/run'));
 const WorkflowRunMonitor = lazy(() => import('../pages/workflow/run/monitor'));
 const WorkflowApprovals = lazy(() => import('../pages/workflow/approvals'));
+const ApprovalCenter = lazy(() => import('../pages/approval'));
 
 export {
   Login,
@@ -56,4 +57,5 @@ export {
   WorkflowRunList,
   WorkflowRunMonitor,
   WorkflowApprovals,
+  ApprovalCenter,
 };

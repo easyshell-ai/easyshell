@@ -14,6 +14,7 @@ import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.model.entity.WorkflowVersion;
 import com.easyshell.server.model.vo.WorkflowDetailVO;
+import com.easyshell.server.model.vo.WorkflowSummaryVO;
 import com.easyshell.server.model.vo.WorkflowRunDetailVO;
 import com.easyshell.server.model.vo.WorkflowTestRunVO;
 import com.easyshell.server.model.vo.WorkflowValidateResultVO;
@@ -108,7 +109,7 @@ public class WorkflowController {
     // ==================================================================
 
     @GetMapping("/page")
-    public R<Page<Workflow>> page(
+    public R<Page<WorkflowSummaryVO>> page(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String category,
@@ -118,7 +119,7 @@ public class WorkflowController {
         PageRequest pageable = PageRequest.of(Math.max(page, 0),
                 Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
         access.requireUser(auth);
-        return R.ok(definitionService.pageForAdmin(status, keyword, category, pageable));
+        return R.ok(presenter.workflowPage(definitionService.pageForAdmin(status, keyword, category, pageable)));
     }
 
     // ==================================================================

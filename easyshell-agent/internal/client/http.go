@@ -13,11 +13,11 @@ import (
 )
 
 type HTTPClient struct {
-	ServerURL   string
+	ServerURL      string
 	registerSecret string
-	agentToken  string
-	tokenMu     sync.Mutex
-	httpClient  *http.Client
+	agentToken     string
+	tokenMu        sync.Mutex
+	httpClient     *http.Client
 }
 
 func NewHTTPClient(serverURL string, registerSecret string) *HTTPClient {
@@ -64,16 +64,17 @@ type APIResponse struct {
 
 // RegisterRequest matches AgentRegisterRequest on server
 type RegisterRequest struct {
-	AgentID      string `json:"agentId"`
-	Hostname     string `json:"hostname"`
-	IP           string `json:"ip"`
-	OS           string `json:"os"`
-	Arch         string `json:"arch"`
-	Kernel       string `json:"kernel"`
-	CPUModel     string `json:"cpuModel"`
-	CPUCores     int    `json:"cpuCores"`
-	MemTotal     uint64 `json:"memTotal"`
-	AgentVersion string `json:"agentVersion"`
+	AgentID           string `json:"agentId"`
+	Hostname          string `json:"hostname"`
+	IP                string `json:"ip"`
+	OS                string `json:"os"`
+	Arch              string `json:"arch"`
+	Kernel            string `json:"kernel"`
+	CPUModel          string `json:"cpuModel"`
+	CPUCores          int    `json:"cpuCores"`
+	MemTotal          uint64 `json:"memTotal"`
+	AgentVersion      string `json:"agentVersion"`
+	InstallationProof string `json:"installationProof,omitempty"`
 }
 
 // HeartbeatRequest matches AgentHeartbeatRequest on server

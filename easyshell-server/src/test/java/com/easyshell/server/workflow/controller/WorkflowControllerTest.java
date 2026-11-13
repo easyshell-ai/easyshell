@@ -285,10 +285,10 @@ class WorkflowControllerTest {
         when(definitionService.pageForAdmin(eq(null), eq(null), eq(null), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(workflowOwnedBy(OWNER), workflowOwnedBy(STRANGER))));
 
-        Page<Workflow> mine = controller.page(null, null, null, 0, 20, auth(OWNER, "operator")).getData();
+        var mine = controller.page(null, null, null, 0, 20, auth(OWNER, "operator")).getData();
         assertThat(mine.getContent()).hasSize(2);
 
-        Page<Workflow> all = controller.page(null, null, null, 0, 20, auth(ADMIN, "admin")).getData();
+        var all = controller.page(null, null, null, 0, 20, auth(ADMIN, "admin")).getData();
         assertThat(all.getContent()).hasSize(2);
         verify(definitionService, org.mockito.Mockito.times(2)).pageForAdmin(eq(null), eq(null), eq(null), any(Pageable.class));
     }

@@ -10,6 +10,10 @@
     "tokenRequired": "请输入部署初始化凭据",
     "tokenHint": "使用本次部署配置的初始化凭据。",
     "emailInvalid": "请输入有效的邮箱地址",
+    "externalUrl": "EasyShell 访问地址",
+    "externalUrlRequired": "请输入 EasyShell 的访问地址",
+    "externalUrlInvalid": "请输入包含协议的有效 URL，例如 https://easyshell.example.com",
+    "externalUrlHint": "用于生成 Agent 安装命令和回连地址。请填写其他主机可访问的地址，不要填写 localhost。",
     "submit": "完成初始化并前往登录",
     "failed": "初始化未完成，请检查凭据和账号信息后重试。",
     "statusFailed": "无法检查初始化状态，请检查网络后重试。"
@@ -101,6 +105,19 @@
     "copyFailed": "复制失败"
   },
   "nav": {
+    "taskCenter": {
+      "title": "任务中心",
+      "viewAll": "查看全部",
+      "active": "进行中",
+      "completed": "已完成",
+      "history": "历史",
+      "loadFailed": "任务数据暂时不可用，请重试",
+      "pendingApprovals": "待确认/业务审批：{{count}} 项",
+      "empty": "暂无任务",
+      "workflowRun": "工作流运行",
+      "allHistory": "打开全局任务历史",
+      "riskReview": "风险确认"
+    },
     "script_library": "脚本库",
     "ai_schedules": "AI 定时任务",
     "task_confirmations": "任务确认",
@@ -109,7 +126,7 @@
     "group": {
       "automation": "自动化",
       "ai_workspace": "AI 工作空间",
-      "operations": "操作与追踪",
+      "operations": "审核与审计",
       "overview": "概览",
       "infrastructure": "基础设施",
       "devops": "运维操作",
@@ -120,7 +137,9 @@
     "dashboard": "仪表盘",
     "host": "主机管理",
     "script": "脚本管理",
-    "task": "任务执行",
+    "task": "任务中心",
+    "task_center": "任务中心",
+    "approval_center": "审核中心",
     "cluster": "集群管理",
     "audit": "审计日志",
     "ai": "AI 运维",
@@ -1076,6 +1095,9 @@
     }
   },
   "dashboard": {
+    "overview": "运行概览",
+    "overviewHint": "基础设施状态、资源使用与最近执行，一目了然。",
+    "allExecutions": "全部执行记录",
     "title": "仪表盘",
     "statisticsUnavailable": "统计数据暂不可用",
     "totalHosts": "主机总数",
@@ -1567,6 +1589,9 @@
     }
   },
   "hostDetail": {
+    "peak": "峰值",
+    "searchSoftware": "搜索软件、版本或容器镜像",
+    "searchExecutions": "搜索任务 ID 或执行输出",
     "terminalPermissionUnknown": "正在确认终端权限。",
     "terminalPermissionError": "无法确认终端权限，请重试或联系管理员。",
     "terminalPermissionDenied": "您没有此主机的终端权限。",
@@ -1773,6 +1798,7 @@
       "rawSchema": "Schema 原文"
     },
     "list": {
+      "stats": { "total": "总次数", "inProgress": "进行中", "unknown": "状态待确认" },
       "title": "工作流",
       "create": "新建工作流",
       "created": "工作流已创建",
@@ -1792,7 +1818,7 @@
         "visibility": "可见性",
         "category": "分类",
         "version": "当前版本",
-        "runs": "运行 / 成功",
+        "runs": "运行统计",
         "lastRunAt": "最近运行"
       },
       "template": "初始模板",

@@ -36,7 +36,8 @@ for (const route of ROUTES) {
         await expect(page.getByRole('heading', { name: 'EasyShell' })).toBeVisible();
         break;
       case '/host':
-        await expect(page.getByText('prod-web-01')).toBeVisible();
+        // Card and the retained table contract may expose the same host label twice.
+        await expect(page.locator('strong').filter({ hasText: 'prod-web-01' })).toBeVisible();
         break;
       case '/task':
         await expect(page.getByText('Nginx 访问日志清理')).toBeVisible();

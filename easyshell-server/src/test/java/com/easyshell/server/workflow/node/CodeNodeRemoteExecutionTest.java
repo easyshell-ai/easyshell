@@ -3,7 +3,7 @@ package com.easyshell.server.workflow.node;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
-import com.easyshell.server.workflow.code.WorkflowCodeWorkerClient;
+import com.easyshell.server.workflow.code.CodeExecutionBackend;
 import com.easyshell.server.workflow.code.WorkflowCodeWorkerClient.ExecutionResult;
 import com.easyshell.server.workflow.engine.NodeCancelledException;
 import com.easyshell.server.workflow.engine.NodeContext;
@@ -45,14 +45,14 @@ import static org.mockito.Mockito.*;
 class CodeNodeRemoteExecutionTest {
     private static final String SOURCE = "remote-only source placeholder";
     private CodeNodeExecutor executor;
-    private WorkflowCodeWorkerClient client;
+    private CodeExecutionBackend client;
     private ExecutorService placeholderPool;
 
     @BeforeEach
     void setUp() {
         ObjectMapper mapper = new ObjectMapper();
         executor = new CodeNodeExecutor(new ExpressionEvaluator(mapper), mapper, new SensitiveDataFilter());
-        client = mock(WorkflowCodeWorkerClient.class);
+        client = mock(CodeExecutionBackend.class);
         when(client.isAvailable()).thenReturn(true);
         executor.setWorkerClient(client);
         placeholderPool = Executors.newSingleThreadExecutor();

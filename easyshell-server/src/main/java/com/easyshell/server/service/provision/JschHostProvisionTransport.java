@@ -58,7 +58,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             String installId=UUID.randomUUID().toString();
             String nonce=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");
             String agentId="ag_"+UUID.randomUUID().toString().replace("-","");
-            byte[] config=config(context,agentId);
+            byte[] config=config(context,agentId,nonce);
             byte[] unit=unit().getBytes(StandardCharsets.UTF_8);
             prepareRecord(context,installId,nonce,agentId,arch,hostKey,binary.sha256(),HostAgentArtifacts.sha(config),HostAgentArtifacts.sha(unit));
             // Repeat read-only guard immediately before the exclusive mkdir; no existing path is removed.
@@ -214,10 +214,10 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         required(session,c,guard+" && test ! -L "+destination+" && test \"$(stat -c %a "+destination+")\" = "+mode+" && test \"$(sha256sum "+destination+" | cut -d' ' -f1)\" = '"+HostAgentArtifacts.sha(bytes)+"'",10000);
     }
 
-    private byte[] config(AttemptContext c,String agent)throws Exception {
+    private byte[] config(AttemptContext c,String agent,String installationProof)throws Exception {
         // JSON string scalars are valid YAML scalars. Secret bytes travel only through SFTP.
         return ("server:\n  url: "+json.writeValueAsString(c.settings.url)+"\n  registration-secret: "+json.writeValueAsString(c.settings.bootstrap)
-                +"\nagent:\n  id: "+json.writeValueAsString(agent)+"\n  file:\n    enabled: true\n    root: /var/lib/easyshell\n    readonly: false\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
+                +"\nagent:\n  id: "+json.writeValueAsString(agent)+"\n  installation-proof: "+json.writeValueAsString(installationProof)+"\n  file:\n    enabled: true\n    root: /var/lib/easyshell\n    readonly: false\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
     }
     static String unit(){return "[Unit]\nDescription=EasyShell Agent\nAfter=network.target\n[Service]\nType=simple\nExecStart=/opt/easyshell/easyshell-agent --config /opt/easyshell/configs/agent.yaml\nWorkingDirectory=/opt/easyshell\nRestart=on-failure\nRestartSec=10\n[Install]\nWantedBy=multi-user.target\n";}
 

@@ -58,6 +58,17 @@ seed agent_register_secret  AGENT_REGISTER_SECRET
 seed setup_token             EASYSHELL_SETUP_TOKEN
 seed dispatch_hmac_key       EASYSHELL_DISPATCH_HMAC_KEY
 
+# Sandbox receives only this dedicated volume, never the application's secrets volume.
+SANDBOX_SECRETS_DIR="${EASYSHELL_SANDBOX_SECRETS_DIR:-/sandbox-secrets}"
+mkdir -p "$SANDBOX_SECRETS_DIR"
+chmod 755 "$SANDBOX_SECRETS_DIR"
+sandbox_key="$SANDBOX_SECRETS_DIR/code-sandbox-key"
+if [ ! -s "$sandbox_key" ]; then
+  generate > "$sandbox_key"
+fi
+# The non-root Sandbox image runs as 65532. Server remains able to read as root.
+chown 65532:65532 "$sandbox_key"
+chmod 400 "$sandbox_key"
 # server.env maps the files to the environment variables the server expects. The server
 # entrypoint sources it and only fills variables that are not already set.
 {

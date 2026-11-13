@@ -289,6 +289,7 @@ const WorkflowListPage: React.FC = () => {
         title: t('workflow.list.col.name'),
         dataIndex: 'name',
         key: 'name',
+        width: 300,
         ellipsis: true,
         render: (name: string, record) => (
           <Space direction="vertical" size={0}>
@@ -327,12 +328,16 @@ const WorkflowListPage: React.FC = () => {
       {
         title: t('workflow.list.col.runs'),
         key: 'runs',
-        width: 140,
+        width: 260,
         render: (_, record) => (
-          <Space size={4}>
-            <Tag color="blue">{record.runCount}</Tag>
-            <Text type="secondary">/</Text>
-            <Tag color="green">{record.successCount}</Tag>
+          <Space size={4} wrap>
+            <Tag>{t('workflow.list.stats.total')}: {record.runCount}</Tag>
+            <Tag color="green">{t('workflow.nodeStatus.succeeded')}: {record.successCount}</Tag>
+            <Tag color="red">{t('workflow.nodeStatus.failed')}: {record.failedCount ?? 0}</Tag>
+            <Tag>{t('workflow.nodeStatus.cancelled')}: {record.cancelledCount ?? 0}</Tag>
+            <Tag color="orange">{t('workflow.nodeStatus.timeout')}: {record.timeoutCount ?? 0}</Tag>
+            <Tag color="blue">{t('workflow.list.stats.inProgress')}: {record.runningCount ?? 0}</Tag>
+            {!!record.unknownCount && <Tag color="warning">{t('workflow.list.stats.unknown')}: {record.unknownCount}</Tag>}
           </Space>
         ),
       },
@@ -438,7 +443,7 @@ const WorkflowListPage: React.FC = () => {
           dataSource={page.content}
           rowKey="id"
           loading={loading}
-          scroll={{ x: 1200 }}
+          scroll={{ x: 1560 }}
           pagination={{
             current: page.number + 1,
             pageSize: page.size,

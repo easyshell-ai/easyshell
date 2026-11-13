@@ -67,6 +67,12 @@ const WorkflowRunMonitorPage: React.FC = () => {
       if (requestGeneration !== generation.current) return;
       if (res.code === 200 && res.data) {
         setDetail(res.data);
+        // A refresh can remove an attempt. Never leave the drawer showing an
+        // object that is no longer part of the loaded run snapshot.
+        setInspectedNodeRun((current) => {
+          if (!current) return null;
+          return res.data?.nodeRuns?.find((nodeRun) => nodeRun.id === current.id) || null;
+        });
       } else {
         setDetail(null);
         setDefinition(null);

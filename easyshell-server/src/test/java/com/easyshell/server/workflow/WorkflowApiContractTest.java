@@ -212,6 +212,12 @@ class WorkflowApiContractTest {
                 .andExpect(jsonPath("$.data.content[0].visibility").value("private"))
                 .andExpect(jsonPath("$.data.content[0].createdBy").exists())
                 .andExpect(jsonPath("$.data.content[0].runCount").value(0))
+                .andExpect(jsonPath("$.data.content[0].successCount").value(0))
+                .andExpect(jsonPath("$.data.content[0].failedCount").value(0))
+                .andExpect(jsonPath("$.data.content[0].cancelledCount").value(0))
+                .andExpect(jsonPath("$.data.content[0].timeoutCount").value(0))
+                .andExpect(jsonPath("$.data.content[0].runningCount").value(0))
+                .andExpect(jsonPath("$.data.content[0].unknownCount").value(0))
                 .andExpect(jsonPath("$.data.content[0].createdAt").exists())
                 .andExpect(jsonPath("$.data.totalElements").exists())
                 .andExpect(jsonPath("$.data.totalPages").exists())
@@ -228,6 +234,42 @@ class WorkflowApiContractTest {
                         .header("Authorization", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(0));
+    }
+
+    @Test
+    void page_aggregatesAllExistingRunHistoryRatherThanCachedCountersOrFirstRunPage() throws Exception {
+        long id = createWorkflow();
+        String keyword = "history-stats-" + UUID.randomUUID();
+        jdbc.update("UPDATE workflow SET name=?, run_count=999, success_count=998 WHERE id=?", keyword, id);
+        // Existing records need no counter repair. More than one history page and multiple users/versions.
+        for (int i = 0; i < 28; i++) {
+            var row = new com.easyshell.server.model.entity.WorkflowRun();
+            row.setId("stats-" + UUID.randomUUID());
+            row.setWorkflowId(id); row.setVersionId(100L + i); row.setVersionNo(i + 1);
+            row.setStartedBy(i % 2 == 0 ? ownerId : null);
+            row.setStatus(i < 23 ? "succeeded" : switch (i) {
+                case 23 -> "failed";
+                case 24 -> "cancelled";
+                case 25 -> "timeout";
+                case 26 -> "interrupted";
+                default -> "waiting";
+            });
+            runRepository.saveAndFlush(row);
+        }
+        mockMvc.perform(get("/api/v1/workflow/page").param("keyword", keyword).header("Authorization", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].id").value(id))
+                .andExpect(jsonPath("$.data.content[0].runCount").value(28))
+                .andExpect(jsonPath("$.data.content[0].successCount").value(23))
+                .andExpect(jsonPath("$.data.content[0].failedCount").value(1))
+                .andExpect(jsonPath("$.data.content[0].cancelledCount").value(1))
+                .andExpect(jsonPath("$.data.content[0].timeoutCount").value(1))
+                .andExpect(jsonPath("$.data.content[0].runningCount").value(1))
+                .andExpect(jsonPath("$.data.content[0].unknownCount").value(1))
+                .andExpect(jsonPath("$.data.content[0].lastRunAt").exists());
+        assertThat(jdbc.queryForObject("SELECT run_count FROM workflow WHERE id=?", Integer.class, id)).isEqualTo(999);
+        // Prevent asynchronous scanners from adopting synthetic active history fixtures.
+        jdbc.update("UPDATE workflow_run SET status='cancelled' WHERE workflow_id=? AND status IN ('interrupted','waiting')", id);
     }
 
     @Test

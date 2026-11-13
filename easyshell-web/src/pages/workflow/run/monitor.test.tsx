@@ -71,4 +71,27 @@ describe('run detail provenance', () => {
     fireEvent.click(n1Rows[1]!);
     expect((await screen.findByTestId('run-node-inspector')).textContent).toContain('canvas-output');
   });
+
+  it('closes the inspector when refresh no longer returns the inspected node run', async () => {
+    vi.mocked(getWorkflowRun)
+      .mockResolvedValueOnce({ code: 200, data: {
+        run: { id: 'r1', workflowId: 1, versionId: 2, versionNo: 1, status: 'succeeded', triggerType: 'manual', input: null },
+        nodeRuns: [{ id: 'nr-1', runId: 'r1', nodeKey: 'n1', nodeType: 'wait', attempt: 1, status: 'succeeded', input: null, output: { value: 'stale' }, createdAt: '' }],
+      } } as never)
+      .mockResolvedValueOnce({ code: 200, data: {
+        run: { id: 'r1', workflowId: 1, versionId: 2, versionNo: 1, status: 'succeeded', triggerType: 'manual', input: null },
+        nodeRuns: [],
+      } } as never);
+    vi.mocked(getWorkflowVersion).mockResolvedValue({ code: 200, data: { definition: {
+      nodes: [{ key: 'n1', type: 'wait', name: 'N1', config: {} }], edges: [], variables: {},
+    } } } as never);
+
+    render(<MemoryRouter initialEntries={['/workflow/run/r1']}><Routes><Route path="/workflow/run/:runId" element={<Monitor />} /></Routes></MemoryRouter>);
+    await screen.findByText(/workflow.run.title/);
+    fireEvent.click(screen.getByText('n1').closest('tr')!);
+    expect(await screen.findByTestId('run-node-inspector')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /common.refresh/ }));
+    await waitFor(() => expect(getWorkflowRun).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByTestId('run-node-inspector')).toBeNull());
+  });
 });

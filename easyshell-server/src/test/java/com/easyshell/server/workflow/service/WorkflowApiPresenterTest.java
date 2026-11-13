@@ -20,6 +20,50 @@ import static org.mockito.Mockito.mock;
 @DisplayName("WorkflowApiPresenter — run/nodeRun 输出与错误信息出站脱敏")
 class WorkflowApiPresenterTest {
 
+    @Test
+    void workflowPage_usesOneHistoryAggregateAndNeverMutatesCachedCounters() {
+        var runs = mock(WorkflowRunRepository.class);
+        var subject = new WorkflowApiPresenter(new ObjectMapper(), new SensitiveDataFilter(),
+                mock(WorkflowRepository.class), runs);
+        var stale = new com.easyshell.server.model.entity.Workflow();
+        stale.setId(1L); stale.setRunCount(999); stale.setSuccessCount(998);
+        var empty = new com.easyshell.server.model.entity.Workflow();
+        empty.setId(2L); empty.setRunCount(77); empty.setLastRunAt(java.time.LocalDateTime.now());
+        var row = mock(WorkflowRunRepository.WorkflowRunStatistics.class);
+        org.mockito.Mockito.when(row.getWorkflowId()).thenReturn(1L);
+        org.mockito.Mockito.when(row.getRunCount()).thenReturn(10L);
+        org.mockito.Mockito.when(row.getSuccessCount()).thenReturn(2L);
+        org.mockito.Mockito.when(row.getFailedCount()).thenReturn(1L);
+        org.mockito.Mockito.when(row.getCancelledCount()).thenReturn(1L);
+        org.mockito.Mockito.when(row.getTimeoutCount()).thenReturn(1L);
+        org.mockito.Mockito.when(row.getRunningCount()).thenReturn(4L);
+        org.mockito.Mockito.when(row.getUnknownCount()).thenReturn(1L);
+        var lastRun = java.time.LocalDateTime.of(2026, 1, 2, 3, 4);
+        org.mockito.Mockito.when(row.getLastRunAt()).thenReturn(lastRun);
+        org.mockito.Mockito.when(runs.aggregateByWorkflowIds(java.util.List.of(1L, 2L))).thenReturn(java.util.List.of(row));
+        var page = subject.workflowPage(new org.springframework.data.domain.PageImpl<>(java.util.List.of(stale, empty),
+                org.springframework.data.domain.PageRequest.of(1, 2), 6));
+        assertThat(page.getTotalElements()).isEqualTo(6);
+        assertThat(page.getNumber()).isEqualTo(1);
+        var actual = page.getContent().get(0);
+        assertThat(actual.runCount()).isEqualTo(10);
+        assertThat(actual.successCount()).isEqualTo(2);
+        assertThat(actual.failedCount()).isEqualTo(1);
+        assertThat(actual.cancelledCount()).isEqualTo(1);
+        assertThat(actual.timeoutCount()).isEqualTo(1);
+        assertThat(actual.runningCount()).isEqualTo(4);
+        assertThat(actual.unknownCount()).isEqualTo(1);
+        assertThat(actual.lastRunAt()).isEqualTo(lastRun);
+        assertThat(page.getContent().get(1).runCount()).isZero();
+        assertThat(page.getContent().get(1).lastRunAt()).isNull();
+        assertThat(stale.getRunCount()).isEqualTo(999);
+        assertThat(stale.getSuccessCount()).isEqualTo(998);
+        org.mockito.Mockito.verify(runs).aggregateByWorkflowIds(java.util.List.of(1L, 2L));
+        org.mockito.Mockito.verifyNoMoreInteractions(runs);
+        subject.workflowPage(org.springframework.data.domain.Page.empty());
+        org.mockito.Mockito.verifyNoMoreInteractions(runs);
+    }
+
     private final WorkflowApiPresenter presenter = new WorkflowApiPresenter(
             new ObjectMapper(), new SensitiveDataFilter(),
             mock(WorkflowRepository.class), mock(WorkflowRunRepository.class));

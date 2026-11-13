@@ -45,6 +45,9 @@ export default function Setup() {
         <Form.Item name="username" label={t('users.field.username')} rules={[{ required: true, message: t('users.field.usernameRequired') }, { min: 3, max: 64, message: t('setup.usernameLength') }]}><Input maxLength={64} autoComplete="username" /></Form.Item>
         <Form.Item name="password" label={t('users.field.password')} rules={[{ required: true, message: t('users.field.passwordRequired') }, { min: 6, max: 128, message: t('setup.passwordLength') }]}><Input.Password maxLength={128} autoComplete="new-password" /></Form.Item>
         <Form.Item name="email" label={t('users.field.email')} rules={[{ type: 'email', message: t('setup.emailInvalid') }, { max: 128, message: t('setup.emailLength') }]}><Input maxLength={128} autoComplete="email" /></Form.Item>
+        <Form.Item name="externalUrl" label={t('setup.externalUrl')} extra={t('setup.externalUrlHint')} rules={[{ required: true, message: t('setup.externalUrlRequired') }, { type: 'url', message: t('setup.externalUrlInvalid') }]}>
+          <Input placeholder="https://easyshell.example.com" maxLength={512} autoComplete="url" />
+        </Form.Item>
         <Button type="primary" htmlType="submit" block loading={loading}>{t('setup.submit')}</Button>
       </Form>
     </Card>

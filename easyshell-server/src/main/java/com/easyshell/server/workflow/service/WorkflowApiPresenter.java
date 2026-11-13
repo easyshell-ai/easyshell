@@ -9,6 +9,7 @@ import com.easyshell.server.model.vo.WorkflowApprovalVO;
 import com.easyshell.server.model.vo.WorkflowNodeRunVO;
 import com.easyshell.server.model.vo.WorkflowRunDetailVO;
 import com.easyshell.server.model.vo.WorkflowRunVO;
+import com.easyshell.server.model.vo.WorkflowSummaryVO;
 import com.easyshell.server.repository.WorkflowRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -16,6 +17,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.data.domain.Page;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -277,4 +279,20 @@ public class WorkflowApiPresenter {
         }
     }
 
+    /** Read-only DTOs keep historical aggregates out of managed workflow entities. */
+    public Page<WorkflowSummaryVO> workflowPage(Page<Workflow> page) {
+        Map<Long, WorkflowRunRepository.WorkflowRunStatistics> statistics = new LinkedHashMap<>();
+        if (!page.isEmpty()) {
+            for (var row : runRepository.aggregateByWorkflowIds(page.getContent().stream().map(Workflow::getId).toList())) {
+                statistics.put(row.getWorkflowId(), row);
+            }
+        }
+        return page.map(workflow -> {
+            var row = statistics.get(workflow.getId());
+            return row == null ? WorkflowSummaryVO.from(workflow, 0, 0, 0, 0, 0, 0, 0, null)
+                    : WorkflowSummaryVO.from(workflow, row.getRunCount(), row.getSuccessCount(),
+                    row.getFailedCount(), row.getCancelledCount(), row.getTimeoutCount(), row.getRunningCount(),
+                    row.getUnknownCount(), row.getLastRunAt());
+        });
+    }
 }

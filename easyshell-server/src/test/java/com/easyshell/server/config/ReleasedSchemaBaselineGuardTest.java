@@ -42,10 +42,10 @@ class ReleasedSchemaBaselineGuardTest {
     @Test void completeReleasedDatabaseIsAdoptedAndEmptyDatabaseStillRunsBothSqlMigrations() {
         var legacy = source();
         new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(legacy);
-        assertEquals(2, flyway(legacy).migrate().migrationsExecuted);
+        assertEquals(3, flyway(legacy).migrate().migrationsExecuted);
         assertEquals(1, new JdbcTemplate(legacy).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
         var fresh = source();
-        assertEquals(3, flyway(fresh).migrate().migrationsExecuted);
+        assertEquals(4, flyway(fresh).migrate().migrationsExecuted);
         assertEquals(0, new JdbcTemplate(fresh).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
     }
 

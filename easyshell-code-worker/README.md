@@ -1,6 +1,18 @@
-# 独立 code worker（持久服务部署与隔离验收）
+# Code 执行核心、Lite Sandbox 与 Hardened 历史记录
 
-## 当前验证状态
+## 当前 Lite 默认入口（2026-11-13）
+
+Lite 使用 [lite/Dockerfile](lite/Dockerfile) 构建独立 Sandbox 容器：Python 监督服务为每次请求创建全新受限 Graal JVM，固定入口、空子进程环境、进程组回收；不在Server JVM或宿主shell执行guest。标准与源码Compose自动接线，使用专用内网和独立 `sandbox_secrets` 卷中的API key文件，不公开端口、不挂Docker socket或业务秘密卷，默认guest禁网。
+
+默认并发2、可配置1..16、等待队列8和2秒排队期限；容器总预算2GiB/2CPU/PID256，每JVM heap256MiB。heap不等于RSS，容器总量不是逐任务硬内存限额；提高并发须一起评估资源，不能声称默认预算保证16路任意负载。Graal禁host/IO/environment/process/thread/native，超时使用 `context.close(true)` 并由监督进程兜底，取消须确认回收，UNKNOWN不重派。共享UID/内核也不保证抵御JVM/Graal逃逸后影响同容器监督服务。
+
+当前说明以 [Lite架构](../docs/lite-code-sandbox-architecture.md)、[部署](../docs/lite-code-sandbox-deployment.md)、[独立验收](../docs/lite-code-sandbox-verification.md)为准。后续测试环境已接入Lite，保留原数据和演示工作流16/17/18，见[测试环境更新](../docs/lite-sandbox-test-environment.md)。独立运行与测试环境回执不证明从零联网多阶段构建、整个产品Compose fresh/upgrade或物理宿主冷启动。
+
+## 以下为 Hardened 历史阶段记录与可选后端命令
+
+旧实现备份于 `archive/hardened-code-worker`（`2f809f9`），其逐任务容器、五systemd服务、mTLS、独立reaper和release清单是未来企业后端参考，不是Lite默认前提。以下原始诊断、测试数量、待复验表述与命令按阶段保留；“当前”“默认关闭”“未实现”等词仅描述对应Hardened阶段或旧拒绝CLI，不能用来判断Lite状态。共享Graal核心的机制证据仍可参考，但外部隔离证据不能跨架构移用。业务用户按Lite同等全局能力处理，旧跨owner403指Hardened服务身份边界，不是业务用户资源属主限制。
+
+## Hardened 最终历史验证状态
 
 专用临时运行时已实际验证 JS/Python 正常计算与 guest 超时、mTLS 跨身份授权、
 运行中取消、监督器 SIGKILL 后独立回收、memcg OOM 后正常任务恢复，以及保留原

@@ -274,6 +274,13 @@ export interface WorkflowSummary {
   currentVersion?: number | null;
   runCount: number;
   successCount: number;
+  failedCount?: number;
+  cancelledCount?: number;
+  timeoutCount?: number;
+  /** Includes pending, queued and waiting runs. */
+  runningCount?: number;
+  /** Interrupted or unrecognized historical states, not assumed to be active. */
+  unknownCount?: number;
   lastRunAt?: string | null;
   createdBy: number;
   createdAt: string;

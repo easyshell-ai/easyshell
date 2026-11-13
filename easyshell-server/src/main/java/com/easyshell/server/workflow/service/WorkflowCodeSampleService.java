@@ -13,7 +13,7 @@ import java.io.InputStream;
  *
  * <p>Code samples must not run in the server JVM: a guest can allocate memory that is not
  * covered by the existing execution limits and take down the server. Deployment-owned
- * mTLS worker configuration is required before reading the body; actual execution also
+ * isolated backend configuration is required before reading the body; actual execution also
  * requires the worker's verified policy health. No database administrator setting can
  * enable local execution.</p>
  */
@@ -22,7 +22,7 @@ public class WorkflowCodeSampleService {
     static final String RESOURCE_ISOLATION_UNAVAILABLE = "CODE_SAMPLE_RESOURCE_ISOLATION_UNAVAILABLE";
     private final CodeNodeExecutor executor;
     private final ObjectMapper mapper;
-    private com.easyshell.server.workflow.code.WorkflowCodeWorkerClient worker;
+    private com.easyshell.server.workflow.code.CodeExecutionBackend worker;
 
     public WorkflowCodeSampleService(CodeNodeExecutor executor, ObjectMapper mapper, SensitiveDataFilter filter) {
         this.executor = executor;
@@ -30,7 +30,7 @@ public class WorkflowCodeSampleService {
     }
 
     @org.springframework.beans.factory.annotation.Autowired
-    void setWorker(com.easyshell.server.workflow.code.WorkflowCodeWorkerClient worker) { this.worker = worker; }
+    void setWorker(com.easyshell.server.workflow.code.CodeExecutionBackend worker) { this.worker = worker; }
 
     public Object execute(InputStream body) {
         // Keep deployment configuration admission before any body parsing; this boundary

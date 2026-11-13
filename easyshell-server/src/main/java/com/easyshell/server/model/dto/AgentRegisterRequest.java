@@ -22,4 +22,8 @@ public class AgentRegisterRequest {
     private Integer cpuCores;
     private Long memTotal;
     private String agentVersion;
+
+    /** Install-specific random proof, delivered only over pinned SSH/SFTP. Never log. */
+    @lombok.ToString.Exclude
+    private String installationProof;
 }

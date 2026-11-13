@@ -21,7 +21,7 @@ const icons: Record<string, React.ReactNode> = {
   '/workflow/run': <FieldTimeOutlined />, '/ai/scheduled': <ClockCircleOutlined />,
   '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/system/agents': <RobotOutlined />,
   '/system/memory': <BulbOutlined />, '/system/sop': <FileProtectOutlined />, '/system/ai': <RobotOutlined />,
-  '/ai/approval': <CheckSquareOutlined />, '/workflow/approvals': <SafetyOutlined />, '/audit': <AuditOutlined />,
+   '/approvals': <CheckSquareOutlined />, '/ai/approval': <CheckSquareOutlined />, '/workflow/approvals': <SafetyOutlined />, '/audit': <AuditOutlined />,
   '/system/users': <TeamOutlined />, '/system/config': <ToolOutlined />, '/system/bot': <ApiOutlined />, '/system/risk': <SafetyCertificateOutlined />,
 };
 
@@ -44,9 +44,10 @@ const MainLayout: React.FC = () => {
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
   const versionInfo = useVersion();
-  const selectedPath = resolveNavigation(location.pathname).selected?.path;
+  const resolvedPath = resolveNavigation(location.pathname).selected?.path;
+  const selectedPath = resolvedPath === '/ai/approval' || resolvedPath === '/workflow/approvals' ? '/approvals' : resolvedPath === '/workflow/run' ? '/workflow' : resolvedPath;
   const menuItems: MenuProps['items'] = useMemo(() => navigationSections.map(section => {
-    const children = section.destinations.map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) }));
+    const children = section.destinations.filter(item => !item.hidden).map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) }));
     return section.collapsible
       ? { key: section.key, icon: section.key === 'settings' ? <SettingOutlined /> : <RobotOutlined />, label: t(section.label), children }
       : { type: 'group' as const, key: section.key, label: <span style={{ color: token.colorTextTertiary, fontSize: 11, fontWeight: 500 }}>{t(section.label)}</span>, children };

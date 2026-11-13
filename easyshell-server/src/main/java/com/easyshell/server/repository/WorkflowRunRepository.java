@@ -19,6 +19,36 @@ import java.util.Optional;
 @Repository
 public interface WorkflowRunRepository extends JpaRepository<WorkflowRun, String> {
 
+    interface WorkflowRunStatistics {
+        Long getWorkflowId();
+        long getRunCount();
+        long getSuccessCount();
+        long getFailedCount();
+        long getCancelledCount();
+        long getTimeoutCount();
+        long getRunningCount();
+        long getUnknownCount();
+        LocalDateTime getLastRunAt();
+    }
+
+    /** One snapshot of all history for the current workflow page, across users and versions.
+     * runningCount includes pending, queued, running and waiting; interrupted and unrecognized
+     * historical states are unknownCount because they do not establish active execution.
+     * lastRunAt is the latest trigger time, including queued runs that have not started yet.
+     */
+    @Query("select r.workflowId as workflowId, count(r) as runCount, " +
+            "sum(case when r.status = 'succeeded' then 1 else 0 end) as successCount, " +
+            "sum(case when r.status = 'failed' then 1 else 0 end) as failedCount, " +
+            "sum(case when r.status = 'cancelled' then 1 else 0 end) as cancelledCount, " +
+            "sum(case when r.status = 'timeout' then 1 else 0 end) as timeoutCount, " +
+            "sum(case when r.status in ('pending', 'queued', 'running', 'waiting') " +
+            "then 1 else 0 end) as runningCount, " +
+            "sum(case when r.status not in ('pending', 'queued', 'running', 'waiting', " +
+            "'succeeded', 'failed', 'cancelled', 'timeout') then 1 else 0 end) as unknownCount, " +
+            "max(r.createdAt) as lastRunAt " +
+            "from WorkflowRun r where r.workflowId in :workflowIds group by r.workflowId")
+    List<WorkflowRunStatistics> aggregateByWorkflowIds(@Param("workflowIds") Collection<Long> workflowIds);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from WorkflowRun r where r.id = :id")
     Optional<WorkflowRun> lockById(@Param("id") String id);

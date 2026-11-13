@@ -22,6 +22,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
 
     List<Task> findByCreatedByOrderByCreatedAtDesc(Long createdBy);
 
+
     List<Task> findAllByOrderByCreatedAtDesc();
 
     List<Task> findByStatus(Integer status);

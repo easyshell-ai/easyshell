@@ -1,4 +1,10 @@
-# 默认关闭的外部生命周期监督原型
+# Hardened 外部生命周期监督器历史记录与可选命令
+
+> 本目录是旧 Hardened supervisor/orchestrator/reaper 的阶段记录，备份分支 `archive/hardened-code-worker`（`2f809f9`），不是Lite默认Python监督服务。以下命令仅用于该可选后端；“当前”“本轮”“未真实运行”“尚未实现”等词属于各历史阶段，后续Hardened五服务stop/start、mTLS、memcg OOM与SIGKILL回收结果见[部署记录](../deploy/README.md)，不能把早期原型状态当作最终结果，也不能把Hardened证据移作Lite逐任务隔离证明。
+
+当前Lite服务位于 `../lite/`，独立Sandbox容器内逐请求启动全新受限Graal JVM，默认并发2、可配置1..16、容器总预算2GiB、每JVM heap256MiB；专用API key文件、默认guest禁网、无Docker socket。共享容器总量不等于逐请求硬RSS或独立cgroup隔离。见 [Lite架构](../../docs/lite-code-sandbox-architecture.md)、[部署](../../docs/lite-code-sandbox-deployment.md)和[验收](../../docs/lite-code-sandbox-verification.md)。后续现有测试环境已切换，演示16/17/18及保留历史见[测试环境更新](../../docs/lite-sandbox-test-environment.md)；不声称从零联网构建、整个产品Compose fresh/upgrade或物理宿主冷启动均通过。
+
+以下mTLS owner表示基础设施服务身份；它不恢复当前Lite已取消的业务角色、主机ACL或用户属主门槛。所有有效用户具有同等全局业务能力，认证、来源完整性、风险确认与审计仍保留。
 
 ## 固定 memcg OOM 验收（未真实运行）
 

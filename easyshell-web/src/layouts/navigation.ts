@@ -2,6 +2,7 @@
 export interface NavigationDestination {
   path: string;
   label: string;
+  hidden?: boolean;
 }
 export interface NavigationSection {
   key: string;
@@ -14,19 +15,19 @@ export const navigationSections: NavigationSection[] = [
   { key: 'overview', label: 'nav.group.overview', destinations: [destination('/', 'nav.dashboard')] },
   { key: 'infrastructure', label: 'nav.group.infrastructure', destinations: [destination('/host', 'nav.host'), destination('/cluster', 'nav.cluster')] },
   { key: 'automation', label: 'nav.group.automation', destinations: [
-    destination('/script', 'nav.script_library'), destination('/task', 'nav.task'), destination('/workflow', 'nav.workflow'),
-    destination('/workflow/run', 'nav.workflow_run'), destination('/ai/scheduled', 'nav.ai_schedules'),
+    destination('/script', 'nav.script_library'), destination('/workflow', 'nav.workflow'), { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true }, destination('/ai/scheduled', 'nav.ai_schedules'),
   ] },
   { key: 'intelligence', label: 'nav.group.ai_workspace', collapsible: true, destinations: [
     destination('/ai/chat', 'nav.ai_chat'), destination('/ai/reports', 'nav.ai_reports'),
     destination('/system/agents', 'nav.system_agents'), destination('/system/memory', 'nav.system_memory'),
-    destination('/system/sop', 'nav.system_sop'), destination('/system/ai', 'nav.system_ai'),
+    destination('/system/sop', 'nav.system_sop'),
   ] },
   { key: 'operations', label: 'nav.group.operations', destinations: [
-    destination('/ai/approval', 'nav.task_confirmations'), destination('/workflow/approvals', 'nav.workflow_confirmations'), destination('/audit', 'nav.audit'),
+    { ...destination('/task', 'nav.task_center'), hidden: true }, destination('/approvals', 'nav.approval_center'),
+    { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true }, { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true }, destination('/audit', 'nav.audit'),
   ] },
   { key: 'settings', label: 'nav.system', collapsible: true, destinations: [
-    destination('/system/users', 'nav.system_users'), destination('/system/config', 'nav.system_config'),
+    destination('/system/config', 'nav.system_config'), destination('/system/ai', 'nav.system_ai'), destination('/system/users', 'nav.system_users'),
     destination('/system/bot', 'nav.system_bot'), destination('/system/risk', 'nav.system_risk'),
   ] },
 ];
