@@ -60,9 +60,13 @@ class TeamConsultationFlywayJpaTest {
     private TeamConsultationPorts.Transcript consultationTranscript;
     private GuardedInputs guardedInputs;
     private long sourceMessageId;
+    private boolean policyRejectsBudget;
+    private TeamBudgetMode budgetMode=TeamBudgetMode.STRICT;
+    private boolean invalidEnvelope;
 
     @BeforeEach void setup(TestInfo testInfo) {
         String method = testInfo.getTestMethod().orElseThrow().getName();
+        if(method.startsWith("actualUsage")) budgetMode=TeamBudgetMode.ACTUAL_USAGE;
         String sessionZone = method.endsWith("Plus09") ? "+09:00" : method.endsWith("Minus07") ? "-07:00" : "UTC";
         var source = new DriverManagerDataSource("jdbc:h2:mem:consult_" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;TIME ZONE=" + sessionZone, "sa", "");
@@ -115,7 +119,7 @@ class TeamConsultationFlywayJpaTest {
         runtime = new ConsultationRuntimeInputs(runtimePolicy, new LocalCatalog(),
                 new JpaConsultationCaptureAuthority(em, inputStore, runtimePolicy, users, new TeamCoordinatorDecisionParser(), clock),
                 inputStore, filter, json, clock,
-                new TeamRuntimePolicy.Options(true, true, 100_000, 8_000, 1_000, Duration.ofMinutes(5)), manager);
+                new TeamRuntimePolicy.Options(true, true, 100_000, 8_000, 1_000, Duration.ofMinutes(5), budgetMode), manager);
         guardedInputs = new GuardedInputs();
         service = new DefaultTeamConsultationService(em, repositories.getRepository(AiChatSessionRepository.class),
                 repositories.getRepository(AiTeamWorkItemRepository.class), repositories.getRepository(AiTeamRunRepository.class),
@@ -127,6 +131,72 @@ class TeamConsultationFlywayJpaTest {
     }
 
     @AfterEach void close() { if (factory != null) factory.close(); }
+
+    @Test void actualUsageConsultationCompletesWithZeroReservationsAndFullUncappedAccounting() {
+        var planning=planning(1);
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(decision(planning,new Consult("Capacity?","Safety?"))));
+        assertEquals(0L,planning.reservation().tokens());
+        assertEquals(TeamBudgetMode.ACTUAL_USAGE,planning.budgetMode());
+        assertEquals(3L,scalar("SELECT count(*) FROM ai_team_work_item WHERE budget_mode='ACTUAL_USAGE'"));
+        assertEquals(0L,scalar("SELECT sum(reserved_tokens) FROM ai_team_work_item"));
+        expert(batch,batch.resource(),planning,answer("Capacity available"));
+        expert(batch,batch.safety(),planning,answer("Safe"));
+        var summary=summaryPermit(advance(batch));
+        assertEquals(ExecutionOutcome.COMPLETED,service.commitSummaryResult(result(summary,answer("Done"))).outcome());
+        assertEquals(480L,scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(4L,scalar("SELECT consumed_model_calls FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(0L,scalar("SELECT reserved_model_calls FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(0L,scalar("SELECT count(*) FROM ai_team_call WHERE error_reason='USAGE_EXCEEDS_RESERVATION'"));
+        assertEquals(4L,scalar("SELECT count(*) FROM ai_team_model_input WHERE budget_mode='ACTUAL_USAGE' AND input_count_status='UNKNOWN' AND input_token_count IS NULL AND token_counter IS NULL AND max_input_tokens IS NULL"));
+    }
+
+    @Test void actualUsageCancellationReleasesZeroTokenSummaryAndUnadmittedExpertCallSlots() {
+        var planning=planning(1);
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(decision(planning,new Consult("Capacity?","Safety?"))));
+        assertEquals(3L,scalar("SELECT reserved_model_calls FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        service.cancelTree(new CancelTree(ROOT,revision(ROOT),0,new UserCancellation(new Initiator("1","127.0.0.1"))));
+        assertEquals(0L,scalar("SELECT reserved_model_calls FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(0L,scalar("SELECT sum(reserved_tokens) FROM ai_team_work_item"));
+        assertEquals(2L,scalar("SELECT count(*) FROM ai_team_work_item WHERE parent_settlement_state='SETTLED' AND parent_work_item_id=?",ROOT.workItemId()));
+    }
+
+    @Test void actualUsageUnknownExpertUsageStaysUnsettledUntilReconciled() {
+        var planning=planning(1);
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(decision(planning,new Consult("Capacity?","Safety?"))));
+        var permit=expertPermit(batch,batch.resource());
+        service.commitExpertResult(expertCommand(batch,batch.resource(),planning,permit,new AnswerUnknownUsage("Capacity available")));
+        assertEquals("UNKNOWN",text("SELECT usage_status FROM ai_team_call WHERE id=?",permit.call().callId()));
+        assertEquals("RESERVED",text("SELECT settlement_state FROM ai_team_call WHERE id=?",permit.call().callId()));
+        assertEquals("RESERVED",text("SELECT parent_settlement_state FROM ai_team_work_item WHERE id=?",batch.resource().child().workItemId()));
+        assertEquals(120L,scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        var reconcile=new ReconcileConsultationUsage(permit.call(),1,0,1,new Usage(200,30,true));
+        service.reconcileUsage(reconcile);
+        assertEquals(350L,scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(230L,scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",batch.resource().child().workItemId()));
+        assertEquals("REPORTED",text("SELECT usage_status FROM ai_team_call WHERE id=?",permit.call().callId()));
+        assertEquals("SETTLED",text("SELECT parent_settlement_state FROM ai_team_work_item WHERE id=?",batch.resource().child().workItemId()));
+        assertEquals(0L,scalar("SELECT count(*) FROM ai_team_call WHERE error_reason='USAGE_EXCEEDS_RESERVATION'"));
+        assertThrows(TeamFailure.class,()->service.reconcileUsage(reconcile));
+    }
+
+    @Test void strictZeroEnvelopeRejectsAfterPersistingPlanningUsageAndReplaysFailure() {
+        assertInvalidEnvelopeRetainsPlanningUsage();
+    }
+
+    @Test void actualUsagePositiveEnvelopeRejectsAfterPersistingPlanningUsageAndReplaysFailure() {
+        assertInvalidEnvelopeRetainsPlanningUsage();
+    }
+
+    private void assertInvalidEnvelopeRetainsPlanningUsage() {
+        var planning=planning(10_000); invalidEnvelope=true;
+        var command=decision(planning,new Consult("Capacity?","Safety?"));
+        var failure=assertInstanceOf(PlanningFailureResult.class,service.commitCoordinatorDecision(command));
+        assertEquals("BUDGET_EXHAUSTED",failure.reason());
+        assertEquals(120L,scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals("REPORTED",text("SELECT usage_status FROM ai_team_call WHERE id=?",planning.call().callId()));
+        assertEquals(1L,count("ai_team_work_item"));
+        assertEquals(failure,service.commitCoordinatorDecision(command));
+    }
 
     @Test void consultUsesFourModelCallsTwoQuestionLedgersAndOriginalAdmissionThenFreshSummaryRun() {
         var planning = planning(10_000);
@@ -214,6 +284,62 @@ class TeamConsultationFlywayJpaTest {
             assertEquals(1L,scalar("SELECT count(*) FROM ai_team_call q JOIN ai_team_work_item w ON w.id=q.work_item_id JOIN ai_team_run r ON r.id=q.run_id WHERE q.id=? AND w.active_run_id=r.id AND r.state='QUEUED' AND q.call_kind='CONSULTATION'",slot.consultationCallId()));
         }
         assertEquals(3L,scalar("SELECT calls_admitted_total FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+    }
+
+    @Test void unadmittedExpertPreparationFailureReleasesOnlyItsEnvelopeAndAllowsAdvance() {
+        var planning=planning(10_000);
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(decision(planning,new Consult("Capacity?","Safety?"))));
+        var slot=batch.resource();
+        var lease=service.claim(new Claim(slot.child(),revision(slot.child()),"expert",Duration.ofMinutes(5))).orElseThrow();
+        var before=scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId());
+        var stale=new Lease(lease.run(),lease.ownerId(),lease.fence(),lease.workRevision()-1,lease.expiresAt());
+        assertThrows(TeamFailure.class,()->service.failUnadmitted(stale,TeamConsultationService.PreparationFailure.PREPARATION_FAILED));
+        assertEquals(before,scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(ExecutionOutcome.FAILED,service.failUnadmitted(lease,TeamConsultationService.PreparationFailure.BUDGET_EXHAUSTED).outcome());
+        assertEquals(before-ENVELOPE,scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals("BUDGET_EXHAUSTED",text("SELECT error_reason FROM ai_team_call WHERE id=?",slot.consultationCallId()));
+        assertEquals(0L,scalar("SELECT count(*) FROM ai_team_call WHERE work_item_id=? AND call_kind='MODEL'",slot.child().workItemId()));
+        assertThrows(TeamFailure.class,()->service.failUnadmitted(lease,TeamConsultationService.PreparationFailure.PREPARATION_FAILED));
+        expert(batch,batch.safety(),planning,answer("Safe"));
+        assertEquals(AdvanceStatus.SUMMARY_QUEUED,advance(batch).status());
+    }
+
+    @Test void admissionBudgetRejectionTerminatesUnadmittedExpertAtomically() {
+        var planning=planning(10_000);
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(decision(planning,new Consult("Capacity?","Safety?"))));
+        var slot=batch.resource();
+        var lease=service.claim(new Claim(slot.child(),revision(slot.child()),"expert",Duration.ofMinutes(5))).orElseThrow();
+        var snapshot=tx.execute(status -> runtime.verified(slot.child(),ModelPhase.EXPERT).snapshot());
+        var before=scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId());
+        var rejection=assertThrows(TeamFailure.class,()->service.admitCall(new AdmitCall(lease,snapshot.configDigest(),snapshot.id(),snapshot.inputDigest(),ENVELOPE+1,OUTPUT_TOKENS)));
+        assertEquals("BUDGET_EXHAUSTED",rejection.getMessage());
+        assertEquals("FAILED",text("SELECT outcome FROM ai_team_work_item WHERE id=?",slot.child().workItemId()));
+        assertEquals("BUDGET_EXHAUSTED",text("SELECT error_reason FROM ai_team_call WHERE id=?",slot.consultationCallId()));
+        assertEquals(before-ENVELOPE,scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(0L,scalar("SELECT count(*) FROM ai_team_call WHERE run_id=? AND call_kind='MODEL'",lease.run().runId()));
+        assertThrows(TeamFailure.class,()->service.admitCall(new AdmitCall(lease,snapshot.configDigest(),snapshot.id(),snapshot.inputDigest(),ENVELOPE+1,OUTPUT_TOKENS)));
+    }
+
+    @Test void admittedExpertCannotBeReclassifiedAsUnsent() {
+        var planning=planning(10_000);
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(decision(planning,new Consult("Capacity?","Safety?"))));
+        var permit=expertPermit(batch,batch.resource());
+        var before=footprint();
+        assertThrows(TeamFailure.class,()->service.failUnadmitted(permit.lease(),TeamConsultationService.PreparationFailure.PREPARATION_FAILED));
+        assertEquals(before,footprint());
+    }
+
+    @Test void unadmittedSummaryFailureReleasesSummaryReservation() {
+        var planning=planning(10_000);
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(decision(planning,new Consult("Capacity?","Safety?"))));
+        expert(batch,batch.resource(),planning,answer("Capacity"));
+        expert(batch,batch.safety(),planning,answer("Safe"));
+        var summary=advance(batch);
+        var lease=service.claim(new Claim(ROOT,summary.root().revision(),"summary",Duration.ofMinutes(5))).orElseThrow();
+        assertEquals(ExecutionOutcome.FAILED,service.failUnadmitted(lease,TeamConsultationService.PreparationFailure.PREPARATION_FAILED).outcome());
+        assertEquals(0L,scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(0L,scalar("SELECT reserved_model_calls FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(0L,scalar("SELECT count(*) FROM ai_team_call WHERE model_phase='SUMMARY'"));
     }
 
     @Test void systemDeadlineCancelsQueuedExpertsWithoutFabricatingProviderUnknown() {
@@ -368,6 +494,186 @@ class TeamConsultationFlywayJpaTest {
         assertEquals("SETTLED",text("SELECT parent_settlement_state FROM ai_team_work_item WHERE id=?",batch.resource().child().workItemId()));
         assertEquals(messages,count("ai_chat_message"));
         var settled=footprint(); assertThrows(TeamFailure.class,()->service.reconcileUsage(command)); assertEquals(settled,footprint());
+        assertEquals("USAGE_EXCEEDS_RESERVATION",text("SELECT error_reason FROM ai_team_call WHERE id=?",permit.call().callId()));
+        var safetyLease=service.claimExpert(new Claim(batch.safety().child(),revision(batch.safety().child()),"safety",Duration.ofMinutes(5)),0,
+                new StageSource(ModelPhase.EXPERT,batch.safety().inputSnapshotId(),planning.call().callId(),batch.decisionDigest()));
+        assertEquals("BUDGET_EXHAUSTED",assertThrows(TeamFailure.class,()->admit(safetyLease,ModelPhase.EXPERT)).getMessage());
+        assertEquals("FINISHED",text("SELECT state FROM ai_team_work_item WHERE id=?",batch.safety().child().workItemId()));
+        assertEquals("FAILED",text("SELECT status FROM ai_team_call WHERE id=?",batch.safety().consultationCallId()));
+        assertEquals("SETTLED",text("SELECT parent_settlement_state FROM ai_team_work_item WHERE id=?",batch.safety().child().workItemId()));
+        assertEquals(ENVELOPE,scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+    }
+
+    @Test void planningInsufficientEnvelopeStillSettlesReportedUsage() {
+        var permit=planning(ENVELOPE+100);
+        var command=decision(permit,new Consult("Capacity?","Safety?"));
+        var failure=assertInstanceOf(PlanningFailureResult.class,service.commitCoordinatorDecision(command));
+        assertEquals("BUDGET_EXHAUSTED",failure.reason());
+        assertEquals(120L,scalar("SELECT settled_tokens FROM ai_team_call WHERE id=?",permit.call().callId()));
+        assertEquals(120L,scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(0L,scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(1L,count("ai_team_work_item"));
+        var before=footprint(); assertEquals(failure,service.commitCoordinatorDecision(command)); assertEquals(before,footprint());
+    }
+
+    @Test void planningPolicyBudgetRejectionStillSettlesReportedUsage() {
+        var permit=planning(10_000);
+        policyRejectsBudget=true;
+        var command=decision(permit,new Consult("Capacity?","Safety?"));
+        assertInstanceOf(PlanningFailureResult.class,service.commitCoordinatorDecision(command));
+        assertEquals(120L,scalar("SELECT settled_tokens FROM ai_team_call WHERE id=?",permit.call().callId()));
+        assertEquals(120L,scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(0L,scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(1L,count("ai_team_work_item"));
+    }
+
+    @Test void planningReplayAfterLateOverageAndLaterRootFailureRemainsConsultationBatch() {
+        var permit=planning(10_000);
+        var original=decision(permit,new Consult("Capacity?","Safety?"));
+        var command=new CommitCoordinatorDecision(original.initialCall(),original.lease(),original.expectedCallRevision(),original.expectedRootRevision(),
+                original.source(),original.decision(),new UnknownUsage());
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(command));
+        service.reconcileUsage(new ReconcileConsultationUsage(permit.call(),scalar("SELECT revision FROM ai_team_call WHERE id=?",permit.call().callId()),
+                scalar("SELECT usage_revision FROM ai_team_call WHERE id=?",permit.call().callId()),
+                scalar("SELECT settlement_revision FROM ai_team_call WHERE id=?",permit.call().callId()),new Usage(201,0,true)));
+        clock.advance(Duration.ofMinutes(11));
+        service.expireOrCancel(new SystemExpiration(ROOT,revision(ROOT),0,ExpirationReason.DEADLINE_EXCEEDED,null));
+        var replay=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(command));
+        assertEquals(batch.resource(),replay.resource()); assertEquals(batch.safety(),replay.safety());
+    }
+
+    @Test void planningOverReservationPersistsUsageAndDoesNotCreateExpertsOnReplay() {
+        var permit=planning(10_000);
+        var original=decision(permit,new Consult("Capacity?","Safety?"));
+        var command=new CommitCoordinatorDecision(original.initialCall(),original.lease(),original.expectedCallRevision(),original.expectedRootRevision(),
+                original.source(),original.decision(),new ReportedUsage(new Usage(201,0,true)));
+        var failure=assertInstanceOf(PlanningFailureResult.class,service.commitCoordinatorDecision(command));
+        assertEquals("BUDGET_EXHAUSTED",failure.reason());
+        assertEquals(201L,scalar("SELECT settled_tokens FROM ai_team_call WHERE id=?",permit.call().callId()));
+        assertEquals(201L,scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals(1L,count("ai_team_work_item"));
+        var before=footprint();
+        assertEquals(failure,service.commitCoordinatorDecision(command));
+        assertEquals(before,footprint());
+    }
+
+    @Test void expertOverReservationBlocksNewAdmissionsButNotAlreadyAdmittedSettlement() {
+        var planning=planning(10_000);
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(decision(planning,new Consult("Capacity?","Safety?"))));
+        var first=expertPermit(batch,batch.resource());
+        var second=expertPermit(batch,batch.safety());
+        service.commitExpertResult(expertCommand(batch,batch.resource(),planning,first,new Answer("Resource",new Usage(201,0,true))));
+        service.commitExpertResult(expertCommand(batch,batch.safety(),planning,second,answer("Safety")));
+        assertEquals(201L,scalar("SELECT settled_tokens FROM ai_team_call WHERE id=?",first.call().callId()));
+        assertEquals(201L,scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",batch.resource().child().workItemId()));
+        var summary=advance(batch);
+        var lease=service.claim(new Claim(ROOT,summary.root().revision(),"summary",Duration.ofMinutes(5))).orElseThrow();
+        assertEquals("BUDGET_EXHAUSTED",assertThrows(TeamFailure.class,()->admit(lease,ModelPhase.SUMMARY)).getMessage());
+        assertEquals(0L,scalar("SELECT count(*) FROM ai_team_call WHERE model_phase='SUMMARY'"));
+        assertEquals("FINISHED",text("SELECT state FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+        assertEquals("FAILED",text("SELECT outcome FROM ai_team_run WHERE id=?",lease.run().runId()));
+        assertEquals(0L,scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+    }
+
+    @Test void equalReservationAllowsNextCallAndSummaryOverageIsRecorded() {
+        var planning=planning(10_000);
+        var batch=assertInstanceOf(ConsultationBatch.class,service.commitCoordinatorDecision(decision(planning,new Consult("Capacity?","Safety?"))));
+        expert(batch,batch.resource(),planning,new Answer("Resource",new Usage(200,0,true)));
+        expert(batch,batch.safety(),planning,answer("Safety"));
+        var permit=summaryPermit(advance(batch));
+        service.commitSummaryResult(result(permit,new Answer("Summary",new Usage(250,0,true))));
+        assertEquals(250L,scalar("SELECT settled_tokens FROM ai_team_call WHERE id=?",permit.call().callId()));
+        assertEquals("USAGE_EXCEEDS_RESERVATION",text("SELECT error_reason FROM ai_team_call WHERE id=?",permit.call().callId()));
+        assertEquals(USAGE.inputTokens()+USAGE.outputTokens()+200+USAGE.inputTokens()+USAGE.outputTokens()+250,
+                scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?",ROOT.workItemId()));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "PLANNING,MODEL_TRUNCATED,MODEL_TRUNCATED",
+            "PLANNING,MODEL_EMPTY_RESPONSE,MODEL_EMPTY_RESPONSE",
+            "PLANNING,provider-secret-arbitrary,MODEL_FAILED",
+            "PLANNING,MODEL_TRUNCATED-provider-secret,MODEL_FAILED",
+            "EXPERT,MODEL_TRUNCATED,MODEL_TRUNCATED",
+            "EXPERT,MODEL_EMPTY_RESPONSE,MODEL_EMPTY_RESPONSE",
+            "EXPERT,provider-secret-arbitrary,MODEL_FAILED",
+            "EXPERT,MODEL_TRUNCATED-provider-secret,MODEL_FAILED",
+            "SUMMARY,MODEL_TRUNCATED,MODEL_TRUNCATED",
+            "SUMMARY,MODEL_EMPTY_RESPONSE,MODEL_EMPTY_RESPONSE",
+            "SUMMARY,provider-secret-arbitrary,MODEL_FAILED",
+            "SUMMARY,MODEL_TRUNCATED-provider-secret,MODEL_FAILED"
+    })
+    void knownFailureRetainsOnlyWhitelistedReasonAndActualUsageAtEveryStage(String phase, String supplied, String expected) {
+        var planning = planning(10_000);
+        ModelPermit permit = planning;
+        ConsultationBatch batch = null;
+        if (!"PLANNING".equals(phase)) {
+            batch = assertInstanceOf(ConsultationBatch.class, service.commitCoordinatorDecision(
+                    decision(planning, new Consult("Capacity?", "Safety?"))));
+            if ("EXPERT".equals(phase)) permit = expertPermit(batch, batch.resource());
+            else {
+                expert(batch, batch.resource(), planning, answer("Capacity"));
+                expert(batch, batch.safety(), planning, answer("Safe"));
+                permit = summaryPermit(advance(batch));
+            }
+        }
+        long consumed = scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?", ROOT.workItemId());
+        long reserved = scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?", ROOT.workItemId());
+        long modelCalls = scalar("SELECT consumed_model_calls FROM ai_team_work_item WHERE id=?", ROOT.workItemId());
+        long messages = count("ai_chat_message");
+        var failure = new KnownFailure(supplied, new Usage(210, 30, true));
+        if ("PLANNING".equals(phase)) {
+            var result = assertInstanceOf(PlanningFailureResult.class, service.commitCoordinatorOutcome(
+                    new CommitCoordinatorOutcome(permit.call(), permit.lease(), permit.callRevision(), permit.lease().workRevision(),
+                            new StageSource(ModelPhase.PLANNING, permit.inputRef(), null, null), failure)));
+            assertEquals(expected, result.reason());
+            assertEquals(ExecutionOutcome.FAILED, result.root().outcome());
+            assertEquals(1L, count("ai_team_work_item"));
+        } else if ("EXPERT".equals(phase)) {
+            assertEquals(ExecutionOutcome.FAILED, service.commitExpertResult(
+                    expertCommand(batch, batch.resource(), planning, permit, failure)).outcome());
+            assertEquals(expected, text("SELECT error_reason FROM ai_team_call WHERE id=?", batch.resource().consultationCallId()));
+            assertEquals("FAILED", text("SELECT status FROM ai_team_call WHERE id=?", batch.resource().consultationCallId()));
+            assertEquals(240L, scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?", batch.resource().child().workItemId()));
+            assertEquals(0L, scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?", batch.resource().child().workItemId()));
+            assertEquals("SETTLED", text("SELECT parent_settlement_state FROM ai_team_work_item WHERE id=?", batch.resource().child().workItemId()));
+            var safety = expertPermitAfterOverageRejection(batch, planning);
+            assertEquals("BUDGET_EXHAUSTED", safety.getMessage());
+            // The rejected sibling releases its unused envelope in addition to the failed call's reservation.
+            reserved -= ENVELOPE;
+        } else {
+            assertEquals(ExecutionOutcome.FAILED, service.commitSummaryResult(result(permit, failure)).outcome());
+        }
+        assertEquals(expected, text("SELECT error_reason FROM ai_team_call WHERE id=?", permit.call().callId()));
+        assertEquals("FAILED", text("SELECT status FROM ai_team_call WHERE id=?", permit.call().callId()));
+        assertEquals("REPORTED", text("SELECT usage_status FROM ai_team_call WHERE id=?", permit.call().callId()));
+        assertEquals("SETTLED", text("SELECT settlement_state FROM ai_team_call WHERE id=?", permit.call().callId()));
+        assertEquals(240L, scalar("SELECT settled_tokens FROM ai_team_call WHERE id=?", permit.call().callId()));
+        assertEquals(1L, scalar("SELECT count(*) FROM ai_team_call WHERE id=? AND settled_tokens>reserved_tokens", permit.call().callId()),
+                "Overage warning must remain derivable when error_reason contains a model failure");
+        assertEquals(consumed + 240, scalar("SELECT consumed_tokens FROM ai_team_work_item WHERE id=?", ROOT.workItemId()));
+        assertEquals(reserved - ENVELOPE, scalar("SELECT reserved_tokens FROM ai_team_work_item WHERE id=?", ROOT.workItemId()));
+        assertEquals(modelCalls + 1, scalar("SELECT consumed_model_calls FROM ai_team_work_item WHERE id=?", ROOT.workItemId()));
+        assertEquals(messages, count("ai_chat_message"));
+    }
+
+    private TeamFailure expertPermitAfterOverageRejection(ConsultationBatch batch, ModelPermit planning) {
+        var slot = batch.safety();
+        var lease = service.claimExpert(new Claim(slot.child(), revision(slot.child()), "safety", Duration.ofMinutes(5)), 0,
+                new StageSource(ModelPhase.EXPERT, slot.inputSnapshotId(), planning.call().callId(), batch.decisionDigest()));
+        return assertThrows(TeamFailure.class, () -> admit(lease, ModelPhase.EXPERT));
+    }
+
+    @Test void lateOveragePreservesExistingFailureReason() {
+        var permit=planning(10_000);
+        service.commitCoordinatorOutcome(new CommitCoordinatorOutcome(permit.call(),permit.lease(),permit.callRevision(),permit.lease().workRevision(),
+                new StageSource(ModelPhase.PLANNING,permit.inputRef(),null,null),new AnswerUnknownUsage("not a decision")));
+        var command=new ReconcileConsultationUsage(permit.call(),scalar("SELECT revision FROM ai_team_call WHERE id=?",permit.call().callId()),
+                scalar("SELECT usage_revision FROM ai_team_call WHERE id=?",permit.call().callId()),
+                scalar("SELECT settlement_revision FROM ai_team_call WHERE id=?",permit.call().callId()),new Usage(201,0,true));
+        service.reconcileUsage(command);
+        assertEquals("INVALID_COORDINATOR_DECISION",text("SELECT error_reason FROM ai_team_call WHERE id=?",permit.call().callId()));
+        assertEquals(201L,scalar("SELECT settled_tokens FROM ai_team_call WHERE id=?",permit.call().callId()));
     }
 
     @Test void unknownExpertRetainsReservationAndSummaryHasMissingEvidenceWithoutInventedReply() throws Exception {
@@ -463,6 +769,7 @@ class TeamConsultationFlywayJpaTest {
             session.setMessageCount(Math.incrementExact(session.getMessageCount())); message.setMessageSeq(session.getLastMessageSeq());
             em.persist(message); em.flush(); sourceMessageId = message.getId();
             var root = new AiTeamWorkItem(); root.setId(ROOT.workItemId()); root.setSessionId(ROOT.sessionId()); root.setTopicId(ROOT.topicId());
+            root.setBudgetMode(budgetMode);
             root.setRootWorkItemId(root.getId()); root.setExecutionPlan(ExecutionPlan.ONE_ROUND_TWO_EXPERTS);
             root.setCollaborationStage(CollaborationStage.PLANNING); root.setState(ExecutionState.QUEUED);
             root.setRecipientParticipantId(COORDINATOR); root.setCoordinatorParticipantId(COORDINATOR);
@@ -500,7 +807,8 @@ class TeamConsultationFlywayJpaTest {
     private ModelPermit admit(Lease lease, ModelPhase phase) {
         var snapshot = tx.execute(status -> runtime.verified(lease.run().work(), phase).snapshot());
         assertNotNull(snapshot);
-        return service.admitCall(new AdmitCall(lease, snapshot.configDigest(), snapshot.id(), snapshot.inputDigest(), ENVELOPE, OUTPUT_TOKENS));
+        return service.admitCall(new AdmitCall(lease, snapshot.configDigest(), snapshot.id(), snapshot.inputDigest(),
+                budgetMode==TeamBudgetMode.ACTUAL_USAGE?0:ENVELOPE, OUTPUT_TOKENS,budgetMode));
     }
 
     private CommitCoordinatorDecision decision(ModelPermit permit, Decision decision) {
@@ -661,7 +969,10 @@ class TeamConsultationFlywayJpaTest {
                     : new Speaker(SAFETY, ProfessionalRegistration.security().identityId());
         }
         public TeamConsultationPorts.Envelopes envelopes(WorkRef root) {
-            assertEquals(ROOT, root); return new TeamConsultationPorts.Envelopes(ENVELOPE, ENVELOPE, ENVELOPE);
+            assertEquals(ROOT, root);
+            if(policyRejectsBudget) throw new TeamFailure(409,"BUDGET_EXHAUSTED");
+            long tokens=(budgetMode==TeamBudgetMode.ACTUAL_USAGE)^invalidEnvelope?0:ENVELOPE;
+            return new TeamConsultationPorts.Envelopes(tokens,tokens,tokens);
         }
     }
 

@@ -3,6 +3,8 @@ package com.easyshell.server.ai.team.execution;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.team.entity.*;
+import com.easyshell.server.ai.team.model.TeamBudgetMode;
+import com.easyshell.server.ai.team.model.InputCountStatus;
 import com.easyshell.server.ai.team.repository.*;
 import com.easyshell.server.ai.team.service.TeamTranscriptAppender;
 import com.easyshell.server.ai.team.service.TeamExecutionLifecycleEvents;
@@ -110,6 +112,7 @@ class TeamExecutionSettlementTest {
         assertEquals(SettlementState.SETTLED, call.getSettlementState());
         assertEquals(2L, call.getSettlementRevision());
         assertEquals(150L, work.getConsumedTokens());
+        assertEquals("USAGE_EXCEEDS_RESERVATION", call.getErrorReason());
         assertEquals(0L, work.getReservedTokens());
         assertEquals(1L, work.getConsumedModelCalls());
         assertThrows(RuntimeException.class, () -> service.reconcileUsage(new ReconcileUsage(ref, 1, 0, new Usage(120, 30, true))));
@@ -128,16 +131,62 @@ class TeamExecutionSettlementTest {
     }
 
     @Test void reportedAnswerSettlesActualDebtAndAppendsOnlyOnce() {
+        work.setMaxTokens(200L);
         service.commitResult(new CommitResult(ref, lease(), 0, new Answer("answer", new Usage(110, 20, true))));
         assertEquals(CallStatus.SUCCEEDED, call.getStatus());
         assertEquals(UsageStatus.REPORTED, call.getUsageStatus());
         assertEquals(SettlementState.SETTLED, call.getSettlementState());
         assertEquals(130L, work.getConsumedTokens());
+        assertEquals("USAGE_EXCEEDS_RESERVATION", call.getErrorReason());
         assertEquals(0L, work.getReservedTokens());
         assertEquals(1L, work.getConsumedModelCalls());
         assertThrows(RuntimeException.class, () -> service.commitResult(new CommitResult(ref, lease(), 0,
                 new Answer("answer", new Usage(110, 20, true)))));
         verify(appender, times(1)).append(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "MODEL_TRUNCATED,MODEL_TRUNCATED", "MODEL_EMPTY_RESPONSE,MODEL_EMPTY_RESPONSE",
+            "provider-secret-arbitrary,MODEL_FAILED", "MODEL_TRUNCATED-provider-secret,MODEL_FAILED"
+    })
+    void knownFailurePersistsOnlyWhitelistedReasonAndSettlesActualOverage(String supplied, String expected) {
+        var result = service.commitResult(new CommitResult(ref, lease(), 0,
+                new KnownFailure(supplied, new Usage(110, 20, true))));
+
+        assertEquals(ExecutionOutcome.FAILED, result.outcome());
+        assertEquals(CallStatus.FAILED, call.getStatus());
+        assertEquals(expected, call.getErrorReason());
+        assertEquals(UsageStatus.REPORTED, call.getUsageStatus());
+        assertEquals(SettlementState.SETTLED, call.getSettlementState());
+        assertEquals(130L, call.getSettledTokens());
+        assertTrue(call.getSettledTokens() > call.getReservedTokens(), "Overage remains derivable independently of failure reason");
+        assertEquals(130L, work.getConsumedTokens());
+        assertEquals(0L, work.getReservedTokens());
+        assertEquals(0L, work.getReservedModelCalls());
+        assertEquals(1L, work.getConsumedModelCalls());
+        assertThrows(RuntimeException.class, () -> service.commitResult(new CommitResult(ref, lease(), 0,
+                new KnownFailure(supplied, new Usage(110, 20, true)))));
+        verify(appender, never()).append(any());
+    }
+
+    @Test void lateOverReservationSettlementPreservesExistingErrorReason() {
+        service.commitResult(new CommitResult(ref, lease(), 0, new AnswerUnknownUsage("answer")));
+        call.setErrorReason("EXISTING_REASON");
+
+        service.reconcileUsage(new ReconcileUsage(ref, 1, 0, new Usage(120, 30, true)));
+
+        assertEquals("EXISTING_REASON", call.getErrorReason());
+        assertEquals(150L, call.getSettledTokens());
+        assertEquals(150L, work.getConsumedTokens());
+        assertEquals(SettlementState.SETTLED, call.getSettlementState());
+    }
+
+    @Test void usageAtReservationDoesNotSetOverReservationReason() {
+        service.commitResult(new CommitResult(ref, lease(), 0, new Answer("answer", new Usage(80, 20, true))));
+
+        assertNull(call.getErrorReason());
+        assertEquals(100L, work.getConsumedTokens());
     }
 
     @Test void staleWorkerCannotAppendOrSettle() {
@@ -197,6 +246,77 @@ class TeamExecutionSettlementTest {
         assertThrows(RuntimeException.class, () -> service.commitResult(new CommitResult(ref, lease(), 0,
                 new NotSentFailure("MODEL_FACTORY_UNAVAILABLE"))));
         verify(appender, never()).append(any());
+    }
+
+    @Test void actualUsageRecordsFullConsumptionWithoutZeroReservationOverage() {
+        actualUsage();
+        service.commitResult(new CommitResult(ref, lease(), 0, new Answer("answer", new Usage(120,30,true))));
+        assertEquals(150L, work.getConsumedTokens());
+        assertEquals(150L, call.getSettledTokens());
+        assertEquals(0L, work.getReservedTokens());
+        assertNull(call.getErrorReason());
+        assertEquals(UsageStatus.REPORTED, call.getUsageStatus());
+    }
+
+    @Test void actualUnknownUsageRemainsUnknownUntilTrustedReconciliation() {
+        actualUsage();
+        service.commitResult(new CommitResult(ref, lease(), 0, new AnswerUnknownUsage("answer")));
+        assertEquals(UsageStatus.UNKNOWN, call.getUsageStatus());
+        assertEquals(SettlementState.RESERVED, call.getSettlementState());
+        assertEquals(0L, work.getConsumedTokens());
+        service.reconcileUsage(new ReconcileUsage(ref,1,0,new Usage(120,30,true)));
+        assertEquals(150L, work.getConsumedTokens());
+        assertNull(call.getErrorReason());
+        assertThrows(RuntimeException.class, () -> service.reconcileUsage(new ReconcileUsage(ref,1,0,new Usage(120,30,true))));
+    }
+
+    @Test void actualAmbiguousResultRemainsUnknownAndCannotBeClaimedAgain() {
+        actualUsage();
+        var result=service.commitResult(new CommitResult(ref,lease(),0,new Uncertain("RESPONSE_LOST")));
+        assertEquals(ExecutionOutcome.UNKNOWN,result.outcome());
+        assertEquals(UsageStatus.UNKNOWN,call.getUsageStatus());
+        assertEquals(1L,work.getReservedModelCalls());
+        assertTrue(service.claim(new Claim(ref.run().work(),work.getRevision(),"worker",Duration.ofSeconds(10))).isEmpty());
+        verify(appender,never()).append(any());
+    }
+
+    @Test void zeroReservationRequiresExplicitActualModeInEveryCapability() {
+        assertThrows(IllegalArgumentException.class, () -> new Reservation("r",0));
+        assertThrows(IllegalArgumentException.class, () -> new AdmitCall(lease(),"model","input","digest",0,20));
+        var reservation=new Reservation("r",0,TeamBudgetMode.ACTUAL_USAGE);
+        assertThrows(IllegalArgumentException.class, () -> new Reservation("r",1,TeamBudgetMode.ACTUAL_USAGE));
+        var scope=new NoResourceScope("scope",1,"digest",now,"s",new Initiator("1","127.0.0.1"));
+        assertThrows(IllegalArgumentException.class, () -> new ModelPermit(ref,new Speaker("p","i"),scope,lease(),0,
+                reservation,"model","input","digest",20,now.plusSeconds(30)));
+        assertDoesNotThrow(() -> new ModelPermit(ref,new Speaker("p","i"),scope,lease(),0,
+                reservation,"model","input","digest",20,now.plusSeconds(30),ModelPhase.SINGLE,null,null,0,TeamBudgetMode.ACTUAL_USAGE));
+    }
+
+    @Test void inputSnapshotCannotChangeFrozenWorkModeOrBypassStrictCounting() {
+        var input=new AiTeamModelInput(); input.setMaxOutputTokens(20L);
+        input.setBudgetMode(TeamBudgetMode.ACTUAL_USAGE); input.setInputCountStatus(InputCountStatus.UNKNOWN);
+        assertFalse(DefaultTeamExecutionService.validInputBudget(work,input,0));
+        work.setBudgetMode(TeamBudgetMode.ACTUAL_USAGE);
+        assertTrue(DefaultTeamExecutionService.validInputBudget(work,input,0));
+        input.setInputTokenCount(1L);
+        assertFalse(DefaultTeamExecutionService.validInputBudget(work,input,0));
+        work.setBudgetMode(TeamBudgetMode.STRICT); input.setBudgetMode(TeamBudgetMode.STRICT);
+        input.setInputCountStatus(InputCountStatus.COUNTED);
+        assertFalse(DefaultTeamExecutionService.validInputBudget(work,input,20));
+        assertTrue(DefaultTeamExecutionService.validInputBudget(work,input,21));
+    }
+
+    @Test void callModeCannotChangeFrozenWorkModeDuringSettlement() {
+        call.setBudgetMode(TeamBudgetMode.ACTUAL_USAGE);
+        assertThrows(RuntimeException.class, () -> service.commitResult(new CommitResult(ref,lease(),0,
+                new Answer("answer",new Usage(1,1,true)))));
+        assertEquals(0L,work.getConsumedTokens());
+        verifyNoInteractions(appender,events);
+    }
+
+    private void actualUsage() {
+        work.setBudgetMode(TeamBudgetMode.ACTUAL_USAGE); call.setBudgetMode(TeamBudgetMode.ACTUAL_USAGE);
+        work.setReservedTokens(0L); call.setReservedTokens(0L);
     }
 
     private Lease lease() { return new Lease(ref.run(), "worker", 1, 0, now.plusSeconds(30)); }

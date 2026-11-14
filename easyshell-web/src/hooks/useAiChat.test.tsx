@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
   epoch: 0,
   listeners: new Set<() => void>(),
   send: vi.fn(), messages: vi.fn(), save: vi.fn(), sessions: vi.fn(), deleteSession: vi.fn(),
-  approve: vi.fn(), reject: vi.fn(), confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(), warning: vi.fn(),
+  approve: vi.fn(), reject: vi.fn(), confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(),
+  t: (key: string) => key,
 }));
 vi.mock('../api/request', () => ({
   getSessionEpoch: () => mocks.epoch,
@@ -25,8 +26,8 @@ vi.mock('../api/ai', () => ({
 }));
 vi.mock('../api/cluster', () => ({ getClusterList: vi.fn().mockResolvedValue({ code: 200, data: [] }), getClusterDetail: vi.fn() }));
 vi.mock('../api/host', () => ({ getHostList: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
-vi.mock('antd', () => ({ Input: { TextArea: () => null }, theme: { useToken: () => ({ token: {} }) }, message: { error: vi.fn(), success: vi.fn(), warning: mocks.warning } }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('antd', () => ({ Input: { TextArea: () => null }, theme: { useToken: () => ({ token: {} }) }, message: { error: mocks.error, success: mocks.success, warning: mocks.warning } }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 
 function changeEpoch() {
   mocks.epoch++;
@@ -39,11 +40,43 @@ beforeEach(() => {
   vi.mocked(getClusterDetail).mockReset();
   mocks.send.mockReset();
   mocks.warning.mockReset();
+  mocks.error.mockReset();
+  mocks.success.mockReset();
+  mocks.t = (key: string) => key;
   mocks.sessions.mockReset().mockResolvedValue({ code: 200, data: [] });
   mocks.deleteSession.mockReset().mockResolvedValue({ code: 200 });
   mocks.messages.mockReset().mockResolvedValue({ code: 200, data: [] });
   mocks.save.mockReset().mockResolvedValue({ code: 200 });
   for (const mock of [mocks.approve, mocks.reject, mocks.confirmPlan, mocks.rejectPlan, mocks.approveCheckpoint, mocks.rejectCheckpoint]) mock.mockReset().mockResolvedValue({ code: 200 });
+});
+
+describe('language changes', () => {
+  it('updates the ungrouped target label when the translator changes', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'host', hostname: 'host', ip: '127.0.0.1' }] } as never);
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    expect(hook.result.current.targetTreeData[0].title).toBe('chat.ungroupedHosts');
+    mocks.t = key => `new:${key}`;
+    hook.rerender();
+    expect(hook.result.current.targetTreeData[0].title).toBe('new:chat.ungroupedHosts');
+  });
+
+  it('uses the new language for subsequent history errors and copy notifications', async () => {
+    mocks.messages.mockRejectedValue(new Error('offline'));
+    const hook = renderHook(() => useAiChat());
+    mocks.t = key => `new:${key}`;
+    hook.rerender();
+    await act(async () => { hook.result.current.handleSelectSession('history'); });
+    expect(mocks.error).toHaveBeenCalledWith('new:chat.loadMessagesFailed');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    try {
+      await act(async () => { hook.result.current.handleCopyMessage('text'); });
+      expect(mocks.success).toHaveBeenCalledWith('new:common.copied');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('trusted workflow draft results', () => {

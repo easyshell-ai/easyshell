@@ -22,6 +22,7 @@ public final class JpaRuntimeInputStore implements RuntimeInputStore {
         // Same transaction only: a later failure still rolls all prerequisite writes back.
         em.flush();
         var row = new AiTeamModelInput();
+        row.setBudgetMode(s.budgetMode()); row.setInputCountStatus(s.inputCountStatus());
         row.setId(s.id()); row.setSessionId(s.sessionId()); row.setTopicId(s.topicId()); row.setWorkItemId(s.workItemId());
         row.setSourceMessageId(s.sourceMessageId()); row.setMessageCutoffSeq(s.messageCutoffSeq());
         row.setSpeakerParticipantId(s.speakerParticipantId()); row.setSpeakerAgentIdentityId(s.speakerAgentIdentityId());
@@ -59,7 +60,7 @@ public final class JpaRuntimeInputStore implements RuntimeInputStore {
                 s.getMessageCutoffSeq(), s.getSpeakerParticipantId(), s.getSpeakerAgentIdentityId(), s.getTemplateRef(),
                 s.getTemplateVersion(), s.getConfigSchemaVersion(), s.getConfigJson(), s.getInputSchemaVersion(), s.getInputJson(),
                 s.getInputDigest(), s.getConfigDigest(), s.getTokenCounter(), s.getInputTokenCount(), s.getMaxInputTokens(),
-                s.getMaxOutputTokens(), s.getTimeoutMillis(), s.getCreatedAt());
+                s.getMaxOutputTokens(), s.getTimeoutMillis(), s.getCreatedAt(), s.getBudgetMode(), s.getInputCountStatus());
     }
     private static void transaction() {
         require(TransactionSynchronizationManager.isActualTransactionActive(), "RUNTIME_TRANSACTION_REQUIRED");

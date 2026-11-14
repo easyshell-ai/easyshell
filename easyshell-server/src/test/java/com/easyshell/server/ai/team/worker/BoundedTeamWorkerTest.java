@@ -324,6 +324,230 @@ class BoundedTeamWorkerTest {
         assertFalse(worker.occupied());
     }
 
+    @Test void consultationUnknownPreparationFailureDoesNotTerminate() {
+        var consultation=mock(com.easyshell.server.ai.team.execution.TeamConsultationService.class);
+        when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work,0,true)));
+        when(consultation.claim(any())).thenReturn(Optional.of(lease));
+        when(resolver.prepare(any())).thenThrow(new IllegalStateException("secret provider details"));
+        var worker=new BoundedTeamWorker(new TeamWorkerOptions(true,"worker",Duration.ofSeconds(30),16),
+                execution,model,resolver,candidates,mapper,task->false,consultation,
+                mock(TeamExpertCommitContext.class),mock(TeamRootAdvanceCandidates.class),mock(TeamConsultationExpiryCandidates.class));
+        assertEquals(BoundedTeamWorker.TickResult.FAILED,worker.executionTick());
+        verify(consultation,never()).failUnadmitted(any(),any());
+        verify(consultation,never()).admitCall(any());
+        verifyNoInteractions(model);
+    }
+
+    @Test void consultationLeaseLostPreparationDoesNotTerminate() {
+        var consultation=mock(com.easyshell.server.ai.team.execution.TeamConsultationService.class);
+        when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work,0,true)));
+        when(consultation.claim(any())).thenReturn(Optional.of(lease));
+        when(resolver.prepare(any())).thenThrow(new com.easyshell.server.ai.team.service.TeamFailure(409,"LEASE_LOST"));
+        var worker=new BoundedTeamWorker(new TeamWorkerOptions(true,"worker",Duration.ofSeconds(30),16),
+                execution,model,resolver,candidates,mapper,task->false,consultation,
+                mock(TeamExpertCommitContext.class),mock(TeamRootAdvanceCandidates.class),mock(TeamConsultationExpiryCandidates.class));
+        assertEquals(BoundedTeamWorker.TickResult.FAILED,worker.executionTick());
+        verify(resolver,times(1)).prepare(lease);
+        verify(consultation,never()).failUnadmitted(any(),any());
+        verify(consultation,never()).admitCall(any());
+        verifyNoInteractions(model);
+    }
+
+    @Test void consultationAdmissionExceptionDoesNotClaimNotSent() {
+        var consultation=mock(com.easyshell.server.ai.team.execution.TeamConsultationService.class);
+        when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work,0,true)));
+        when(consultation.claim(any())).thenReturn(Optional.of(lease));
+        when(resolver.prepare(any())).thenReturn(new TrustedRequestResolver.Prepared("model","input","digest",100,50));
+        when(consultation.admitCall(any())).thenThrow(new IllegalStateException("uncertain commit"));
+        var worker=new BoundedTeamWorker(new TeamWorkerOptions(true,"worker",Duration.ofSeconds(30),16),
+                execution,model,resolver,candidates,mapper,task->false,consultation,
+                mock(TeamExpertCommitContext.class),mock(TeamRootAdvanceCandidates.class),mock(TeamConsultationExpiryCandidates.class));
+        assertEquals(BoundedTeamWorker.TickResult.FAILED,worker.executionTick());
+        verify(consultation,never()).failUnadmitted(any(),any());
+        verifyNoInteractions(model);
+    }
+
+    @Test void renewedLeaseCannotBeUsedToTerminateOldPreparationFailure() {
+        var consultation=mock(com.easyshell.server.ai.team.execution.TeamConsultationService.class);
+        var expiry=mock(TeamConsultationExpiryCandidates.class);
+        var advancing=mock(TeamRootAdvanceCandidates.class);
+        when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work,0,true)));
+        when(candidates.observe(any())).thenReturn(TeamWorkerCandidates.Observation.CURRENT);
+        when(candidates.expired(anyInt())).thenReturn(List.of());
+        when(expiry.expired(anyInt())).thenReturn(List.of());
+        when(advancing.readyRoots(anyInt())).thenReturn(List.of());
+        when(consultation.claim(any())).thenReturn(Optional.of(lease));
+        var renewed=new Lease(run,"worker",1,2,now.plusSeconds(50));
+        when(consultation.renew(any())).thenReturn(renewed);
+        var worker=new BoundedTeamWorker(new TeamWorkerOptions(true,"worker",Duration.ofSeconds(30),16),
+                execution,model,resolver,candidates,mapper,task->false,consultation,
+                mock(TeamExpertCommitContext.class),advancing,expiry);
+        when(resolver.prepare(lease)).thenAnswer(invocation -> {
+            assertEquals(BoundedTeamWorker.TickResult.PROCESSED,worker.maintenanceTick());
+            throw new IllegalStateException("prepare failed");
+        });
+        when(resolver.prepare(renewed)).thenThrow(new IllegalStateException("unknown"));
+        assertEquals(BoundedTeamWorker.TickResult.FAILED,worker.executionTick());
+        verify(resolver).prepare(renewed);
+        verify(consultation,never()).failUnadmitted(any(),any());
+        verify(consultation,never()).admitCall(any());
+        verifyNoInteractions(model);
+    }
+
+    @Test void renewedPreparationBudgetFailureUsesNewEvidenceOnce() {
+        var consultation=mock(com.easyshell.server.ai.team.execution.TeamConsultationService.class);
+        var expiry=mock(TeamConsultationExpiryCandidates.class);
+        var advancing=mock(TeamRootAdvanceCandidates.class);
+        when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work,0,true)));
+        when(candidates.observe(any())).thenReturn(TeamWorkerCandidates.Observation.CURRENT);
+        when(candidates.expired(anyInt())).thenReturn(List.of());
+        when(expiry.expired(anyInt())).thenReturn(List.of());
+        when(advancing.readyRoots(anyInt())).thenReturn(List.of());
+        when(consultation.claim(any())).thenReturn(Optional.of(lease));
+        var renewed=new Lease(run,"worker",1,2,now.plusSeconds(50));
+        when(consultation.renew(any())).thenReturn(renewed);
+        var worker=new BoundedTeamWorker(new TeamWorkerOptions(true,"worker",Duration.ofSeconds(30),16),
+                execution,model,resolver,candidates,mapper,task->false,consultation,
+                mock(TeamExpertCommitContext.class),advancing,expiry);
+        when(resolver.prepare(lease)).thenAnswer(invocation -> {
+            worker.maintenanceTick();
+            throw new com.easyshell.server.ai.team.service.TeamFailure(409,"LEASE_LOST");
+        });
+        when(resolver.prepare(renewed)).thenThrow(new com.easyshell.server.ai.team.service.TeamFailure(409,"BUDGET_EXHAUSTED"));
+        assertEquals(BoundedTeamWorker.TickResult.FAILED,worker.executionTick());
+        verify(resolver,times(2)).prepare(any());
+        verify(consultation).failUnadmitted(renewed,com.easyshell.server.ai.team.execution.TeamConsultationService.PreparationFailure.BUDGET_EXHAUSTED);
+        verify(consultation,never()).admitCall(any());
+        verifyNoInteractions(model);
+    }
+
+    @Test void renewedPreparationSuccessUsesNewLeaseForAdmission() {
+        var single=prepare();
+        var consultation=mock(com.easyshell.server.ai.team.execution.TeamConsultationService.class);
+        var expiry=mock(TeamConsultationExpiryCandidates.class);
+        var advancing=mock(TeamRootAdvanceCandidates.class);
+        when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work,0,true)));
+        when(candidates.observe(any())).thenReturn(TeamWorkerCandidates.Observation.CURRENT);
+        when(expiry.expired(anyInt())).thenReturn(List.of());
+        when(advancing.readyRoots(anyInt())).thenReturn(List.of());
+        when(consultation.claim(any())).thenReturn(Optional.of(lease));
+        var renewed=new Lease(run,"worker",1,2,now.plusSeconds(50));
+        when(consultation.renew(any())).thenReturn(renewed);
+        var worker=new BoundedTeamWorker(new TeamWorkerOptions(true,"worker",Duration.ofSeconds(30),16),
+                execution,model,resolver,candidates,mapper,task->false,consultation,
+                mock(TeamExpertCommitContext.class),advancing,expiry);
+        when(resolver.prepare(lease)).thenAnswer(invocation -> {
+            worker.maintenanceTick();
+            throw new com.easyshell.server.ai.team.service.TeamFailure(409,"LEASE_LOST");
+        });
+        when(resolver.prepare(renewed)).thenReturn(new TrustedRequestResolver.Prepared("model","input","digest",100,50));
+        var permit=new ModelPermit(single.call(),single.speaker(),single.scope(),renewed,0,single.reservation(),
+                "model","input","digest",50,single.deadlineAt(),
+                com.easyshell.server.ai.team.entity.TeamTypes.ModelPhase.PLANNING,null,null,0);
+        when(consultation.admitCall(any())).thenReturn(permit);
+        when(resolver.resolve(permit)).thenThrow(new IllegalStateException("after admission"));
+        assertEquals(BoundedTeamWorker.TickResult.PROCESSED,worker.executionTick());
+        verify(resolver,times(2)).prepare(any());
+        verify(consultation).admitCall(argThat(admission -> admission.lease().equals(renewed)));
+        verify(consultation,never()).failUnadmitted(any(),any());
+        verifyNoInteractions(model);
+    }
+
+    @Test void firstSuccessfulPreparationDuringRenewalIsRechecked() {
+        var single=prepare();
+        var consultation=mock(com.easyshell.server.ai.team.execution.TeamConsultationService.class);
+        var expiry=mock(TeamConsultationExpiryCandidates.class);
+        var advancing=mock(TeamRootAdvanceCandidates.class);
+        when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work,0,true)));
+        when(candidates.observe(any())).thenReturn(TeamWorkerCandidates.Observation.CURRENT);
+        when(expiry.expired(anyInt())).thenReturn(List.of());
+        when(advancing.readyRoots(anyInt())).thenReturn(List.of());
+        when(consultation.claim(any())).thenReturn(Optional.of(lease));
+        var renewed=new Lease(run,"worker",1,2,now.plusSeconds(50));
+        when(consultation.renew(any())).thenReturn(renewed);
+        var worker=new BoundedTeamWorker(new TeamWorkerOptions(true,"worker",Duration.ofSeconds(30),16),
+                execution,model,resolver,candidates,mapper,task->false,consultation,
+                mock(TeamExpertCommitContext.class),advancing,expiry);
+        var prepared=new TrustedRequestResolver.Prepared("model","input","digest",100,50);
+        when(resolver.prepare(lease)).thenAnswer(invocation -> { worker.maintenanceTick(); return prepared; });
+        when(resolver.prepare(renewed)).thenReturn(prepared);
+        var permit=new ModelPermit(single.call(),single.speaker(),single.scope(),renewed,0,single.reservation(),
+                "model","input","digest",50,single.deadlineAt(),
+                com.easyshell.server.ai.team.entity.TeamTypes.ModelPhase.PLANNING,null,null,0);
+        when(consultation.admitCall(any())).thenReturn(permit);
+        when(resolver.resolve(permit)).thenThrow(new IllegalStateException("after admission"));
+        assertEquals(BoundedTeamWorker.TickResult.PROCESSED,worker.executionTick());
+        verify(resolver,times(2)).prepare(any());
+        verify(consultation).admitCall(argThat(admission -> admission.lease().equals(renewed)));
+        verify(consultation,never()).failUnadmitted(any(),any());
+        verifyNoInteractions(model);
+    }
+
+    @Test void maintenanceRenewsWhileRecheckBlocksAndSecondChangeAbandons() throws Exception {
+        var consultation=mock(com.easyshell.server.ai.team.execution.TeamConsultationService.class);
+        var expiry=mock(TeamConsultationExpiryCandidates.class);
+        var advancing=mock(TeamRootAdvanceCandidates.class);
+        when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work,0,true)));
+        when(candidates.observe(any())).thenReturn(TeamWorkerCandidates.Observation.CURRENT);
+        when(candidates.expired(anyInt())).thenReturn(List.of());
+        when(expiry.expired(anyInt())).thenReturn(List.of());
+        when(advancing.readyRoots(anyInt())).thenReturn(List.of());
+        when(consultation.claim(any())).thenReturn(Optional.of(lease));
+        var renewed=new Lease(run,"worker",1,2,now.plusSeconds(50));
+        var twiceRenewed=new Lease(run,"worker",1,3,now.plusSeconds(60));
+        when(consultation.renew(any())).thenReturn(renewed,twiceRenewed);
+        var worker=new BoundedTeamWorker(new TeamWorkerOptions(true,"worker",Duration.ofSeconds(30),16),
+                execution,model,resolver,candidates,mapper,task->false,consultation,
+                mock(TeamExpertCommitContext.class),advancing,expiry);
+        var entered=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        when(resolver.prepare(lease)).thenAnswer(invocation -> {
+            worker.maintenanceTick();
+            throw new com.easyshell.server.ai.team.service.TeamFailure(409,"LEASE_LOST");
+        });
+        when(resolver.prepare(renewed)).thenAnswer(invocation -> {
+            entered.countDown();
+            if (!release.await(5,TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+            throw new com.easyshell.server.ai.team.service.TeamFailure(409,"BUDGET_EXHAUSTED");
+        });
+        var executionThread=new Thread(worker::executionTick);
+        var maintenanceResult=new AtomicReference<BoundedTeamWorker.TickResult>();
+        var maintenanceThread=new Thread(() -> maintenanceResult.set(worker.maintenanceTick()));
+        executionThread.start();
+        try {
+            assertTrue(entered.await(5,TimeUnit.SECONDS));
+            maintenanceThread.start();
+            maintenanceThread.join(5000);
+            assertFalse(maintenanceThread.isAlive(),"maintenance must not wait for preparation");
+            assertEquals(BoundedTeamWorker.TickResult.PROCESSED,maintenanceResult.get());
+        } finally {
+            release.countDown();
+            executionThread.join(5000);
+            maintenanceThread.join(5000);
+        }
+        assertFalse(executionThread.isAlive());
+        assertFalse(maintenanceThread.isAlive());
+        verify(consultation,times(2)).renew(any());
+        verify(consultation,never()).failUnadmitted(any(),any());
+        verify(consultation,never()).admitCall(any());
+        verify(resolver,times(2)).prepare(any());
+        verifyNoInteractions(model);
+    }
+
+    @Test void consultationPreparationBudgetFailureUsesFixedBudgetCode() {
+        var consultation=mock(com.easyshell.server.ai.team.execution.TeamConsultationService.class);
+        when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work,0,true)));
+        when(consultation.claim(any())).thenReturn(Optional.of(lease));
+        when(resolver.prepare(any())).thenThrow(new com.easyshell.server.ai.team.service.TeamFailure(409,"BUDGET_EXHAUSTED"));
+        var worker=new BoundedTeamWorker(new TeamWorkerOptions(true,"worker",Duration.ofSeconds(30),16),
+                execution,model,resolver,candidates,mapper,task->false,consultation,
+                mock(TeamExpertCommitContext.class),mock(TeamRootAdvanceCandidates.class),mock(TeamConsultationExpiryCandidates.class));
+        assertEquals(BoundedTeamWorker.TickResult.FAILED,worker.executionTick());
+        verify(consultation).failUnadmitted(lease,com.easyshell.server.ai.team.execution.TeamConsultationService.PreparationFailure.BUDGET_EXHAUSTED);
+        verify(consultation,never()).admitCall(any());
+        verifyNoInteractions(model);
+    }
+
     @Test void consultationCandidateWithoutDependenciesFailsBeforeClaimOrModel() {
         when(candidates.queued(1)).thenReturn(List.of(new TeamWorkerCandidates.Queued(work, 0, true)));
         assertEquals(BoundedTeamWorker.TickResult.FAILED, worker(true).executionTick());

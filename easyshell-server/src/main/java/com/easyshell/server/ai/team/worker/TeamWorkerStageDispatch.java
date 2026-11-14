@@ -5,11 +5,13 @@ import com.easyshell.server.ai.team.execution.*;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.util.List;
 import java.util.Objects;
+import lombok.extern.slf4j.Slf4j;
 import static com.easyshell.server.ai.team.execution.TeamConsultationContract.*;
 import static com.easyshell.server.ai.team.execution.TeamExecutionCommands.*;
 import static com.easyshell.server.ai.team.execution.TeamExecutionTypes.*;
 
 /** No registration or parsing: state owns raw planning outcome, REPLY, summary and all transitions. */
+@Slf4j
 public final class TeamWorkerStageDispatch {
     private final TeamExecutionService execution;
     private final TeamConsultationService consultation;
@@ -27,7 +29,7 @@ public final class TeamWorkerStageDispatch {
         var command = new CommitResult(permit.call(), lease, permit.callRevision(), result);
         if (permit.phase() == ModelPhase.SINGLE) { execution.commitResult(command); return; }
         var source = new StageSource(permit.phase(), permit.inputRef(), permit.sourcePlanningCallId(), permit.sourceDecisionDigest());
-        switch (permit.phase()) {
+        try { switch (permit.phase()) {
             case PLANNING -> consultation.commitCoordinatorOutcome(new CommitCoordinatorOutcome(permit.call(), lease,
                     permit.callRevision(), lease.workRevision(), source, result));
             case SUMMARY -> consultation.commitSummaryResult(command);
@@ -37,6 +39,9 @@ public final class TeamWorkerStageDispatch {
                         evidence.slot(), evidence.consultationCallId(), source, command, evidence.rootAdmission()));
             }
             default -> throw new IllegalStateException("UNSUPPORTED_MODEL_PHASE");
+        } } catch (RuntimeException failure) {
+            log.warn("TEAM_STAGE_COMMIT_FAILED phase={} exception={}", permit.phase(), failure.getClass().getSimpleName());
+            throw failure;
         }
     }
 

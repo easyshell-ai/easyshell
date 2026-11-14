@@ -78,6 +78,12 @@
     "loading": "Loading resource conversations"
   },
   "teamChat": {
+    "budget": {
+      "actualUsage": "Budget mode: actual usage",
+      "strict": "Budget mode: strict reservation",
+      "unknown": "Budget mode: not yet reported by the server; cost constraints are unknown.",
+      "actualUsageWarning": "Actual usage mode: input token count and final cost are unknown in advance; each team analysis allows at most 4 model calls. The provider may omit usage, so usage records may be incomplete; reserving 0 tokens does not mean zero cost."
+    },
     "recipients": "Recipients",
     "unknownParticipant": "Unknown participant",
     "untitled": "Team conversation",
@@ -125,6 +131,7 @@
       "cancelling": "Cancellation requested; awaiting confirmation",
       "finished": "Finished",
       "unknownHint": "Verify the actual result. It will not be retried automatically.",
+      "usageOverReservation": "Reported model usage exceeded the reserved allowance.",
       "cancelHint": "A cancellation request does not mean remote execution has stopped.",
       "inspect": "Check status",
       "cancel": "Request cancellation"

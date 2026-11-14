@@ -16,13 +16,13 @@ public final class TeamConsultationPorts {
     public interface Policy {
         void requireEligible(WorkRef root, long initiatorUserId);
         Speaker expert(WorkRef root, ExpertSlot slot);
-        /** Finite maximum token envelopes including counted input and maximum output. */
+        /** Token reservations: strictly positive in STRICT; explicitly zero in ACTUAL_USAGE. */
         Envelopes envelopes(WorkRef root);
     }
     public record Envelopes(long resourceTokens, long safetyTokens, long summaryTokens) {
         public Envelopes {
-            TeamExecutionTypes.positive(resourceTokens); TeamExecutionTypes.positive(safetyTokens);
-            TeamExecutionTypes.positive(summaryTokens);
+            TeamExecutionTypes.nonNegative(resourceTokens); TeamExecutionTypes.nonNegative(safetyTokens);
+            TeamExecutionTypes.nonNegative(summaryTokens);
             Math.addExact(Math.addExact(resourceTokens, safetyTokens), summaryTokens);
         }
     }

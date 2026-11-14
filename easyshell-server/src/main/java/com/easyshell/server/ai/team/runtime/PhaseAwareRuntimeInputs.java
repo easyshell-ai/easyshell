@@ -52,14 +52,14 @@ public final class PhaseAwareRuntimeInputs implements ModelInputs, TrustedReques
             if (phase == ModelPhase.SINGLE) return single.prepare(lease);
             lease(w, lease, true); var root = eligible(w);
             var input = snapshot(w, root, phase); var s = input.snapshot();
-            long envelope = phase == ModelPhase.PLANNING ? available(w) : phase == ModelPhase.EXPERT
+            long envelope = w.getBudgetMode() == TeamBudgetMode.ACTUAL_USAGE ? 0 : phase == ModelPhase.PLANNING ? available(w) : phase == ModelPhase.EXPERT
                     ? ConsultationReservations.expert(w)
                     : ConsultationReservations.summary(em.find(AiTeamCall.class, input.sourcePlanningCallId()), json);
             require(s.reservedTokens() <= envelope, "BUDGET_EXHAUSTED");
             // Children spend their already root-reserved envelope; do not subtract root reservations twice.
             require(w == root || w.getParentReservedTokens() != null && s.reservedTokens() <= w.getParentReservedTokens(),
                     "BUDGET_EXHAUSTED");
-            return new Prepared(s.configurationRef(), s.id(), s.inputDigest(), s.reservedTokens(), s.maxOutputTokens());
+            return new Prepared(s.configurationRef(), s.id(), s.inputDigest(), s.reservedTokens(), s.maxOutputTokens(), s.budgetMode());
         });
     }
     @Override public String bind(CallRef call, String config, String inputId, String digest, long tokens, long output) {
@@ -80,6 +80,7 @@ public final class PhaseAwareRuntimeInputs implements ModelInputs, TrustedReques
             if (phase == ModelPhase.SINGLE) return single.resolve(permit);
             lease(w, permit.lease(), false); var root = eligible(w);
             var input = snapshot(w, root, phase); var s = input.snapshot();
+            require(permit.budgetMode() == s.budgetMode() && permit.reservation().budgetMode() == s.budgetMode(), "INPUT_BINDING_MISMATCH");
             require(Objects.equals(root.getCancellationGeneration(), permit.rootCancellationGeneration())
                     && Objects.equals(input.sourcePlanningCallId(), permit.sourcePlanningCallId())
                     && Objects.equals(input.sourceDecisionDigest(), permit.sourceDecisionDigest()), "PHASE_SOURCE_MISMATCH");
@@ -119,6 +120,7 @@ public final class PhaseAwareRuntimeInputs implements ModelInputs, TrustedReques
     }
     private ConsultationInputStore.PhaseInput snapshot(AiTeamWorkItem w, AiTeamWorkItem root, ModelPhase phase) {
         var input = phases.verified(ref(w), phase); var s = input.snapshot();
+        require(s.budgetMode() == w.getBudgetMode() && w.getBudgetMode() == root.getBudgetMode(), "INPUT_BINDING_MISMATCH");
         if (w.getBindingResourceAgentId() != null) {
             require(bound != null, "BOUND_READ_DISABLED"); var proof = bound.verifyDocument(w); var facts = phases.boundEnvelope(input);
             require(proof.capture().equals(facts.captureRef()) && proof.capture().factsDigest().equals(facts.factsDigest()) && proof.capture().captureId().equals(facts.facts().captureId())

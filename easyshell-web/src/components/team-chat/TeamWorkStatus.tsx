@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { TeamWork } from '../../types/aiTeam';
 import { maskChatSecrets } from '../../utils/chatDisplay';
+import { TeamBudgetNotice } from './TeamConversationHeader';
 import './team-chat.css';
 
 export interface TeamWorkStatusProps {
@@ -33,8 +34,10 @@ export function TeamWorkStatus({ works, onInspectWork, onRequestCancel }: TeamWo
     <ul>{works.map(work => <li key={work.id}>
       <span className="team-chat-note">{maskChatSecrets(work.id)}</span>
       <span>{states[work.state]}{work.outcome && <> · {outcomes[work.outcome]}</>}</span>
+      {work.budgetMode !== undefined && <TeamBudgetNotice budgetMode={work.budgetMode} />}
       {work.outcome === 'UNKNOWN' && <p>{t('teamChat.work.unknownHint', { defaultValue: '请查证实际执行结果；不会自动重试。' })}</p>}
       {work.state === 'CANCELLING' && <p>{t('teamChat.work.cancelHint', { defaultValue: '取消请求不代表远端执行已经停止。' })}</p>}
+      {work.usageOverReservation === true && <p role="status">{t('teamChat.work.usageOverReservation', { defaultValue: '模型报告的用量超出了预留额度。' })}</p>}
       <div className="team-chat-actions">
         {onInspectWork && <button type="button" onClick={() => onInspectWork(work.id)}>{t('teamChat.work.inspect', { defaultValue: '查证状态' })}</button>}
         {onRequestCancel && work.root !== false && work.state !== 'FINISHED' && work.state !== 'CANCELLING' && work.outcome !== 'UNKNOWN' && <button type="button" onClick={() => onRequestCancel(work.id)}>{t('teamChat.work.cancel', { defaultValue: '请求取消' })}</button>}

@@ -23,7 +23,7 @@ public final class RuntimeModelTeamRegistrationProvider implements ModelTeamRegi
         var config = catalog.configuration(registration.templateRef()).orElseThrow(() -> failure("FIXED_CONFIGURATION_UNAVAILABLE"));
         FixedModelConfigurationDigest.requireValid(config);
         require(!"default".equalsIgnoreCase(config.model()) && config.chatCompletionsPath().endsWith("/chat/completions")
-                && catalog.credentialAvailable(config.credential()) && catalog.counter(config).isPresent(), "MODEL_CATALOG_UNAVAILABLE");
+                && catalog.credentialAvailable(config.credential()) && (catalog.budgetMode() == com.easyshell.server.ai.team.model.TeamBudgetMode.ACTUAL_USAGE || catalog.counter(config).isPresent()), "MODEL_CATALOG_UNAVAILABLE");
         return new CoordinatorRegistration(registration.identityId(), registration.registrationKey(), registration.templateRef(),
                 registration.templateVersion(), "team.coordinator");
     }

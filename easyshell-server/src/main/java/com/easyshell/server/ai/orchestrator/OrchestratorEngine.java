@@ -42,7 +42,6 @@ import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Component;
-import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 import reactor.core.scheduler.Schedulers;
@@ -421,9 +420,9 @@ public class OrchestratorEngine {
         } catch (Exception e) {
             if (run.isCancelled()) return;
             run.fail();
-            log.error("Orchestration failed for session {}", request.getSessionId(), e);
+            log.error("Orchestration failed for session {}", request.getSessionId());
             if (!sink.isCancelled()) {
-                sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", e.getMessage())));
+                sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", "Provider request failed")));
                 sink.complete();
             }
         } finally {
@@ -446,9 +445,9 @@ public class OrchestratorEngine {
         int maxConsecutiveErrors = request.getMaxConsecutiveErrors();
         int maxToolCalls = request.getMaxToolCalls();
 
-        if (maxIterations <= 0) maxIterations = agenticConfigService.getInt("ai.orchestrator.max-iterations", 25);
+        if (maxIterations <= 0) maxIterations = agenticConfigService.getInt("ai.orchestrator.max-iterations", 100);
         if (maxConsecutiveErrors <= 0) maxConsecutiveErrors = agenticConfigService.getInt("ai.orchestrator.max-consecutive-errors", 3);
-        if (maxToolCalls <= 0) maxToolCalls = agenticConfigService.getInt("ai.orchestrator.max-tool-calls", 30);
+        if (maxToolCalls <= 0) maxToolCalls = agenticConfigService.getInt("ai.orchestrator.max-tool-calls", 100);
         
         log.info("Agentic loop started with maxIterations={}, maxConsecutiveErrors={}, maxToolCalls={} for session {}",
                 maxIterations, maxConsecutiveErrors, maxToolCalls, request.getSessionId());
@@ -474,16 +473,10 @@ public class OrchestratorEngine {
             StringBuilder iterationText = new StringBuilder();
 
             boolean llmSuccess = false;
-            int llmRetries = iteration > 1 ? 2 : 1; // Allow retry after tool calls
-            boolean retriedAuth = false;
-            for (int attempt = 1; attempt <= llmRetries && !request.getRun().isCancelled(); attempt++) {
-                accumulator = new ToolCallAccumulator();
-                iterationText.setLength(0);
+            if (!request.getRun().isCancelled()) {
                 final ToolCallAccumulator currentAccumulator = accumulator;
                 try {
-                    ChatModel attemptModel = chatModel;
-                    Prompt attemptPrompt = prompt;
-                    Flux<ChatResponse> streamFlux = runStream(() -> attemptModel.stream(attemptPrompt));
+                    Flux<ChatResponse> streamFlux = runStream(() -> chatModel.stream(prompt));
                     streamFlux.doOnNext(chunk -> {
                         if (request.getRun().isCancelled()) return;
                         if (chunk.getResult() == null || chunk.getResult().getOutput() == null) return;
@@ -503,48 +496,11 @@ public class OrchestratorEngine {
                         }
                     }).blockLast();
                     llmSuccess = true;
-                    break;
                 } catch (Exception e) {
-                    if (request.getRun().isCancelled()) break;
-                    if (e instanceof WebClientResponseException wcre) {
-                        log.error("LLM streaming HTTP error {}: body={} | iteration={}, attempt={}/{}, session={}",
-                                wcre.getStatusCode(), wcre.getResponseBodyAsString(),
-                                iteration, attempt, llmRetries, request.getSessionId(), wcre);
-                    } else {
-                        log.error("LLM streaming failed at iteration {}, attempt {}/{} for session {}",
-                                iteration, attempt, llmRetries, request.getSessionId(), e);
-                    }
-                    // On 401 Unauthorized (expired Copilot token), invalidate caches and allow one extra retry
-                    if (!retriedAuth && e.getMessage() != null && e.getMessage().contains("401")) {
-                        log.info("Got 401, invalidating Copilot token cache and retrying for session {}", request.getSessionId());
-                        copilotAuthService.invalidateTokenCache();
-                        chatModelFactory.invalidateCache();
-                        chatModel = chatModelFactory.getChatModel(request.getProvider(), request.getModel());
-                        prompt = new Prompt(messages, chatOptions);
-                        retriedAuth = true;
-                        llmRetries = Math.max(llmRetries, attempt + 1); // ensure at least one more attempt
-                        sink.next(AgentEvent.thinking("Auth token expired, refreshing...", "system"));
-                        try { Thread.sleep(500); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                        continue;
-                    }
-                    if (attempt >= llmRetries) {
+                    if (!request.getRun().isCancelled()) {
+                        log.error("LLM streaming failed at iteration {} for session {}", iteration, request.getSessionId());
                         request.getRun().fail();
-                        String errMsg = e.getMessage();
-                        if (e instanceof WebClientResponseException wcre) {
-                            try {
-                                String body = wcre.getResponseBodyAsString();
-                                com.fasterxml.jackson.databind.JsonNode node = new com.fasterxml.jackson.databind.ObjectMapper()
-                                        .readTree(body);
-                                com.fasterxml.jackson.databind.JsonNode msg = node.at("/error/message");
-                                if (!msg.isMissingNode() && !msg.asText().isEmpty()) {
-                                    errMsg = wcre.getStatusCode() + ": " + msg.asText();
-                                }
-                            } catch (Exception ignored) {}
-                        }
-                        sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", errMsg)));
-                    } else {
-                        sink.next(AgentEvent.thinking("LLM call failed, retrying...", "system"));
-                        try { Thread.sleep(1000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                        sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", "Provider request failed")));
                     }
                 }
             }

@@ -13,6 +13,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.Objects;
 import com.easyshell.server.ai.team.model.FixedModelConfigurationDigest;
+import com.easyshell.server.ai.team.model.TeamBudgetMode;
 import static com.easyshell.server.ai.team.entity.TeamTypes.*;
 
 /** Single policy for locked admission and read-only scheduling hints. Deliberately not a Spring bean. */
@@ -26,8 +27,13 @@ public final class TeamRuntimePolicy implements Admission, Qualification, ModelE
     private final BoundReadFactsPolicy bound;
 
     public record Options(boolean teamEnabled, boolean executionEnabled, long maxRootTokens,
-            long maxInputTokens, int maxOutputTokens, Duration rootTimeout) {
+            long maxInputTokens, int maxOutputTokens, Duration rootTimeout, TeamBudgetMode budgetMode) {
+        public Options(boolean teamEnabled, boolean executionEnabled, long maxRootTokens,
+                long maxInputTokens, int maxOutputTokens, Duration rootTimeout) {
+            this(teamEnabled, executionEnabled, maxRootTokens, maxInputTokens, maxOutputTokens, rootTimeout, TeamBudgetMode.STRICT);
+        }
         public Options {
+            Objects.requireNonNull(budgetMode);
             if (maxRootTokens < 2 || maxInputTokens < 1 || maxOutputTokens < 1 || maxOutputTokens > 100_000
                     || rootTimeout == null || rootTimeout.isNegative() || rootTimeout.isZero()
                     || rootTimeout.compareTo(Duration.ofMinutes(5)) > 0) throw new IllegalArgumentException();
@@ -49,6 +55,7 @@ public final class TeamRuntimePolicy implements Admission, Qualification, ModelE
         this.bound = bound;
     }
     public Options options() { return options; }
+    @Override public TeamBudgetMode budgetMode() { return options.budgetMode(); }
     @Override public boolean enabled() { return options.teamEnabled() && options.executionEnabled(); }
     @Override public void requireEnabled() { require(enabled(), "TEAM_EXECUTION_DISABLED"); }
 
@@ -59,11 +66,13 @@ public final class TeamRuntimePolicy implements Admission, Qualification, ModelE
         require(COORDINATOR_TEMPLATE.equals(template.ref()) && ProfessionalRegistration.TEMPLATE_VERSION.equals(template.version())
                 && template.nonSensitiveSystemPrompt() != null && !template.nonSensitiveSystemPrompt().isBlank(), "TEMPLATE_UNAVAILABLE");
         var config = catalog.configuration(template.ref()).orElseThrow(() -> failure("FIXED_CONFIGURATION_UNAVAILABLE"));
-        var counter = catalog.counter(config).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE"));
         FixedModelConfigurationDigest.requireValid(config);
         require(catalog.credentialAvailable(config.credential()), "CREDENTIAL_VERSION_UNAVAILABLE");
-        require(!"default".equalsIgnoreCase(config.model()) && config.chatCompletionsPath().endsWith("/chat/completions")
-                && counter.id() != null && !counter.id().isBlank(), "TOKEN_COUNTER_UNAVAILABLE");
+        require(!"default".equalsIgnoreCase(config.model()) && config.chatCompletionsPath().endsWith("/chat/completions"), "FIXED_CONFIGURATION_UNAVAILABLE");
+        if (options.budgetMode() == TeamBudgetMode.STRICT) {
+            var counter = catalog.counter(config).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE"));
+            require(counter.id() != null && !counter.id().isBlank(), "TOKEN_COUNTER_UNAVAILABLE");
+        }
         return speaker;
     }
 

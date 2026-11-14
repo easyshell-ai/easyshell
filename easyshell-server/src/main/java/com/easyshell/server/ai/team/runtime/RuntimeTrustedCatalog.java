@@ -7,6 +7,7 @@ import java.util.Optional;
 
 /** Deployment-controlled local catalogue; no network, mutable defaults, tools or raw credentials. */
 public interface RuntimeTrustedCatalog {
+    default com.easyshell.server.ai.team.model.TeamBudgetMode budgetMode() { return com.easyshell.server.ai.team.model.TeamBudgetMode.STRICT; }
     /** Called only for creation after the central model policy enabled check. No store-only fallback. */
     ProfessionalRegistration requireModelReadyRegistration();
 

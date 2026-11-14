@@ -3,6 +3,7 @@ package com.easyshell.server.ai.team.worker;
 import com.easyshell.server.ai.team.execution.TeamExecutionTypes.Lease;
 import com.easyshell.server.ai.team.execution.TeamExecutionTypes.ModelPermit;
 import com.easyshell.server.ai.team.model.TeamModelAdapter;
+import com.easyshell.server.ai.team.model.TeamBudgetMode;
 import java.util.Objects;
 
 /** State/model owners implement this boundary; it never sends a provider request or constructs scope. */
@@ -20,12 +21,18 @@ public interface TrustedRequestResolver {
     TeamModelAdapter.Request resolve(ModelPermit permit);
 
     record Prepared(String modelConfigurationRef, String inputRef, String inputDigest,
-                    long reservedTokens, long maxOutputTokens) {
+                    long reservedTokens, long maxOutputTokens, TeamBudgetMode budgetMode) {
+        public Prepared(String modelConfigurationRef, String inputRef, String inputDigest,
+                        long reservedTokens, long maxOutputTokens) {
+            this(modelConfigurationRef, inputRef, inputDigest, reservedTokens, maxOutputTokens, TeamBudgetMode.STRICT);
+        }
         public Prepared {
+            Objects.requireNonNull(budgetMode);
             for (String value : new String[]{modelConfigurationRef, inputRef, inputDigest}) {
                 if (Objects.requireNonNull(value).isBlank()) throw new IllegalArgumentException();
             }
-            if (reservedTokens < 1 || maxOutputTokens < 1 || maxOutputTokens > reservedTokens) {
+            if (maxOutputTokens < 1 || (budgetMode == TeamBudgetMode.STRICT
+                    ? reservedTokens < 1 || maxOutputTokens > reservedTokens : reservedTokens != 0)) {
                 throw new IllegalArgumentException();
             }
         }

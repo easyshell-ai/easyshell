@@ -10,12 +10,20 @@ public final class TeamExecutionViews {
     public record Work(String id, String sessionId, String topicId, ExecutionState state,
                        ExecutionOutcome outcome, String revision, String activeRunId,
                        String callsAdmitted, String reservedTokens, String consumedTokens,
-                       Instant createdAt, Instant deadlineAt, boolean root) {
+                       Instant createdAt, Instant deadlineAt, boolean root, boolean usageOverReservation,
+                       com.easyshell.server.ai.team.model.TeamBudgetMode budgetMode) {
+        public Work(String id, String sessionId, String topicId, ExecutionState state, ExecutionOutcome outcome,
+                    String revision, String activeRunId, String callsAdmitted, String reservedTokens,
+                    String consumedTokens, Instant createdAt, Instant deadlineAt, boolean root, boolean usageOverReservation) {
+            this(id, sessionId, topicId, state, outcome, revision, activeRunId, callsAdmitted,
+                    reservedTokens, consumedTokens, createdAt, deadlineAt, root, usageOverReservation,
+                    com.easyshell.server.ai.team.model.TeamBudgetMode.STRICT);
+        }
         public Work(String id, String sessionId, String topicId, ExecutionState state, ExecutionOutcome outcome,
                     String revision, String activeRunId, String callsAdmitted, String reservedTokens,
                     String consumedTokens, Instant createdAt, Instant deadlineAt) {
             this(id, sessionId, topicId, state, outcome, revision, activeRunId, callsAdmitted,
-                    reservedTokens, consumedTokens, createdAt, deadlineAt, true);
+                    reservedTokens, consumedTokens, createdAt, deadlineAt, true, false);
         }
     }
     public record Run(String id, String workItemId, String attempt, ExecutionState state,

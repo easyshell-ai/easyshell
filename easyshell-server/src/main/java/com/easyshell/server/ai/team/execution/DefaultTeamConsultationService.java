@@ -2,6 +2,7 @@ package com.easyshell.server.ai.team.execution;
 
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.team.entity.*;
+import com.easyshell.server.ai.team.model.TeamBudgetMode;
 import com.easyshell.server.ai.team.repository.*;
 import com.easyshell.server.ai.team.execution.contract.VerifiedScopeDocument;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
@@ -24,6 +25,7 @@ import static com.easyshell.server.ai.team.execution.TeamConsultationContract.*;
 
 /** V8 transaction state machine. No bean until required runtime/transcript ports are registered. */
 public final class DefaultTeamConsultationService implements TeamConsultationService {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(DefaultTeamConsultationService.class);
     private final EntityManager em;
     private final AiChatSessionRepository sessions;
     private final AiTeamWorkItemRepository works;
@@ -81,7 +83,7 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
             return commitCoordinatorDecision(new CommitCoordinatorDecision(c.initialCall(),c.lease(),
                     c.expectedCallRevision(),c.expectedRootRevision(),c.source(),parsed,usage));
         }
-        return failPlanning(c,result instanceof NotSentFailure?"MODEL_NOT_SENT":result instanceof Uncertain?"MODEL_OUTCOME_UNKNOWN":"MODEL_FAILED");
+        return failPlanning(c,DefaultTeamExecutionService.modelFailureReason(result));
     }
 
     private DecisionResult failPlanning(CommitCoordinatorOutcome c,String reason) {
@@ -143,19 +145,36 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
                 return new DirectResult(view(root),message.messageId(),digest);
             }
             Consult decision=(Consult)c.decision().decision();
-            var envelope=policy.envelopes(ref(root));
-            long tokenTotal=Math.addExact(Math.addExact(envelope.resourceTokens(),envelope.safetyTokens()),envelope.summaryTokens());
-            check(root.getMaxModelCalls()>=4 && root.getMaxCalls()>=6
-                    && root.getCallsAdmittedTotal()==1 && root.getChildrenAdmittedTotal()==0
-                    && tokenTotal<=remaining(root),"BUDGET_EXHAUSTED");
-            call.setResultRefJson(encode(Map.of("summaryReservedTokens",envelope.summaryTokens())));
+            TeamConsultationPorts.Envelopes envelope;
+            try { envelope=policy.envelopes(ref(root)); }
+            catch(TeamFailure failure) {
+                if(!"BUDGET_EXHAUSTED".equals(failure.getMessage())) throw failure;
+                return failPlanningBudget(root,run,call);
+            }
+            if(envelope==null || (root.getBudgetMode()==TeamBudgetMode.ACTUAL_USAGE
+                    ? envelope.resourceTokens()!=0 || envelope.safetyTokens()!=0 || envelope.summaryTokens()!=0
+                    : envelope.resourceTokens()<=0 || envelope.safetyTokens()<=0 || envelope.summaryTokens()<=0)) {
+                return failPlanningBudget(root,run,call);
+            }
+            long resourceTokens=envelope.resourceTokens();
+            long safetyTokens=envelope.safetyTokens();
+            long summaryTokens=envelope.summaryTokens();
+            long tokenTotal;
+            try { tokenTotal=Math.addExact(Math.addExact(resourceTokens,safetyTokens),summaryTokens); }
+            catch(ArithmeticException invalid) { return failPlanningBudget(root,run,call); }
+            if((root.getBudgetMode()==TeamBudgetMode.STRICT && (call.getSettledTokens()>call.getReservedTokens() || tokenTotal>remaining(root)))
+                    || root.getMaxModelCalls()<4 || root.getMaxCalls()<6
+                    || root.getCallsAdmittedTotal()!=1 || root.getChildrenAdmittedTotal()!=0) {
+                return failPlanningBudget(root,run,call);
+            }
+            call.setResultRefJson(encode(Map.of("summaryReservedTokens",summaryTokens)));
             // Reserve exactly two child envelopes and C3 before creating either child.
             root.setReservedModelCalls(Math.addExact(root.getReservedModelCalls(),3));
             root.setReservedTokens(Math.addExact(root.getReservedTokens(),tokenTotal));
             root.setChildrenAdmittedTotal(2L); root.setRoundsStartedTotal(1);
             root.setBudgetRevision(Math.incrementExact(root.getBudgetRevision()));
-            SlotRefs resource=createSlot(root,run,call,base,ExpertSlot.RESOURCE,decision.resourceQuestion(),envelope.resourceTokens(),c.lease());
-            SlotRefs safety=createSlot(root,run,call,base,ExpertSlot.SAFETY,decision.safetyQuestion(),envelope.safetyTokens(),c.lease());
+            SlotRefs resource=createSlot(root,run,call,base,ExpertSlot.RESOURCE,decision.resourceQuestion(),resourceTokens,c.lease());
+            SlotRefs safety=createSlot(root,run,call,base,ExpertSlot.SAFETY,decision.safetyQuestion(),safetyTokens,c.lease());
             finishRun(run,ExecutionOutcome.COMPLETED);
             root.setState(ExecutionState.WAITING_CHILDREN); root.setCollaborationStage(CollaborationStage.CONSULTING);
             root.setActiveRunId(null); clearLease(root); bump(root); bump(call);
@@ -164,10 +183,17 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
         });
     }
 
+    private PlanningFailureResult failPlanningBudget(AiTeamWorkItem root,AiTeamRun run,AiTeamCall call) {
+        call.setResultRefJson(encode(Map.of("planningFailure","BUDGET_EXHAUSTED")));
+        finish(root,run,ExecutionOutcome.FAILED); bump(root); bump(call); events.append(root,run,call);
+        return new PlanningFailureResult(view(root),"BUDGET_EXHAUSTED");
+    }
+
     private SlotRefs createSlot(AiTeamWorkItem root,AiTeamRun planningRun,AiTeamCall planning,
             AiTeamModelInput base,ExpertSlot slot,String question,long tokens,Lease originalRootLease) {
         Speaker expert=policy.expert(ref(root),slot);
         AiTeamWorkItem child=new AiTeamWorkItem();
+        child.setBudgetMode(root.getBudgetMode());
         child.setId(id()); child.setSessionId(root.getSessionId()); child.setTopicId(root.getTopicId());
         child.setExecutionPlan(ExecutionPlan.ONE_ROUND_TWO_EXPERTS); child.setCollaborationStage(CollaborationStage.CONSULTING);
         child.setParentWorkItemId(root.getId()); child.setRootWorkItemId(root.getId()); child.setChildSlot(slot.childSlot());
@@ -189,7 +215,9 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
              child.setScopeSnapshotJson(inherited);
              child.setScopeMembershipRevision(root.getScopeMembershipRevision());
          }
-        child.setBudgetJson(encode(Map.of("maxModelCalls",1,"maxTokens",tokens))); child.setMaxModelCalls(1L);
+        child.setBudgetJson(child.getBudgetMode()==TeamBudgetMode.ACTUAL_USAGE
+                ? encode(Map.of("budgetMode",TeamBudgetMode.ACTUAL_USAGE,"maxModelCalls",1,"tokenLimitEnforced",false))
+                : encode(Map.of("maxModelCalls",1,"maxTokens",tokens))); child.setMaxModelCalls(1L);
         child.setMaxCalls(2L); child.setMaxTokens(tokens); child.setDeadlineAt(root.getDeadlineAt());
         child.setCreatedAt(now()); child.setUpdatedAt(now()); child=works.saveAndFlush(child);
         AiTeamRun run=newRun(child,ExecutionState.QUEUED,1); child.setActiveRunId(run.getId());
@@ -197,6 +225,7 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
         // observe this child's prebuilt active Run, so persist the pointer in a separate flush.
         em.flush();
         AiTeamCall q=new AiTeamCall(); q.setId(id()); q.setSessionId(child.getSessionId()); q.setTopicId(child.getTopicId());
+        q.setBudgetMode(child.getBudgetMode());
         q.setWorkItemId(child.getId()); q.setRunId(run.getId()); q.setCallKind(CallKind.CONSULTATION); q.setModelPhase(null);
         q.setParentCallId(planning.getId()); q.setRequesterWorkItemId(root.getId());
         q.setRecipientParticipantId(expert.participantId()); q.setRequesterParticipantId(root.getExecutionOwnerId());
@@ -281,8 +310,40 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
         });
     }
 
-    @Override public ModelPermit admitCall(AdmitCall c) {
+    @Override public WorkView failUnadmitted(Lease lease, PreparationFailure reason) {
+        Objects.requireNonNull(reason);
         return fresh(() -> {
+            var pair=lockExecutionWork(lease.run().work(),ResourceScopeVerifier.Purpose.RESULT_COMMIT);
+            var root=pair.get(0); var work=pair.get(1);
+            eligible(root); requireLease(work,lease);
+            var run=lockRun(work,lease.run().runId());
+            check(run.getState()==ExecutionState.RUNNING,"INVALID_TRANSITION");
+            check(em.createQuery("select count(c) from AiTeamCall c where c.sessionId=:s and c.runId=:r and c.callKind=:k",Long.class)
+                    .setParameter("s",work.getSessionId()).setParameter("r",run.getId())
+                    .setParameter("k",CallKind.MODEL).getSingleResult()==0,"PHASE_ALREADY_ADMITTED");
+            AiTeamCall q=null;
+            if(work!=root) {
+                check(root.getState()==ExecutionState.WAITING_CHILDREN && root.getCollaborationStage()==CollaborationStage.CONSULTING
+                        && Objects.equals(work.getRootCancellationGeneration(),root.getCancellationGeneration()),"TREE_CANCELLED");
+                q=lockCall(work,run,consultation(work).getId());
+                check(q.getStatus()==CallStatus.RUNNING,"INVALID_CONSULTATION_CALL");
+                q.setStatus(CallStatus.FAILED); q.setErrorReason(reason.name());
+                q.setSettlementState(SettlementState.SETTLED); q.setSettlementRevision(Math.incrementExact(q.getSettlementRevision()));
+                q.setFinishedAt(now()); bump(q); releaseUnadmittedChild(root,work);
+            } else if(root.getCollaborationStage()==CollaborationStage.SUMMARIZING) {
+                root.setReservedTokens(Math.subtractExact(root.getReservedTokens(),summaryReservation(root)));
+                root.setReservedModelCalls(Math.subtractExact(root.getReservedModelCalls(),1));
+                root.setBudgetRevision(Math.incrementExact(root.getBudgetRevision()));
+            } else check(root.getCollaborationStage()==CollaborationStage.PLANNING,"INVALID_MODEL_STAGE");
+            finish(work,run,ExecutionOutcome.FAILED); bump(work);
+            if(work!=root) bump(root);
+            events.append(work,run,q); if(work!=root) events.append(root,null,null);
+            return view(work);
+        });
+    }
+
+    @Override public ModelPermit admitCall(AdmitCall c) {
+        ModelPermit permit=fresh(() -> {
             var pair=lockExecutionWork(c.lease().run().work(),ResourceScopeVerifier.Purpose.MODEL_ADMISSION); var root=pair.get(0); var work=pair.get(1);
             eligible(root); requireLease(work,c.lease()); var run=lockRun(work,c.lease().run().runId());
             check(run.getState()==ExecutionState.RUNNING,"INVALID_TRANSITION");
@@ -293,20 +354,29 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
                         || (phase==ModelPhase.SUMMARY && root.getCollaborationStage()==CollaborationStage.SUMMARIZING)
                     : root.getState()==ExecutionState.WAITING_CHILDREN
                         && root.getCollaborationStage()==CollaborationStage.CONSULTING
-                        && Objects.equals(work.getRootCancellationGeneration(),root.getCancellationGeneration()),"INVALID_MODEL_STAGE");
+                         && Objects.equals(work.getRootCancellationGeneration(),root.getCancellationGeneration()),"INVALID_MODEL_STAGE");
             var input=source(work,phase,null);
+            check(c.budgetMode()==work.getBudgetMode(),"RELATION_MISMATCH");
             check(input.getId().equals(c.inputRef()) && input.getInputDigest().equals(c.inputDigest())
                     && input.getMaxOutputTokens()==c.maxOutputTokens()
-                    && Math.addExact(input.getInputTokenCount(),input.getMaxOutputTokens())<=c.reservedTokens(),"RELATION_MISMATCH");
+                    && DefaultTeamExecutionService.validInputBudget(work,input,c.reservedTokens()),"RELATION_MISMATCH");
             check(em.createQuery("select count(c) from AiTeamCall c where c.workItemId=:w and c.callKind=:k and c.modelPhase=:p",Long.class)
                     .setParameter("w",work.getId()).setParameter("k",CallKind.MODEL).setParameter("p",phase).getSingleResult()==0,"PHASE_ALREADY_ADMITTED");
             long envelope=phase==ModelPhase.EXPERT?work.getParentReservedTokens():phase==ModelPhase.SUMMARY?summaryReservation(root):c.reservedTokens();
-            check(c.reservedTokens()<=envelope
-                    && Math.addExact(root.getReservedModelCalls(),root.getConsumedModelCalls())<=root.getMaxModelCalls()
-                    && root.getCallsAdmittedTotal()<root.getMaxCalls(),"BUDGET_EXHAUSTED");
+            boolean budgetRejected=(root.getBudgetMode()==TeamBudgetMode.STRICT && (hasOverReservation(root) || c.reservedTokens()>envelope))
+                    || Math.addExact(root.getReservedModelCalls(),root.getConsumedModelCalls())>root.getMaxModelCalls()
+                    || root.getCallsAdmittedTotal()>=root.getMaxCalls()
+                    || (phase==ModelPhase.PLANNING && (Math.addExact(root.getReservedModelCalls(),root.getConsumedModelCalls())>=root.getMaxModelCalls()
+                            || (root.getBudgetMode()==TeamBudgetMode.STRICT && c.reservedTokens()>remaining(root))))
+                    || (work!=root && work.getCallsAdmittedTotal()>=work.getMaxCalls());
+            if(budgetRejected) {
+                check(em.createQuery("select count(c) from AiTeamCall c where c.sessionId=:s and c.runId=:r and c.callKind=:k",Long.class)
+                        .setParameter("s",work.getSessionId()).setParameter("r",run.getId())
+                        .setParameter("k",CallKind.MODEL).getSingleResult()==0,"PHASE_ALREADY_ADMITTED");
+                rejectOverBudgetAdmission(root,work,run,phase);
+                return null;
+            }
             if(phase==ModelPhase.PLANNING) {
-                check(Math.addExact(root.getReservedModelCalls(),root.getConsumedModelCalls())<root.getMaxModelCalls(),"BUDGET_EXHAUSTED");
-                check(c.reservedTokens()<=remaining(root),"BUDGET_EXHAUSTED");
                 root.setReservedModelCalls(Math.incrementExact(root.getReservedModelCalls()));
                 root.setReservedTokens(Math.addExact(root.getReservedTokens(),c.reservedTokens()));
             } else {
@@ -316,11 +386,11 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
             }
             root.setCallsAdmittedTotal(Math.incrementExact(root.getCallsAdmittedTotal())); root.setBudgetRevision(Math.incrementExact(root.getBudgetRevision()));
             if(work!=root) {
-                check(work.getCallsAdmittedTotal()<work.getMaxCalls(),"BUDGET_EXHAUSTED");
                 work.setCallsAdmittedTotal(Math.incrementExact(work.getCallsAdmittedTotal()));
                 check(work.getRootCancellationGeneration().equals(root.getCancellationGeneration()),"TREE_CANCELLED");
             }
             var call=new AiTeamCall(); call.setId(id()); call.setSessionId(work.getSessionId()); call.setTopicId(work.getTopicId());
+            call.setBudgetMode(work.getBudgetMode());
             call.setWorkItemId(work.getId()); call.setRunId(run.getId()); call.setCallKind(CallKind.MODEL); call.setModelPhase(phase);
             call.setStatus(CallStatus.RUNNING); call.setScopeSnapshotId(work.getScopeSnapshotId()); call.setModelInputId(input.getId());
             call.setAdmissionFence(work.getFenceToken());
@@ -335,9 +405,30 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
             return new ModelPermit(new CallRef(new RunRef(ref(work),run.getId()),call.getId()),
                     new Speaker(call.getSpeakerParticipantId(),call.getSpeakerAgentIdentityId()),
                     verifiedScope(work),
-                    lease(work),call.getRevision(),new Reservation(call.getReservationId(),call.getReservedTokens()),c.modelConfigurationRef(),input.getId(),input.getInputDigest(),
-                    input.getMaxOutputTokens(),root.getDeadlineAt().toInstant(ZoneOffset.UTC),phase,input.getSourcePlanningCallId(),input.getSourceDecisionDigest(),root.getCancellationGeneration());
+                    lease(work),call.getRevision(),new Reservation(call.getReservationId(),call.getReservedTokens(),work.getBudgetMode()),c.modelConfigurationRef(),input.getId(),input.getInputDigest(),
+                    input.getMaxOutputTokens(),root.getDeadlineAt().toInstant(ZoneOffset.UTC),phase,input.getSourcePlanningCallId(),input.getSourceDecisionDigest(),root.getCancellationGeneration(),work.getBudgetMode());
         });
+        if(permit==null) throw failure("BUDGET_EXHAUSTED");
+        return permit;
+    }
+
+    private void rejectOverBudgetAdmission(AiTeamWorkItem root,AiTeamWorkItem work,AiTeamRun run,ModelPhase phase) {
+        if(phase==ModelPhase.EXPERT) {
+            var q=lockCall(work,run,consultation(work).getId());
+            check(q.getStatus()==CallStatus.RUNNING,"INVALID_CONSULTATION_CALL");
+            q.setStatus(CallStatus.FAILED); q.setErrorReason("BUDGET_EXHAUSTED");
+            q.setSettlementState(SettlementState.SETTLED); q.setSettlementRevision(Math.incrementExact(q.getSettlementRevision()));
+            q.setFinishedAt(now()); bump(q);
+            releaseUnadmittedChild(root,work);
+            finish(work,run,ExecutionOutcome.FAILED); bump(work); bump(root);
+            events.append(work,run,q); events.append(root,null,null);
+        } else if(phase==ModelPhase.SUMMARY) {
+            root.setReservedTokens(Math.subtractExact(root.getReservedTokens(),summaryReservation(root)));
+            root.setReservedModelCalls(Math.subtractExact(root.getReservedModelCalls(),1));
+            root.setBudgetRevision(Math.incrementExact(root.getBudgetRevision()));
+            finish(root,run,ExecutionOutcome.FAILED); bump(root); events.append(root,run,null);
+        } else { check(phase==ModelPhase.PLANNING,"INVALID_MODEL_STAGE");
+            finish(root,run,ExecutionOutcome.FAILED); bump(root); events.append(root,run,null); }
     }
 
     @Override public WorkView commitSummaryResult(CommitResult c) {
@@ -349,6 +440,8 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
                     && call.getStatus()==CallStatus.RUNNING && call.getRevision()==c.expectedCallRevision()
                     && call.getAdmissionFence()==c.lease().fence(),"LEASE_LOST");
             var result=c.result(); boolean answered=result instanceof Answer || result instanceof AnswerUnknownUsage;
+            String failureReason=DefaultTeamExecutionService.modelFailureReason(result);
+            if(failureReason!=null) call.setErrorReason(failureReason);
             if(result instanceof Uncertain) { call.setStatus(CallStatus.UNKNOWN); call.setFinishedAt(now()); finish(root,run,ExecutionOutcome.UNKNOWN); }
             else {
                 if(result instanceof Answer a) settleModel(root,root,call,new ReportedUsage(a.usage()));
@@ -389,7 +482,7 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
     }
 
     @Override public WorkView commitExpertResult(CommitExpertResult c) {
-        return fresh(() -> {
+        try { return fresh(() -> {
             AiTeamWorkItem root=lockRoot(c.root(),ResourceScopeVerifier.Purpose.RESULT_COMMIT); eligible(root);
             check(root.getState()==ExecutionState.WAITING_CHILDREN && root.getCollaborationStage()==CollaborationStage.CONSULTING
                     && root.getCancellationGeneration()==c.rootGeneration(),"TREE_CANCELLED");
@@ -414,6 +507,8 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
             AiTeamModelInput input=source(child,ModelPhase.EXPERT,c.source());
             check(Objects.equals(input.getId(),model.getModelInputId()) && Objects.equals(input.getConsultationCallId(),q.getId()),"RELATION_MISMATCH");
             ModelResult result=c.modelResult().result(); boolean answered=result instanceof Answer || result instanceof AnswerUnknownUsage;
+            String failureReason=DefaultTeamExecutionService.modelFailureReason(result);
+            if(failureReason!=null) { model.setErrorReason(failureReason); q.setErrorReason(failureReason); }
             if(result instanceof Uncertain) {
                 model.setStatus(CallStatus.UNKNOWN); model.setFinishedAt(now());
                 q.setStatus(CallStatus.UNKNOWN); q.setFinishedAt(now());
@@ -434,11 +529,23 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
                 q.setStatus(answered?CallStatus.SUCCEEDED:CallStatus.FAILED); q.setSettlementState(SettlementState.SETTLED);
                 q.setSettlementRevision(Math.incrementExact(q.getSettlementRevision())); q.setFinishedAt(now());
                 finish(child,run,answered?ExecutionOutcome.COMPLETED:ExecutionOutcome.FAILED);
-                settleChildEnvelope(root,child);
+                if(model.getSettlementState()==SettlementState.SETTLED) settleChildEnvelope(root,child);
             }
             bump(model); bump(q); bump(child); bump(root); events.append(child,run,model); events.append(root,null,null);
             return view(child);
-        });
+        }); } catch (RuntimeException failure) {
+            LOG.warn("TEAM_EXPERT_COMMIT_FAILED category={} type={}", safeFailure(failure), failure.getClass().getSimpleName());
+            throw failure;
+        }
+    }
+
+    private static String safeFailure(RuntimeException failure) {
+        if (!(failure instanceof TeamFailure)) return "OTHER";
+        return switch (failure.getMessage()) {
+            case "BUDGET_EXHAUSTED", "LEASE_LOST", "REVISION_CONFLICT", "TREE_CANCELLED",
+                    "RELATION_MISMATCH", "INVALID_EXPERT_CALL", "ROOT_ADMISSION_MISMATCH" -> failure.getMessage();
+            default -> "OTHER";
+        };
     }
 
     @Override public AdvanceResult advanceRoot(AdvanceRoot c) {
@@ -535,6 +642,7 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
                 owner.setBudgetRevision(Math.incrementExact(owner.getBudgetRevision())); bump(owner);
             }
             call.setSettledTokens(tokens); call.setUsageStatus(UsageStatus.REPORTED); call.setUsageJson(encode(c.usage()));
+            markOverReservation(work,call,tokens);
             call.setSettlementState(SettlementState.SETTLED); call.setSettlementRevision(Math.incrementExact(call.getSettlementRevision()));
             call.setUsageRevision(Math.incrementExact(call.getUsageRevision())); bump(call);
             if(work!=root) settleChildEnvelope(root,work);
@@ -547,6 +655,7 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
     private WorkView terminateTree(AiTeamWorkItem root,LifecycleActor actor,ExecutionOutcome knownOutcome) {
             var children=children(root);
             long summaryEnvelope=0;
+            boolean releaseSummary=false;
             if(root.getCollaborationStage()==CollaborationStage.CONSULTING
                     || root.getCollaborationStage()==CollaborationStage.SUMMARIZING) {
                 // The reservation belongs to the planning decision until an actual SUMMARY Call
@@ -554,7 +663,7 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
                 long admitted=em.createQuery("select count(c) from AiTeamCall c where c.sessionId=:s and c.workItemId=:w and c.callKind=:k and c.modelPhase=:p",Long.class)
                         .setParameter("s",root.getSessionId()).setParameter("w",root.getId())
                         .setParameter("k",CallKind.MODEL).setParameter("p",ModelPhase.SUMMARY).getSingleResult();
-                if(admitted==0) summaryEnvelope=summaryReservation(root);
+                if(admitted==0) { summaryEnvelope=summaryReservation(root); releaseSummary=true; }
             }
             List<AiTeamWorkItem> tree=new ArrayList<>(); tree.add(root); tree.addAll(children);
             Map<String,AiTeamRun> activeRuns=new HashMap<>();
@@ -575,7 +684,7 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
             root.setCancellationGeneration(Math.incrementExact(root.getCancellationGeneration()));
             List<AiTeamWorkItem> changed=new ArrayList<>();
             Map<String,List<AiTeamCall>> changedCalls=new HashMap<>();
-            if(summaryEnvelope>0) {
+            if(releaseSummary) {
                 root.setReservedTokens(Math.subtractExact(root.getReservedTokens(),summaryEnvelope));
                 root.setReservedModelCalls(Math.subtractExact(root.getReservedModelCalls(),1));
                 root.setBudgetRevision(Math.incrementExact(root.getBudgetRevision()));
@@ -630,6 +739,8 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
 
     private DecisionResult persistedDecision(AiTeamWorkItem root,AiTeamRun run,AiTeamCall call,Decision decision) {
         if(decision instanceof Direct) return new DirectResult(view(root),jsonField(call.getResultRefJson(),"messageId"),call.getDecisionDigest());
+        if("BUDGET_EXHAUSTED".equals(optionalJsonField(call.getResultRefJson(),"planningFailure")))
+            return new PlanningFailureResult(view(root),"BUDGET_EXHAUSTED");
         var children=children(root); check(children.size()==2,"INVALID_EXPERT_SLOTS");
         return new ConsultationBatch(view(root),call.getDecisionDigest(),slotRefs(children.get(0),ExpertSlot.RESOURCE),slotRefs(children.get(1),ExpertSlot.SAFETY));
     }
@@ -703,7 +814,7 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
     private AiTeamWorkItem lockChild(AiTeamWorkItem root,String id) {
         var child=works.findBySessionIdAndIdForUpdate(root.getSessionId(),id).orElseThrow(()->failure("WORK_ITEM_NOT_FOUND"));
         check(root.getId().equals(child.getParentWorkItemId()) && root.getId().equals(child.getRootWorkItemId())
-                && root.getTopicId().equals(child.getTopicId()),"RELATION_MISMATCH");
+                && root.getTopicId().equals(child.getTopicId()) && child.getBudgetMode()==root.getBudgetMode(),"RELATION_MISMATCH");
         if(root.getBindingResourceAgentId()==null) check(Integer.valueOf(1).equals(child.getScopeSchemaVersion())
                 && Objects.equals(root.getScopeDigest(),child.getScopeDigest())
                 && root.getScopeDigest()!=null && Objects.equals(root.getScopeSnapshotId(),child.getParentScopeSnapshotId())
@@ -736,10 +847,12 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
     }
     private AiTeamCall lockCall(AiTeamWorkItem w,AiTeamRun r,String id) {
         var c=calls.findBySessionIdAndIdForUpdate(w.getSessionId(),id).orElseThrow(()->failure("CALL_NOT_FOUND"));
-        check(w.getId().equals(c.getWorkItemId()) && r.getId().equals(c.getRunId()) && w.getTopicId().equals(c.getTopicId()),"RELATION_MISMATCH"); return c;
+        check(w.getId().equals(c.getWorkItemId()) && r.getId().equals(c.getRunId()) && w.getTopicId().equals(c.getTopicId())
+                && c.getBudgetMode()==w.getBudgetMode(),"RELATION_MISMATCH"); return c;
     }
     private AiTeamModelInput source(AiTeamWorkItem w,ModelPhase phase,StageSource expected) {
         var input=inputs.findBySessionIdAndWorkItemIdAndModelPhase(w.getSessionId(),w.getId(),phase).orElseThrow(()->failure("INPUT_NOT_FOUND"));
+        check(input.getBudgetMode()==w.getBudgetMode(),"RELATION_MISMATCH");
         if(expected!=null) check(input.getId().equals(expected.inputSnapshotId()) && phase==expected.phase()
                 && Objects.equals(input.getSourcePlanningCallId(),expected.sourcePlanningCallId())
                 && Objects.equals(input.getSourceDecisionDigest(),expected.sourceDecisionDigest()),"RELATION_MISMATCH");
@@ -771,8 +884,17 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
                 w.setConsumedTokens(Math.addExact(w.getConsumedTokens(),tokens));
             }
             call.setSettledTokens(tokens); call.setUsageStatus(UsageStatus.REPORTED); call.setUsageJson(encode(reported.usage()));
+            markOverReservation(work,call,tokens);
             call.setUsageRevision(Math.incrementExact(call.getUsageRevision())); call.setSettlementState(SettlementState.SETTLED);
         } else { call.setUsageStatus(UsageStatus.UNKNOWN); call.setUsageJson(encode(Map.of("status","UNKNOWN"))); }
+    }
+    private void markOverReservation(AiTeamWorkItem work,AiTeamCall call,long tokens) {
+        if(work.getBudgetMode()==TeamBudgetMode.STRICT && tokens>call.getReservedTokens() && call.getErrorReason()==null) call.setErrorReason("USAGE_EXCEEDS_RESERVATION");
+    }
+    private boolean hasOverReservation(AiTeamWorkItem root) {
+        return em.createQuery("select count(c) from AiTeamCall c, AiTeamWorkItem w where c.sessionId=:s and w.sessionId=:s and c.workItemId=w.id and w.rootWorkItemId=:root and c.callKind=:kind and c.settledTokens>c.reservedTokens",Long.class)
+                .setParameter("s",root.getSessionId()).setParameter("root",root.getId())
+                .setParameter("kind",CallKind.MODEL).getSingleResult()>0;
     }
     private void settleNotSent(AiTeamWorkItem root,AiTeamWorkItem child,AiTeamCall call) {
         settleModel(root,child,call,new UnknownUsage());
@@ -821,7 +943,7 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
                 .setParameter("s",root.getSessionId()).setParameter("w",root.getId()).setParameter("p",ModelPhase.PLANNING).setMaxResults(2).getResultList();
         check(planning.size()==1,"INVALID_PLANNING_CALL");
         try { long reserved=json.readTree(planning.get(0).getResultRefJson()).path("summaryReservedTokens").longValue();
-            check(reserved>0,"INVALID_RESERVATION"); return reserved;
+            check(root.getBudgetMode()==TeamBudgetMode.ACTUAL_USAGE?reserved==0:reserved>0,"INVALID_RESERVATION"); return reserved;
         } catch(Exception invalid) { throw failure("INVALID_RESERVATION"); }
     }
     private LocalDateTime now() {
@@ -834,6 +956,10 @@ public final class DefaultTeamConsultationService implements TeamConsultationSer
     private String decisionJson(Decision d) { return d instanceof Direct direct?encode(Map.of("type","DIRECT","answer",direct.answer()))
             :encode(Map.of("type","CONSULT","resourceQuestion",((Consult)d).resourceQuestion(),"safetyQuestion",((Consult)d).safetyQuestion())); }
     private String jsonField(String value,String key) { try{String field=json.readTree(value).path(key).textValue(); required(field); return field;}catch(Exception e){throw failure("RELATION_MISMATCH");} }
+    private String optionalJsonField(String value,String key) {
+        if(value==null) return null;
+        try { return json.readTree(value).path(key).textValue(); } catch(Exception e) { throw failure("RELATION_MISMATCH"); }
+    }
     private <T>T fresh(Supplier<T> body) { check(!TransactionSynchronizationManager.isActualTransactionActive(),"AMBIENT_TRANSACTION_FORBIDDEN"); return tx.execute(status->body.get()); }
     private static String id(){return UUID.randomUUID().toString();}
     private static void check(boolean condition,String reason){if(!condition)throw failure(reason);}

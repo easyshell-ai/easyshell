@@ -15,6 +15,7 @@ public final class FixedRuntimeTrustedCatalog implements RuntimeTrustedCatalog {
     private final List<VerifiedCounter> counters;
     private final String selectedCounterId;
     private final Predicate<CredentialReference> credentialVersions;
+    private final TeamBudgetMode budgetMode;
 
     /** Predicate MUST check this exact model/protocol; no wildcard/unknown tokenizer production entries. */
     public record VerifiedCounter(Predicate<FixedModelConfiguration> supports, TokenCounter counter) {
@@ -28,7 +29,13 @@ public final class FixedRuntimeTrustedCatalog implements RuntimeTrustedCatalog {
     }
     public FixedRuntimeTrustedCatalog(List<Entry> templates, List<VerifiedCounter> counters,
             String selectedCounterId, Predicate<CredentialReference> credentialVersions) {
-        this.counters = List.copyOf(counters); this.selectedCounterId = Objects.requireNonNull(selectedCounterId);
+        this(templates, counters, selectedCounterId, credentialVersions, TeamBudgetMode.STRICT);
+    }
+    public FixedRuntimeTrustedCatalog(List<Entry> templates, List<VerifiedCounter> counters,
+            String selectedCounterId, Predicate<CredentialReference> credentialVersions, TeamBudgetMode budgetMode) {
+        this.budgetMode = Objects.requireNonNull(budgetMode);
+        this.counters = List.copyOf(counters); this.selectedCounterId = selectedCounterId;
+        if (budgetMode == TeamBudgetMode.STRICT) Objects.requireNonNull(selectedCounterId);
         this.credentialVersions = Objects.requireNonNull(credentialVersions);
         var controlled = List.of(ProfessionalRegistration.coordinator(), ProfessionalRegistration.operations(), ProfessionalRegistration.security());
         Map<String, Entry> values = new LinkedHashMap<>();
@@ -47,7 +54,7 @@ public final class FixedRuntimeTrustedCatalog implements RuntimeTrustedCatalog {
     }
     @Override public ProfessionalRegistration requireModelReadyRegistration() {
         var configuration = entries.get(ProfessionalRegistration.TEMPLATE_REF).configuration();
-        require(counter(configuration).isPresent() && credentialAvailable(configuration.credential()), "MODEL_CATALOG_UNAVAILABLE");
+        require((budgetMode == TeamBudgetMode.ACTUAL_USAGE || counter(configuration).isPresent()) && credentialAvailable(configuration.credential()), "MODEL_CATALOG_UNAVAILABLE");
         return ProfessionalRegistration.coordinator();
     }
     @Override public Optional<Template> template(String ref) {
@@ -57,6 +64,7 @@ public final class FixedRuntimeTrustedCatalog implements RuntimeTrustedCatalog {
         return Optional.ofNullable(entries.get(ref)).map(Entry::configuration);
     }
     @Override public Optional<TokenCounter> counter(FixedModelConfiguration config) { return counter(config, selectedCounterId); }
+    @Override public TeamBudgetMode budgetMode() { return budgetMode; }
     @Override public Optional<TokenCounter> counter(FixedModelConfiguration config, String id) {
         FixedModelConfigurationDigest.requireValid(config);
         var matches = counters.stream().filter(c -> Objects.equals(id, c.counter().id()) && c.supports().test(config)).toList();

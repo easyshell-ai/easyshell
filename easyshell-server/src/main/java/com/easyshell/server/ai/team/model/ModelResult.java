@@ -9,7 +9,7 @@ import java.util.Objects;
  * delivery or remote exit. UNKNOWN after possible sending requires conservative reservation.
  */
 public record ModelResult(String text, Status status, Usage usage, boolean requestMayHaveBeenSent) {
-    public enum Status { SUCCESS, CANCELLED, TIMED_OUT, TOOL_REQUEST_REJECTED, BUDGET_EXCEEDED, FAILED }
+    public enum Status { SUCCESS, TRUNCATED, CANCELLED, TIMED_OUT, TOOL_REQUEST_REJECTED, BUDGET_EXCEEDED, FAILED }
     public record Usage(boolean known, Integer promptTokens, Integer completionTokens, Integer totalTokens) {
         public static final Usage UNKNOWN = new Usage(false, null, null, null);
         public Usage {

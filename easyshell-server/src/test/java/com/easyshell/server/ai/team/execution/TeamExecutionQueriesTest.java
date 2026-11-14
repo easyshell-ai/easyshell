@@ -44,11 +44,45 @@ class TeamExecutionQueriesTest {
         fixture();
         var work = em.find(AiTeamWorkItem.class, "w");
         work.setRootWorkItemId("w");
+        @SuppressWarnings("unchecked") TypedQuery<String> usage = mock(TypedQuery.class);
+        when(em.createQuery(anyString(), eq(String.class))).thenReturn(usage);
+        when(usage.setParameter(anyString(), any())).thenReturn(usage);
+        when(usage.getResultList()).thenReturn(List.of());
         assertTrue(queries.work("s", "w", b).root());
         work.setRootWorkItemId("root");
         work.setParentWorkItemId("root");
         assertFalse(queries.work("s", "w", b).root());
         assertThrows(TeamFailure.class, () -> queries.cancellationTarget("s", "w", b));
+    }
+
+    @Test void overReservationIsBatchedAndScopedToRootSessionTopicAndReportedModelUsage() {
+        fixture();
+        @SuppressWarnings("unchecked") TypedQuery<AiTeamWorkItem> page = mock(TypedQuery.class);
+        @SuppressWarnings("unchecked") TypedQuery<String> usage = mock(TypedQuery.class);
+        when(em.createQuery(anyString(), eq(AiTeamWorkItem.class))).thenReturn(page);
+        when(em.createQuery(anyString(), eq(String.class))).thenReturn(usage);
+        when(page.setParameter(anyString(), any())).thenReturn(page);
+        when(page.setMaxResults(anyInt())).thenReturn(page);
+        when(usage.setParameter(anyString(), any())).thenReturn(usage);
+        var root = new AiTeamWorkItem(); root.setId("root"); root.setRootWorkItemId("root");
+        var child = new AiTeamWorkItem(); child.setId("child"); child.setRootWorkItemId("root"); child.setParentWorkItemId("root");
+        var other = new AiTeamWorkItem(); other.setId("other"); other.setRootWorkItemId("other");
+        when(page.getResultList()).thenReturn(List.of(root, child, other));
+        when(usage.getResultList()).thenReturn(List.of("root"));
+        var result = queries.works("s", "t", 10, null, b);
+        assertTrue(result.items().get(0).usageOverReservation());
+        assertFalse(result.items().get(1).usageOverReservation());
+        assertFalse(result.items().get(2).usageOverReservation());
+        var jpql = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(em).createQuery(jpql.capture(), eq(String.class));
+        assertTrue(jpql.getValue().contains("child.sessionId=root.sessionId"));
+        assertTrue(jpql.getValue().contains("child.topicId=root.topicId"));
+        assertTrue(jpql.getValue().contains("c.topicId=child.topicId"));
+        assertTrue(jpql.getValue().contains("c.settledTokens>c.reservedTokens"));
+        verify(usage).setParameter("roots", List.of("root", "other"));
+        verify(usage).setParameter("s", "s");
+        verify(usage).setParameter("kind", TeamTypes.CallKind.MODEL);
+        verify(usage).setParameter("usage", TeamTypes.UsageStatus.REPORTED);
     }
 
     @Test void anonymousDisabledAndAgentCredentialCannotRead() {

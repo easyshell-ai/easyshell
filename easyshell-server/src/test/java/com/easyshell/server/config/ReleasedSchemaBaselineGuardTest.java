@@ -45,12 +45,12 @@ class ReleasedSchemaBaselineGuardTest {
         var legacy = source();
         new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(legacy);
         var legacyFlyway = flyway(legacy);
-        assertEquals(18, legacyFlyway.migrate().migrationsExecuted);
+        assertEquals(19, legacyFlyway.migrate().migrationsExecuted);
         assertCurrentMigrationVersions(legacyFlyway);
         assertEquals(1, new JdbcTemplate(legacy).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
         var fresh = source();
         var freshFlyway = flyway(fresh);
-        assertEquals(19, freshFlyway.migrate().migrationsExecuted);
+        assertEquals(20, freshFlyway.migrate().migrationsExecuted);
         assertCurrentMigrationVersions(freshFlyway);
         assertEquals(0, new JdbcTemplate(fresh).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
     }
@@ -58,7 +58,7 @@ class ReleasedSchemaBaselineGuardTest {
     private void assertCurrentMigrationVersions(Flyway flyway) {
         assertEquals(List.of("1.1.2", "1.2.0", "1.2.1", "1.2.2", "1.2.3", "1.2.4", "1.2.4.1",
                         "1.2.5", "1.2.5.1", "1.2.6", "1.2.6.1", "1.2.7", "1.2.7.1", "1.2.8",
-                        "1.2.8.1", "1.2.9", "1.2.10", "1.2.11", "1.2.11.1"),
+                        "1.2.8.1", "1.2.9", "1.2.10", "1.2.11", "1.2.11.1", "1.2.12"),
                 Arrays.stream(flyway.info().all()).map(info -> info.getVersion().toString()).distinct().toList());
     }
 

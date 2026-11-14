@@ -4,6 +4,8 @@ import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.team.entity.*;
+import com.easyshell.server.ai.team.model.TeamBudgetMode;
+import com.easyshell.server.ai.team.model.InputCountStatus;
 import com.easyshell.server.ai.team.repository.*;
 import com.easyshell.server.ai.team.service.TeamFailure;
 import com.easyshell.server.ai.team.service.TeamTranscriptAppender;
@@ -97,7 +99,8 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
             var existing = works.findBySessionIdAndIdForUpdate(c.sessionId(), id);
             if (existing.isPresent()) {
                 var prior = existing.get();
-                check(c.topicId().equals(prior.getTopicId()) && Objects.equals(prior.getInitiatorUserId(), Long.parseLong(c.initiator().userId())), "RELATION_MISMATCH");
+                check(c.topicId().equals(prior.getTopicId()) && prior.getBudgetMode() == c.budgetMode()
+                        && Objects.equals(prior.getInitiatorUserId(), Long.parseLong(c.initiator().userId())), "RELATION_MISMATCH");
                 return view(prior);
             }
             AiChatMessage message = em.find(AiChatMessage.class, Long.parseLong(c.sourceMessageId()));
@@ -125,6 +128,7 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
                     && limits.deadlineAt().isAfter(clock.instant()), "BUDGET_EXHAUSTED");
             check(!consulting || limits.maxModelCalls() == 4, "BUDGET_EXHAUSTED");
             var w = new AiTeamWorkItem();
+            w.setBudgetMode(c.budgetMode());
             w.setId(id); w.setSessionId(c.sessionId()); w.setTopicId(c.topicId()); w.setRootWorkItemId(id);
             if (consulting) {
                 w.setExecutionPlan(ExecutionPlan.ONE_ROUND_TWO_EXPERTS);
@@ -141,7 +145,8 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
                     "sessionId", c.sessionId(), "initiator", c.initiator(), "hosts", List.of(),
                     "toolsAllowed", false, "resourceDiscoveryAllowed", false));
             w.setScopeSnapshotJson(scope); w.setScopeDigest(digest(scope));
-            w.setBudgetJson(consulting ? encode(Map.of("maxModelCalls", 4, "maxCalls", 6,
+            w.setBudgetJson(c.budgetMode()==TeamBudgetMode.ACTUAL_USAGE
+                    ? actualBudget(limits, consulting) : consulting ? encode(Map.of("maxModelCalls", 4, "maxCalls", 6,
                     "maxTokens", limits.maxTokens(), "deadlineAt", limits.deadlineAt(),
                     "maxDepth", 1, "maxRounds", 1, "maxChildren", 2)) : encode(limits));
             w.setMaxModelCalls(limits.maxModelCalls());
@@ -215,6 +220,7 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
             check(limits.maxModelCalls()==4 && limits.maxTokens()<=c.requestedLimits().maxTokens()
                     && !limits.deadlineAt().isAfter(c.requestedLimits().deadlineAt()) && limits.deadlineAt().isAfter(clock.instant()),"BUDGET_EXHAUSTED");
             var w=new AiTeamWorkItem(); w.setId(id); w.setSessionId(c.sessionId()); w.setTopicId(c.topicId()); w.setRootWorkItemId(id);
+            w.setBudgetMode(c.budgetMode());
             w.setExecutionPlan(ExecutionPlan.ONE_ROUND_TWO_EXPERTS); w.setCollaborationStage(CollaborationStage.PLANNING);
             w.setRecipientParticipantId(speaker.participantId()); w.setCoordinatorParticipantId(speaker.participantId());
             w.setExecutionOwnerId(speaker.participantId()); w.setInitiatorUserId(user); w.setState(ExecutionState.QUEUED);
@@ -223,7 +229,8 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
             w.setScopeDigest(scope.digest()); w.setScopeCapturedAt(local(scope.capturedAt())); w.setScopeSnapshotJson(document.json());
             w.setMaxModelCalls(4L); w.setMaxCalls(6L); w.setMaxDepth(1); w.setMaxRounds(1); w.setMaxChildren(2L);
             w.setMaxTokens(limits.maxTokens()); w.setDeadlineAt(local(limits.deadlineAt()));
-            w.setBudgetJson(encode(Map.of("maxModelCalls",4,"maxCalls",6,"maxTokens",limits.maxTokens(),"deadlineAt",limits.deadlineAt(),"maxDepth",1,"maxRounds",1,"maxChildren",2)));
+            w.setBudgetJson(c.budgetMode()==TeamBudgetMode.ACTUAL_USAGE ? actualBudget(limits,true)
+                    : encode(Map.of("maxModelCalls",4,"maxCalls",6,"maxTokens",limits.maxTokens(),"deadlineAt",limits.deadlineAt(),"maxDepth",1,"maxRounds",1,"maxChildren",2)));
             w.setCreatedAt(now()); w.setUpdatedAt(now()); w=works.saveAndFlush(w); events.append(w,null,null);
             return new AdmittedRoot(view(w),state);
         });
@@ -260,10 +267,13 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
             requireLease(w, c.lease()); Speaker speaker = eligible(locked.pair, w.getInitiatorUserId()); deadline(w);
             var r = lockRun(w, c.lease().run());
             check(calls.findBySessionIdAndRunIdOrderByCreatedAtAscIdAsc(w.getSessionId(), r.getId()).isEmpty(), "INVALID_TRANSITION");
+            check(w.getBudgetMode() == c.budgetMode(), "RELATION_MISMATCH");
             check(w.getCallsAdmittedTotal() < w.getMaxCalls() && w.getCallsAdmittedTotal() < w.getMaxModelCalls()
-                    && c.reservedTokens() <= Math.subtractExact(Math.subtractExact(w.getMaxTokens(), w.getConsumedTokens()), w.getReservedTokens()), "BUDGET_EXHAUSTED");
+                    && (w.getBudgetMode() == TeamBudgetMode.ACTUAL_USAGE
+                        || c.reservedTokens() <= Math.subtractExact(Math.subtractExact(w.getMaxTokens(), w.getConsumedTokens()), w.getReservedTokens())), "BUDGET_EXHAUSTED");
             check(speaker.participantId().equals(w.getExecutionOwnerId()), "COORDINATOR_INELIGIBLE");
             var call = new AiTeamCall(); call.setId(uuid()); call.setSessionId(w.getSessionId()); call.setTopicId(w.getTopicId());
+            call.setBudgetMode(w.getBudgetMode());
             call.setWorkItemId(w.getId()); call.setRunId(r.getId()); call.setCallKind(CallKind.MODEL);
             call.setStatus(CallStatus.RUNNING); call.setScopeSnapshotId(w.getScopeSnapshotId()); call.setAdmissionFence(w.getFenceToken());
             call.setSpeakerParticipantId(speaker.participantId()); call.setSpeakerAgentIdentityId(speaker.agentIdentityId());
@@ -286,14 +296,14 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
                     && speaker.agentIdentityId().equals(snapshot.getSpeakerAgentIdentityId())
                     && c.inputDigest().equals(snapshot.getInputDigest())
                     && snapshot.getMaxOutputTokens() == c.maxOutputTokens()
-                    && Math.addExact(snapshot.getInputTokenCount(), c.maxOutputTokens()) <= c.reservedTokens(), "RELATION_MISMATCH");
+                    && validInputBudget(w, snapshot, c.reservedTokens()), "RELATION_MISMATCH");
             call.setModelInputId(snapshotId);
             call=calls.saveAndFlush(call);
             events.append(w, r, call);
             ModelScope scope = verifiedScope(w);
             return new ModelPermit(ref, speaker, scope, lease(w), call.getRevision(),
-                    new Reservation(call.getReservationId(), c.reservedTokens()), c.modelConfigurationRef(), c.inputRef(),
-                    c.inputDigest(), c.maxOutputTokens(), instant(w.getDeadlineAt()), ModelPhase.SINGLE, null, null, 0);
+                    new Reservation(call.getReservationId(), c.reservedTokens(), w.getBudgetMode()), c.modelConfigurationRef(), c.inputRef(),
+                    c.inputDigest(), c.maxOutputTokens(), instant(w.getDeadlineAt()), ModelPhase.SINGLE, null, null, 0, w.getBudgetMode());
         });
     }
 
@@ -304,6 +314,8 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
             var r = lockRun(w, c.call().run()); var call = lockCall(w, r, c.call().callId());
             check(call.getRevision() == c.expectedCallRevision() && call.getStatus() == CallStatus.RUNNING
                     && call.getAdmissionFence() == c.lease().fence() && call.getSettlementState() == SettlementState.RESERVED, "LEASE_LOST");
+            String failureReason = modelFailureReason(c.result());
+            if (failureReason != null) call.setErrorReason(failureReason);
             if (c.result() instanceof Uncertain) {
                 unknown(w, r, call);
                 call.setFinishedAt(now());
@@ -479,7 +491,8 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
     private AiTeamCall lockCall(AiTeamWorkItem w, AiTeamRun r, String id) {
         var c = calls.findBySessionIdAndIdForUpdate(w.getSessionId(), id).orElseThrow(() -> fail("CALL_NOT_FOUND"));
         check(w.getId().equals(c.getWorkItemId()) && w.getTopicId().equals(c.getTopicId()) && r.getId().equals(c.getRunId())
-                && c.getCallKind() == CallKind.MODEL && w.getScopeSnapshotId().equals(c.getScopeSnapshotId()), "RELATION_MISMATCH");
+                && c.getCallKind() == CallKind.MODEL && c.getBudgetMode() == w.getBudgetMode()
+                && w.getScopeSnapshotId().equals(c.getScopeSnapshotId()), "RELATION_MISMATCH");
         return c;
     }
     private void requireLease(AiTeamWorkItem w, Lease l) {
@@ -488,6 +501,19 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
                 && w.getRevision() == l.workRevision() && w.getLeaseExpiresAt() != null
                 && w.getLeaseExpiresAt().isAfter(now()), "LEASE_LOST");
     }
+    /** Persist only application-owned codes; provider reason strings are never trusted. */
+    static String modelFailureReason(ModelResult result) {
+        if (result instanceof KnownFailure failure) {
+            return switch (failure.reasonCode()) {
+                case "MODEL_TRUNCATED", "MODEL_EMPTY_RESPONSE" -> failure.reasonCode();
+                default -> "MODEL_FAILED";
+            };
+        }
+        if (result instanceof NotSentFailure) return "MODEL_NOT_SENT";
+        if (result instanceof Uncertain) return "MODEL_OUTCOME_UNKNOWN";
+        return null;
+    }
+
     private void settle(AiTeamWorkItem w, AiTeamCall c, Usage usage) {
         check(c.getSettlementState() == SettlementState.RESERVED, "INVALID_TRANSITION");
         consumeModelCall(w, c);
@@ -504,11 +530,13 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
     private void settleTokens(AiTeamWorkItem w, AiTeamCall c, Usage usage) {
         check(c.getSettlementState() == SettlementState.RESERVED && c.getSettledModelCalls() == 1L, "INVALID_TRANSITION");
         long tokens = Math.addExact(usage.inputTokens(), usage.outputTokens());
+        boolean overReservation = w.getBudgetMode() == TeamBudgetMode.STRICT && tokens > c.getReservedTokens();
         w.setReservedTokens(Math.subtractExact(w.getReservedTokens(), c.getReservedTokens()));
         w.setConsumedTokens(Math.addExact(w.getConsumedTokens(), tokens));
         w.setBudgetRevision(Math.incrementExact(w.getBudgetRevision()));
         c.setSettlementState(SettlementState.SETTLED); c.setSettledTokens(tokens);
         c.setUsageStatus(UsageStatus.REPORTED);
+        if (overReservation && c.getErrorReason() == null) c.setErrorReason("USAGE_EXCEEDS_RESERVATION");
         c.setSettlementRevision(Math.incrementExact(c.getSettlementRevision())); c.setUsageRevision(Math.incrementExact(c.getUsageRevision()));
         c.setUsageJson(encode(Map.of("status", "REPORTED", "inputTokens", usage.inputTokens(), "outputTokens", usage.outputTokens())));
     }
@@ -516,6 +544,26 @@ public final class DefaultTeamExecutionService implements TeamExecutionService {
         c.setStatus(CallStatus.UNKNOWN); c.setErrorReason("MODEL_OUTCOME_UNKNOWN");
         c.setUsageStatus(UsageStatus.UNKNOWN);
         r.setPendingRefsJson(encode(Map.of("unresolvedCallIds", List.of(c.getId())))); finish(w, r, ExecutionOutcome.UNKNOWN);
+    }
+    static boolean validInputBudget(AiTeamWorkItem work, AiTeamModelInput input, long reservedTokens) {
+        if (work.getBudgetMode() == null || input.getBudgetMode() != work.getBudgetMode()) return false;
+        if (work.getBudgetMode() == TeamBudgetMode.ACTUAL_USAGE) {
+            return reservedTokens == 0 && input.getInputCountStatus() == InputCountStatus.UNKNOWN
+                    && input.getTokenCounter() == null && input.getInputTokenCount() == null && input.getMaxInputTokens() == null;
+        }
+        return input.getInputCountStatus() == InputCountStatus.COUNTED && input.getInputTokenCount() != null
+                && Math.addExact(input.getInputTokenCount(), input.getMaxOutputTokens()) <= reservedTokens;
+    }
+    private String actualBudget(BudgetLimits limits, boolean consulting) {
+        var budget = new LinkedHashMap<String,Object>();
+        budget.put("budgetMode", TeamBudgetMode.ACTUAL_USAGE);
+        budget.put("configuredMaxTokens", limits.maxTokens());
+        budget.put("tokenLimitEnforced", false);
+        budget.put("maxModelCalls", limits.maxModelCalls());
+        budget.put("maxCalls", consulting ? 6 : limits.maxModelCalls());
+        budget.put("deadlineAt", limits.deadlineAt());
+        if (consulting) { budget.put("maxDepth",1); budget.put("maxRounds",1); budget.put("maxChildren",2); }
+        return encode(budget);
     }
     private void finish(AiTeamWorkItem w, AiTeamRun r, ExecutionOutcome outcome) {
         w.setState(ExecutionState.FINISHED); w.setOutcome(outcome); w.setLeaseOwnerId(null); w.setLeaseExpiresAt(null);

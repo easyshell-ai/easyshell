@@ -53,11 +53,14 @@ public class TeamExecutionQueries {
             var last = selected.get(selected.size() - 1);
             next = encode(new Position(session, topic, p.high(), last.getCreatedAt(), last.getId()));
         }
-        return new TeamExecutionViews.Page<>(selected.stream().map(TeamExecutionQueries::view).toList(), next, more);
+        var over = overReservation(session, selected);
+        return new TeamExecutionViews.Page<>(selected.stream().map(w -> view(w, over.contains(w.getId()))).toList(), next, more);
     }
 
     public TeamExecutionViews.Work work(String session, String work, Authentication auth) {
-        history(session, auth); return view(requireWork(session, work));
+        history(session, auth);
+        var w = requireWork(session, work);
+        return view(w, overReservation(session, List.of(w)).contains(w.getId()));
     }
     /** Server-only cancellation routing; the write service rechecks the locked ledger. */
     public CancellationTarget cancellationTarget(String session, String id, Authentication auth) {
@@ -100,11 +103,28 @@ public class TeamExecutionQueries {
                 || !w.getTopicId().equals(r.getTopicId())) throw new TeamFailure(404, "RUN_NOT_FOUND");
         return r;
     }
-    private static TeamExecutionViews.Work view(AiTeamWorkItem w) {
+    private Set<String> overReservation(String session, List<AiTeamWorkItem> works) {
+        var roots = works.stream().filter(TeamExecutionQueries::isRoot).map(AiTeamWorkItem::getId).toList();
+        if (roots.isEmpty()) return Set.of();
+        return new HashSet<>(em.createQuery("select distinct root.id from AiTeamWorkItem root, AiTeamWorkItem child, AiTeamCall c "
+                + "where root.id in :roots and root.sessionId=:s and child.sessionId=root.sessionId "
+                + "and child.topicId=root.topicId and child.rootWorkItemId=root.id "
+                + "and c.workItemId=child.id and c.sessionId=child.sessionId and c.topicId=child.topicId "
+                + "and root.budgetMode=:mode and child.budgetMode=:mode "
+                + "and c.callKind=:kind and c.usageStatus=:usage and c.settledTokens>c.reservedTokens", String.class)
+                .setParameter("roots", roots).setParameter("s", session)
+                .setParameter("kind", TeamTypes.CallKind.MODEL).setParameter("usage", TeamTypes.UsageStatus.REPORTED)
+                .setParameter("mode", com.easyshell.server.ai.team.model.TeamBudgetMode.STRICT)
+                .getResultList());
+    }
+    private static boolean isRoot(AiTeamWorkItem w) {
+        return w.getParentWorkItemId() == null && w.getId() != null && w.getId().equals(w.getRootWorkItemId());
+    }
+    private static TeamExecutionViews.Work view(AiTeamWorkItem w, boolean over) {
         return new TeamExecutionViews.Work(w.getId(), w.getSessionId(), w.getTopicId(), w.getState(), w.getOutcome(),
                 text(w.getRevision()), w.getActiveRunId(), text(w.getCallsAdmittedTotal()), text(w.getReservedTokens()),
                 text(w.getConsumedTokens()), instant(w.getCreatedAt()), instant(w.getDeadlineAt()),
-                w.getParentWorkItemId() == null && w.getId().equals(w.getRootWorkItemId()));
+                isRoot(w), over, w.getBudgetMode());
     }
     public record Position(String sessionId, String topicId, LocalDateTime high, LocalDateTime lastTime, String lastId) {}
     private String encode(Position p) {

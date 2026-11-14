@@ -74,7 +74,7 @@ public final class RuntimeTeamMessageAcceptedHook implements TeamMessageAccepted
                 clock.instant().plus(policy.options().rootTimeout()));
         var limits = consulting ? new ConsultationAwareAdmission(policy, consultation, clock).clamp(requested) : policy.clamp(requested);
         var command = new AdmitWork(source.sessionId(), source.topicId(), source.sourceMessageId(),
-                source.receptionOperationId(), topic.getRevision(), new Initiator(Long.toString(source.actualUserId()), source.trustedSourceIp()), limits);
+                source.receptionOperationId(), topic.getRevision(), new Initiator(Long.toString(source.actualUserId()), source.trustedSourceIp()), limits, policy.options().budgetMode());
         if (source.context() instanceof com.easyshell.server.ai.team.service.TeamAdmissionContext.Bound) {
             require(consulting && consultationInputs != null, "BOUND_READ_DISABLED");
             var admitted = execution.admitWork(command, source.context());

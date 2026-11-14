@@ -33,6 +33,18 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 describe('team page authority and recovery', () => {
+  it('refreshes derived usage warnings even when the root revision does not change', async () => {
+    const work = { id: 'w', sessionId: 's', topicId: 't', state: 'RUNNING', outcome: null, revision: '1' } as TeamWork;
+    vi.mocked(api.getTeamWorkItems).mockResolvedValue(ok({ items: [work], nextCursor: null, hasMore: false }));
+    const hook = renderHook(() => useTeamPage('s', null, vi.fn()));
+    await waitFor(() => expect(hook.result.current.works).toHaveLength(1));
+    vi.mocked(api.getTeamWorkItems).mockResolvedValue(ok({ items: [{ ...work, usageOverReservation: true }], nextCursor: null, hasMore: false }));
+    await act(async () => { await hook.result.current.refresh(); });
+    expect(hook.result.current.works[0].usageOverReservation).toBe(true);
+    vi.mocked(api.getTeamWorkItems).mockResolvedValue(ok({ items: [work], nextCursor: null, hasMore: false }));
+    await act(async () => { await hook.result.current.refresh(); });
+    expect(hook.result.current.works[0].usageOverReservation).toBe(true);
+  });
   it('keeps the higher cancel revision when an older in-flight poll resolves afterwards', async () => {
     const work = { id: 'w', sessionId: 's', topicId: 't', state: 'RUNNING', outcome: null, revision: '9007199254740993' } as TeamWork;
     vi.mocked(api.getTeamWorkItems).mockResolvedValue(ok({ items: [work], nextCursor: null, hasMore: false }));

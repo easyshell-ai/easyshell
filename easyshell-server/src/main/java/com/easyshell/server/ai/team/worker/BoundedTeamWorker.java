@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import lombok.extern.slf4j.Slf4j;
 
 import static com.easyshell.server.ai.team.execution.TeamExecutionCommands.*;
 import static com.easyshell.server.ai.team.execution.TeamExecutionTypes.*;
@@ -16,6 +17,7 @@ import static com.easyshell.server.ai.team.execution.TeamExecutionTypes.*;
  * Future wiring calls executionTick on a single execution lane and maintenanceTick independently.
  * Both entry points must start outside any transaction. Never invoke from SSE or an HTTP subscription.
  */
+@Slf4j
 public final class BoundedTeamWorker {
     public enum TickResult { DISABLED, BUSY, IDLE, CLAIM_LOST, PROCESSED, FAILED }
     private final TeamWorkerOptions options;
@@ -67,17 +69,40 @@ public final class BoundedTeamWorker {
             var claim = new Claim(candidate.work(), candidate.revision(), options.workerId(), options.leaseDuration());
             var claimed = active.consultation ? consultation.claim(claim) : execution.claim(claim);
             if (claimed.isEmpty()) return TickResult.CLAIM_LOST;
-            synchronized (active) { active.lease = claimed.get(); }
-            var prepared = resolver.prepare(claimed.get());
+            var preparationLease = claimed.get();
+            synchronized (active) { active.lease = preparationLease; }
             ModelPermit permit;
-            synchronized (active) {
-                if (active.stopped || stopping.get()) return TickResult.FAILED;
-                var admission = new AdmitCall(active.lease, prepared.modelConfigurationRef(),
-                        prepared.inputRef(), prepared.inputDigest(), prepared.reservedTokens(), prepared.maxOutputTokens());
-                permit = active.consultation ? consultation.admitCall(admission) : execution.admitCall(admission);
-                if ((permit.phase() != com.easyshell.server.ai.team.entity.TeamTypes.ModelPhase.SINGLE) != active.consultation)
-                    throw new IllegalStateException("MODEL_PHASE_ROUTE_MISMATCH");
-                active.lease = permit.lease();
+            int attempts = 0;
+            while (true) {
+                TrustedRequestResolver.Prepared prepared = null;
+                RuntimeException preparationFailure = null;
+                try { prepared = Objects.requireNonNull(resolver.prepare(preparationLease)); }
+                catch (RuntimeException failure) { preparationFailure = failure; }
+                attempts++;
+                synchronized (active) {
+                    if (active.stopped || stopping.get()) return TickResult.FAILED;
+                    var current = active.lease;
+                    if (!preparationLease.equals(current)) {
+                        if (!active.consultation || attempts >= 2 || current == null
+                                || !preparationLease.run().equals(current.run())
+                                || !preparationLease.ownerId().equals(current.ownerId())
+                                || preparationLease.fence() != current.fence()) return TickResult.FAILED;
+                        preparationLease = current;
+                        continue;
+                    }
+                    if (preparationFailure == null) {
+                        var admission = new AdmitCall(preparationLease, prepared.modelConfigurationRef(),
+                        prepared.inputRef(), prepared.inputDigest(), prepared.reservedTokens(), prepared.maxOutputTokens(), prepared.budgetMode());
+                        permit = active.consultation ? consultation.admitCall(admission) : execution.admitCall(admission);
+                        if ((permit.phase() != com.easyshell.server.ai.team.entity.TeamTypes.ModelPhase.SINGLE) != active.consultation)
+                            throw new IllegalStateException("MODEL_PHASE_ROUTE_MISMATCH");
+                        active.lease = permit.lease();
+                        break;
+                    }
+                }
+                // Service rechecks the exact lease and absence of a MODEL call under the root lock.
+                failPreparationIfDefinitive(active, preparationLease, preparationFailure);
+                throw preparationFailure;
             }
             // After admission ANY local failure can be ambiguous. Never repeat admission or provider send.
             ModelResult result;
@@ -91,7 +116,10 @@ public final class BoundedTeamWorker {
                 }
                 outsideTransaction();
                 var response = active.run.call(() -> model.generate(request, active.run));
+                log.info("TEAM_WORKER_MODEL_RESULT phase={} status={} usageKnown={} mayHaveSent={}",
+                        permit.phase(), response.status(), response.usage().known(), response.requestMayHaveBeenSent());
                 result = Objects.requireNonNull(mapper.map(permit, response));
+                log.info("TEAM_WORKER_MAPPED_RESULT phase={} kind={}", permit.phase(), result.getClass().getSimpleName());
             } catch (RuntimeException failure) {
                 result = new Uncertain("MODEL_OUTCOME_UNRESOLVED");
             }
@@ -103,6 +131,10 @@ public final class BoundedTeamWorker {
             return TickResult.PROCESSED;
         } catch (RuntimeException failure) {
             // No immediate retry/settlement fallback. Durable RUNNING state converges through expiry.
+            log.warn("TEAM_WORKER_PHASE_FAILED phase={} result={} exception={}",
+                    active.consultation ? "CONSULTATION" : "SINGLE",
+                    active.run.isCancelled() ? "CANCELLED" : "UNRESOLVED",
+                    failure.getClass().getSimpleName());
             return TickResult.FAILED;
         } finally {
             active.run.finishScheduling();
@@ -160,6 +192,15 @@ public final class BoundedTeamWorker {
     }
 
     public boolean occupied() { return slot.get() != null; }
+
+    private void failPreparationIfDefinitive(Active active, Lease lease, RuntimeException failure) {
+        if (active.consultation && !active.stopped && !stopping.get()
+                && failure instanceof com.easyshell.server.ai.team.service.TeamFailure
+                && "BUDGET_EXHAUSTED".equals(failure.getMessage())) {
+            consultation.failUnadmitted(lease,
+                    com.easyshell.server.ai.team.execution.TeamConsultationService.PreparationFailure.BUDGET_EXHAUSTED);
+        }
+    }
 
     /** Nonblocking lifecycle signal, not a join. Already admitted DB/provider operations may finish;
      * no further local admission at the next check, no new ticks/renewals, no early slot release.

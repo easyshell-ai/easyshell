@@ -74,6 +74,8 @@ public final class RuntimeConsultationExecutionPolicy implements Policy {
     }
     @Override public Envelopes envelopes(WorkRef ref) {
         var root = root(ref); requireEligible(ref, root.getInitiatorUserId());
+        if (root.getBudgetMode() == com.easyshell.server.ai.team.model.TeamBudgetMode.ACTUAL_USAGE) return new Envelopes(0, 0, 0);
+        require(limits.resourceTokens() > 0 && limits.safetyTokens() > 0 && limits.summaryTokens() > 0, "INVALID_RESERVATION");
         long total = Math.addExact(Math.addExact(limits.resourceTokens(), limits.safetyTokens()), limits.summaryTokens());
         require(total <= Math.subtractExact(Math.subtractExact(root.getMaxTokens(), root.getConsumedTokens()), root.getReservedTokens()),
                 "BUDGET_EXHAUSTED");

@@ -242,6 +242,7 @@ public final class JpaConsultationCaptureAuthority implements ConsultationCaptur
         return r;
     }
     private static long remaining(AiTeamWorkItem root) {
+        if (root.getBudgetMode() == com.easyshell.server.ai.team.model.TeamBudgetMode.ACTUAL_USAGE) return 0;
         return Math.subtractExact(Math.subtractExact(root.getMaxTokens(), root.getConsumedTokens()), root.getReservedTokens());
     }
 }

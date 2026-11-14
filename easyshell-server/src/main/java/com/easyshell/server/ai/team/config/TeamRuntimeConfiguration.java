@@ -79,6 +79,8 @@ public class TeamRuntimeConfiguration {
 
     @Bean DeploymentTeamCatalog teamRuntimeCatalog(TeamRuntimeSettings settings,
             ObjectProvider<RuntimeTrustedCatalog.TokenCounter> counters, AiTeamCredentialRepository credentials) {
+        if (settings.policy().budgetMode() == com.easyshell.server.ai.team.model.TeamBudgetMode.ACTUAL_USAGE)
+            return new DeploymentTeamCatalog(settings, null, credentials);
         java.util.List<RuntimeTrustedCatalog.TokenCounter> trusted;
         try { trusted = counters.stream().toList(); }
         catch (RuntimeException unavailable) { throw new IllegalStateException("TEAM_RUNTIME_COUNTER_UNAVAILABLE"); }

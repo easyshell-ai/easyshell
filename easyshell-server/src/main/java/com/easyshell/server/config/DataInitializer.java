@@ -204,11 +204,11 @@ public class DataInitializer {
     }
 
     private void initAgenticDefaults() {
-        createConfigIfAbsent("ai.orchestrator.max-iterations", "25",
+        createConfigIfAbsent("ai.orchestrator.max-iterations", "100",
                 "config.desc.ai_orchestrator_max_iterations", "ai_orchestrator");
         createConfigIfAbsent("ai.orchestrator.max-consecutive-errors", "3",
                 "config.desc.ai_orchestrator_max_consecutive_errors", "ai_orchestrator");
-        createConfigIfAbsent("ai.orchestrator.max-tool-calls", "30",
+        createConfigIfAbsent("ai.orchestrator.max-tool-calls", "100",
                 "config.desc.ai_orchestrator_max_tool_calls", "ai_orchestrator");
 
         createConfigIfAbsent("ai.context.chars-per-token", "3.0",
@@ -284,7 +284,7 @@ public class DataInitializer {
                 "[{\"tool\":\"*\",\"action\":\"allow\"}]",
                 null, null,
                 SystemPrompts.OPS_ASSISTANT,
-                25, "主编排Agent，负责理解用户意图、分解任务、调用工具和委派子Agent");
+                100, "主编排Agent，负责理解用户意图、分解任务、调用工具和委派子Agent");
 
         createAgentIfAbsent("explore", "探索Agent", "subagent",
                 "[{\"tool\":\"listHosts\",\"action\":\"allow\"},{\"tool\":\"listHostsByStatus\",\"action\":\"allow\"},{\"tool\":\"getMonitoringOverview\",\"action\":\"allow\"},{\"tool\":\"getHostMetrics\",\"action\":\"allow\"},{\"tool\":\"listScripts\",\"action\":\"allow\"},{\"tool\":\"getScriptDetail\",\"action\":\"allow\"},{\"tool\":\"listClusters\",\"action\":\"allow\"},{\"tool\":\"getClusterDetail\",\"action\":\"allow\"},{\"tool\":\"queryAuditLogs\",\"action\":\"allow\"},{\"tool\":\"listTasks\",\"action\":\"allow\"},{\"tool\":\"getTaskDetail\",\"action\":\"allow\"},{\"tool\":\"searchByTag\",\"action\":\"allow\"},{\"tool\":\"listScheduledTasks\",\"action\":\"allow\"},{\"tool\":\"getInspectionReport\",\"action\":\"allow\"}]",

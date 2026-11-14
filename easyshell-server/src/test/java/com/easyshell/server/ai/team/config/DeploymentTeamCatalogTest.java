@@ -18,6 +18,30 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.*;
 
 class DeploymentTeamCatalogTest {
+    @Test void actualUsageSettingsNeedNoCounterOrTokenEnvelopes() {
+        var env = environment("http://127.0.0.1:1");
+        env.setProperty("easyshell.ai.team.execution.budget-mode", "ACTUAL_USAGE");
+        env.setProperty("easyshell.ai.team.execution.counter-id", "");
+        env.setProperty("easyshell.ai.team.execution.counter-models", "");
+        env.setProperty("easyshell.ai.team.consultation.enabled", "true");
+        var settings = TeamRuntimeSettings.read(env);
+        assertThat(settings.policy().budgetMode()).isEqualTo(TeamBudgetMode.ACTUAL_USAGE);
+        assertThat(settings.counterId()).isNull(); assertThat(settings.counterModels()).isEmpty();
+        assertThat(settings.envelopes().resourceTokens()).isZero();
+        assertThat(settings.envelopes().safetyTokens()).isZero();
+        assertThat(settings.envelopes().summaryTokens()).isZero();
+        var credentials = org.mockito.Mockito.mock(com.easyshell.server.ai.team.credential.AiTeamCredentialRepository.class);
+        var metadata = new com.easyshell.server.ai.team.credential.AiTeamCredentialMetadata();
+        metadata.setConfigKey("ai.openai.api-key"); metadata.setCredentialRef(settings.model().credential().opaqueReference());
+        metadata.setCredentialVersion(settings.model().credential().version());
+        org.mockito.Mockito.when(credentials.findById("ai.openai.api-key")).thenReturn(java.util.Optional.of(metadata));
+        var catalog = new DeploymentTeamCatalog(settings, null, credentials);
+        assertThat(catalog.requireModelReadyRegistration()).isEqualTo(ProfessionalRegistration.coordinator());
+        assertThat(catalog.counter(settings.model())).isEmpty();
+        assertThatThrownBy(() -> new DeploymentTeamCatalog(TeamRuntimeSettings.read(environment("http://127.0.0.1:1")), null, credentials))
+                .hasMessage("TEAM_RUNTIME_COUNTER_UNAVAILABLE");
+    }
+
     @Test void fixedCatalogAndRealAdapterSendOneCappedToolFreeRequestToExactSyntheticEndpoint() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var payload = new AtomicReference<String>();

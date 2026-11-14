@@ -424,7 +424,10 @@ public class TeamService {
                     if (model != null) {
                         String reason = model.reason() != null && model.reason().matches("[A-Z][A-Z0-9_]{0,95}")
                                 ? model.reason() : "MODEL_QUALIFICATION_UNAVAILABLE";
-                        qualification = new TeamViews.Qualification(true, true, model.conversationAvailable(), false, reason);
+                        var executionPolicies = modelPolicies.stream().toList();
+                        var budgetMode = executionPolicies.size() == 1 && executionPolicies.get(0).enabled()
+                                ? executionPolicies.get(0).budgetMode() : null;
+                        qualification = new TeamViews.Qualification(true, true, model.conversationAvailable(), false, reason, budgetMode);
                     }
                 }
             }

@@ -10,7 +10,13 @@ public final class TeamViews {
     private TeamViews() {}
 
     public record Qualification(boolean historyReadable, boolean messageStoreAvailable,
-                                boolean conversationAvailable, boolean executionAvailable, String reason) {}
+                                boolean conversationAvailable, boolean executionAvailable, String reason,
+                                com.easyshell.server.ai.team.model.TeamBudgetMode budgetMode) {
+        public Qualification(boolean historyReadable, boolean messageStoreAvailable,
+                             boolean conversationAvailable, boolean executionAvailable, String reason) {
+            this(historyReadable, messageStoreAvailable, conversationAvailable, executionAvailable, reason, null);
+        }
+    }
     public record Session(String id, String title, SessionMode mode, String resourceAgentId,
                           String coordinatorParticipantId, String revision, Instant archivedAt,
                           Qualification qualification) {}

@@ -23,9 +23,10 @@ public record TeamRuntimeSettings(FixedModelConfiguration model, Set<String> cou
         try {
             if (!"openai".equals(required(env, "provider"))) throw new IllegalArgumentException();
             String model = required(env, "model");
-            var allowed = Arrays.stream(required(env, "counter-models").split(",", -1))
+            var mode = TeamBudgetMode.valueOf(env.getProperty(PREFIX + "budget-mode", "STRICT"));
+            var allowed = mode == TeamBudgetMode.ACTUAL_USAGE ? Set.<String>of() : Arrays.stream(required(env, "counter-models").split(",", -1))
                     .map(String::trim).collect(Collectors.toUnmodifiableSet());
-            if (allowed.contains("") || allowed.contains("default") || !allowed.contains(model)
+            if (allowed.contains("") || allowed.contains("default") || (mode == TeamBudgetMode.STRICT && !allowed.contains(model))
                     || "default".equalsIgnoreCase(model)) throw new IllegalArgumentException();
             var draft = new FixedModelConfiguration("openai", model, required(env, "base-url"),
                     required(env, "chat-completions-path"), null, null,
@@ -41,18 +42,18 @@ public record TeamRuntimeSettings(FixedModelConfiguration model, Set<String> cou
                     draft.credential(), FixedModelConfigurationDigest.compute(draft));
             int input = number(env, "max-input-tokens", 64_000, 1, 1_000_000);
             int root = number(env, "max-root-tokens", 100_000, 2, 2_000_000);
-            if ((long) input + fixed.maxOutputTokens() > root) throw new IllegalArgumentException();
+            if (mode == TeamBudgetMode.STRICT && (long) input + fixed.maxOutputTokens() > root) throw new IllegalArgumentException();
             boolean consultation = env.getProperty("easyshell.ai.team.consultation.enabled", Boolean.class, false);
             com.easyshell.server.ai.team.execution.TeamConsultationPorts.Envelopes envelopes = null;
             if (consultation) {
-                envelopes = new com.easyshell.server.ai.team.execution.TeamConsultationPorts.Envelopes(
+                envelopes = mode == TeamBudgetMode.ACTUAL_USAGE ? new com.easyshell.server.ai.team.execution.TeamConsultationPorts.Envelopes(0, 0, 0) : new com.easyshell.server.ai.team.execution.TeamConsultationPorts.Envelopes(
                         consultationLimit(env, "operations-tokens"), consultationLimit(env, "security-tokens"),
                         consultationLimit(env, "summary-tokens"));
                 if (Math.addExact(Math.addExact(envelopes.resourceTokens(), envelopes.safetyTokens()),
                         envelopes.summaryTokens()) >= root) throw new IllegalArgumentException();
             }
-            return new TeamRuntimeSettings(fixed, allowed, required(env, "counter-id"),
-                    new TeamRuntimePolicy.Options(true, true, root, input, fixed.maxOutputTokens(), fixed.overallTimeout()),
+            return new TeamRuntimeSettings(fixed, allowed, mode == TeamBudgetMode.ACTUAL_USAGE ? null : required(env, "counter-id"),
+                    new TeamRuntimePolicy.Options(true, true, root, input, fixed.maxOutputTokens(), fixed.overallTimeout(), mode),
                     required(env, "worker-id"), millis(env, "lease-ms", 30_000, 300_000),
                     number(env, "scan-limit", 16, 1, 100),
                     number(env, "session-backlog", 16, 1, 1000),

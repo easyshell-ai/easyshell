@@ -18,6 +18,7 @@ public final class JpaConsultationInputStore implements ConsultationInputStore {
         require(input.phase() != ModelPhase.SINGLE, "CONSULTATION_PHASE_REQUIRED");
         em.flush();
         var s = input.snapshot(); var row = new AiTeamModelInput();
+        row.setBudgetMode(s.budgetMode()); row.setInputCountStatus(s.inputCountStatus());
         row.setId(s.id()); row.setSessionId(s.sessionId()); row.setTopicId(s.topicId()); row.setWorkItemId(s.workItemId());
         row.setSourceMessageId(s.sourceMessageId()); row.setMessageCutoffSeq(s.messageCutoffSeq());
         row.setSpeakerParticipantId(s.speakerParticipantId()); row.setSpeakerAgentIdentityId(s.speakerAgentIdentityId());

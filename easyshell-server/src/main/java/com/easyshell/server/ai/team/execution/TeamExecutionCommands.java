@@ -2,6 +2,7 @@ package com.easyshell.server.ai.team.execution;
 
 import java.time.Duration;
 import java.util.Objects;
+import com.easyshell.server.ai.team.model.TeamBudgetMode;
 
 import static com.easyshell.server.ai.team.execution.TeamExecutionTypes.*;
 
@@ -12,11 +13,17 @@ public final class TeamExecutionCommands {
     /** Joins the USER append/APPLIED transaction; deduplicates by the committed source message. */
     public record AdmitWork(String sessionId, String topicId, String sourceMessageId,
                             String receptionOperationId, long expectedTopicRevision,
-                            Initiator initiator, BudgetLimits requestedLimits) {
+                            Initiator initiator, BudgetLimits requestedLimits, TeamBudgetMode budgetMode) {
+        public AdmitWork(String sessionId, String topicId, String sourceMessageId,
+                String receptionOperationId, long expectedTopicRevision, Initiator initiator, BudgetLimits requestedLimits) {
+            this(sessionId, topicId, sourceMessageId, receptionOperationId, expectedTopicRevision,
+                    initiator, requestedLimits, TeamBudgetMode.STRICT);
+        }
         public AdmitWork {
             required(sessionId); required(topicId); required(sourceMessageId); required(receptionOperationId);
             nonNegative(expectedTopicRevision); Objects.requireNonNull(initiator);
             Objects.requireNonNull(requestedLimits);
+            Objects.requireNonNull(budgetMode);
         }
     }
 
@@ -34,11 +41,15 @@ public final class TeamExecutionCommands {
 
     /** Backend-built input reference; service checks digest, model allowlist, scope and bounded input. */
     public record AdmitCall(Lease lease, String modelConfigurationRef, String inputRef,
-                            String inputDigest, long reservedTokens, long maxOutputTokens) {
+                            String inputDigest, long reservedTokens, long maxOutputTokens, TeamBudgetMode budgetMode) {
+        public AdmitCall(Lease lease, String modelConfigurationRef, String inputRef,
+                String inputDigest, long reservedTokens, long maxOutputTokens) {
+            this(lease, modelConfigurationRef, inputRef, inputDigest, reservedTokens, maxOutputTokens, TeamBudgetMode.STRICT);
+        }
         public AdmitCall {
             Objects.requireNonNull(lease); required(modelConfigurationRef); required(inputRef); required(inputDigest);
-            positive(reservedTokens); positive(maxOutputTokens);
-            if (maxOutputTokens > reservedTokens) throw new IllegalArgumentException("INVALID_RESERVATION");
+            reservation(reservedTokens, budgetMode); positive(maxOutputTokens);
+            if (budgetMode == TeamBudgetMode.STRICT && maxOutputTokens > reservedTokens) throw new IllegalArgumentException("INVALID_RESERVATION");
         }
     }
 

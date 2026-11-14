@@ -427,7 +427,7 @@ export function useAiChat(options?: {
     }
 
     return treeNodes;
-  }, [clusters, hosts]);
+  }, [clusters, hosts, t]);
 
   const loadMessages = useCallback(async (sessionId: string) => {
     const epoch = getSessionEpoch();
@@ -450,7 +450,7 @@ export function useAiChat(options?: {
     } catch {
       if (isCurrentView()) message.error(t('chat.loadMessagesFailed'));
     }
-  }, []);
+  }, [setMessages, t]);
 
   const resetStreamingUI = useCallback(() => {
     setIsStreaming(false);
@@ -598,7 +598,7 @@ export function useAiChat(options?: {
     } else {
       fallbackCopy(content);
     }
-  }, []);
+  }, [t]);
 
   const canDecideLegacyApproval = useCallback((stream: ActiveStreamState) => {
     if (!mountedRef.current || sessionEpoch !== getSessionEpoch()

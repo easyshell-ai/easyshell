@@ -3,6 +3,7 @@ package com.easyshell.server.ai.team.execution;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import com.easyshell.server.ai.team.model.TeamBudgetMode;
 
 import com.easyshell.server.ai.team.entity.TeamTypes.CallKind;
 import com.easyshell.server.ai.team.entity.TeamTypes.ExecutionState;
@@ -96,16 +97,17 @@ public final class TeamExecutionTypes {
         }
     }
 
-    /** Finite root limits. Attempts never reset cumulative admissions or this deadline. */
+    /** Root limits; maxTokens is compatibility configuration in ACTUAL_USAGE. Calls/deadline remain finite. */
     public record BudgetLimits(long maxModelCalls, long maxTokens, Instant deadlineAt) {
         public BudgetLimits {
             positive(maxModelCalls); positive(maxTokens); Objects.requireNonNull(deadlineAt);
         }
     }
 
-    /** Includes bounded input plus maximum output; reserve before provider submission. */
-    public record Reservation(String reservationId, long tokens) {
-        public Reservation { required(reservationId); positive(tokens); }
+    /** STRICT reserves bounded input plus maximum output; explicit ACTUAL_USAGE reserves zero tokens. */
+    public record Reservation(String reservationId, long tokens, TeamBudgetMode budgetMode) {
+        public Reservation(String reservationId, long tokens) { this(reservationId, tokens, TeamBudgetMode.STRICT); }
+        public Reservation { required(reservationId); reservation(tokens, budgetMode); }
     }
 
     /** UNKNOWN keeps its reservation; it cannot be represented as a settled zero usage. */
@@ -137,7 +139,16 @@ public final class TeamExecutionTypes {
                               long callRevision, Reservation reservation, String modelConfigurationRef,
                               String inputRef, String inputDigest, long maxOutputTokens, Instant deadlineAt,
                               ModelPhase phase, String sourcePlanningCallId, String sourceDecisionDigest,
-                              long rootCancellationGeneration) {
+                              long rootCancellationGeneration, TeamBudgetMode budgetMode) {
+        public ModelPermit(CallRef call, Speaker speaker, ModelScope scope, Lease lease,
+                long callRevision, Reservation reservation, String modelConfigurationRef,
+                String inputRef, String inputDigest, long maxOutputTokens, Instant deadlineAt,
+                ModelPhase phase, String sourcePlanningCallId, String sourceDecisionDigest,
+                long rootCancellationGeneration) {
+            this(call, speaker, scope, lease, callRevision, reservation, modelConfigurationRef,
+                    inputRef, inputDigest, maxOutputTokens, deadlineAt, phase, sourcePlanningCallId,
+                    sourceDecisionDigest, rootCancellationGeneration, TeamBudgetMode.STRICT);
+        }
         /** ROOT_ONLY compatibility: no consultation source is invented for historical SINGLE. */
         public ModelPermit(CallRef call, Speaker speaker, NoResourceScope scope, Lease lease,
                 long callRevision, Reservation reservation, String modelConfigurationRef,
@@ -159,13 +170,21 @@ public final class TeamExecutionTypes {
             if (!call.run().equals(lease.run()) || !call.run().work().sessionId().equals(scope.sessionId())) {
                 throw new IllegalArgumentException("RELATION_MISMATCH");
             }
-            if (maxOutputTokens > reservation.tokens()) throw new IllegalArgumentException("INVALID_RESERVATION");
+            if (Objects.requireNonNull(budgetMode) != reservation.budgetMode()
+                    || (budgetMode == TeamBudgetMode.STRICT && maxOutputTokens > reservation.tokens())) {
+                throw new IllegalArgumentException("INVALID_RESERVATION");
+            }
         }
         public CallKind kind() { return CallKind.MODEL; }
     }
 
     static void required(String value) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException("REQUIRED_VALUE");
+    }
+    static void reservation(long tokens, TeamBudgetMode mode) {
+        Objects.requireNonNull(mode);
+        if (mode == TeamBudgetMode.STRICT) positive(tokens);
+        else if (tokens != 0) throw new IllegalArgumentException("INVALID_RESERVATION");
     }
     static void nonNegative(long value) {
         if (value < 0) throw new IllegalArgumentException("NEGATIVE_VALUE");

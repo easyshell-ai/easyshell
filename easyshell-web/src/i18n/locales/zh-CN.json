@@ -78,6 +78,12 @@
     "loading": "正在加载资源会话"
   },
   "teamChat": {
+    "budget": {
+      "actualUsage": "预算模式：实际用量",
+      "strict": "预算模式：严格预留",
+      "unknown": "预算模式：服务端尚未报告，无法确定费用约束。",
+      "actualUsageWarning": "实际用量模式：输入 token 数与最终费用事前未知；每项团队分析最多调用模型 4 次。供应商可能不返回 usage，用量可能不完整；预留 token 为 0 不代表零费用。"
+    },
     "recipients": "结构化收件人",
     "unknownParticipant": "未知参与者",
     "untitled": "团队会话",
@@ -125,6 +131,7 @@
       "cancelling": "已请求取消，等待确认",
       "finished": "已结束",
       "unknownHint": "请查证实际执行结果；不会自动重试。",
+      "usageOverReservation": "模型报告的用量超出了预留额度。",
       "cancelHint": "取消请求不代表远端执行已经停止。",
       "inspect": "查证状态",
       "cancel": "请求取消"

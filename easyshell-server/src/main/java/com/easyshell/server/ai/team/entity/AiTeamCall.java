@@ -7,6 +7,7 @@ import com.easyshell.server.ai.team.entity.TeamTypes.*;
 
 @Getter @Setter @NoArgsConstructor @Entity @Table(name="ai_team_call")
 public class AiTeamCall {
+    @Enumerated(EnumType.STRING) @Column(name="budget_mode",nullable=false,length=16,updatable=false) private com.easyshell.server.ai.team.model.TeamBudgetMode budgetMode = com.easyshell.server.ai.team.model.TeamBudgetMode.STRICT;
     @Enumerated(EnumType.STRING) @Column(name="model_phase",length=16,updatable=false) private ModelPhase modelPhase = ModelPhase.SINGLE;
     @Column(name="requester_work_item_id",length=64,updatable=false) private String requesterWorkItemId;
     @Column(name="recipient_participant_id",length=64,updatable=false) private String recipientParticipantId;

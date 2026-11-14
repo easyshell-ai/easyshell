@@ -17,7 +17,7 @@ public final class DeploymentTeamCatalog implements RuntimeTrustedCatalog {
         String counterId;
         try { counterId = trustedCounter == null ? null : trustedCounter.id(); }
         catch (RuntimeException invalid) { throw new IllegalStateException("TEAM_RUNTIME_COUNTER_UNAVAILABLE"); }
-        if (!settings.counterId().equals(counterId)) {
+        if (settings.policy().budgetMode() == TeamBudgetMode.STRICT && !settings.counterId().equals(counterId)) {
             throw new IllegalStateException("TEAM_RUNTIME_COUNTER_UNAVAILABLE");
         }
         var entries = new java.util.ArrayList<FixedRuntimeTrustedCatalog.Entry>();
@@ -32,12 +32,12 @@ public final class DeploymentTeamCatalog implements RuntimeTrustedCatalog {
                         + " expert. Answer the supplied question using only supplied evidence. You have no tools."), settings.model()));
             }
         }
-        delegate = new FixedRuntimeTrustedCatalog(entries, List.of(new FixedRuntimeTrustedCatalog.VerifiedCounter(
+        delegate = new FixedRuntimeTrustedCatalog(entries, settings.policy().budgetMode() == TeamBudgetMode.ACTUAL_USAGE ? List.of() : List.of(new FixedRuntimeTrustedCatalog.VerifiedCounter(
                         c -> settings.model().equals(c) && settings.counterModels().contains(c.model()), trustedCounter)),
                 settings.counterId(), reference -> credentials.findById(AiTeamCredentialWriter.OPENAI_KEY)
                         .filter(m -> AiTeamCredentialWriter.OPENAI_KEY.equals(m.getConfigKey())
                                 && reference.opaqueReference().equals(m.getCredentialRef())
-                                && reference.version().equals(m.getCredentialVersion())).isPresent());
+                                 && reference.version().equals(m.getCredentialVersion())).isPresent(), settings.policy().budgetMode());
         try {
             delegate.requireModelReadyRegistration();
         } catch (RuntimeException unavailable) {
@@ -46,6 +46,7 @@ public final class DeploymentTeamCatalog implements RuntimeTrustedCatalog {
     }
 
     @Override public ProfessionalRegistration requireModelReadyRegistration() { return delegate.requireModelReadyRegistration(); }
+    @Override public TeamBudgetMode budgetMode() { return delegate.budgetMode(); }
     @Override public Optional<Template> template(String ref) { return delegate.template(ref); }
     @Override public Optional<FixedModelConfiguration> configuration(String ref) { return delegate.configuration(ref); }
     @Override public Optional<TokenCounter> counter(FixedModelConfiguration config) { return delegate.counter(config); }

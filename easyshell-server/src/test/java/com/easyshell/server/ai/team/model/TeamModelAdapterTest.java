@@ -144,6 +144,37 @@ class TeamModelAdapterTest {
         assertThat(result.requestMayHaveBeenSent()).isTrue();
     }
 
+    @Test void lengthFinishReasonOnTextOrMetadataOnlyChunkReturnsTruncatedWithUsage() {
+        var usage = org.springframework.ai.chat.metadata.ChatResponseMetadata.builder()
+                .usage(new org.springframework.ai.chat.metadata.DefaultUsage(10, 4, 14, java.util.Map.of("provider", "fake"))).build();
+        for (String content : List.of("partial", "")) {
+            var response = new ChatResponse(List.of(generation(content, "lEnGtH")), usage);
+            when(model.stream(any(Prompt.class))).thenReturn(Flux.just(text("earlier"), response));
+            assertThat(adapter.generate(request(TeamModelAdapter.Limits.defaults()), new OrchestrationRun()))
+                    .isEqualTo(new ModelResult("", TRUNCATED, new ModelResult.Usage(true, 10, 4, 14), true));
+        }
+    }
+
+    @Test void toolCallAfterLengthTakesPrecedence() {
+        var call = new AssistantMessage.ToolCall("id", "function", "delegateTask", "{}");
+        var tool = new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("")
+                .toolCalls(List.of(call)).build())));
+        when(model.stream(any(Prompt.class))).thenReturn(Flux.just(
+                new ChatResponse(List.of(generation("partial", "LENGTH"))), tool));
+        assertThat(adapter.generate(request(TeamModelAdapter.Limits.defaults()), new OrchestrationRun()))
+                .isEqualTo(new ModelResult("", TOOL_REQUEST_REJECTED, ModelResult.Usage.UNKNOWN, true));
+    }
+
+    @Test void missingOrUnknownFinishReasonAndTokenCountDoNotImplyTruncation() {
+        var usage = org.springframework.ai.chat.metadata.ChatResponseMetadata.builder()
+                .usage(new org.springframework.ai.chat.metadata.DefaultUsage(10, 4096, 4106, java.util.Map.of("provider", "fake"))).build();
+        for (var generation : List.of(new Generation(new AssistantMessage("answer")), generation("answer", "unknown"))) {
+            when(model.stream(any(Prompt.class))).thenReturn(Flux.just(new ChatResponse(List.of(generation), usage)));
+            assertThat(adapter.generate(request(TeamModelAdapter.Limits.defaults()), new OrchestrationRun()))
+                    .isEqualTo(new ModelResult("answer", SUCCESS, new ModelResult.Usage(true, 10, 4096, 4106), true));
+        }
+    }
+
     @Test void synthesizedZeroUsageRemainsUnknownWithNullCounts() {
         var metadata = org.springframework.ai.chat.metadata.ChatResponseMetadata.builder()
                 .usage(new org.springframework.ai.chat.metadata.DefaultUsage(0, 0)).build();
@@ -195,5 +226,9 @@ class TeamModelAdapterTest {
     }
     private static ChatResponse text(String text) {
         return new ChatResponse(List.of(new Generation(new AssistantMessage(text))));
+    }
+    private static Generation generation(String text, String reason) {
+        return new Generation(new AssistantMessage(text), org.springframework.ai.chat.metadata.ChatGenerationMetadata.builder()
+                .finishReason(reason).build());
     }
 }

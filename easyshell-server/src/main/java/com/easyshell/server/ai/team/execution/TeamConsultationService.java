@@ -28,6 +28,9 @@ public interface TeamConsultationService {
     /** Database-routed B3 claim: discovers root/child and phase; worker does not guess source IDs. */
     java.util.Optional<Lease> claim(TeamExecutionCommands.Claim command);
     Lease renew(TeamExecutionCommands.Renew command);
+    enum PreparationFailure { BUDGET_EXHAUSTED, PREPARATION_FAILED }
+    /** Terminal failure only if the current leased run has no admitted MODEL call. */
+    WorkView failUnadmitted(Lease lease, PreparationFailure reason);
     ModelPermit admitCall(TeamExecutionCommands.AdmitCall command);
     WorkView commitSummaryResult(TeamExecutionCommands.CommitResult command);
 

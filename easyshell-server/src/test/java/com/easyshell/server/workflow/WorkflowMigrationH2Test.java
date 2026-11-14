@@ -204,8 +204,8 @@ class WorkflowMigrationH2Test {
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(13);
         assertThat(java.util.Arrays.stream(flyway.info().applied())
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
-                .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.11.1");
+                .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.12");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;

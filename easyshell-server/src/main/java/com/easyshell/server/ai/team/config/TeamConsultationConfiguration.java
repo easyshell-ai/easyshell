@@ -36,7 +36,12 @@ public class TeamConsultationConfiguration {
         var policy = new TeamRuntimePolicy(settings.policy(), em, users, catalog, clock, bound.getIfAvailable());
         return new Delegates(policy, new TeamRuntimeInputs(em, store, policy, catalog, filter, json, clock, transactions));
     }
-    @Bean ModelExecutionPolicy teamConsultationModelPolicy(Delegates delegates) { return delegates.policy()::enabled; }
+    @Bean ModelExecutionPolicy teamConsultationModelPolicy(Delegates delegates) {
+        return new ModelExecutionPolicy() {
+            @Override public boolean enabled() { return delegates.policy().enabled(); }
+            @Override public com.easyshell.server.ai.team.model.TeamBudgetMode budgetMode() { return delegates.policy().budgetMode(); }
+        };
+    }
     @Bean ConsultationRuntimePolicy teamConsultationPolicy(TeamRuntimeSettings settings) {
         return new ConsultationRuntimePolicy(() -> settings.policy().teamEnabled() && settings.policy().executionEnabled(), true);
     }

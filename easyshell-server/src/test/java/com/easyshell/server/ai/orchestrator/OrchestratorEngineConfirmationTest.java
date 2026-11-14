@@ -23,6 +23,19 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.test.util.ReflectionTestUtils;
+import reactor.core.publisher.Flux;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -134,6 +147,82 @@ class OrchestratorEngineConfirmationTest {
         run.quiescence().get(5, TimeUnit.SECONDS);
         assertThat(run.response()).isEqualTo("partial");
         verify(model, times(1)).stream(any(org.springframework.ai.chat.prompt.Prompt.class));
+    }
+
+    @Test
+    void partialStreamFailureDoesNotRetryOrLeakProviderError() {
+        ChatModel model = (ChatModel) dependencies.get(ChatModel.class);
+        when(model.stream(any(Prompt.class))).thenReturn(Flux.concat(
+                Flux.just(response(new AssistantMessage("partial"))),
+                Flux.error(org.springframework.web.reactive.function.client.WebClientResponseException.create(
+                        401, "Unauthorized", org.springframework.http.HttpHeaders.EMPTY,
+                        "provider-secret-body".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        java.nio.charset.StandardCharsets.UTF_8))));
+        Logger logger = (Logger) LoggerFactory.getLogger(OrchestratorEngine.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            List<AgentEvent> events = runLoop(model);
+            assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.CONTENT, AgentEvent.Type.ERROR);
+            assertThat(events.toString()).doesNotContain("provider-secret-body");
+            assertThat(logs.list).allSatisfy(event -> {
+                assertThat(event.getFormattedMessage()).doesNotContain("provider-secret-body");
+                assertThat(event.getThrowableProxy()).isNull();
+            });
+            verify(model, times(1)).stream(any(Prompt.class));
+            verifyNoInteractions(dependencies.get(com.easyshell.server.ai.service.CopilotAuthService.class));
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
+    }
+
+    @Test
+    void laterIterationFailureDoesNotResend() {
+        ChatModel model = (ChatModel) dependencies.get(ChatModel.class);
+        when(model.stream(any(Prompt.class))).thenReturn(Flux.just(toolResponse()),
+                Flux.error(new IllegalStateException("provider-secret-body")));
+        List<AgentEvent> events = runLoop(model);
+        assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.ERROR);
+        assertThat(events.toString()).doesNotContain("provider-secret-body");
+        verify(model, times(2)).stream(any(Prompt.class));
+    }
+
+    @Test
+    void successfulToolLoopStillContinues() {
+        ChatModel model = (ChatModel) dependencies.get(ChatModel.class);
+        when(model.stream(any(Prompt.class))).thenReturn(Flux.just(toolResponse()),
+                Flux.just(response(new AssistantMessage("finished"))));
+        List<AgentEvent> events = runLoop(model);
+        assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.TOOL_RESULT, AgentEvent.Type.CONTENT, AgentEvent.Type.DONE)
+                .doesNotContain(AgentEvent.Type.ERROR);
+        verify(model, times(2)).stream(any(Prompt.class));
+    }
+
+    private List<AgentEvent> runLoop(ChatModel model) {
+        request.setRun(new OrchestrationRun());
+        request.setMaxIterations(4);
+        request.setMaxToolCalls(4);
+        request.setMaxConsecutiveErrors(3);
+        ToolCallback callback = mock(ToolCallback.class);
+        var definition = mock(org.springframework.ai.tool.definition.ToolDefinition.class);
+        when(definition.name()).thenReturn("testTool");
+        when(callback.getToolDefinition()).thenReturn(definition);
+        when(callback.call(anyString())).thenReturn("ok");
+        return Flux.<AgentEvent>create(sink -> ReflectionTestUtils.invokeMethod(engine, "executeAgenticLoop",
+                model, new ToolCallback[]{callback}, Map.of("testTool", callback),
+                new ArrayList<>(List.of(new UserMessage("test"))), request, sink, new AtomicBoolean()))
+                .collectList().block(Duration.ofSeconds(5));
+    }
+
+    private static ChatResponse toolResponse() {
+        return response(AssistantMessage.builder().content("").toolCalls(List.of(
+                new AssistantMessage.ToolCall("call", "function", "testTool", "{}"))).build());
+    }
+
+    private static ChatResponse response(AssistantMessage message) {
+        return new ChatResponse(List.of(new Generation(message)));
     }
 
     @Test

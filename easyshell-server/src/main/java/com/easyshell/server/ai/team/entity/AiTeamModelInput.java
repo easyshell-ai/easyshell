@@ -7,6 +7,8 @@ import java.time.LocalDateTime;
 /** Immutable, nonsensitive model request snapshot. Never stores provider credentials. */
 @Getter @Setter @NoArgsConstructor @Entity @Table(name="ai_team_model_input")
 public class AiTeamModelInput {
+    @Enumerated(EnumType.STRING) @Column(name="budget_mode",nullable=false,length=16,updatable=false) private com.easyshell.server.ai.team.model.TeamBudgetMode budgetMode = com.easyshell.server.ai.team.model.TeamBudgetMode.STRICT;
+    @Enumerated(EnumType.STRING) @Column(name="input_count_status",nullable=false,length=16,updatable=false) private com.easyshell.server.ai.team.model.InputCountStatus inputCountStatus = com.easyshell.server.ai.team.model.InputCountStatus.COUNTED;
     @Enumerated(EnumType.STRING) @Column(name="model_phase",nullable=false,length=16,updatable=false) private TeamTypes.ModelPhase modelPhase = TeamTypes.ModelPhase.SINGLE;
     @Column(name="base_input_id",length=64,updatable=false) private String baseInputId;
     @Column(name="consultation_call_id",length=64,updatable=false) private String consultationCallId;
@@ -38,9 +40,9 @@ public class AiTeamModelInput {
     @Lob @Column(name="input_json",nullable=false,columnDefinition="MEDIUMTEXT",updatable=false) private String inputJson;
     @Column(name="input_digest",nullable=false,length=64,updatable=false) private String inputDigest;
     @Column(name="config_digest",nullable=false,length=64,updatable=false) private String configDigest;
-    @Column(name="token_counter",nullable=false,length=64,updatable=false) private String tokenCounter;
-    @Column(name="input_token_count",nullable=false,updatable=false) private Long inputTokenCount;
-    @Column(name="max_input_tokens",nullable=false,updatable=false) private Long maxInputTokens;
+    @Column(name="token_counter",length=64,updatable=false) private String tokenCounter;
+    @Column(name="input_token_count",updatable=false) private Long inputTokenCount;
+    @Column(name="max_input_tokens",updatable=false) private Long maxInputTokens;
     @Column(name="max_output_tokens",nullable=false,updatable=false) private Long maxOutputTokens;
     @Column(name="timeout_millis",nullable=false,updatable=false) private Long timeoutMillis;
     @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.LOCAL_DATE_TIME)

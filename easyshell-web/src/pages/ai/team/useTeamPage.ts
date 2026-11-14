@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as api from '../../../api/aiTeam';
 import { getSessionEpoch, sanitizeErrorMessage, subscribeSessionEpoch } from '../../../api/request';
+import { newIdempotencyKey } from '../../../utils/idempotencyKey';
 import type { ApiResponse } from '../../../types';
 import type { SendTeamMessageRequest, TeamMessage, TeamParticipant, TeamReception, TeamSession, TeamTopic, TeamWork } from '../../../types/aiTeam';
 
@@ -69,7 +70,9 @@ export function useTeamPage(sessionId: string | null, topicId: string | null, on
         if (work.sessionId !== sessionId || (windowTopic !== undefined && work.topicId !== windowTopic)) continue;
         const previous = latest.works.find(item => item.id === work.id);
         // Revisions are decimal strings and may exceed Number.MAX_SAFE_INTEGER.
-        merged.set(work.id, previous && BigInt(previous.revision) >= BigInt(work.revision) ? previous : work);
+        const chosen = previous && BigInt(previous.revision) >= BigInt(work.revision) ? previous : work;
+        merged.set(work.id, (work.usageOverReservation === true || previous?.usageOverReservation === true) && chosen.usageOverReservation !== true
+          ? { ...chosen, usageOverReservation: true } : chosen);
       }
       return [...merged.values()];
     };
@@ -160,12 +163,12 @@ export function useTeamPage(sessionId: string | null, topicId: string | null, on
           || data.expectedTopicRevision !== topic.revision
           || data.mentions?.some(m => !latest.participants.some(p => p.id === m.participantId && p.sessionId === sessionId && p.state === 'ACTIVE'))
           || (data.replyToMessageId && !latest.messages.some(m => m.id === data.replyToMessageId && m.sessionId === sessionId))) return false;
-        const operation: Operation = { key: crypto.randomUUID(), type: 'SEND_MESSAGE' };
+        const operation: Operation = { key: newIdempotencyKey(), type: 'SEND_MESSAGE' };
         return submit('SEND_MESSAGE', () => api.sendTeamMessage(sessionId, data, operation.key), operation);
       },
       create: async title => {
         if (!valid() || sessionId || writing || unresolved() || !title.trim()) return;
-        const operation: Operation = { key: crypto.randomUUID(), type: 'CREATE_SESSION' };
+        const operation: Operation = { key: newIdempotencyKey(), type: 'CREATE_SESSION' };
         await submit('CREATE_SESSION', () => api.createTeamSession({ title: title.trim(), mode: 'GROUP', resourceAgentId: binding }, operation.key), operation);
       },
       inspect: async (id, cancel = false) => {

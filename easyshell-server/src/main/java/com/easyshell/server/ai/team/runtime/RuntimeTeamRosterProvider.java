@@ -36,7 +36,7 @@ public final class RuntimeTeamRosterProvider implements ModelTeamRegistrationPro
         var config = catalog.configuration(template.ref()).orElseThrow(() -> failure("FIXED_CONFIGURATION_UNAVAILABLE"));
         FixedModelConfigurationDigest.requireValid(config);
         require(!"default".equalsIgnoreCase(config.model()) && config.chatCompletionsPath().endsWith("/chat/completions")
-                && catalog.counter(config).isPresent() && catalog.credentialAvailable(config.credential()), "MODEL_CATALOG_UNAVAILABLE");
+                && (catalog.budgetMode() == com.easyshell.server.ai.team.model.TeamBudgetMode.ACTUAL_USAGE || catalog.counter(config).isPresent()) && catalog.credentialAvailable(config.credential()), "MODEL_CATALOG_UNAVAILABLE");
         return new RosterParticipant(new CoordinatorRegistration(registration.identityId(), registration.registrationKey(),
                 registration.templateRef(), registration.templateVersion(), display), role);
     }

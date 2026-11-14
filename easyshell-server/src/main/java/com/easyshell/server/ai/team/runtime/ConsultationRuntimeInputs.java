@@ -23,7 +23,13 @@ import static com.easyshell.server.ai.team.runtime.ConsultationCaptureAuthority.
 /** B3 immutable input builder only. Execution owns decisions, child admission, budget reservation and permits. */
 public final class ConsultationRuntimeInputs implements TeamConsultationPorts.Inputs {
     public record FrozenPhaseDescriptor(String identityId, String templateRef, String templateVersion,
-            String templateText, FixedModelConfiguration configuration, String tokenCounterId) {}
+            String templateText, FixedModelConfiguration configuration, String tokenCounterId, TeamBudgetMode budgetMode) {
+        public FrozenPhaseDescriptor(String identityId, String templateRef, String templateVersion,
+                String templateText, FixedModelConfiguration configuration, String tokenCounterId) {
+            this(identityId, templateRef, templateVersion, templateText, configuration, tokenCounterId, TeamBudgetMode.STRICT);
+        }
+        public FrozenPhaseDescriptor { if (budgetMode == null) budgetMode = TeamBudgetMode.STRICT; }
+    }
     public record FrozenPlanningInput(int contextVersion, TeamRuntimeInputs.InputDocument i0,
             FrozenPhaseDescriptor planning, FrozenPhaseDescriptor resource, FrozenPhaseDescriptor safety,
             FrozenPhaseDescriptor summary) {}
@@ -65,7 +71,7 @@ public final class ConsultationRuntimeInputs implements TeamConsultationPorts.In
             require(ProfessionalRegistration.IDENTITY_ID.equals(source.source().coordinatorIdentityId()), "COORDINATOR_INELIGIBLE");
             var coordinator = freeze(ProfessionalRegistration.coordinator());
             var planner = new FrozenPhaseDescriptor(coordinator.identityId(), coordinator.templateRef(), coordinator.templateVersion(),
-                    coordinator.templateText() + PLANNING_PROTOCOL, coordinator.configuration(), coordinator.tokenCounterId());
+                    coordinator.templateText() + PLANNING_PROTOCOL, coordinator.configuration(), coordinator.tokenCounterId(), coordinator.budgetMode());
             var resource = freeze(ProfessionalRegistration.operations());
             var safety = freeze(ProfessionalRegistration.security());
             var turns = source.frozenHistory().stream().map(t -> new TeamModelAdapter.Turn(t.role(), safe(t.text()))).toList();
@@ -84,7 +90,7 @@ public final class ConsultationRuntimeInputs implements TeamConsultationPorts.In
                     "BOUND_CAPTURE_MISMATCH");
             var coordinator = freeze(ProfessionalRegistration.coordinator());
             var planner = new FrozenPhaseDescriptor(coordinator.identityId(), coordinator.templateRef(), coordinator.templateVersion(),
-                    coordinator.templateText() + PLANNING_PROTOCOL, coordinator.configuration(), coordinator.tokenCounterId());
+                    coordinator.templateText() + PLANNING_PROTOCOL, coordinator.configuration(), coordinator.tokenCounterId(), coordinator.budgetMode());
             // Only current USER + filtered facts. Internal scope/actor/source IP never enter model data.
             String data = encode(Map.of("currentUserText", capture.currentUserText(), "facts", capture.facts()));
             var turns = List.of(new TeamModelAdapter.Turn(TeamModelAdapter.Role.USER, data));
@@ -149,17 +155,19 @@ public final class ConsultationRuntimeInputs implements TeamConsultationPorts.In
         }
         validateDescriptor(descriptor, registration);
         require(descriptor.configuration().equals(config) && descriptor.templateText().equals(document.systemPrompt())
-                && descriptor.tokenCounterId().equals(s.tokenCounter()), "FROZEN_DESCRIPTOR_MISMATCH");
+                && Objects.equals(descriptor.tokenCounterId(), s.tokenCounter()) && descriptor.budgetMode() == s.budgetMode(), "FROZEN_DESCRIPTOR_MISMATCH");
         require(document.systemPrompt() != null && !document.systemPrompt().isBlank() && !document.turns().isEmpty()
                 && document.turns().size() <= 100 && document.systemPrompt().length()
                 + document.turns().stream().mapToLong(t -> t.text().length()).sum() <= 64_000, "INPUT_TOO_LARGE");
         require(document.systemPrompt().equals(safe(document.systemPrompt()))
                 && document.turns().stream().allMatch(t -> t.text().equals(safe(t.text()))), "UNSANITIZED_SNAPSHOT");
-        var counter = catalog.counter(config, s.tokenCounter()).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE"));
-        require(Objects.equals(counter.id(), s.tokenCounter()), "TOKEN_COUNTER_UNAVAILABLE");
-        long upper = counter.upperBound(config, document.systemPrompt(), document.turns());
-        require(upper > 0 && Objects.equals(s.inputTokenCount(), upper) && s.maxInputTokens() != null && upper <= s.maxInputTokens()
-                && Objects.equals(s.maxOutputTokens(), (long) config.maxOutputTokens()) && s.timeoutMillis() != null
+        if (s.budgetMode() == TeamBudgetMode.STRICT) {
+            var counter = catalog.counter(config, s.tokenCounter()).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE"));
+            require(Objects.equals(counter.id(), s.tokenCounter()), "TOKEN_COUNTER_UNAVAILABLE");
+            long upper = counter.upperBound(config, document.systemPrompt(), document.turns());
+            require(upper > 0 && Objects.equals(s.inputTokenCount(), upper) && s.maxInputTokens() != null && upper <= s.maxInputTokens(), "INVALID_INPUT_BUDGET");
+        }
+        require(Objects.equals(s.maxOutputTokens(), (long) config.maxOutputTokens()) && s.timeoutMillis() != null
                 && s.timeoutMillis() > 0 && s.timeoutMillis() <= config.overallTimeout().toMillis(), "INVALID_INPUT_BUDGET");
         if (phase == ModelPhase.PLANNING) {
             require(input.rootInputId() == null && input.sourcePlanningCallId() == null && input.sourceDecisionDigest() == null
@@ -261,7 +269,7 @@ public final class ConsultationRuntimeInputs implements TeamConsultationPorts.In
         require(config.equals(frozen.planning().configuration())
                 && envelope(input).document().systemPrompt().equals(frozen.planning().templateText())
                 && envelope(input).document().turns().equals(frozen.i0().turns())
-                && s.tokenCounter().equals(frozen.planning().tokenCounterId()), "FROZEN_DESCRIPTOR_MISMATCH");
+                && Objects.equals(s.tokenCounter(), frozen.planning().tokenCounterId()) && s.budgetMode() == frozen.planning().budgetMode(), "FROZEN_DESCRIPTOR_MISMATCH");
         return input;
     }
     private TeamRuntimeInputs.InputDocument i0(PhaseInput root) {
@@ -287,11 +295,15 @@ public final class ConsultationRuntimeInputs implements TeamConsultationPorts.In
         FixedModelConfigurationDigest.requireValid(config);
         require(!"default".equalsIgnoreCase(config.model()) && config.chatCompletionsPath().endsWith("/chat/completions")
                 && catalog.credentialAvailable(config.credential()), "FIXED_CONFIGURATION_UNAVAILABLE");
-        var counter = catalog.counter(config, descriptor.tokenCounterId()).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE"));
-        require(nonblank(counter.id()) && catalog.counter(config, counter.id()).isPresent(), "TOKEN_COUNTER_UNAVAILABLE");
-        long tokens = counter.upperBound(config, input.systemPrompt(), input.turns());
-        require(tokens > 0 && tokens <= limits.maxInputTokens() && config.maxOutputTokens() <= limits.maxOutputTokens()
-                && Math.addExact(tokens, config.maxOutputTokens()) <= rootAvailable, "BUDGET_EXHAUSTED");
+        boolean strict = descriptor.budgetMode() == TeamBudgetMode.STRICT;
+        Long tokens = null;
+        if (strict) {
+            var counter = catalog.counter(config, descriptor.tokenCounterId()).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE"));
+            require(nonblank(counter.id()) && catalog.counter(config, counter.id()).isPresent(), "TOKEN_COUNTER_UNAVAILABLE");
+            tokens = counter.upperBound(config, input.systemPrompt(), input.turns());
+            require(tokens > 0 && tokens <= limits.maxInputTokens() && Math.addExact(tokens, config.maxOutputTokens()) <= rootAvailable, "BUDGET_EXHAUSTED");
+        }
+        require(config.maxOutputTokens() <= limits.maxOutputTokens(), "BUDGET_EXHAUSTED");
         BoundEnvelope boundEnvelope = null;
         if (capture != null) boundEnvelope = new BoundEnvelope(2, input, frozen, capture.facts(), capture.filteredFactsJson(), capture.factsDigest(), capture.asCaptureRef());
         else if (rootId != null) {
@@ -304,15 +316,15 @@ public final class ConsultationRuntimeInputs implements TeamConsultationPorts.In
         var draft = new RuntimeInputStore.InputSnapshot(UUID.randomUUID().toString(), work.sessionId(), work.topicId(), work.workItemId(),
                 source.sourceMessageId(), source.messageCutoffSeq(), speaker, registration.identityId(), registration.templateRef(),
                 registration.templateVersion(), 1, encode(config), boundEnvelope == null ? 2 : 3,
-                boundEnvelope == null ? encode(new InputEnvelope(1, input, frozen)) : encode(boundEnvelope), "", config.configurationDigest(), counter.id(), tokens,
-                limits.maxInputTokens(), (long) config.maxOutputTokens(), Math.min(config.overallTimeout().toMillis(), limits.rootTimeout().toMillis()),
-                LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+                boundEnvelope == null ? encode(new InputEnvelope(1, input, frozen)) : encode(boundEnvelope), "", config.configurationDigest(), descriptor.tokenCounterId(), tokens,
+                strict ? limits.maxInputTokens() : null, (long) config.maxOutputTokens(), Math.min(config.overallTimeout().toMillis(), limits.rootTimeout().toMillis()),
+                LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), descriptor.budgetMode(), strict ? InputCountStatus.COUNTED : InputCountStatus.UNKNOWN);
         var metadata = new PhaseInput(phase, rootId, consultationCallId, planningCallId, decisionDigest, slot1, slot2, draft);
         var snapshot = new RuntimeInputStore.InputSnapshot(draft.id(), draft.sessionId(), draft.topicId(), draft.workItemId(),
                 draft.sourceMessageId(), draft.messageCutoffSeq(), draft.speakerParticipantId(), draft.speakerAgentIdentityId(),
                 draft.templateRef(), draft.templateVersion(), draft.configSchemaVersion(), draft.configJson(), draft.inputSchemaVersion(),
                 draft.inputJson(), digest(metadata, draft), draft.configDigest(), draft.tokenCounter(), draft.inputTokenCount(),
-                draft.maxInputTokens(), draft.maxOutputTokens(), draft.timeoutMillis(), draft.createdAt());
+                draft.maxInputTokens(), draft.maxOutputTokens(), draft.timeoutMillis(), draft.createdAt(), draft.budgetMode(), draft.inputCountStatus());
         var result = new PhaseInput(phase, rootId, consultationCallId, planningCallId, decisionDigest, slot1, slot2, snapshot);
         store.insert(result); return result;
     }
@@ -324,18 +336,18 @@ public final class ConsultationRuntimeInputs implements TeamConsultationPorts.In
     private FrozenPhaseDescriptor freeze(ProfessionalRegistration registration) {
         var t = template(registration);
         var config = catalog.configuration(registration.templateRef()).orElseThrow(() -> failure("FIXED_CONFIGURATION_UNAVAILABLE"));
-        var counter = catalog.counter(config).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE"));
+        String counterId = limits.budgetMode() == TeamBudgetMode.STRICT ? catalog.counter(config).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE")).id() : null;
         var descriptor = new FrozenPhaseDescriptor(registration.identityId(), registration.templateRef(), registration.templateVersion(),
-                safe(t.nonSensitiveSystemPrompt()), config, counter.id());
+                safe(t.nonSensitiveSystemPrompt()), config, counterId, limits.budgetMode());
         validateDescriptor(descriptor, registration); return descriptor;
     }
     private void validateDescriptor(FrozenPhaseDescriptor d, ProfessionalRegistration r) {
         require(d != null && r.identityId().equals(d.identityId()) && r.templateRef().equals(d.templateRef())
                 && r.templateVersion().equals(d.templateVersion()) && nonblank(d.templateText())
-                && d.templateText().equals(safe(d.templateText())) && nonblank(d.tokenCounterId()), "FROZEN_DESCRIPTOR_MISMATCH");
+                && d.templateText().equals(safe(d.templateText())) && (d.budgetMode() == TeamBudgetMode.ACTUAL_USAGE ? d.tokenCounterId() == null : nonblank(d.tokenCounterId())), "FROZEN_DESCRIPTOR_MISMATCH");
         FixedModelConfigurationDigest.requireValid(d.configuration());
         require(catalog.credentialAvailable(d.configuration().credential())
-                && catalog.counter(d.configuration(), d.tokenCounterId()).filter(c -> d.tokenCounterId().equals(c.id())).isPresent(),
+                && (d.budgetMode() == TeamBudgetMode.ACTUAL_USAGE || catalog.counter(d.configuration(), d.tokenCounterId()).filter(c -> d.tokenCounterId().equals(c.id())).isPresent()),
                 "FROZEN_DESCRIPTOR_UNAVAILABLE");
     }
     public TeamRuntimeInputs.InputDocument document(PhaseInput input) { return envelope(input).document(); }
@@ -373,7 +385,9 @@ public final class ConsultationRuntimeInputs implements TeamConsultationPorts.In
         require(frozen.i0().systemPrompt().equals(frozen.summary().templateText())
                 && frozen.planning().templateText().equals(frozen.summary().templateText() + PLANNING_PROTOCOL)
                 && frozen.planning().configuration().equals(frozen.summary().configuration())
-                && frozen.planning().tokenCounterId().equals(frozen.summary().tokenCounterId())
+                && Objects.equals(frozen.planning().tokenCounterId(), frozen.summary().tokenCounterId())
+                && frozen.planning().budgetMode() == frozen.summary().budgetMode()
+                && frozen.resource().budgetMode() == frozen.planning().budgetMode() && frozen.safety().budgetMode() == frozen.planning().budgetMode()
                 && !frozen.i0().turns().isEmpty() && frozen.i0().turns().size() <= 100,
                 "INVALID_FROZEN_PLANNING_CONTEXT");
         if (boundInput) {
@@ -422,7 +436,7 @@ public final class ConsultationRuntimeInputs implements TeamConsultationPorts.In
         require(a.sessionId().equals(b.sessionId()) && a.topicId().equals(b.topicId()), "RELATION_MISMATCH");
     }
     private String digest(PhaseInput metadata, RuntimeInputStore.InputSnapshot s) {
-        String canonical = encode(Arrays.asList("team-consult-input-v1", metadata.phase(), metadata.rootInputId(),
+        String canonical = (s.budgetMode() == TeamBudgetMode.STRICT ? "" : s.budgetMode() + ":" + s.inputCountStatus() + ":") + encode(Arrays.asList("team-consult-input-v1", metadata.phase(), metadata.rootInputId(),
                 metadata.consultationCallId(), metadata.sourcePlanningCallId(), metadata.sourceDecisionDigest(), metadata.slot1(), metadata.slot2(),
                 s.id(), s.sessionId(), s.topicId(), s.workItemId(),
                 s.sourceMessageId(), s.messageCutoffSeq(), s.speakerParticipantId(), s.speakerAgentIdentityId(), s.templateRef(),

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { TeamConversationView } from '../../../components/team-chat';
+import { TeamBudgetNotice } from '../../../components/team-chat/TeamConversationHeader';
 import { subscribeSessionEpoch } from '../../../api/request';
 import { getResourceAgent } from '../../../api/resourceAgent';
 import type { ResourceAgentVO } from '../../../types/resourceAgent';
@@ -92,6 +93,7 @@ export default function TeamPage() {
     {!sessionId && <form className="team-page-create" onSubmit={event => { event.preventDefault(); if (!invalidResource && (!binding || currentResource?.value)) void team.create(title); }}>
       <label>{tr('sessionTitle')}<input value={draftCurrent ? title : ''} maxLength={255} required onChange={event => setTitle(event.target.value)} /></label>
       <p>{tr('groupMode')}</p>
+      <TeamBudgetNotice budgetMode={currentResource?.value && 'budgetMode' in currentResource.value.qualification ? currentResource.value.qualification.budgetMode : undefined} />
       {invalidResource && <p role="alert">{t('teamPage.invalidResource', { defaultValue: '资源标识无效。' })}</p>}
       {binding && !currentResource && <p role="status">{t('teamPage.resourceLoading', { defaultValue: '正在读取资源信息。' })}</p>}
       {binding && currentResource?.failed && <p role="alert">{t('teamPage.resourceUnavailable', { defaultValue: '无法验证资源，请返回办公室重试。' })}</p>}

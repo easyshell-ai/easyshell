@@ -41,7 +41,7 @@ public interface BoundResourceChatRunner {
                   int maxModelCharacters, int maxArgumentCharacters, int maxResultCharacters,
                   int maxHistoryCharacters, Duration modelTimeout) {
         public Limits {
-            if (maxIterations < 1 || maxIterations > 25 || maxToolCalls < 1 || maxToolCalls > 30
+            if (maxIterations < 1 || maxIterations > 100 || maxToolCalls < 1 || maxToolCalls > 100
                     || maxConsecutiveErrors < 1 || maxConsecutiveErrors > 10
                     || maxModelCharacters < 1 || maxModelCharacters > 100_000
                     || maxArgumentCharacters < 1 || maxArgumentCharacters > 16_000
@@ -54,7 +54,7 @@ public interface BoundResourceChatRunner {
         }
 
         public static Limits defaults() {
-            return new Limits(8, 12, 3, 32_000, 8_000, 32_000, 64_000, Duration.ofSeconds(60));
+            return new Limits(100, 100, 3, 32_000, 8_000, 32_000, 64_000, Duration.ofSeconds(120));
         }
     }
 }

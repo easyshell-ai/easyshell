@@ -58,6 +58,10 @@ class DataInitializerTest {
         assertEquals("config.desc.ai_enabled", config.getDescription());
         assertEquals("false", config.getConfigValue());
         assertTrue(agent.getEnabled());
+        assertEquals(100, agentRecords.get("orchestrator").getMaxIterations());
+        assertEquals("100", configRecords.get("ai.orchestrator.max-iterations").getConfigValue());
+        assertEquals("100", configRecords.get("ai.orchestrator.max-tool-calls").getConfigValue());
+        agentRecords.get("orchestrator").setMaxIterations(25);
         var resourceTemplates = List.of(
                 agentRecords.get(ResourceAgentService.HOST_TEMPLATE_KEY),
                 agentRecords.get(ResourceAgentService.CLUSTER_TEMPLATE_KEY));
@@ -90,6 +94,7 @@ class DataInitializerTest {
         assertEquals("custom group", config.getConfigGroup());
         assertFalse(agent.getEnabled());
         assertEquals("自定义 agent", agent.getDescription());
+        assertEquals(25, agentRecords.get("orchestrator").getMaxIterations());
         for (AgentDefinition template : resourceTemplates) {
             assertFalse(template.getEnabled());
             assertEquals("custom resource name", template.getDisplayName());

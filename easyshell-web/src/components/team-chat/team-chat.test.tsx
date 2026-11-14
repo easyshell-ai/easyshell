@@ -40,6 +40,49 @@ describe('team conversation display boundaries', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('does not infer strict reservation when budget mode is absent or unrecognized', () => {
+    const { rerender } = render(<TeamConversationHeader session={session} />);
+    expect(screen.getByText('预算模式：服务端尚未报告，无法确定费用约束。')).toBeTruthy();
+    expect(screen.queryByText('预算模式：严格预留')).toBeNull();
+    rerender(<TeamConversationHeader session={{ ...session, budgetMode: 'FUTURE_MODE' as TeamSession['budgetMode'] }} />);
+    expect(screen.getByText('预算模式：服务端尚未报告，无法确定费用约束。')).toBeTruthy();
+  });
+
+  it('shows server-reported actual usage risks before sending without adding confirmation', () => {
+    render(<TeamConversationHeader session={{ ...session, qualification: { ...session.qualification, budgetMode: 'ACTUAL_USAGE' } }} />);
+    expect(screen.getByText('预算模式：实际用量')).toBeTruthy();
+    const warning = screen.getByRole('alert');
+    expect(warning.textContent).toContain('输入 token 数与最终费用事前未知');
+    expect(warning.textContent).toContain('每项团队分析最多调用模型 4 次');
+    expect(warning.textContent).toContain('供应商可能不返回 usage');
+    expect(warning.textContent).toContain('预留 token 为 0 不代表零费用');
+    expect(warning.textContent).not.toContain('主机执行');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('accepts session-level mode and prefers qualification when both are reported', () => {
+    const { rerender } = render(<TeamConversationHeader session={{ ...session, budgetMode: 'ACTUAL_USAGE' }} />);
+    expect(screen.getByText('预算模式：实际用量')).toBeTruthy();
+    rerender(<TeamConversationHeader session={{ ...session, budgetMode: 'ACTUAL_USAGE', qualification: { ...session.qualification, budgetMode: 'STRICT' } }} />);
+    expect(screen.getByText('预算模式：严格预留')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not present zero reservations as zero cost for actual-usage work', () => {
+    render(<TeamWorkStatus works={[work('actual', { budgetMode: 'ACTUAL_USAGE', reservedTokens: '0', consumedTokens: '0' })]} />);
+    expect(screen.getByText('预算模式：实际用量')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('预留 token 为 0 不代表零费用');
+  });
+
+  it('provides matching safety disclosures in both locales', () => {
+    for (const locale of ['zh-CN', 'en-US']) {
+      const translations = JSON.parse(readFileSync(`src/i18n/locales/${locale}.json`, 'utf8'));
+      expect(Object.keys(translations.teamChat.budget).sort()).toEqual(['actualUsage', 'actualUsageWarning', 'strict', 'unknown']);
+      expect(translations.teamChat.budget.actualUsageWarning).toContain('4');
+      expect(translations.teamChat.budget.actualUsageWarning).toContain('usage');
+    }
+  });
+
   it('attributes USER to the actual sender, AGENT to its sender, and legacy to unknown even with an apparent self sender', () => {
     const own = message('own');
     const other = message('other', { sender: { ...own.sender!, userId: 'other-user', displayNameSnapshot: 'Other user' } });
@@ -105,6 +148,13 @@ describe('team conversation display boundaries', () => {
     render(<TeamWorkStatus works={[work('child', { state: 'RUNNING', root: false })]} onRequestCancel={cancel} />);
     expect(screen.queryByRole('button', { name: '请求取消' })).toBeNull();
     expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it('shows only the fixed usage warning for reported over-reservation', () => {
+    const { container } = render(<TeamWorkStatus works={[work('over', { usageOverReservation: true }), work('unknown'), work('normal', { usageOverReservation: false })]} />);
+    expect(screen.getAllByText('模型报告的用量超出了预留额度。')).toHaveLength(1);
+    expect(container.textContent).not.toContain('100');
+    expect(container.textContent).not.toContain('error_reason');
   });
 
   it('keeps UNKNOWN unresolved, exposes inspection, and describes cancellation as a request', () => {

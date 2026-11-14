@@ -9,6 +9,8 @@ import com.easyshell.server.ai.team.execution.TeamExecutionTypes.*;
 import com.easyshell.server.ai.team.model.TeamModelAdapter;
 import com.easyshell.server.ai.team.model.FixedModelConfiguration;
 import com.easyshell.server.ai.team.model.FixedModelConfigurationDigest;
+import com.easyshell.server.ai.team.model.TeamBudgetMode;
+import com.easyshell.server.ai.team.model.InputCountStatus;
 import com.easyshell.server.ai.team.worker.TrustedRequestResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManager;
@@ -105,17 +107,18 @@ public final class TeamRuntimeInputs implements ModelInputs, TrustedRequestResol
                 && Objects.equals(ordered.get(ordered.size() - 1).getId(), source.getId()), "INVALID_HISTORY");
         var document = new InputDocument(filter.filter(template.nonSensitiveSystemPrompt()), turns);
         bounded(document);
-        var counter = catalog.counter(config).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE"));
-        long inputTokens = count(config, document, counter.id());
-        long maxInput = policy.options().maxInputTokens();
+        boolean strict = w.getBudgetMode() == TeamBudgetMode.STRICT;
+        String counterId = strict ? catalog.counter(config).orElseThrow(() -> failure("TOKEN_COUNTER_UNAVAILABLE")).id() : null;
+        Long inputTokens = strict ? count(config, document, counterId) : null;
+        Long maxInput = strict ? policy.options().maxInputTokens() : null;
         int output = config.maxOutputTokens();
         require(output <= policy.options().maxOutputTokens(), "BUDGET_EXHAUSTED");
-        require(inputTokens <= maxInput && Math.addExact(inputTokens, output) <= w.getMaxTokens(), "BUDGET_EXHAUSTED");
+        require(!strict || inputTokens <= maxInput && Math.addExact(inputTokens, output) <= w.getMaxTokens(), "BUDGET_EXHAUSTED");
         String configJson = encode(config), inputJson = encode(document);
         var draft = new InputSnapshot(UUID.randomUUID().toString(), work.sessionId(), work.topicId(), work.workItemId(),
                 source.getId(), source.getMessageSeq(), speaker.participantId(), speaker.agentIdentityId(), template.ref(),
-                template.version(), 1, configJson, 1, inputJson, "", config.configurationDigest(), counter.id(), inputTokens,
-                maxInput, (long) output, Math.min(config.overallTimeout().toMillis(), policy.options().rootTimeout().toMillis()), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+                template.version(), 1, configJson, 1, inputJson, "", config.configurationDigest(), counterId, inputTokens,
+                maxInput, (long) output, Math.min(config.overallTimeout().toMillis(), policy.options().rootTimeout().toMillis()), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), w.getBudgetMode(), strict ? InputCountStatus.COUNTED : InputCountStatus.UNKNOWN);
         var snapshot = withDigest(draft, inputDigest(draft));
         require(store.findByWork(work).isEmpty(), "INPUT_ALREADY_CAPTURED");
         store.insert(snapshot);
@@ -158,10 +161,10 @@ public final class TeamRuntimeInputs implements ModelInputs, TrustedRequestResol
         transaction(); policy.requireEnabled();
         var w = lease(lease, true);
         var snapshot = snapshot(w);
-        require(snapshot.reservedTokens() <= Math.subtractExact(Math.subtractExact(w.getMaxTokens(),
+        require(w.getBudgetMode() == TeamBudgetMode.ACTUAL_USAGE || snapshot.reservedTokens() <= Math.subtractExact(Math.subtractExact(w.getMaxTokens(),
                 w.getConsumedTokens()), w.getReservedTokens()), "BUDGET_EXHAUSTED");
         return new Prepared(snapshot.configurationRef(), snapshot.id(), snapshot.inputDigest(),
-                snapshot.reservedTokens(), snapshot.maxOutputTokens());
+                snapshot.reservedTokens(), snapshot.maxOutputTokens(), snapshot.budgetMode());
     }
 
     /** MANDATORY before Call INSERT. Never requires a Call row and never echoes an unverified inputRef. */
@@ -193,6 +196,7 @@ public final class TeamRuntimeInputs implements ModelInputs, TrustedRequestResol
         var w = lease(permit.lease(), false); // renew changes Work revision; fence/owner/expiry remain authoritative.
         var snapshot = snapshot(w);
         var call = em.find(AiTeamCall.class, permit.call().callId());
+        require(permit.budgetMode() == snapshot.budgetMode() && permit.reservation().budgetMode() == snapshot.budgetMode(), "INPUT_BINDING_MISMATCH");
         require(call != null && Objects.equals(call.getRevision(), permit.callRevision())
                 && Objects.equals(call.getAdmissionFence(), permit.lease().fence())
                 && call.getSettlementState() == SettlementState.RESERVED, "LEASE_LOST");
@@ -288,13 +292,14 @@ public final class TeamRuntimeInputs implements ModelInputs, TrustedRequestResol
         bounded(input);
         require(input.systemPrompt().equals(filter.filter(input.systemPrompt()))
                 && input.turns().stream().allMatch(t -> t.text().equals(filter.filter(t.text()))), "UNSANITIZED_SNAPSHOT");
-        require(snapshot.inputTokenCount() != null && snapshot.inputTokenCount() > 0
+        require(snapshot.budgetMode() == w.getBudgetMode(), "INPUT_BINDING_MISMATCH");
+        require((snapshot.budgetMode() == TeamBudgetMode.ACTUAL_USAGE || snapshot.inputTokenCount() != null && snapshot.inputTokenCount() > 0
                 && snapshot.inputTokenCount() == count(config, input, snapshot.tokenCounter()) && snapshot.maxInputTokens() != null
-                && snapshot.inputTokenCount() <= snapshot.maxInputTokens()
+                && snapshot.inputTokenCount() <= snapshot.maxInputTokens())
                 && snapshot.maxOutputTokens() != null && snapshot.maxOutputTokens() > 0 && snapshot.maxOutputTokens() <= 100_000
                 && snapshot.timeoutMillis() != null && snapshot.timeoutMillis() > 0 && snapshot.timeoutMillis() <= 300_000,
                 "INVALID_INPUT_BUDGET");
-        require(snapshot.reservedTokens() <= w.getMaxTokens() && snapshot.templateVersion() != null
+        require((snapshot.budgetMode() == TeamBudgetMode.ACTUAL_USAGE || snapshot.reservedTokens() <= w.getMaxTokens()) && snapshot.templateVersion() != null
                 && !snapshot.templateVersion().isBlank() && snapshot.timeoutMillis() <= config.overallTimeout().toMillis(),
                 "INVALID_INPUT_BUDGET");
         return snapshot;
@@ -330,7 +335,7 @@ public final class TeamRuntimeInputs implements ModelInputs, TrustedRequestResol
     }
     /** Record field order is explicit; no unordered maps, secrets, timestamps or digest itself. */
     private String inputDigest(InputSnapshot s) {
-        return digest(encode(Arrays.asList(s.id(), s.sessionId(), s.topicId(), s.workItemId(), s.sourceMessageId(),
+        return digest((s.budgetMode() == TeamBudgetMode.STRICT ? "" : s.budgetMode() + ":" + s.inputCountStatus() + ":") + encode(Arrays.asList(s.id(), s.sessionId(), s.topicId(), s.workItemId(), s.sourceMessageId(),
                 s.messageCutoffSeq(), s.speakerParticipantId(), s.speakerAgentIdentityId(), s.templateRef(), s.templateVersion(),
                 s.configSchemaVersion(), s.configDigest(), s.inputSchemaVersion(), s.inputJson(), s.tokenCounter(),
                 s.inputTokenCount(), s.maxInputTokens(), s.maxOutputTokens(), s.timeoutMillis())));
@@ -343,6 +348,6 @@ public final class TeamRuntimeInputs implements ModelInputs, TrustedRequestResol
         return new InputSnapshot(s.id(), s.sessionId(), s.topicId(), s.workItemId(), s.sourceMessageId(), s.messageCutoffSeq(),
                 s.speakerParticipantId(), s.speakerAgentIdentityId(), s.templateRef(), s.templateVersion(), s.configSchemaVersion(),
                 s.configJson(), s.inputSchemaVersion(), s.inputJson(), digest, s.configDigest(), s.tokenCounter(), s.inputTokenCount(),
-                s.maxInputTokens(), s.maxOutputTokens(), s.timeoutMillis(), s.createdAt());
+                s.maxInputTokens(), s.maxOutputTokens(), s.timeoutMillis(), s.createdAt(), s.budgetMode(), s.inputCountStatus());
     }
 }

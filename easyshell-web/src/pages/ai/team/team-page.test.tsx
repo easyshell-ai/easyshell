@@ -62,6 +62,23 @@ describe('team composer', () => {
     fireEvent.click(screen.getByText('创建群组会话'));
     expect(calls.create).toHaveBeenCalledExactlyOnceWith('新团队');
   });
+  it('shows an unknown budget before creation when no server mode is available', () => {
+    render(<MemoryRouter initialEntries={['/ai/team']}><TeamPage /></MemoryRouter>);
+    expect(screen.getByText('预算模式：服务端尚未报告，无法确定费用约束。')).toBeTruthy();
+    expect(screen.queryByText('预算模式：严格预留')).toBeNull();
+    expect(calls.create).not.toHaveBeenCalled();
+  });
+  it('discloses a returned actual-usage mode before resource group creation without another confirmation', async () => {
+    vi.mocked(getResourceAgent).mockResolvedValue({ code: 200, message: '', data: { id: 'opaque', displayName: '真实资源', qualification: { resourceState: 'ACTIVE', reason: 'READ_ONLY_AVAILABLE', budgetMode: 'ACTUAL_USAGE' } } } as never);
+    render(<MemoryRouter initialEntries={['/ai/team?resourceAgentId=opaque']}><TeamPage /></MemoryRouter>);
+    await screen.findByText('预算模式：实际用量');
+    expect(screen.getByRole('alert').textContent).toContain('最终费用事前未知');
+    expect(calls.create).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('会话标题'), { target: { value: '实际用量团队' } });
+    fireEvent.click(screen.getByText('创建群组会话'));
+    expect(calls.create).toHaveBeenCalledExactlyOnceWith('实际用量团队');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
   it('loads resource identity before creating and does not claim direct conversation is group qualification', async () => {
     vi.mocked(getResourceAgent).mockResolvedValue({ code: 200, message: '', data: { id: 'opaque', displayName: '真实资源', qualification: { resourceState: 'ACTIVE', reason: 'READ_ONLY_AVAILABLE', conversationAvailable: false } } } as never);
     render(<MemoryRouter initialEntries={['/ai/team?resourceAgentId=opaque&from=office']}><TeamPage /></MemoryRouter>);

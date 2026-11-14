@@ -94,6 +94,7 @@ public final class DefaultTeamModelAdapter implements TeamModelAdapter {
         }
         StringBuilder output = new StringBuilder();
         var usage = new java.util.concurrent.atomic.AtomicReference<>(ModelResult.Usage.UNKNOWN);
+        var truncated = new java.util.concurrent.atomic.AtomicBoolean();
         reactor.core.publisher.Flux<org.springframework.ai.chat.model.ChatResponse> responses = run.bind(() -> {
                     maySent.set(true);
                     return model.stream(new Prompt(messages, options));
@@ -117,6 +118,11 @@ public final class DefaultTeamModelAdapter implements TeamModelAdapter {
                                 generation.getOutput() != null && generation.getOutput().hasToolCalls())) {
                             throw new Rejected(TOOL_REQUEST_REJECTED);
                         }
+                        if (chunk.getResults() != null && chunk.getResults().stream().anyMatch(generation ->
+                                generation.getMetadata() != null
+                                        && "LENGTH".equalsIgnoreCase(generation.getMetadata().getFinishReason()))) {
+                            truncated.set(true);
+                        }
                         if (chunk.getResult() == null || chunk.getResult().getOutput() == null) return null;
                         var message = chunk.getResult().getOutput();
                         if (message.hasToolCalls()) throw new Rejected(TOOL_REQUEST_REJECTED);
@@ -133,6 +139,11 @@ public final class DefaultTeamModelAdapter implements TeamModelAdapter {
                         : request.limits().timeout().compareTo(request.fixedConfiguration().overallTimeout()) < 0
                         ? request.limits().timeout() : request.fixedConfiguration().overallTimeout());
         if (run.isCancelled()) return new ModelResult("", CANCELLED, ModelResult.Usage.UNKNOWN, maySent.get());
+        if (truncated.get()) {
+            ModelResult[] result = {new ModelResult("", CANCELLED, ModelResult.Usage.UNKNOWN, maySent.get())};
+            run.accept(() -> result[0] = new ModelResult("", TRUNCATED, usage.get(), maySent.get()));
+            return result[0];
+        }
         String safe = filter.filter(output.toString());
         ModelResult[] result = {new ModelResult("", CANCELLED, ModelResult.Usage.UNKNOWN, maySent.get())};
         run.accept(() -> result[0] = new ModelResult(safe, SUCCESS, usage.get(), maySent.get()));

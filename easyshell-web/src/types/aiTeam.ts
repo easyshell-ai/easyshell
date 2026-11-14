@@ -1,5 +1,7 @@
 /** Wire types mirrored from TeamRequests, TeamViews and TeamTypes. No client execution scope. */
 export type TeamSessionMode = 'DIRECT' | 'GROUP';
+/** Only a server-reported mode is authoritative; absence does not imply STRICT. */
+export type TeamBudgetMode = 'STRICT' | 'ACTUAL_USAGE';
 export type TeamParticipantState = 'ACTIVE' | 'LEFT' | 'UNAVAILABLE';
 export type TeamTopicState = 'OPEN' | 'PAUSED' | 'CLOSED';
 export type TeamProducer = 'ORCHESTRATOR' | 'PLATFORM_ADAPTER' | 'SESSION_SERVICE';
@@ -13,6 +15,7 @@ export type TeamOperationType = 'SEND_MESSAGE' | 'CREATE_SESSION' | 'INVITE_PART
   | 'LEAVE_PARTICIPANT' | 'CREATE_TOPIC' | 'ARCHIVE_SESSION' | 'PAUSE_TOPIC' | 'RESUME_TOPIC';
 
 export interface TeamQualification {
+  budgetMode?: TeamBudgetMode;
   historyReadable: boolean;
   messageStoreAvailable: boolean;
   conversationAvailable: boolean;
@@ -20,6 +23,7 @@ export interface TeamQualification {
   reason: string;
 }
 export interface TeamSession {
+  budgetMode?: TeamBudgetMode;
   id: string;
   title: string | null;
   mode: TeamSessionMode;
@@ -192,6 +196,7 @@ export interface TeamExecutionPage<T> {
   hasMore: boolean;
 }
 export interface TeamWork {
+  budgetMode?: TeamBudgetMode;
   id: string;
   sessionId: string;
   topicId: string;
@@ -207,6 +212,8 @@ export interface TeamWork {
   deadlineAt: string;
   /** Only the root can be cancelled; older servers may omit this field. */
   root?: boolean;
+  /** Absent on older servers; unknown usage is not an over-reservation report. */
+  usageOverReservation?: boolean;
 }
 export interface TeamRun {
   id: string;
