@@ -37,6 +37,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -168,8 +170,8 @@ public class WorkflowDefinitionService {
         workflow.setCreatedBy(userId);
         workflow = workflowRepository.save(workflow);
 
-        auditLogService.log(userId, AuditUsers.name(auth), "WORKFLOW_CREATE", "workflow",
-                String.valueOf(workflow.getId()), "name=" + workflow.getName(), ip, "success");
+        logDraftSuccessAfterCommit(userId, auth, "WORKFLOW_CREATE", workflow.getId(),
+                "name=" + workflow.getName(), ip);
         fillCurrentVersions(List.of(workflow));
         return workflow;
     }
@@ -302,8 +304,8 @@ public class WorkflowDefinitionService {
             draft.setChangelog(changelog);
             draft.setIsValid(false);
             draft = versionRepository.save(draft);
-            auditLogService.log(userId, AuditUsers.name(auth), "WORKFLOW_UPDATE", "workflow",
-                    String.valueOf(workflowId), "draft created version=" + draft.getVersion(), ip, "success");
+            logDraftSuccessAfterCommit(userId, auth, "WORKFLOW_UPDATE", workflowId,
+                    "draft created version=" + draft.getVersion(), ip);
             return draft;
         }
 
@@ -329,8 +331,8 @@ public class WorkflowDefinitionService {
             copy.setChangelog(changelog);
             copy.setIsValid(false);
             copy = versionRepository.save(copy);
-            auditLogService.log(userId, AuditUsers.name(auth), "WORKFLOW_UPDATE", "workflow",
-                    String.valueOf(workflowId), "draft copied as version=" + copy.getVersion(), ip, "success");
+            logDraftSuccessAfterCommit(userId, auth, "WORKFLOW_UPDATE", workflowId,
+                    "draft copied as version=" + copy.getVersion(), ip);
             return copy;
         }
 
@@ -360,8 +362,8 @@ public class WorkflowDefinitionService {
                     "draft version=" + draft.getVersion() + " overwritten, baseVersion=" + draft.getBaseVersion(),
                     ip, "success");
         } else {
-            auditLogService.log(userId, AuditUsers.name(auth), "WORKFLOW_UPDATE", "workflow",
-                    String.valueOf(workflowId), "draft saved version=" + draft.getVersion(), ip, "success");
+            logDraftSuccessAfterCommit(userId, auth, "WORKFLOW_UPDATE", workflowId,
+                    "draft saved version=" + draft.getVersion(), ip);
         }
         return versionRepository.findById(draft.getId()).orElseThrow();
     }
@@ -525,6 +527,33 @@ public class WorkflowDefinitionService {
     // ------------------------------------------------------------------
     // 内部
     // ------------------------------------------------------------------
+
+    /** 普通草稿成功审计只在最外层事务提交后异步投递，避免 REQUIRED 外层回滚留下成功记录。 */
+    private void logDraftSuccessAfterCommit(Long userId, Authentication auth, String action,
+                                            Long workflowId, String detail, String ip) {
+        String username = AuditUsers.name(auth);
+        Runnable audit = () -> {
+            try {
+                auditLogService.log(userId, username, action, "workflow",
+                        String.valueOf(workflowId), detail, ip, "success");
+            } catch (RuntimeException ignored) {
+                // 普通成功审计尽力投递；业务已提交，拒绝投递不能把成功响应变成失败。
+                // 不输出异常、消息或事件内容，避免执行器异常携带敏感信息。
+                log.warn("Workflow draft success audit submission failed");
+            }
+        };
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    audit.run();
+                }
+            });
+        } else {
+            // create 没有外层事务时，repository.save 已经完成自己的事务。
+            audit.run();
+        }
+    }
 
     /**
      * 统一发布门禁：DagValidator 结构规则 + 每个已知节点类型的执行器校验。

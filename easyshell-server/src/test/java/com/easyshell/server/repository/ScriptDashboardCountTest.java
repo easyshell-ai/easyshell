@@ -20,6 +20,7 @@ class ScriptDashboardCountTest {
             org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration.class})
     @org.springframework.boot.autoconfigure.domain.EntityScan(basePackageClasses=Script.class)
     @org.springframework.data.jpa.repository.config.EnableJpaRepositories(basePackageClasses=ScriptRepository.class)
+    @org.springframework.data.jpa.repository.config.EnableJpaAuditing
     static class Config { }
     @Autowired ScriptRepository scripts;
 

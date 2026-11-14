@@ -265,7 +265,13 @@ public class HostProvisionAttempts {
                 var rows = jdbc.queryForList("SELECT initiated_by,actor_name,status,summary FROM host_provision_attempt WHERE id=? AND audit_pending=1 AND finished_at IS NOT NULL FOR UPDATE", id);
                 if (rows.isEmpty()) return;
                 var row = rows.get(0);
-                audit.logSync(((Number) row.get("initiated_by")).longValue(), (String) row.get("actor_name"), "HOST_PROVISION_FINISHED", "host_provision_attempt", id, (String) row.get("summary"), null, (String) row.get("status"));
+                String outcome = (String) row.get("status");
+                String result = switch (outcome) {
+                    case "INSTALLED_UNVERIFIED", "UNINSTALLED", "FRESH_INSTALL_ELIGIBLE", "EXISTING_INSTALLATION" -> "success";
+                    case "FAILED", "BLOCKED_EXISTING_INSTALLATION" -> "failure";
+                    default -> "unknown";
+                };
+                audit.logSync(((Number) row.get("initiated_by")).longValue(), (String) row.get("actor_name"), "HOST_PROVISION_FINISHED", "host_provision_attempt", id, "status=" + outcome + ", summary=" + row.get("summary"), null, result);
                 jdbc.update("UPDATE host_provision_attempt SET audit_pending=0 WHERE id=? AND audit_pending=1", id);
             });
         } catch (RuntimeException unavailable) { /* Durable outcome stays terminal; retry only audit. */ }

@@ -57,6 +57,7 @@ public class AiConfigController {
     private final ObjectMapper objectMapper;
     private final ChannelMessageRouter channelMessageRouter;
     private final CopilotAuthService copilotAuthService;
+    private final com.easyshell.server.ai.team.credential.AiTeamCredentialWriter credentialWriter;
 
     public AiConfigController(SystemConfigRepository systemConfigRepository,
                                CryptoUtils cryptoUtils,
@@ -66,7 +67,8 @@ public class AiConfigController {
                                AiConfigRefreshService aiConfigRefreshService,
                                ObjectMapper objectMapper,
                                ChannelMessageRouter channelMessageRouter,
-                               @Lazy CopilotAuthService copilotAuthService) {
+                                @Lazy CopilotAuthService copilotAuthService,
+                                com.easyshell.server.ai.team.credential.AiTeamCredentialWriter credentialWriter) {
         this.systemConfigRepository = systemConfigRepository;
         this.cryptoUtils = cryptoUtils;
         this.chatModelFactory = chatModelFactory;
@@ -76,6 +78,7 @@ public class AiConfigController {
         this.objectMapper = objectMapper;
         this.channelMessageRouter = channelMessageRouter;
         this.copilotAuthService = copilotAuthService;
+        this.credentialWriter = credentialWriter;
     }
 
     private static final String MASKED_KEY_PATTERN = "***";
@@ -138,7 +141,11 @@ public class AiConfigController {
 
                 if (config.getApiKey() != null && !config.getApiKey().equals(MASKED_KEY_PATTERN)) {
                     if (!com.easyshell.server.service.SettingCatalog.readOnly(prefix + ".api-key")) {
-                        saveConfigValue(prefix + ".api-key", cryptoUtils.encrypt(config.getApiKey()));
+                        if ("openai".equals(provider)) {
+                            credentialWriter.writeOpenAiKey(config.getApiKey());
+                        } else {
+                            saveConfigValue(prefix + ".api-key", cryptoUtils.encrypt(config.getApiKey()));
+                        }
                     }
                 }
                 if (config.getBaseUrl() != null) {

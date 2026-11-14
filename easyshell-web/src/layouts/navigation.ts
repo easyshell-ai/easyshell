@@ -12,13 +12,13 @@ export interface NavigationSection {
 }
 const destination = (path: string, label: string): NavigationDestination => ({ path, label });
 export const navigationSections: NavigationSection[] = [
-  { key: 'overview', label: 'nav.group.overview', destinations: [destination('/', 'nav.dashboard')] },
+  { key: 'overview', label: 'nav.group.overview', destinations: [destination('/overview', 'nav.dashboard')] },
   { key: 'infrastructure', label: 'nav.group.infrastructure', destinations: [destination('/host', 'nav.host'), destination('/cluster', 'nav.cluster')] },
   { key: 'automation', label: 'nav.group.automation', destinations: [
     destination('/script', 'nav.script_library'), destination('/workflow', 'nav.workflow'), { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true }, destination('/ai/scheduled', 'nav.ai_schedules'),
   ] },
   { key: 'intelligence', label: 'nav.group.ai_workspace', collapsible: true, destinations: [
-    destination('/ai/chat', 'nav.ai_chat'), destination('/ai/reports', 'nav.ai_reports'),
+    destination('/ai/chat', 'nav.ai_chat'), { ...destination('/ai/team', 'teamPage.title'), hidden: true }, destination('/ai/reports', 'nav.ai_reports'),
     destination('/system/agents', 'nav.system_agents'), destination('/system/memory', 'nav.system_memory'),
     destination('/system/sop', 'nav.system_sop'),
   ] },
@@ -39,6 +39,7 @@ const detailRoutes: DetailRoute[] = [
   { pattern: '/script/new', destination: '/script', label: 'script.createScript' },
   { pattern: '/script/edit/:id', destination: '/script', label: 'script.editScript' },
   { pattern: '/workflow/editor/:id', destination: '/workflow', label: 'nav.workflow_editor' },
+  { pattern: '/workflow/view/:id/versions/:versionId', destination: '/workflow', label: 'workflowVersionViewer.title' },
   { pattern: '/workflow/run/:runId', destination: '/workflow/run', label: 'nav.run_detail' },
 ];
 function matches(pattern: string, pathname: string): boolean {
@@ -61,8 +62,8 @@ export function getNavigationOpenKeys(pathname: string): string[] {
 export interface NavigationCrumb { label: string; path?: string }
 export function getNavigationBreadcrumbs(pathname: string): NavigationCrumb[] {
   const { selected, detail, section } = resolveNavigation(pathname);
-  const crumbs: NavigationCrumb[] = [{ label: 'nav.dashboard', path: selected?.path === '/' ? undefined : '/' }];
-  if (!selected || selected.path === '/') return crumbs;
+  const crumbs: NavigationCrumb[] = [{ label: 'nav.dashboard', path: selected?.path === '/overview' ? undefined : '/overview' }];
+  if (!selected || selected.path === '/overview') return crumbs;
   if (section?.collapsible) crumbs.push({ label: section.label });
   crumbs.push({ label: selected.label, path: detail ? selected.path : undefined });
   if (detail) crumbs.push({ label: detail.label });

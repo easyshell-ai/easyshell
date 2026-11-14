@@ -1,3 +1,5 @@
+import type { WorkflowDraftResultEnvelope } from '../pages/ai/chat/workflowToolResult';
+
 export interface ApiResponse<T> {
   code: number;
   message: string;
@@ -476,6 +478,14 @@ export interface AiChatSession {
   updatedAt: string;
 }
 
+export interface AiToolCall {
+  toolCallId?: string;
+  toolName: string;
+  toolArgs: string;
+  toolResult?: string;
+  workflowDraftResult?: WorkflowDraftResultEnvelope;
+}
+
 export interface AiChatMessage {
   id: number;
   sessionId: string;
@@ -483,6 +493,8 @@ export interface AiChatMessage {
   content: string;
   toolName?: string;
   processData?: string;
+  /** Server-owned history column; never derived from processData. */
+  toolResults?: WorkflowDraftResultEnvelope[];
   createdAt: string;
 }
 
@@ -498,6 +510,8 @@ export interface AiChatRequest {
 export interface AiChatResponse {
   sessionId: string;
   content: string;
+  /** Server-owned response projection; never included in chat requests. */
+  readonly toolResults?: WorkflowDraftResultEnvelope[];
 }
 
 export type AgentEventType =
@@ -574,6 +588,9 @@ export interface AgentEvent {
   toolName?: string;
   toolArgs?: string;
   toolResult?: string;
+  callId?: string;
+  toolCallId?: string;
+  workflowDraftResult?: WorkflowDraftResultEnvelope;
   plan?: ExecutionPlan;
   sessionId?: string;
   planId?: string;

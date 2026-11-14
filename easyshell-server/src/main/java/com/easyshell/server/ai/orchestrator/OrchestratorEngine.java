@@ -17,6 +17,7 @@ import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.service.CopilotAuthService;
 import com.easyshell.server.ai.tool.*;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.service.HostAclService;
@@ -82,6 +83,7 @@ public class OrchestratorEngine {
     private final SubAgentTool subAgentTool;
     private final DelegateTaskTool delegateTaskTool;
     private final GetTaskResultTool getTaskResultTool;
+    private final WorkflowDraftTool workflowDraftTool;
     private final PlanExecutor planExecutor;
     private final PlanConfirmationManager planConfirmationManager;
     private final AiIterationMessageRepository aiIterationMessageRepository;
@@ -121,6 +123,7 @@ public class OrchestratorEngine {
             SubAgentTool subAgentTool,
             @Lazy DelegateTaskTool delegateTaskTool,
             GetTaskResultTool getTaskResultTool,
+            WorkflowDraftTool workflowDraftTool,
             @Lazy PlanExecutor planExecutor,
             PlanConfirmationManager planConfirmationManager,
             AiIterationMessageRepository aiIterationMessageRepository,
@@ -158,6 +161,7 @@ public class OrchestratorEngine {
         this.subAgentTool = subAgentTool;
         this.delegateTaskTool = delegateTaskTool;
         this.getTaskResultTool = getTaskResultTool;
+        this.workflowDraftTool = workflowDraftTool;
         this.planExecutor = planExecutor;
         this.planConfirmationManager = planConfirmationManager;
         this.aiIterationMessageRepository = aiIterationMessageRepository;
@@ -284,7 +288,10 @@ public class OrchestratorEngine {
 
             boolean toolsEnabled = request.isEnableTools();
 
-            ToolCallback[] rawCallbacks = toolsEnabled ? ToolCallbacks.from(getAllTools(request.getUserId(), request.getSourceIp())) : new ToolCallback[0];
+            ToolCallback[] rawCallbacks = toolsEnabled ? java.util.stream.Stream.concat(
+                    Arrays.stream(ToolCallbacks.from(getAllTools(request.getUserId(), request.getSourceIp()))),
+                    Arrays.stream(getWorkflowDraftCallbacks(request.getUserId(), request.getSourceIp(), request.getSessionId())))
+                    .toArray(ToolCallback[]::new) : new ToolCallback[0];
             ToolCallback[] filteredCallbacks = toolSetSelector.selectTools(taskType, rawCallbacks);
             Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
 
@@ -577,27 +584,31 @@ public class OrchestratorEngine {
                 totalToolCalls++;
                 String toolName = tc.name();
                 String toolArgs = tc.arguments();
+                String invocationId = request.getRun().newToolInvocationId();
 
                 ToolCallback callback = toolMap.get(toolName);
                 if (callback == null) {
                     String errorMsg = i18n("ai.error.unknown_tool", toolName);
-                    sink.next(AgentEvent.toolResult(toolName, errorMsg, "assistant"));
+                    AgentEvent unknownResult = AgentEvent.toolResult(toolName, errorMsg, "assistant");
+                    unknownResult.setCallId(invocationId);
+                    sink.next(unknownResult);
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, errorMsg));
                     iterationErrors++;
                     continue;
                 }
 
-                sink.next(AgentEvent.toolCall(toolName, toolArgs, "assistant"));
+                sink.next(AgentEvent.toolCall(toolName, toolArgs, "assistant", invocationId));
                 sink.next(AgentEvent.thinking("Executing: " + toolName + " (" + totalToolCalls + "/" + maxToolCalls + ")", "assistant"));
 
                 long startTime = System.currentTimeMillis();
                 try {
                     String result = request.getRun().call(() -> callback.call(toolArgs));
+                    AgentEvent resultEvent = AgentEvent.toolResult(callback, result, invocationId, "assistant");
+                    request.getRun().recordTrustedToolResult(resultEvent.getWorkflowDraftResult());
                     if (request.getRun().isCancelled()) break;
                     long elapsed = System.currentTimeMillis() - startTime;
 
-                    String displayResult = truncateForDisplay(result);
-                    sink.next(AgentEvent.toolResult(toolName, displayResult, "assistant"));
+                    sink.next(resultEvent);
                     sink.next(AgentEvent.thinking(toolName + " done (" + elapsed + "ms)", "assistant"));
 
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName,
@@ -612,7 +623,9 @@ public class OrchestratorEngine {
                     if (request.getRun().isCancelled()) break;
                     long elapsed = System.currentTimeMillis() - startTime;
                     String errorMsg = i18n("ai.error.tool_failed", e.getMessage());
-                    sink.next(AgentEvent.toolResult(toolName, errorMsg, "assistant"));
+                    AgentEvent failedResult = AgentEvent.toolResult(toolName, errorMsg, "assistant");
+                    failedResult.setCallId(invocationId);
+                    sink.next(failedResult);
                     sink.next(AgentEvent.thinking(toolName + " failed (" + elapsed + "ms)", "assistant"));
 
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, errorMsg));
@@ -708,6 +721,12 @@ public class OrchestratorEngine {
         ));
         tools.add(knowledgeBaseTool);
         return tools.toArray();
+    }
+
+    private ToolCallback[] getWorkflowDraftCallbacks(Long userId, String sourceIp, String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return new ToolCallback[0];
+        return workflowDraftTool.callbacks(
+                new AiToolContext(userId, sourceIp, sessionId, new AiToolContext.Global()));
     }
 
     private void requireTargetAccess(List<String> ids, Long userId) {
@@ -933,23 +952,32 @@ public class OrchestratorEngine {
                 if (totalToolCalls >= maxTools) break;
                 totalToolCalls++;
 
+                String invocationId = request.getRun().newToolInvocationId();
                 ToolCallback callback = plannerToolMap.get(tc.name());
                 if (callback == null) {
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), "Unknown tool: " + tc.name()));
+                    String errorMsg = "Unknown tool: " + tc.name();
+                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), errorMsg));
+                    AgentEvent unknownResult = AgentEvent.toolResult(tc.name(), errorMsg, "planner");
+                    unknownResult.setCallId(invocationId);
+                    sink.next(unknownResult);
                     continue;
                 }
 
-                sink.next(AgentEvent.toolCall(tc.name(), tc.arguments(), "planner"));
+                sink.next(AgentEvent.toolCall(tc.name(), tc.arguments(), "planner", invocationId));
                 try {
                     String toolResult = request.getRun().call(() -> callback.call(tc.arguments()));
+                    AgentEvent resultEvent = AgentEvent.toolResult(callback, toolResult, invocationId, "planner");
+                    request.getRun().recordTrustedToolResult(resultEvent.getWorkflowDraftResult());
                     if (request.getRun().isCancelled()) return null;
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), toolResult != null ? toolResult : ""));
-                    sink.next(AgentEvent.toolResult(tc.name(), truncateForDisplay(toolResult), "planner"));
+                    sink.next(resultEvent);
                     consecutiveErrors = 0;
                 } catch (Exception e) {
                     if (request.getRun().isCancelled()) return null;
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), "Error: " + e.getMessage()));
-                    sink.next(AgentEvent.toolResult(tc.name(), "Error: " + e.getMessage(), "planner"));
+                    AgentEvent failedResult = AgentEvent.toolResult(tc.name(), "Error: " + e.getMessage(), "planner");
+                    failedResult.setCallId(invocationId);
+                    sink.next(failedResult);
                     consecutiveErrors++;
                 }
             }

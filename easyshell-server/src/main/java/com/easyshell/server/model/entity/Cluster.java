@@ -24,4 +24,8 @@ public class Cluster extends BaseEntity {
 
     @Column(name = "created_by")
     private Long createdBy;
+
+    // JDBC membership service owns updates; stale managed metadata must never reset the counter.
+    @Column(name = "membership_revision", nullable = false, updatable = false)
+    private long membershipRevision = 1;
 }

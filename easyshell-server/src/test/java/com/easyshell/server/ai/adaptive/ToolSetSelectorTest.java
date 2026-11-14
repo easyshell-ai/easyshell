@@ -5,6 +5,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.tool.ToolCallback;
@@ -20,6 +22,31 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("ToolSetSelector — task-based tool filtering")
 class ToolSetSelectorTest {
+
+    @ParameterizedTest
+    @EnumSource(TaskType.class)
+    void registeredDraftToolsSurviveClassificationWithoutEmptyFallback(TaskType taskType) {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        ToolCallback[] callbacks = {
+                mockTool("listHosts"), mockTool("createWorkflowDraft"), mockTool("readWorkflow"),
+                mockTool("validateWorkflowDefinition"), mockTool("saveWorkflowDraft"), mockTool("customTool")
+        };
+        assertThat(selector.selectTools(taskType, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("createWorkflowDraft", "readWorkflow", "validateWorkflowDefinition", "saveWorkflowDraft");
+        if (taskType == TaskType.QUERY || taskType == TaskType.MONITOR || taskType == TaskType.GENERAL) {
+            assertThat(selector.selectTools(taskType, callbacks))
+                    .extracting(callback -> callback.getToolDefinition().name()).doesNotContain("customTool");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(TaskType.class)
+    void selectorNeverAddsUnregisteredDraftTools(TaskType taskType) {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        assertThat(selector.selectTools(taskType, new ToolCallback[]{mockTool("listHosts")}))
+                .extracting(callback -> callback.getToolDefinition().name()).containsExactly("listHosts");
+    }
 
     @Mock
     private AgenticConfigService configService;

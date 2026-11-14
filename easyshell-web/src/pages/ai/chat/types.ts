@@ -1,4 +1,5 @@
-import type { ExecutionPlan, AiChatMessage } from '../../../types';
+import type { ExecutionPlan, AiChatMessage, AiToolCall } from '../../../types';
+import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 
 export interface ApprovalRequest {
   taskId: string;
@@ -9,8 +10,10 @@ export interface ApprovalRequest {
 export interface ProcessData {
   plan: ExecutionPlan | null;
   thinkingLog: string[];
-  toolCalls: Array<{ toolName: string; toolArgs: string; toolResult?: string }>;
+  toolCalls: AiToolCall[];
   reviewResult?: string;
+  /** Populated only from server message.toolResults or matched live SSE results. */
+  toolResults?: WorkflowDraftResultEnvelope[];
 }
 
 export interface ActiveStreamState {
@@ -19,7 +22,7 @@ export interface ActiveStreamState {
   content: string;
   plan: ExecutionPlan | null;
   thinkingLog: string[];
-  toolCalls: Array<{ toolName: string; toolArgs: string; toolResult?: string }>;
+  toolCalls: AiToolCall[];
   agent: string;
   stepDescription: string;
   stepIndex: number;

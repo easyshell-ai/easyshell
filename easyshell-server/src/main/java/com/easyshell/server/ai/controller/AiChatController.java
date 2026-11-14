@@ -24,12 +24,15 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/ai/chat")
 @RequiredArgsConstructor
 public class AiChatController {
+
+    private static final Duration HEARTBEAT_INTERVAL = Duration.ofSeconds(20);
 
     private final AiChatService aiChatService;
     private final AiExecutionService aiExecutionService;
@@ -49,15 +52,22 @@ public class AiChatController {
                                         Authentication auth,
                                         HttpServletRequest httpRequest) {
         Long userId = (Long) auth.getPrincipal();
-        Flux<ServerSentEvent<AgentEvent>> flux = aiChatService.chatStream(request, userId, httpRequest.getRemoteAddr())
-                .map(event -> ServerSentEvent.<AgentEvent>builder()
-                        .data(event)
-                        .build());
+        Flux<ServerSentEvent<AgentEvent>> flux = withHeartbeats(
+                aiChatService.chatStream(request, userId, httpRequest.getRemoteAddr()), HEARTBEAT_INTERVAL);
         return ResponseEntity.ok()
                 .header("X-Accel-Buffering", "no")
                 .header(HttpHeaders.CACHE_CONTROL, "no-cache")
                 .header(HttpHeaders.CONNECTION, "keep-alive")
                 .body(flux);
+    }
+
+    static Flux<ServerSentEvent<AgentEvent>> withHeartbeats(Flux<AgentEvent> events, Duration interval) {
+        return events.map(event -> ServerSentEvent.<AgentEvent>builder().data(event).build())
+                .publish(shared -> Flux.merge(shared,
+                        Flux.interval(interval)
+                                .onBackpressureDrop()
+                                .map(tick -> ServerSentEvent.<AgentEvent>builder().comment("heartbeat").build())
+                                .takeUntilOther(shared.ignoreElements())));
     }
 
     @GetMapping("/sessions")
@@ -116,7 +126,7 @@ public class AiChatController {
 
     @PostMapping("/sessions/{sessionId}/plan/confirm")
     public R<Void> confirmPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
-        aiChatService.requireSessionOwner(sessionId, (Long) auth.getPrincipal());
+        aiChatService.requireSessionRunnable(sessionId, (Long) auth.getPrincipal());
         requirePlanId(body);
         if (!planConfirmationManager.confirm(sessionId, body.planId(), (Long) auth.getPrincipal())) {
             throw new BusinessException(409, "Plan is no longer awaiting confirmation");
@@ -126,7 +136,7 @@ public class AiChatController {
 
     @PostMapping("/sessions/{sessionId}/plan/reject")
     public R<Void> rejectPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
-        aiChatService.requireSessionOwner(sessionId, (Long) auth.getPrincipal());
+        aiChatService.requireSessionRunnable(sessionId, (Long) auth.getPrincipal());
         requirePlanId(body);
         if (!planConfirmationManager.reject(sessionId, body.planId(), (Long) auth.getPrincipal())) {
             throw new BusinessException(409, "Plan is no longer awaiting confirmation");
@@ -146,7 +156,7 @@ public class AiChatController {
     public R<Void> approveCheckpoint(@PathVariable String sessionId,
                                       @PathVariable int stepIndex,
                                       Authentication auth) {
-        aiChatService.requireSessionOwner(sessionId, (Long) auth.getPrincipal());
+        aiChatService.requireSessionRunnable(sessionId, (Long) auth.getPrincipal());
         planConfirmationManager.confirmStepCheckpoint(sessionId, stepIndex, (Long) auth.getPrincipal());
         return R.ok();
     }
@@ -155,7 +165,7 @@ public class AiChatController {
     public R<Void> rejectCheckpoint(@PathVariable String sessionId,
                                      @PathVariable int stepIndex,
                                      Authentication auth) {
-        aiChatService.requireSessionOwner(sessionId, (Long) auth.getPrincipal());
+        aiChatService.requireSessionRunnable(sessionId, (Long) auth.getPrincipal());
         planConfirmationManager.rejectStepCheckpoint(sessionId, stepIndex, (Long) auth.getPrincipal());
         return R.ok();
     }

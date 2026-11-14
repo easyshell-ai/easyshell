@@ -10,11 +10,11 @@ import java.util.Set;
 
 /**
  * "双主管"对冲（MF-6 / 复核官结论）：存量 22 张表仍由 Hibernate 的 ddl-auto 管理，
- * workflow* 与指定 JDBC 表只归 Flyway 纳管——两个 schema 主管的管辖范围必须不相交。
+ * workflow*、资源身份/会话表与指定 JDBC 表只归 Flyway 纳管——两个 schema 主管的管辖范围必须不相交。
  *
- * <p>做法：create / drop / migrate 三个动作只放行存量表（Hibernate 侧），
- * 让 Hibernate 永远不建、不改、不删工作流表；validate 动作反过来只放行工作流表，
- * 使得一旦把 ddl-auto 切成 validate，Hibernate 校验的是 Flyway 纳管的工作流 JPA 表
+ * <p>做法：create / drop / migrate 三个动作只放行仍由 Hibernate 管理的存量表，
+ * 让 Hibernate 永远不建、不改、不删 Flyway 受管表；validate 动作反过来只放行受管 JPA 表，
+ * 使得一旦把 ddl-auto 切成 validate，Hibernate 校验的是 Flyway 纳管的 JPA 表
  * （存量表留待 M2 全量 baseline 后再纳入全局 validate）。</p>
  *
  * <p>配置方式：{@code spring.jpa.properties.hibernate.hbm2ddl.schema_filter_provider}，
@@ -25,6 +25,12 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
 
     /** 工作流表及 JDBC 表均由 Flyway 管辖。 */
     private static final String WORKFLOW_TABLE_PREFIX = "workflow";
+    // The session FK belongs to Flyway too. Retaining only its referenced table would
+    // let Hibernate recreate the session table and silently discard that FK/index.
+    private static final Set<String> RESOURCE_TABLES = Set.of("resource_ai_agent", "ai_chat_session", "ai_chat_message");
+    private static final Set<String> TEAM_TABLES = Set.of("ai_team_identity", "ai_team_participant",
+            "ai_team_topic", "ai_team_reception_operation", "ai_team_event", "ai_team_message_mention",
+            "ai_team_work_item", "ai_team_run", "ai_team_call", "ai_team_model_input", "ai_team_credential_metadata");
     private static final Set<String> FLYWAY_JDBC_TABLES = Set.of(
             "host_identity", "agent_enrollment_token",
             "agent_bound_key", "agent_key_challenge", "user_refresh_generation", "lite_setup_state",
@@ -37,7 +43,8 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
 
     private static boolean isFlywayTable(String name) {
         String normalized = name.toLowerCase(Locale.ROOT);
-        return isWorkflowTable(normalized) || FLYWAY_JDBC_TABLES.contains(normalized)
+        return isWorkflowTable(normalized) || RESOURCE_TABLES.contains(normalized) || TEAM_TABLES.contains(normalized)
+                || FLYWAY_JDBC_TABLES.contains(normalized)
                 || normalized.startsWith(TASK_TARGET_SNAPSHOT_PREFIX);
     }
 
@@ -59,7 +66,7 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
         }
     };
 
-    /** Flyway 侧（工作流新表）：validate 只校验它 */
+    /** Flyway 侧：validate 校验映射为 JPA 实体的受管表。 */
     private static final SchemaFilter WORKFLOW_ONLY = new SchemaFilter() {
         @Override
         public boolean includeNamespace(Namespace namespace) {
@@ -69,6 +76,8 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
         @Override
         public boolean includeTable(Table table) {
             return table.getName() != null && (isWorkflowTable(table.getName())
+                    || RESOURCE_TABLES.contains(table.getName().toLowerCase(Locale.ROOT))
+                    || TEAM_TABLES.contains(table.getName().toLowerCase(Locale.ROOT))
                     || "dispatch_confirmation".equalsIgnoreCase(table.getName()));
         }
 

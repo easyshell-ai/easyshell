@@ -1,5 +1,13 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { bootstrap, maskVolatile, waitStable } from './helpers';
+
+test.beforeEach(async ({ page }, info) => {
+  await bootstrap(page, info.project.name.startsWith('light') ? 'light' : 'dark');
+});
+
+async function expectProjectTheme(page: Page, project: string) {
+  await expect(page.locator('html')).toHaveAttribute('data-theme', project.startsWith('light') ? 'light' : 'dark');
+}
 
 /**
  * 编辑器冒烟（M1 验收项）：加载 → 画布渲染出 definition 的节点与边 → 调色板可用 →
@@ -11,13 +19,13 @@ import { bootstrap, maskVolatile, waitStable } from './helpers';
  * sensitiveFilter.test.ts。Playwright 侧另有 workflow-perf.spec.ts 的拖拽帧时间门槛。
  */
 
-test('编辑器冒烟：画布按 definition 渲染，调色板与 JSON 视图就位', async ({ page }) => {
+test('编辑器冒烟：画布按 definition 渲染，调色板与 JSON 视图就位', async ({ page }, info) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (error) => pageErrors.push(error));
 
-  await bootstrap(page, 'dark');
   await page.goto('/workflow/editor/2');
   await waitStable(page);
+  await expectProjectTheme(page, info.project.name);
 
   await expect(page.getByTestId('workflow-canvas')).toBeVisible();
   await expect(page.locator('.react-flow__node')).toHaveCount(8);
@@ -49,13 +57,13 @@ test('编辑器冒烟：画布按 definition 渲染，调色板与 JSON 视图�
 });
 
 
-test('连线不再触发 React #185（选中态回环回归）', async ({ page }) => {
+test('连线不再触发 React #185（选中态回环回归）', async ({ page }, info) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (error) => pageErrors.push(error));
 
-  await bootstrap(page, 'dark');
   await page.goto('/workflow/editor/2');
   await waitStable(page);
+  await expectProjectTheme(page, info.project.name);
 
   const source = page.locator('.react-flow__node[data-id="n4"] .react-flow__handle.source');
   const target = page.locator('.react-flow__node[data-id="n6"] .react-flow__handle.target');
@@ -75,13 +83,13 @@ test('连线不再触发 React #185（选中态回环回归）', async ({ page }
   await expect(page.locator('.react-flow__edge')).toHaveCount(9);
 });
 
-test('节点检查器 / 帮助 / 模板可以打开（信息架构冒烟）', async ({ page }) => {
+test('节点检查器 / 帮助 / 模板可以打开（信息架构冒烟）', async ({ page }, info) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (error) => pageErrors.push(error));
 
-  await bootstrap(page, 'dark');
   await page.goto('/workflow/editor/2');
   await waitStable(page);
+  await expectProjectTheme(page, info.project.name);
 
   await page.locator('.react-flow__node[data-id="n1"]').click();
   await expect(page.getByTestId('node-inspector')).toBeVisible();
@@ -104,13 +112,13 @@ test('节点检查器 / 帮助 / 模板可以打开（信息架构冒烟）', as
   expect(pageErrors).toEqual([]);
 });
 
-test('运行监控：画布节点打开运行检查器，与表格切换并在刷新后保持一致', async ({ page }) => {
+test('运行监控：画布节点打开运行检查器，与表格切换并在刷新后保持一致', async ({ page }, info) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (error) => pageErrors.push(error));
 
-  await bootstrap(page, 'dark');
   await page.goto('/workflow/run/run-demo-001');
   await waitStable(page);
+  await expectProjectTheme(page, info.project.name);
 
   const canvas = page.getByTestId('workflow-canvas');
   await expect(canvas).toBeVisible();
@@ -134,13 +142,13 @@ test('运行监控：画布节点打开运行检查器，与表格切换并在�
   expect(pageErrors).toEqual([]);
 });
 
-test('LLM 检查器：配置 / 说明各自滚动，footer 固定（工作流 2.1）', async ({ page }) => {
+test('LLM 检查器：配置 / 说明各自滚动，footer 固定（工作流 2.1）', async ({ page }, info) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (error) => pageErrors.push(error));
 
-  await bootstrap(page, 'dark');
   await page.goto('/workflow/editor/2');
   await waitStable(page);
+  await expectProjectTheme(page, info.project.name);
 
   // 从调色板键盘添加 LLM 节点（与拖拽同一落点逻辑），打开长表单
   await page.getByTestId('palette-llm').press('Enter');
@@ -180,13 +188,13 @@ test('LLM 检查器：配置 / 说明各自滚动，footer 固定（工作流 2.
   expect(pageErrors).toEqual([]);
 });
 
-test('问题分类节点：每个 class + default 渲染独立带标签的出边把手', async ({ page }) => {
+test('问题分类节点：每个 class + default 渲染独立带标签的出边把手', async ({ page }, info) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (error) => pageErrors.push(error));
 
-  await bootstrap(page, 'dark');
   await page.goto('/workflow/editor/2');
   await waitStable(page);
+  await expectProjectTheme(page, info.project.name);
 
   await page.getByTestId('palette-classifier').press('Enter');
   const node = page.locator('.react-flow__node').filter({ hasText: '问题分类' }).first();

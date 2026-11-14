@@ -90,14 +90,43 @@ class ClusterControllerTest {
     }
 
     @Test
-    void removalAndClusterDeletionRequireAccessToTargets() {
+    void validLiteAccountCanRemoveRetiredMemberAndDeleteItsCluster() {
         admin();
-        when(members.findByClusterId(9L)).thenReturn(List.of(member("a"), member("b")));
-        when(acl.allowed(1L, "a", HostAclService.Permission.VIEW)).thenReturn(true);
-        assertThrows(BusinessException.class, () -> controller.removeAgent(9L, "b", auth, http));
-        assertThrows(BusinessException.class, () -> controller.delete(9L, auth, http));
-        verify(clusters, never()).removeAgent(anyLong(), anyString());
-        verify(clusters, never()).delete(anyLong());
+        controller.removeAgent(9L, "retired", auth, http);
+        controller.delete(9L, auth, http);
+        verify(clusters).removeAgent(9L, "retired");
+        verify(clusters).delete(9L);
+        verifyNoInteractions(acl, members);
+        verify(audit).log(eq(1L), anyString(), eq("REMOVE_CLUSTER_AGENT"), eq("cluster"), eq("9"), eq("retired"), any(), eq("success"));
+        verify(audit).log(eq(1L), anyString(), eq("DELETE_CLUSTER"), eq("cluster"), eq("9"), isNull(), any(), eq("success"));
+    }
+
+    @Test
+    void cleanupRejectsAnonymousAgentMissingAndDisabledAccounts() {
+        var disabled = new User(); disabled.setStatus(0);
+        when(users.findById(2L)).thenReturn(Optional.of(disabled));
+        List<Authentication> invalid = java.util.Arrays.asList(null,
+                new org.springframework.security.authentication.AnonymousAuthenticationToken("key", "anonymousUser",
+                        List.of(new SimpleGrantedAuthority("ROLE_ANONYMOUS"))),
+                new UsernamePasswordAuthenticationToken("agent-id", "", List.of(new SimpleGrantedAuthority("ROLE_AGENT"))),
+                new UsernamePasswordAuthenticationToken(1L, ""),
+                new UsernamePasswordAuthenticationToken(2L, "", List.of(new SimpleGrantedAuthority("ROLE_USER"))),
+                auth);
+        for (var identity : invalid) {
+            assertEquals(403, assertThrows(BusinessException.class, () -> controller.removeAgent(9L, "retired", identity, http)).getCode());
+            assertEquals(403, assertThrows(BusinessException.class, () -> controller.delete(9L, identity, http)).getCode());
+        }
+        verifyNoInteractions(clusters, acl, members, audit);
+    }
+
+    @Test
+    void cleanupPreservesCentralMissingClusterRejectionWithoutSuccessAudit() {
+        admin();
+        doThrow(new BusinessException(404, "Cluster not found")).when(clusters).removeAgent(9L, "retired");
+        doThrow(new BusinessException(404, "Cluster not found")).when(clusters).delete(9L);
+        assertEquals(404, assertThrows(BusinessException.class, () -> controller.removeAgent(9L, "retired", auth, http)).getCode());
+        assertEquals(404, assertThrows(BusinessException.class, () -> controller.delete(9L, auth, http)).getCode());
+        verifyNoInteractions(acl, members, audit);
     }
 
     @Test
@@ -111,7 +140,7 @@ class ClusterControllerTest {
     }
 
     private void admin() {
-        User user = new User(); user.setRole("admin"); user.setStatus(1);
+        User user = new User(); user.setRole("USER"); user.setStatus(1);
         when(users.findById(1L)).thenReturn(Optional.of(user));
     }
 

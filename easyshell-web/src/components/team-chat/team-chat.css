@@ -1,0 +1,37 @@
+.team-chat { color: var(--es-color-text); font-family: var(--es-font-family, 'Noto Sans CJK SC', sans-serif); line-height: 1.7; min-width: 0; }
+.team-chat h2, .team-chat h3 { font-weight: 600; margin: 0 0 16px; }
+.team-chat h2 { font-size: 1.35rem; }
+.team-chat h3 { font-size: 0.9rem; }
+.team-chat-header { padding: 24px 0; border-bottom: 1px solid var(--es-color-border-secondary); }
+.team-chat-qualification { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 0; font-size: 0.8rem; }
+.team-chat-qualification div { display: flex; gap: 8px; }
+.team-chat-qualification dd { margin: 0; }
+.team-chat-qualification dt, .team-chat-note, .team-chat-message-meta time { color: var(--es-color-text-secondary); }
+.team-chat-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 240px); gap: 40px; padding: 28px 0; }
+.team-chat-main { min-width: 0; max-width: 800px; width: 100%; margin-inline: auto; }
+.team-chat-timeline, .team-chat-participants ul, .team-chat-work ul { list-style: none; padding: 0; margin: 0; }
+.team-chat-message { margin-bottom: 36px; min-width: 0; }
+.team-chat-message-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; font-size: 0.8rem; }
+.team-chat-message-body { margin: 12px 0; overflow-wrap: anywhere; min-width: 0; }
+.team-chat-message-body pre { max-width: 100%; overflow-x: auto; }
+.team-chat-kind { color: var(--es-color-text-secondary); }
+.team-chat-recipients { list-style: none; padding: 0; margin: 10px 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.team-chat-recipient { display: inline-flex; flex-wrap: wrap; gap: 6px; padding: 3px 10px; border-radius: 8px; background: var(--es-color-fill-quaternary); font-size: 0.8rem; overflow-wrap: anywhere; }
+.team-chat-message[data-kind='RESULT'] { border-inline-start: 2px solid var(--es-color-primary); padding-inline-start: 16px; }
+.team-chat-message[data-kind='PROGRESS'] { font-size: 0.9rem; }
+.team-chat-participants li, .team-chat-work li { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-bottom: 20px; overflow-wrap: anywhere; }
+.team-chat-participant-name { font-weight: 600; }
+.team-chat-note { font-size: 0.8rem; overflow-wrap: anywhere; }
+.team-chat-work { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--es-color-border-secondary); }
+.team-chat-work p { margin: 0; }
+.team-chat-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.team-chat button, .team-chat-participants button, .team-chat-message button, .team-chat-work button { font: inherit; color: var(--es-color-text-secondary); background: var(--es-color-fill-quaternary); border: 1px solid var(--es-color-border-secondary); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.team-chat button:hover { background: var(--es-color-fill-tertiary); }
+.team-chat button:focus-visible { outline: 2px solid var(--es-color-primary); outline-offset: 3px; }
+.team-chat-empty { padding: 32px 0; color: var(--es-color-text-secondary); }
+@media (max-width: 767px) {
+  .team-chat-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 20px 0; }
+  .team-chat-participants { border-top: 1px solid var(--es-color-border-secondary); padding-top: 20px; }
+  .team-chat-message { margin-bottom: 28px; }
+  .team-chat button { min-height: 44px; }
+}

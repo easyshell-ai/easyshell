@@ -40,6 +40,8 @@ public class SessionSummarizer {
     private final ChatModelFactory chatModelFactory;
     private final AgenticConfigService configService;
     private final SopExtractor sopExtractor;
+    private final com.easyshell.server.ai.security.AiSessionAccess sessionAccess;
+    private final com.easyshell.server.ai.security.AiLegacySessionWriter legacyWriter;
 
     @Autowired(required = false)
     @Lazy
@@ -73,6 +75,12 @@ public class SessionSummarizer {
         try {
             if (!configService.getBoolean("ai.memory.enabled", true)) {
                 log.info("[Memory] Memory feature disabled, skipping session {}", sessionId);
+                return;
+            }
+
+            AiChatSession sourceSession = sessionAccess.requireBackgroundRunnable(sessionId);
+            if (sourceSession.getUserId() == null || sourceSession.getUserId() <= 0
+                    || !sourceSession.getUserId().equals(userId)) {
                 return;
             }
 
@@ -142,6 +150,14 @@ public class SessionSummarizer {
                 metadata.put("tags", summary.getTags());
             }
 
+            legacyWriter.commitBackground(sessionId, current -> {
+                summaryRepository.save(summary);
+                current.setSummaryGenerated(true);
+                sessionRepository.save(current);
+                return null;
+            });
+            // External vector writes are not atomic with the committed database summary.
+            sessionAccess.requireBackgroundRunnable(sessionId);
             Document doc = new Document(embeddingId, embeddingText, metadata);
             if (vectorStore != null) {
                 try {
@@ -154,13 +170,6 @@ public class SessionSummarizer {
             } else {
                 log.warn("[Memory] VectorStore not available, saving summary without embedding for session {}", sessionId);
             }
-
-            summaryRepository.save(summary);
-
-            sessionRepository.findById(sessionId).ifPresent(session -> {
-                session.setSummaryGenerated(true);
-                sessionRepository.save(session);
-            });
 
             log.info("Generated summary for session {} (embedding: {})", sessionId, embeddingId);
 

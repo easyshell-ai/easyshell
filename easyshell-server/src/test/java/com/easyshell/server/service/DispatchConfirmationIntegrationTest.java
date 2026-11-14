@@ -39,6 +39,7 @@ import static org.mockito.Mockito.*;
 @Import({DispatchConfirmationService.class, DispatchConfirmationFailureAudit.class, DispatchConfirmationIntegrationTest.Config.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class DispatchConfirmationIntegrationTest {
+    @org.springframework.data.jpa.repository.config.EnableJpaAuditing
     @TestConfiguration static class Config {
         @Bean ObjectMapper mapper() { return new ObjectMapper(); }
         @Bean DispatchConfirmationHmac signatures() {

@@ -17,4 +17,12 @@ public class AiChatMessageVO {
     private String toolName;
     private String processData;
     private String createdAt;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String serverToolResultsJson;
+
+    @com.fasterxml.jackson.annotation.JsonProperty(value = "toolResults", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> getToolResults() {
+        return com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult.readServerColumn(serverToolResultsJson);
+    }
 }

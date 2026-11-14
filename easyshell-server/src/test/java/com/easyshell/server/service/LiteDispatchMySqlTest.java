@@ -113,11 +113,12 @@ class LiteDispatchMySqlTest {
             try (var s = guard.createStatement(); var r = s.executeQuery("SELECT GET_LOCK('easyshell_lite_dispatch_proof',0)")) {
                 assertTrue(r.next()); assertEquals(1, r.getInt(1), "Dispatch proof lock unavailable");
             }
-            // The nonce guard is the only pre-existing table; baseline at 0 so both
+            // The nonce guard is the only pre-existing table; baseline at 0 so all
             // official fresh-install migrations run, without recreating business tables.
             var flyway = Flyway.configure().dataSource(source).locations("classpath:db/migration")
                     .baselineOnMigrate(true).baselineVersion("0").cleanDisabled(true).load();
-            assertEquals(2, flyway.migrate().migrationsExecuted);
+            assertEquals(19, flyway.migrate().migrationsExecuted);
+            assertEquals("1.2.11.1", flyway.info().current().getVersion().getVersion());
             assertEquals(0, flyway.migrate().migrationsExecuted);
             flyway.validate();
             var jdbc = new JdbcTemplate(source); fixture(jdbc);

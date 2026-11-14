@@ -39,7 +39,13 @@ class SessionSummarizerTest {
     void setUp() {
         summarizer = new SessionSummarizer(
                 messageRepository, summaryRepository, sessionRepository,
-                chatModelFactory, configService, sopExtractor);
+                chatModelFactory, configService, sopExtractor,
+                new com.easyshell.server.ai.security.AiSessionAccess(sessionRepository,
+                        mock(com.easyshell.server.security.LiteUserAccess.class)),
+                new com.easyshell.server.ai.security.AiLegacySessionWriter(sessionRepository, messageRepository));
+        AiChatSession source = new AiChatSession();
+        source.setUserId(1L);
+        lenient().when(sessionRepository.findById("session-1")).thenReturn(java.util.Optional.of(source));
     }
 
     @Test
@@ -91,5 +97,47 @@ class SessionSummarizerTest {
 
         summarizer.summarizeSession("session-1", 1L);
         verify(summaryRepository, never()).save(any(AiSessionSummary.class));
+    }
+
+    @Test
+    void boundSessionCannotReadMessagesOrGenerateMemory() {
+        AiChatSession bound = new AiChatSession();
+        bound.setResourceAgentId("resource-1");
+        when(sessionRepository.findById("session-1")).thenReturn(java.util.Optional.of(bound));
+        when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
+        summarizer.summarizeSession("session-1", 1L);
+        verifyNoInteractions(messageRepository, summaryRepository, chatModelFactory, sopExtractor);
+        verify(sessionRepository, never()).save(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"group", "schema", "enabled", "archived"})
+    void teamOrArchivedSessionCannotGenerateMemory(String kind) {
+        when(sessionRepository.findById("session-1")).thenReturn(java.util.Optional.of(
+                com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced(kind)));
+        when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
+        summarizer.summarizeSession("session-1", 1L);
+        verifyNoInteractions(messageRepository, summaryRepository, chatModelFactory, sopExtractor);
+    }
+
+    @Test void sessionBecomesTeamManagedDuringModelCallCannotCommitSummary() {
+        when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
+        when(configService.getInt(eq("ai.memory.min-messages-for-summary"), anyInt())).thenReturn(1);
+        when(configService.getInt(eq("ai.memory.summary-input-max-chars"), anyInt())).thenReturn(8000);
+        AiChatMessage message = new AiChatMessage(); message.setRole("user"); message.setContent("hello");
+        when(messageRepository.findBySessionIdOrderByCreatedAtAsc("session-1")).thenReturn(List.of(message));
+        var model = mock(org.springframework.ai.chat.model.ChatModel.class);
+        when(chatModelFactory.getChatModel(null)).thenReturn(model);
+        var response = mock(org.springframework.ai.chat.model.ChatResponse.class, RETURNS_DEEP_STUBS);
+        when(response.getResult().getOutput().getText()).thenReturn("{\"summary\":\"test\",\"outcome\":\"SUCCESS\"}");
+        when(model.call(any(org.springframework.ai.chat.prompt.Prompt.class))).thenAnswer(call -> {
+            when(sessionRepository.findByIdForUpdate("session-1")).thenReturn(java.util.Optional.of(
+                    com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("schema")));
+            return response;
+        });
+        summarizer.summarizeSession("session-1", 1L);
+        verify(summaryRepository, never()).save(any());
+        verify(sessionRepository, never()).save(any());
+        verifyNoInteractions(sopExtractor);
     }
 }

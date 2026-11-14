@@ -43,10 +43,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Import;
+import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.ActiveProfiles;
@@ -97,6 +102,8 @@ class WorkflowDefinitionH2Test {
     private WorkflowNodeRunRepository nodeRunRepository;
     @Autowired
     private WorkflowApprovalRepository approvalRepository;
+    @Autowired
+    private com.easyshell.server.repository.AuditLogRepository auditLogRepository;
     @Autowired
     private PlatformTransactionManager transactionManager;
     @Autowired
@@ -235,6 +242,137 @@ class WorkflowDefinitionH2Test {
     // ------------------------------------------------------------------
     // 乐观锁 + 409 三选一
     // ------------------------------------------------------------------
+
+    @TestConfiguration(proxyBeanMethods = false)
+    @EnableAsync
+    static class DraftAuditAsyncConfiguration {
+    }
+
+    @ParameterizedTest(name = "{0}, commit={1}")
+    @CsvSource({"create,true", "create,false", "save,true", "save,false", "copy,true", "copy,false"})
+    void draftSuccessAuditFollowsOutermostTransaction(String operation, boolean commit) throws Exception {
+        Workflow existing = "create".equals(operation) ? null : newWorkflow(OWNER, "private");
+        WorkflowVersion initial = existing == null ? null : service.saveDraft(existing.getId(),
+                draft(VALID_DEFINITION, 0, null), OWNER, authOf(OWNER), null);
+        long workflowCount = workflowRepository.count();
+        long versionCount = versionRepository.count();
+        // Exercise the real @Async implementation and real audit_log persistence, with a single-thread
+        // executor barrier so "no audit" is deterministic even if the broken code dispatches early.
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (var auditContext = new AnnotationConfigApplicationContext()) {
+            auditContext.register(DraftAuditAsyncConfiguration.class);
+            auditContext.registerBean("taskExecutor", java.util.concurrent.ExecutorService.class,
+                    () -> executor, definition -> definition.setDestroyMethodName(""));
+            auditContext.registerBean(com.easyshell.server.service.impl.AuditLogServiceImpl.class,
+                    () -> new com.easyshell.server.service.impl.AuditLogServiceImpl(auditLogRepository));
+            auditContext.refresh();
+            var auditedService = new WorkflowDefinitionService(workflowRepository, versionRepository,
+                    null, null, null, null, auditContext.getBean(AuditLogService.class), objectMapper,
+                    transactionManager);
+            String auditIp = "draft-audit-" + java.util.UUID.randomUUID();
+            var outer = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+            Long workflowId = outer.execute(status -> {
+                Workflow workflow = existing;
+                if (workflow == null) {
+                    WorkflowCreateRequest request = new WorkflowCreateRequest();
+                    request.setName("atomic-create-draft");
+                    workflow = auditedService.create(request, OWNER, authOf(OWNER), auditIp);
+                }
+                WorkflowDraftSaveRequest request = initial == null ? draft(VALID_DEFINITION, 0, null)
+                        : draftFor(BANNED_DEFINITION, initial, "copy".equals(operation) ? "copy" : "reject");
+                auditedService.saveDraft(workflow.getId(), request, OWNER, authOf(OWNER), auditIp);
+                drainAuditExecutor(executor);
+                assertThat(auditLogRepository.findAll()).noneMatch(audit -> auditIp.equals(audit.getIp()));
+                if (!commit) {
+                    status.setRollbackOnly();
+                }
+                return workflow.getId();
+            });
+            drainAuditExecutor(executor);
+            var auditRows = auditLogRepository.findAll().stream()
+                    .filter(audit -> auditIp.equals(audit.getIp())).toList();
+            assertThat(auditRows).hasSize(commit ? ("create".equals(operation) ? 2 : 1) : 0);
+            if (commit) {
+                assertThat(auditRows).allSatisfy(audit -> {
+                    assertThat(audit.getResourceId()).isEqualTo(String.valueOf(workflowId));
+                    assertThat(audit.getResult()).isEqualTo("success");
+                    assertThat(audit.getUserId()).isEqualTo(OWNER);
+                    assertThat(audit.getUsername()).isEqualTo("user-" + OWNER);
+                });
+                assertThat(auditRows).extracting(com.easyshell.server.model.entity.AuditLog::getAction)
+                        .containsExactlyInAnyOrder("create".equals(operation)
+                                ? new String[]{"WORKFLOW_CREATE", "WORKFLOW_UPDATE"}
+                                : new String[]{"WORKFLOW_UPDATE"});
+            }
+            assertThat(workflowRepository.count()).isEqualTo(workflowCount
+                    + (commit && "create".equals(operation) ? 1 : 0));
+            assertThat(versionRepository.count()).isEqualTo(versionCount
+                    + (commit && !"save".equals(operation) ? 1 : 0));
+            if (initial != null) {
+                WorkflowVersion stored = versionRepository.findById(initial.getId()).orElseThrow();
+                if (commit && "save".equals(operation)) {
+                    assertThat(stored.getDefinitionSha256()).isNotEqualTo(initial.getDefinitionSha256());
+                    assertThat(stored.getDefinitionJson()).contains("rm -rf /");
+                } else {
+                    assertThat(stored.getDefinitionSha256()).isEqualTo(initial.getDefinitionSha256());
+                    assertThat(stored.getDefinitionJson()).isEqualTo(initial.getDefinitionJson());
+                }
+                assertThat(stored.getBaseVersion()).isEqualTo(initial.getBaseVersion()
+                        + (commit && "save".equals(operation) ? 1 : 0));
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest(name = "executor rejects, outerTransaction={0}")
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void rejectedDraftAuditSubmissionPreservesCommittedSuccessAndReferences(boolean outerTransaction) {
+        long workflowCount = workflowRepository.count();
+        long versionCount = versionRepository.count();
+        String auditIp = "rejected-audit-" + java.util.UUID.randomUUID();
+        try (var auditContext = new AnnotationConfigApplicationContext()) {
+            auditContext.register(DraftAuditAsyncConfiguration.class);
+            auditContext.registerBean("taskExecutor", java.util.concurrent.Executor.class,
+                    () -> task -> { throw new java.util.concurrent.RejectedExecutionException("rejected"); });
+            auditContext.registerBean(com.easyshell.server.service.impl.AuditLogServiceImpl.class,
+                    () -> new com.easyshell.server.service.impl.AuditLogServiceImpl(auditLogRepository));
+            auditContext.refresh();
+            var auditedService = new WorkflowDefinitionService(workflowRepository, versionRepository,
+                    null, null, null, null, auditContext.getBean(AuditLogService.class), objectMapper,
+                    transactionManager);
+            java.util.function.Supplier<WorkflowVersion> createAndSave = () -> {
+                WorkflowCreateRequest request = new WorkflowCreateRequest();
+                request.setName("committed-despite-rejected-audit");
+                Workflow created = auditedService.create(request, OWNER, authOf(OWNER), auditIp);
+                assertThat(created.getId()).isNotNull();
+                return auditedService.saveDraft(created.getId(), draft(VALID_DEFINITION, 0, null),
+                        OWNER, authOf(OWNER), auditIp);
+            };
+            WorkflowVersion result = outerTransaction
+                    ? new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+                            .execute(status -> createAndSave.get())
+                    : createAndSave.get();
+            assertThat(result).isNotNull();
+            assertThat(result.getId()).isNotNull();
+            assertThat(result.getWorkflowId()).isNotNull();
+            assertThat(workflowRepository.findById(result.getWorkflowId())).isPresent();
+            assertThat(versionRepository.findById(result.getId())).isPresent().get()
+                    .extracting(WorkflowVersion::getWorkflowId).isEqualTo(result.getWorkflowId());
+            assertThat(workflowRepository.count()).isEqualTo(workflowCount + 1);
+            assertThat(versionRepository.count()).isEqualTo(versionCount + 1);
+            // Rejection loses these best-effort ordinary audit records, not the committed business data.
+            assertThat(auditLogRepository.findAll()).noneMatch(audit -> auditIp.equals(audit.getIp()));
+        }
+    }
+
+    private void drainAuditExecutor(java.util.concurrent.ExecutorService executor) {
+        try {
+            executor.submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new AssertionError("Async audit did not finish", e);
+        }
+    }
 
     @Test
     @DisplayName("草稿保存：baseVersion 条件 UPDATE，过期 → 409 + 三选一契约")

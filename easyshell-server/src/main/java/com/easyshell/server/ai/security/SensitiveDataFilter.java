@@ -24,6 +24,9 @@ public class SensitiveDataFilter {
     private static final Pattern SENSITIVE_FIELD = Pattern.compile(
             "(?i).*(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential).*" );
 
+    private static final int MAX_JSON_FIELD_LENGTH = 4096;
+    private static final int MAX_JSON_VALUE_DEPTH = 256;
+
     /** Structured field names carry context that is lost when values are filtered alone. */
     public boolean isSensitiveField(String name) {
         return name != null && SENSITIVE_FIELD.matcher(name).matches();
@@ -90,7 +93,7 @@ public class SensitiveDataFilter {
                 return MASK;
             }
         }
-        String filtered = text;
+        String filtered = maskQuotedJsonFields(text);
         int replacements = 0;
 
         for (Pattern pattern : PATTERNS) {
@@ -109,6 +112,92 @@ public class SensitiveDataFilter {
         }
 
         return filtered;
+    }
+
+    private String maskQuotedJsonFields(String text) {
+        StringBuilder result = new StringBuilder();
+        int copied = 0;
+        int cursor = 0;
+        while (cursor < text.length()) {
+            if (text.charAt(cursor) != '"') {
+                cursor++;
+                continue;
+            }
+            int keyStart = cursor;
+            int keyEnd = jsonStringEnd(text, cursor);
+            if (keyEnd < 0) break;
+            cursor = keyEnd;
+            int colon = skipWhitespace(text, cursor);
+            if (colon == text.length() || text.charAt(colon) != ':') continue;
+            // Bound field-name decoding; ambiguous oversized fields fail closed.
+            if (keyEnd - keyStart > MAX_JSON_FIELD_LENGTH) return MASK;
+            String name;
+            try {
+                name = JSON.readValue(text.substring(keyStart, keyEnd), String.class);
+            } catch (Exception ignored) {
+                return MASK;
+            }
+            if (!isSensitiveField(name)) continue;
+            int valueStart = skipWhitespace(text, colon + 1);
+            int valueEnd = jsonValueEnd(text, valueStart);
+            if (valueEnd < 0) {
+                // An incomplete/mismatched value has no trustworthy boundary: discard the tail.
+                result.append(text, copied, valueStart).append('"').append(MASK).append('"');
+                return result.toString();
+            }
+            if (!text.substring(valueStart, valueEnd).trim().equals("null")) {
+                result.append(text, copied, valueStart).append('"').append(MASK).append('"');
+                copied = valueEnd;
+            }
+            cursor = valueEnd;
+        }
+        result.append(text, copied, text.length());
+        return result.toString();
+    }
+
+    private static int skipWhitespace(String text, int cursor) {
+        while (cursor < text.length() && Character.isWhitespace(text.charAt(cursor))) cursor++;
+        return cursor;
+    }
+
+    /** Exclusive closing quote position, scanning each escape once without regex backtracking. */
+    private static int jsonStringEnd(String text, int start) {
+        for (int cursor = start + 1; cursor < text.length(); cursor++) {
+            char ch = text.charAt(cursor);
+            if (ch == '\\') cursor++;
+            else if (ch == '"') return cursor + 1;
+        }
+        return -1;
+    }
+
+    /** Locate a value span only; never deserialize or evaluate embedded objects or arrays. */
+    private static int jsonValueEnd(String text, int start) {
+        if (start == text.length()) return -1;
+        char first = text.charAt(start);
+        if (first == '"') return jsonStringEnd(text, start);
+        if (first != '{' && first != '[') {
+            int cursor = start;
+            while (cursor < text.length() && text.charAt(cursor) != ','
+                    && text.charAt(cursor) != '}' && text.charAt(cursor) != ']') cursor++;
+            return cursor == start ? -1 : cursor;
+        }
+        char[] closings = new char[MAX_JSON_VALUE_DEPTH];
+        int depth = 0;
+        for (int cursor = start; cursor < text.length(); cursor++) {
+            char ch = text.charAt(cursor);
+            if (ch == '"') {
+                int end = jsonStringEnd(text, cursor);
+                if (end < 0) return -1;
+                cursor = end - 1;
+            } else if (ch == '{' || ch == '[') {
+                if (depth == closings.length) return -1;
+                closings[depth++] = ch == '{' ? '}' : ']';
+            } else if (ch == '}' || ch == ']') {
+                if (ch != closings[depth - 1]) return -1;
+                if (--depth == 0) return cursor + 1;
+            }
+        }
+        return -1;
     }
 
     /** Filter structured data before serialization, including keys and sensitive fields. */

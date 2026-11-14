@@ -110,11 +110,17 @@ class AiSharedSessionLeaseTest {
             }
             service = (AiChatService) constructor.newInstance(args);
             messages = messageRepository;
-            org.springframework.test.util.ReflectionTestUtils.setField(service, "liteUsers", mock(LiteUserAccess.class));
+            LiteUserAccess users = mock(LiteUserAccess.class);
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "liteUsers", users);
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "sessionAccess",
+                    new com.easyshell.server.ai.security.AiSessionAccess(sessions, users));
             AiChatSession session = new AiChatSession();
             session.setId("s");
             session.setUserId(1L);
             when(sessions.findById("s")).thenReturn(Optional.of(session));
+            when(sessions.findByIdForUpdate("s")).thenReturn(Optional.of(session));
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "legacyWriter",
+                    new com.easyshell.server.ai.security.AiLegacySessionWriter(sessions, messages));
             lease = AiChatService.class.getDeclaredMethod("withSessionActor", String.class,
                     OrchestratorRequest.class, String.class, Supplier.class);
             lease.setAccessible(true);

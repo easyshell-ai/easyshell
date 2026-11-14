@@ -22,6 +22,71 @@ import static org.mockito.Mockito.*;
 
 class AiChatServiceCancellationTest {
     @Test
+    void cancelledRunPersistsCommittedToolResultWithExactCallIdAndEmptyAssistantText() throws Exception {
+        Map<Class<?>, Object> dependencies = new HashMap<>();
+        Constructor<?> constructor = AiChatService.class.getDeclaredConstructors()[0];
+        Object[] args = new Object[constructor.getParameterCount()];
+        for (int i = 0; i < args.length; i++) args[i] = dependencies.computeIfAbsent(
+                constructor.getParameterTypes()[i], type -> mock(type));
+        AiChatService service = (AiChatService) constructor.newInstance(args);
+        installWriter(service, dependencies);
+        var application = mock(com.easyshell.server.workflow.service.WorkflowDraftApplicationService.class);
+        var context = new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ip", "session",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+        var callback = java.util.Arrays.stream(new com.easyshell.server.ai.tool.WorkflowDraftTool(application)
+                .callbacks(context)).filter(cb -> cb.getToolDefinition().name().equals("createWorkflowDraft"))
+                .findFirst().orElseThrow();
+        String fullResult = """
+                {"status":"SUCCEEDED","code":"WORKFLOW_DRAFT_CREATED",
+                 "resourceRef":{"type":"workflow","id":"123","versionId":"456"},
+                 "data":{"id":456,"draftId":456,"baseVersion":0,"definitionSha256":"%s"}}
+                """.formatted("a".repeat(64));
+        Method leased = AiChatService.class.getDeclaredMethod("withSessionActor", String.class,
+                OrchestratorRequest.class, String.class, Supplier.class, CompletableFuture.class);
+        leased.setAccessible(true);
+        OrchestratorRequest request = new OrchestratorRequest();
+        request.setUserId(1L);
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        var workerCompletion = new java.util.concurrent.atomic.AtomicReference<CompletableFuture<Void>>();
+        CompletableFuture<Void> finalized = new CompletableFuture<>();
+        try {
+            Supplier<Flux<String>> work = () -> Flux.create(sink -> {
+                workerCompletion.set(request.getRun().submit(worker, () -> {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("callback release timeout");
+                } catch (InterruptedException error) { throw new AssertionError(error); }
+                var call = com.easyshell.server.ai.orchestrator.AgentEvent.toolCall(
+                        "createWorkflowDraft", "{}", "assistant", "provider-call-123");
+                var result = com.easyshell.server.ai.orchestrator.AgentEvent.toolResult(
+                        callback, fullResult, "provider-call-123", "assistant");
+                assertThat(result.getCallId()).isEqualTo(call.getCallId());
+                assertThat(request.getRun().recordTrustedToolResult(result.getWorkflowDraftResult())).isTrue();
+                }));
+                request.getRun().finishScheduling();
+            });
+            var stream = (Flux<?>) leased.invoke(service, "session", request, "actor", work, finalized);
+            var subscription = stream.subscribe();
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            subscription.dispose();
+            assertThat(request.getRun().isCancelled()).isTrue();
+            release.countDown();
+            workerCompletion.get().get(5, TimeUnit.SECONDS);
+            finalized.get(5, TimeUnit.SECONDS);
+            var captor = org.mockito.ArgumentCaptor.forClass(AiChatMessage.class);
+            verify((AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class)).save(captor.capture());
+            AiChatMessage stored = captor.getValue();
+            assertThat(stored.getContent()).isEmpty();
+            assertThat(stored.getServerToolResultsJson()).contains("provider-call-123", "WORKFLOW_DRAFT_CREATED");
+            var history = (com.easyshell.server.ai.model.vo.AiChatMessageVO)
+                    org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "toMessageVO", stored);
+            assertThat(history.getToolResults()).hasSize(1);
+            assertThat(leases(service)).isEmpty();
+        } finally { release.countDown(); worker.shutdownNow(); }
+    }
+
+    @Test
     void finalizerFailureLogsDoNotLeakExceptionMessagesOrCauses() throws Exception {
         Map<Class<?>, Object> dependencies = new HashMap<>();
         Constructor<?> constructor = AiChatService.class.getDeclaredConstructors()[0];
@@ -29,6 +94,7 @@ class AiChatServiceCancellationTest {
         for (int i = 0; i < args.length; i++) args[i] = dependencies.computeIfAbsent(
                 constructor.getParameterTypes()[i], type -> mock(type));
         AiChatService service = (AiChatService) constructor.newInstance(args);
+        installWriter(service, dependencies);
         String canary = "SYNTHETIC_SECRET_SQL_CANARY_7d92";
         var failure = new IllegalStateException(canary, new RuntimeException("cause-" + canary));
         doThrow(failure).when((AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class))
@@ -71,6 +137,7 @@ class AiChatServiceCancellationTest {
         for (int i = 0; i < args.length; i++) args[i] = dependencies.computeIfAbsent(
                 constructor.getParameterTypes()[i], type -> mock(type));
         AiChatService service = (AiChatService) constructor.newInstance(args);
+        installWriter(service, dependencies);
         var users = mock(com.easyshell.server.security.LiteUserAccess.class);
         var user = new com.easyshell.server.model.entity.User();
         user.setUsername("actor");
@@ -80,6 +147,9 @@ class AiChatServiceCancellationTest {
         session.setId("session");
         when(((AiChatSessionRepository) dependencies.get(AiChatSessionRepository.class)).findById("session"))
                 .thenReturn(Optional.of(session));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "sessionAccess",
+                new com.easyshell.server.ai.security.AiSessionAccess(
+                        (AiChatSessionRepository) dependencies.get(AiChatSessionRepository.class), users));
         when(((com.easyshell.server.ai.security.SensitiveDataFilter) dependencies.get(com.easyshell.server.ai.security.SensitiveDataFilter.class))
                 .filter("hello")).thenReturn("hello");
         var engine = (com.easyshell.server.ai.orchestrator.OrchestratorEngine) dependencies.get(com.easyshell.server.ai.orchestrator.OrchestratorEngine.class);
@@ -139,6 +209,7 @@ class AiChatServiceCancellationTest {
         for (int i = 0; i < args.length; i++) args[i] = dependencies.computeIfAbsent(
                 constructor.getParameterTypes()[i], type -> mock(type));
         AiChatService service = (AiChatService) constructor.newInstance(args);
+        installWriter(service, dependencies);
         Method leased = AiChatService.class.getDeclaredMethod("withSessionActor", String.class,
                 OrchestratorRequest.class, String.class, Supplier.class);
         leased.setAccessible(true);
@@ -182,6 +253,14 @@ class AiChatServiceCancellationTest {
     }
 
     private static void assertLeaseHeld(AiChatService service) { assertThat(leases(service)).containsKey("session"); }
+    private static void installWriter(AiChatService service, Map<Class<?>, Object> dependencies) {
+        var sessions = (AiChatSessionRepository) dependencies.get(AiChatSessionRepository.class);
+        var session = new com.easyshell.server.ai.model.entity.AiChatSession();
+        when(sessions.findByIdForUpdate(anyString())).thenReturn(Optional.of(session));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "legacyWriter",
+                new com.easyshell.server.ai.security.AiLegacySessionWriter(sessions,
+                        (AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class)));
+    }
     @SuppressWarnings("unchecked")
     private static Map<String, Object> leases(AiChatService service) {
         return (Map<String, Object>) org.springframework.test.util.ReflectionTestUtils.getField(service, "activeSessionActors");

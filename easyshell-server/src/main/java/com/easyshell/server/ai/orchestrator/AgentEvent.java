@@ -107,6 +107,11 @@ public class AgentEvent {
     /** Tool result text (for TOOL_RESULT) */
     private String toolResult;
 
+    /** Exact invocation identity; absent for legacy text-only factories. */
+    private String callId;
+
+    private TrustedWorkflowDraftResult workflowDraftResult;
+
     /** Execution plan (for PLAN event) */
     private ExecutionPlan plan;
 
@@ -156,6 +161,20 @@ public class AgentEvent {
 
     public static AgentEvent toolResult(String toolName, String result, String agent) {
         return AgentEvent.builder().type(Type.TOOL_RESULT).toolName(toolName).toolResult(result).agent(agent).build();
+    }
+
+    public static AgentEvent toolResult(org.springframework.ai.tool.ToolCallback callback,
+                                       String fullResult, String callId, String agent) {
+        TrustedWorkflowDraftResult trusted = TrustedWorkflowDraftResult.fromInvocation(callback, fullResult, callId);
+        String display = fullResult != null && fullResult.length() > 2000
+                ? fullResult.substring(0, 2000) + "... (" + fullResult.length() + " chars total)" : fullResult;
+        return AgentEvent.builder().type(Type.TOOL_RESULT).toolName(callback.getToolDefinition().name())
+                .toolResult(display).agent(agent).callId(callId).workflowDraftResult(trusted).build();
+    }
+
+    public static AgentEvent toolCall(String toolName, String toolArgs, String agent, String callId) {
+        return AgentEvent.builder().type(Type.TOOL_CALL).toolName(toolName).toolArgs(toolArgs)
+                .agent(agent).callId(callId).build();
     }
 
     public static AgentEvent content(String text) {

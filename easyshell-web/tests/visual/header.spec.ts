@@ -72,6 +72,7 @@ test('header: 360px menu, account language and native controls', async ({ page }
   await expect(menu).toBeFocused();
   await menu.press('Enter');
   await expect(drawer).toBeVisible();
+  await drawer.getByRole('menuitem', { name: '基础设施', exact: true }).click();
   await drawer.getByRole('menuitem', { name: '集群管理' }).click();
   await expect(page).toHaveURL(/\/cluster$/);
   await expect(drawer).not.toBeVisible();

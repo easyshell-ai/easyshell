@@ -234,6 +234,7 @@ export function sendChatStream(
           }
         }
 
+        if (!receivedTerminalEvent) throw new Error(i18n.t('workspace.streamInterrupted'));
         if (isCurrentSession() && !controller.signal.aborted) onComplete();
         cleanup();
       })

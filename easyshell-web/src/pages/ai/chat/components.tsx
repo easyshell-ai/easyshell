@@ -1,5 +1,8 @@
 import { useRef, useEffect, useState } from 'react';
+import WorkflowDraftResultCard from './WorkflowDraftResultCard';
+import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { getTaskDetail } from '../../../api/task';
+import type { TaskDetail } from '../../../types';
 import { useTranslation } from 'react-i18next';
 import { Button, Collapse, Tag, Tooltip, theme } from 'antd';
 import {
@@ -33,7 +36,7 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
   const { token } = theme.useToken();
   return (
   <div style={{ marginBottom: 12 }}>
-    <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{plan.summary}</div>
+    <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{maskChatSecrets(plan.summary)}</div>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       {plan.steps.map((step) => {
         const status = step.status || (step.index < currentStepIndex ? 'completed' : step.index === currentStepIndex ? 'running' : 'pending');
@@ -54,7 +57,7 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
           >
             <StepStatusIcon status={status} />
             <span style={{ color: token.colorTextTertiary, fontSize: 12, minWidth: 16 }}>#{step.index + 1}</span>
-            <span style={{ flex: 1, minWidth: 0 }}>{step.description}</span>
+            <span style={{ flex: 1, minWidth: 0 }}>{maskChatSecrets(step.description)}</span>
             {step.parallelGroup != null && (
               <Tag color="blue" style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', margin: 0 }}>
                 <ThunderboltOutlined /> P{step.parallelGroup}
@@ -103,11 +106,13 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
   );
 };
 
-export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolResult?: string; active?: boolean }> = ({ toolName, toolArgs, toolResult, active = false }) => {
+export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolResult?: string; active?: boolean; trustedWorkflowDraftResult?: unknown }> = ({ toolName, toolArgs, toolResult, active = false, trustedWorkflowDraftResult }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const isComplete = toolResult !== undefined;
   return (
+    <>
+    {trustedWorkflowDraftResult !== undefined && <WorkflowDraftResultCard trustedWorkflowDraftResult={trustedWorkflowDraftResult} />}
     <Collapse
       size="small"
       style={{ marginBottom: 6, border: `1px solid ${token.colorBorder}`, overflow: 'hidden', width: '100%' }}
@@ -141,7 +146,7 @@ export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolRe
                   maxHeight: 120,
                   whiteSpace: 'pre-wrap',
                   wordBreak: 'break-all',
-                }}>{toolArgs}</pre>
+                }}>{maskChatSecrets(toolArgs)}</pre>
               </div>
             )}
             {toolResult !== undefined && (
@@ -159,13 +164,14 @@ export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolRe
                   maxHeight: 200,
                   whiteSpace: 'pre-wrap',
                   wordBreak: 'break-all',
-                }}>{toolResult}</pre>
+                }}>{maskChatSecrets(toolResult)}</pre>
               </div>
             )}
           </div>
         ),
       }]}
     />
+    </>
   );
 };
 
@@ -318,7 +324,7 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
               color: style.color,
               fontStyle: style.fontWeight ? 'normal' : 'italic',
               fontWeight: style.fontWeight || 'normal',
-            }}>{msg}</span>
+            }}>{maskChatSecrets(msg)}</span>
           </div>
         );
       })}
@@ -374,14 +380,19 @@ export const ApprovalCard: React.FC<{
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [confirmable, setConfirmable] = useState(false);
+  const [intent, setIntent] = useState<TaskDetail['confirmation']>(null);
   useEffect(() => {
     let active = true;
     // Reset immediately when the card switches to another confirmation request.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setConfirmable(false);
+    setIntent(null);
     if (approval.status !== 'pending') return;
     const refresh = () => getTaskDetail(approval.taskId).then((res) => {
-      if (active) setConfirmable(res.code === 200 && res.data?.confirmation?.confirmable === true && res.data.task.riskLevel !== 'BANNED');
+      if (active) {
+        setConfirmable(res.code === 200 && res.data?.confirmation?.confirmable === true && res.data.task.riskLevel !== 'BANNED');
+        setIntent(res.code === 200 ? res.data?.confirmation : null);
+      }
     }).catch(() => { if (active) setConfirmable(false); });
     void refresh();
     const timer = window.setInterval(refresh, 10000);
@@ -400,11 +411,19 @@ export const ApprovalCard: React.FC<{
         <span style={{ fontWeight: 600, fontSize: 14, color: token.colorText }}>{t('components.approval.needConfirm')}</span>
       </div>
       <div style={{ fontSize: 13, color: token.colorTextSecondary, marginBottom: 12 }}>
-        {approval.description}
+        {maskChatSecrets(approval.description)}
       </div>
       <div style={{ fontSize: 12, color: token.colorTextTertiary, marginBottom: 12 }}>
         {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
       </div>
+      {intent && <div style={{ marginBottom: 12, fontSize: 13 }}>
+        <strong>{t('workspace.frozenIntent')}</strong>
+        <div style={{ margin: '8px 0', color: token.colorTextSecondary }}>
+          {t('workspace.confirmationTargets')}: {intent.targets?.map(target => `${target.agentId} · ${target.generation}`).join(', ') || '—'}
+        </div>
+        <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {intent.expiresAt} · {t('workspace.confirmationTimeout')}: {intent.timeoutSeconds ?? '—'}s</div>
+        {intent.scriptPreview && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 220, overflow: 'auto', padding: 12, background: token.colorBgContainer, borderRadius: 6 }}>{maskChatSecrets(intent.scriptPreview)}</pre>}
+      </div>}
       {approval.status === 'pending' ? (
         <div style={{ display: 'flex', gap: 8 }}>
           <Button

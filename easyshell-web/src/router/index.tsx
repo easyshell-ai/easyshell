@@ -1,4 +1,4 @@
-import { createBrowserRouter } from 'react-router-dom';
+import { createBrowserRouter, Navigate } from 'react-router-dom';
 import MainLayout from '../layouts/MainLayout';
 import LazyLoad from './LazyLoad';
 import SetupGate from './SetupGate';
@@ -23,11 +23,13 @@ import {
   MemoryManagement,
   SopManagement,
   AiChat,
+  AiTeam,
   AiScheduled,
   AiReports,
   AiApproval,
   WorkflowList,
   WorkflowEditor,
+  WorkflowVersionViewer,
   WorkflowRunList,
   WorkflowRunMonitor,
   WorkflowApprovals,
@@ -48,8 +50,9 @@ const router = createBrowserRouter([
       { path: 'approvals', element: <LazyLoad><ApprovalCenter /></LazyLoad> },
       {
         index: true,
-        element: <LazyLoad><Dashboard /></LazyLoad>,
+        element: <Navigate to="/ai/chat" replace />,
       },
+      { path: 'overview', element: <LazyLoad><Dashboard /></LazyLoad> },
       {
         path: 'host',
         element: <LazyLoad><Host /></LazyLoad>,
@@ -87,6 +90,10 @@ const router = createBrowserRouter([
         element: <LazyLoad><WorkflowEditor /></LazyLoad>,
       },
       {
+        path: 'workflow/view/:id/versions/:versionId',
+        element: <LazyLoad><WorkflowVersionViewer /></LazyLoad>,
+      },
+      {
         path: 'workflow/run',
         element: <LazyLoad><WorkflowRunList /></LazyLoad>,
       },
@@ -106,6 +113,7 @@ const router = createBrowserRouter([
         path: 'ai/chat',
         element: <LazyLoad><AiChat /></LazyLoad>,
       },
+      { path: 'ai/team', element: <LazyLoad><AiTeam /></LazyLoad> },
       {
         path: 'ai/scheduled',
         element: <LazyLoad><AiScheduled /></LazyLoad>,

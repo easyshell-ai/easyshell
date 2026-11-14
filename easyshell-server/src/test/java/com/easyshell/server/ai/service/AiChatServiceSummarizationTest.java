@@ -23,6 +23,8 @@ class AiChatServiceSummarizationTest {
     @InjectMocks private AiChatService service;
     @org.junit.jupiter.api.BeforeEach void injectLiveIdentityPolicy() {
         org.springframework.test.util.ReflectionTestUtils.setField(service,"liteUsers",liteUsers);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"sessionAccess",
+                new com.easyshell.server.ai.security.AiSessionAccess(sessions, liteUsers));
     }
 
     private static AiChatSession session(String id, Long userId, Integer count, boolean summarized) {
@@ -35,7 +37,13 @@ class AiChatServiceSummarizationTest {
     }
 
     @Test void queuesAndCountsOnlyEligibleOwnedSessions() {
+        AiChatSession bound = session("bound", 1L, 5, false);
+        bound.setResourceAgentId("resource-1");
         when(sessions.findAll()).thenReturn(List.of(
+                bound,
+                com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("group"),
+                com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("schema"),
+                com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("archived"),
                 session("own", 1L, 3, false), session("other", 2L, 5, false),
                 session("missing-owner", null, 5, false), session("short", 1L, 2, false),
                 session("no-count", 1L, null, false), session("done", 1L, 5, true)));
@@ -55,5 +63,16 @@ class AiChatServiceSummarizationTest {
                             e -> assertThat(e.getCode()).isEqualTo(401));
         }
         verifyNoInteractions(sessions, summarizer);
+    }
+
+    @Test void singleTriggerAllowsCrossUserAttributionButRejectsBoundSession() {
+        AiChatSession ordinary = session("other", 2L, 5, false);
+        when(sessions.findById("other")).thenReturn(java.util.Optional.of(ordinary));
+        service.triggerSessionSummarization("other", 1L);
+        verify(summarizer).summarizeSession("other", 2L);
+        ordinary.setResourceAgentId("resource-1");
+        assertThatThrownBy(() -> service.triggerSessionSummarization("other", 1L))
+                .isInstanceOf(BusinessException.class);
+        verifyNoMoreInteractions(summarizer);
     }
 }

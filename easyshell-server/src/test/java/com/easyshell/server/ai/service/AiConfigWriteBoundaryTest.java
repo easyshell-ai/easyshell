@@ -118,7 +118,13 @@ class AiConfigWriteBoundaryTest {
 
     static AiConfigController controller(SystemConfigRepository repository, CryptoUtils crypto,
                                          ChatModelFactory models, CopilotAuthService copilot) {
+        var metadata = mock(com.easyshell.server.ai.team.credential.AiTeamCredentialRepository.class);
+        var row = new com.easyshell.server.ai.team.credential.AiTeamCredentialMetadata();
+        row.setConfigKey("ai.openai.api-key");
+        row.setCredentialRef("00000000-0000-4000-8000-000000000001");
+        when(metadata.lockByConfigKey("ai.openai.api-key")).thenReturn(java.util.Optional.of(row));
+        var writer = new com.easyshell.server.ai.team.credential.AiTeamCredentialWriter(metadata, repository, crypto);
         return new AiConfigController(repository, crypto, models, mock(AuditLogService.class), mock(AiQuotaService.class),
-                mock(AiConfigRefreshService.class), new ObjectMapper(), mock(ChannelMessageRouter.class), copilot);
+                mock(AiConfigRefreshService.class), new ObjectMapper(), mock(ChannelMessageRouter.class), copilot, writer);
     }
 }

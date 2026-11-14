@@ -49,6 +49,14 @@ public class ReleasedSchemaBaselineGuard implements Callback {
         return Map.entry(name, Set.of(columns.split(" ")));
     }
 
+    private static final Set<String> TEAM_SESSION_COLUMNS = Set.of("mode", "coordinator_participant_id", "revision",
+            "archived_at", "last_message_seq", "last_event_seq", "team_schema_version", "team_enabled_at", "runtime_mode");
+    private static final Set<String> TEAM_MESSAGE_COLUMNS = Set.of("message_seq", "topic_id", "kind", "reply_to_message_id",
+            "initiator_user_id", "payload_schema_version", "payload_json", "sender_kind", "sender_user_id",
+            "sender_participant_id", "sender_agent_identity_id", "sender_producer", "sender_display_name_snapshot",
+            "provenance_type", "reception_operation_id", "source_event_id", "legacy_message_id",
+            "work_item_id", "run_id", "call_id", "consultation_call_id");
+
     @Override public boolean supports(Event event, Context context) { return event == Event.BEFORE_BASELINE; }
     @Override public boolean canHandleInTransaction(Event event, Context context) { return true; }
     @Override public String getCallbackName() { return "released-1.1.2-baseline-guard"; }
@@ -91,6 +99,9 @@ public class ReleasedSchemaBaselineGuard implements Callback {
             }
         }
         if (actual.get("host_credential").stream().anyMatch(Set.of("archived_at", "active_attempt_id", "latest_attempt_id", "target_revision", "eligible_revision", "inspected_at")::contains)
+                || actual.get("ai_chat_session").contains("resource_agent_id")
+                || actual.get("ai_chat_session").stream().anyMatch(TEAM_SESSION_COLUMNS::contains)
+                || actual.get("ai_chat_message").stream().anyMatch(TEAM_MESSAGE_COLUMNS::contains)
                 || actual.get("ai_scheduled_task").contains("execution_user_id")
                 || actual.get("ai_inspect_report").stream().anyMatch(Set.of(
                 "pending_task_id", "execution_task_id", "postprocess_state", "postprocess_config_json")::contains)) {

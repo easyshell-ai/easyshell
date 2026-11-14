@@ -42,7 +42,11 @@ class SopExtractorTest {
 
     @BeforeEach
     void setUp() {
-        extractor = new SopExtractor(iterations, sessions, summaries, templates, factory, config);
+        extractor = new SopExtractor(iterations, sessions, summaries, templates, factory, config,
+                new com.easyshell.server.ai.security.AiSessionAccess(sessions,
+                        mock(com.easyshell.server.security.LiteUserAccess.class)),
+                new com.easyshell.server.ai.security.AiLegacySessionWriter(sessions,
+                        mock(com.easyshell.server.ai.repository.AiChatMessageRepository.class)));
         when(config.getBoolean("ai.sop.enabled", true)).thenReturn(true);
     }
 
@@ -57,6 +61,7 @@ class SopExtractorTest {
         AiChatSession session = new AiChatSession();
         session.setUserId(owner);
         when(sessions.findById("s1")).thenReturn(Optional.of(session));
+        lenient().when(sessions.findByIdForUpdate("s1")).thenReturn(Optional.of(session));
     }
 
     private void modelResponse() {
@@ -82,10 +87,61 @@ class SopExtractorTest {
 
     @Test
     void missingSessionFailsClosed() {
-        summary(1L);
         when(sessions.findById("s1")).thenReturn(Optional.empty());
         extractor.tryExtractFromSession("s1");
         verifyNoInteractions(iterations, templates, factory);
+    }
+
+    @Test
+    void boundSessionCannotExtractOrReadSummary() {
+        AiChatSession bound = new AiChatSession();
+        bound.setResourceAgentId("resource-1");
+        when(sessions.findById("s1")).thenReturn(Optional.of(bound));
+        extractor.tryExtractFromSession("s1");
+        verifyNoInteractions(summaries, iterations, templates, factory);
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"group", "schema", "enabled", "archived"})
+    void teamOrArchivedSessionCannotExtract(String kind) {
+        when(sessions.findById("s1")).thenReturn(Optional.of(
+                com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced(kind)));
+        extractor.tryExtractFromSession("s1");
+        verifyNoInteractions(summaries, iterations, templates, factory);
+    }
+
+    @Test void sessionBecomesTeamManagedDuringModelCallCannotCommitSop() {
+        summary(1L);
+        session(1L);
+        modelResponse();
+        when(templates.findFirstByUserIdAndTitleOrderByIdAsc(1L, "Same")).thenReturn(Optional.empty());
+        ChatResponse response = model.call(new Prompt("synthetic fixture"));
+        doAnswer(call -> {
+            when(sessions.findByIdForUpdate("s1")).thenReturn(Optional.of(
+                    com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("schema")));
+            return response;
+        }).when(model).call(any(Prompt.class));
+        extractor.tryExtractFromSession("s1");
+        verify(templates, never()).save(any());
+    }
+
+    @Test
+    void batchSkipsBoundAndContinuesUnbound() {
+        AiSessionSummary boundSummary = new AiSessionSummary();
+        boundSummary.setSessionId("bound");
+        boundSummary.setOutcome("SUCCESS");
+        AiSessionSummary ordinary = new AiSessionSummary();
+        ordinary.setSessionId("s1");
+        ordinary.setOutcome("SUCCESS");
+        AiChatSession bound = new AiChatSession();
+        bound.setResourceAgentId("resource-1");
+        when(summaries.findAll()).thenReturn(List.of(boundSummary, ordinary));
+        when(sessions.findById("bound")).thenReturn(Optional.of(bound));
+        session(1L);
+        extractor.extractSopPatterns();
+        verify(summaries, never()).findBySessionId("bound");
+        verify(summaries).findBySessionId("s1");
+        verifyNoInteractions(factory, templates);
     }
 
     @Test

@@ -19,17 +19,20 @@ const AgentConfig = lazy(() => import('../pages/system/agents'));
 const MemoryManagement = lazy(() => import('../pages/system/memory'));
 const SopManagement = lazy(() => import('../pages/system/sop'));
 const AiChat = lazy(() => import('../pages/ai/chat'));
+const AiTeam = lazy(() => import('../pages/ai/team'));
 const AiScheduled = lazy(() => import('../pages/ai/scheduled'));
 const AiReports = lazy(() => import('../pages/ai/reports'));
 const AiApproval = lazy(() => import('../pages/ai/approval'));
 const WorkflowList = lazy(() => import('../pages/workflow'));
 const WorkflowEditor = lazy(() => import('../pages/workflow/editor'));
+const WorkflowVersionViewer = lazy(() => import('../pages/workflow/view'));
 const WorkflowRunList = lazy(() => import('../pages/workflow/run'));
 const WorkflowRunMonitor = lazy(() => import('../pages/workflow/run/monitor'));
 const WorkflowApprovals = lazy(() => import('../pages/workflow/approvals'));
 const ApprovalCenter = lazy(() => import('../pages/approval'));
 
 export {
+  AiTeam,
   Login,
   Dashboard,
   Host,
@@ -54,6 +57,7 @@ export {
   AiApproval,
   WorkflowList,
   WorkflowEditor,
+  WorkflowVersionViewer,
   WorkflowRunList,
   WorkflowRunMonitor,
   WorkflowApprovals,

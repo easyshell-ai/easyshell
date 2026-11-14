@@ -44,6 +44,16 @@ beforeEach(() => { session.epoch = 0; session.token = 'present'; vi.resetAllMock
 afterEach(cleanup);
 
 describe('MainLayout session epoch', () => {
+  it('starts categories collapsed and expands destinations inline', async () => {
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
+    render(<MainLayout />);
+    await screen.findByText('same-user');
+    expect(screen.queryByRole('menuitem', { name: /nav.host/ })).toBeNull();
+    fireEvent.click(screen.getByText('nav.group.infrastructure'));
+    expect(await screen.findByRole('menuitem', { name: /nav.host/ })).toBeTruthy();
+    fireEvent.click(screen.getByText('nav.system'));
+    expect(await screen.findByRole('menuitem', { name: /nav.system_ai/ })).toBeTruthy();
+  });
   it('uses a native collapse button and preserves its expanded state', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);

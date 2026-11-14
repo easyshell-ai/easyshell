@@ -6,11 +6,16 @@ const THEME_MODE_KEY = 'easyshell-theme-mode';
 const LEGACY_THEME_KEY = 'easyshell-theme';
 
 /**
- * 老用户一次性迁移（设计文档 §8.2-W1 / C-11）：旧键 easyshell-theme 作废，
- * 不继承旧值——默认深色（运维场景）。只想回默认的用户用顶栏"重置为默认主题"。
+ * 优先尊重新键中已保存的 dark/light，再迁移旧键中有效的显式选择。
+ * 新用户及无效值默认 light；不跟随系统设置覆盖用户偏好。
  */
 function migrateLegacyTheme(): void {
-  if (localStorage.getItem(LEGACY_THEME_KEY) !== null) {
+  const saved = localStorage.getItem(THEME_MODE_KEY);
+  const legacy = localStorage.getItem(LEGACY_THEME_KEY);
+  if (saved !== 'dark' && saved !== 'light' && (legacy === 'dark' || legacy === 'light')) {
+    localStorage.setItem(THEME_MODE_KEY, legacy);
+  }
+  if (legacy !== null) {
     localStorage.removeItem(LEGACY_THEME_KEY);
   }
 }
@@ -18,7 +23,7 @@ function migrateLegacyTheme(): void {
 export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [isDark, setIsDark] = useState<boolean>(() => {
     migrateLegacyTheme();
-    return localStorage.getItem(THEME_MODE_KEY) !== 'light';
+    return localStorage.getItem(THEME_MODE_KEY) === 'dark';
   });
 
   useEffect(() => {
@@ -28,7 +33,7 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   }, [isDark]);
 
   const toggleTheme = () => setIsDark((prev) => !prev);
-  const resetTheme = () => setIsDark(true);
+  const resetTheme = () => setIsDark(false);
 
   return (
     <ThemeContext.Provider value={{ isDark, toggleTheme, resetTheme }}>

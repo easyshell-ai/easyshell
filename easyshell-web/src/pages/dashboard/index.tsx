@@ -1,308 +1,238 @@
-import { useEffect, useState } from 'react';
-import { Row, Col, Card, Spin, Table, Tag, Progress, Typography, theme, Tooltip, Button } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
-import {
-  DesktopOutlined,
-  CheckCircleOutlined,
-  CloseCircleOutlined,
-  CodeOutlined,
-  PlayCircleOutlined,
-  DashboardOutlined,
-  ReloadOutlined,
-  WarningOutlined,
-  CalendarOutlined,
-  CheckSquareOutlined,
-  CloseSquareOutlined,
-  TrophyOutlined,
-  AlertOutlined,
-} from '@ant-design/icons';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
+import { Alert, Button, Drawer, Empty, Spin, Tag, theme } from 'antd';
+import { ArrowRightOutlined, MessageOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import dayjs from 'dayjs';
-import { getDashboardStats } from '../../api/host';
-import { taskStatusMap, getResourceColor } from '../../utils/status';
-import type { DashboardStats, Task, AgentBriefVO } from '../../types';
+import { useNavigate } from 'react-router-dom';
+import { getDashboardStats, getHostList } from '../../api/host';
+import { getClusterDetail, getClusterList } from '../../api/cluster';
+import { getHostGeo } from '../../api/hostGeo';
+import { resolveResourceAgent } from '../../api/resourceAgent';
+import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
+import type { HostGeo } from '../../types/hostGeo';
+import type { Agent, ApiResponse, ClusterDetailVO, ClusterVO, DashboardStats } from '../../types';
+import { buildOffice, hostHeat, hostMetrics, hostState } from './officeModel';
+import ResourceConversationPicker from '../../components/resource-chat/ResourceConversationPicker';
+import type { ResourceLocator } from '../../components/resource-chat/useResourceConversations';
+import { officeMessages } from './officeMessages';
+import './office.css';
 
-const GaugeCard: React.FC<{ title: string; value: number; color: string }> = ({ title, value, color }) => {
-  const { token } = theme.useToken();
-  return (
-    <div style={{ textAlign: 'center', padding: '4px 0' }}>
-      <Progress
-        type="dashboard"
-        percent={Number((value ?? 0).toFixed(1))}
-        size={88}
-        strokeColor={color}
-        trailColor={token.colorFillSecondary}
-        format={(p) => <span style={{ color: token.colorText, fontSize: 15, fontWeight: 600 }}>{p}%</span>}
-      />
-      <div style={{ marginTop: 4, fontSize: 12, color: token.colorTextSecondary }}>{title}</div>
-    </div>
-  );
-};
-
-const StatTile: React.FC<{
-  title: string;
-  value: number | string;
-  icon: React.ReactNode;
-  accent: string;
-  suffix?: string;
-  testId?: string;
-}> = ({ title, value, icon, accent, suffix, testId }) => {
-  const { token } = theme.useToken();
-  return (
-    <Card
-      size="small"
-      data-testid={testId}
-      style={{ height: '100%', borderRadius: 12 }}
-      styles={{ body: { padding: '20px 24px' } }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <span style={{
-          width: 32,
-          height: 32,
-          borderRadius: 8,
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          flexShrink: 0,
-          background: token.colorFillTertiary,
-          color: accent,
-          fontSize: 15,
-        }}>
-          {icon}
-        </span>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 12, lineHeight: '16px', color: token.colorTextSecondary, marginBottom: 2 }}>{title}</div>
-          <div style={{ fontSize: 22, lineHeight: '26px', fontWeight: 600, color: token.colorText, letterSpacing: '-0.02em' }}>
-            {value}{suffix ? <span style={{ fontSize: 13, fontWeight: 500, marginLeft: 2, color: token.colorTextSecondary }}>{suffix}</span> : null}
-          </div>
-        </div>
-      </div>
-    </Card>
-  );
-};
-
-const Dashboard: React.FC = () => {
-  const { token } = theme.useToken();
+type Snapshot = { hosts: Agent[]; clusters: ClusterVO[]; details: Map<number, ClusterDetailVO>; stats: DashboardStats | null; updated: number };
+type Selection = { kind: 'host'; id: string } | { kind: 'cluster'; id: number };
+type HostAddress = Agent & { reportedIp?: string | null; connectionIp?: string | null; ipSource?: string | null };
+type OfficeKey = keyof typeof officeMessages['zh-CN'];
+const addressSources: Record<string, OfficeKey> = { agent_report: 'sourceAgent', connection: 'sourceConnection', legacy: 'sourceLegacy', unknown: 'unavailable' };
+const addressScopes: Record<HostGeo['addressScope'], OfficeKey> = { public: 'scopePublic', private: 'scopePrivate', loopback: 'scopeLoopback', link_local: 'scopeLinkLocal', reserved: 'scopeReserved', invalid: 'scopeInvalid', unknown: 'unavailable' };
+const geoReasons: Record<NonNullable<HostGeo['unknownReason']>, OfficeKey> = { NO_ADDRESS: 'geoNoAddress', INVALID_ADDRESS: 'geoInvalidAddress', NON_PUBLIC_ADDRESS: 'geoNonPublic', NO_OFFLINE_DATABASE: 'geoNoDatabase', UNTRUSTED_ADDRESS: 'geoUntrusted' };
+function HostGeography({ host }: { host: HostAddress }) {
   const { t } = useTranslation();
-  const [stats, setStats] = useState<DashboardStats | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState<string>('');
-
-  const fetchStats = (manual = false) => {
-    if (manual) setRefreshing(true);
-    getDashboardStats()
-      .then((res) => {
-        if (res.code === 200) {
-          setStats(res.data);
-          setLastUpdated(dayjs().format('HH:mm:ss'));
-        }
-      })
-      .finally(() => {
-        setLoading(false);
-        if (manual) setRefreshing(false);
-      });
-  };
-
+  const text = (key: OfficeKey) => t(`office.${key}`, { defaultValue: officeMessages['zh-CN'][key] });
+  const [result, setResult] = useState<{ geo: HostGeo | null; status: 'loading' | 'ready' | 'unavailable' }>({ geo: null, status: 'loading' });
   useEffect(() => {
-    fetchStats();
-    const timer = setInterval(() => fetchStats(), 10000);
-    return () => clearInterval(timer);
-  }, []);
-
-  if (loading) {
-    return <Spin size="large" style={{ display: 'flex', justifyContent: 'center', marginTop: 100 }} />;
-  }
-
-  const recentTaskColumns: ColumnsType<Task> = [
-    { title: t('dashboard.taskName'), dataIndex: 'name', key: 'name', ellipsis: true, render: (name: string, task) => <Typography.Link href={`/task?taskId=${encodeURIComponent(task.id)}`}>{name}</Typography.Link> },
-    {
-      title: t('dashboard.status'), dataIndex: 'status', key: 'status', width: 90,
-      render: (status: number) => {
-        const s = taskStatusMap[status] || taskStatusMap[0];
-        return <Tag color={s.color}>{t(s.text)}</Tag>;
-      },
-    },
-    {
-      title: t('dashboard.progress'), key: 'progress', width: 120,
-      render: (_, r) => <Tooltip title={`${t('dashboard.todaySuccess')}: ${r.successCount} · ${t('dashboard.todayFailed')}: ${r.failedCount}`}><span><Progress percent={r.totalCount ? Math.round(r.successCount / r.totalCount * 100) : 0} showInfo={false} size="small" strokeColor={token.colorSuccess} style={{ width: 64, marginRight: 8 }} />{r.successCount}/{r.totalCount}</span></Tooltip>,
-    },
-    {
-      title: t('dashboard.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 160,
-      render: (v: string) => v ? dayjs(v).format('MM-DD HH:mm:ss') : '-',
-    },
-  ];
-
-  const agentColumns: ColumnsType<AgentBriefVO> = [
-    { title: t('dashboard.hostname'), dataIndex: 'hostname', key: 'hostname', ellipsis: true, render: (name: string, agent) => <Typography.Link href={`/host/${encodeURIComponent(agent.id)}`}>{name}</Typography.Link> },
-    { title: t('dashboard.ip'), dataIndex: 'ip', key: 'ip', width: 130 },
-    {
-      title: t('dashboard.cpu'), dataIndex: 'cpuUsage', key: 'cpuUsage', width: 100,
-      render: (v: number) => <Progress percent={Number((v ?? 0).toFixed(1))} size="small"
-        strokeColor={getResourceColor(v ?? 0)} />,
-    },
-    {
-      title: t('dashboard.memory'), dataIndex: 'memUsage', key: 'memUsage', width: 100,
-      render: (v: number) => <Progress percent={Number((v ?? 0).toFixed(1))} size="small"
-        strokeColor={getResourceColor(v ?? 0)} />,
-    },
-    {
-      title: t('dashboard.disk'), dataIndex: 'diskUsage', key: 'diskUsage', width: 100,
-      render: (v: number) => <Progress percent={Number((v ?? 0).toFixed(1))} size="small"
-        strokeColor={getResourceColor(v ?? 0)} />,
-    },
-    {
-      title: t('dashboard.heartbeat'), dataIndex: 'lastHeartbeat', key: 'lastHeartbeat', width: 130,
-      render: (v: string) => v ? dayjs(v).format('HH:mm:ss') : '-',
-    },
-  ];
-
-  const accent = token.colorPrimary;
-  const ok = token.colorSuccess;
-  const bad = token.colorError;
-  const warn = token.colorWarning;
-  const unavailable = t('dashboard.statisticsUnavailable');
-  const taskValue = (value: number | null | undefined) => stats?.tasksAvailable === true && value != null ? value : unavailable;
-
-  const statCards = [
-    { title: t('dashboard.totalHosts'), value: stats?.totalAgents ?? 0, icon: <DesktopOutlined />, color: accent },
-    { title: t('dashboard.onlineHosts'), value: stats?.onlineAgents ?? 0, icon: <CheckCircleOutlined />, color: ok },
-    { title: t('dashboard.offlineHosts'), value: stats?.offlineAgents ?? 0, icon: <CloseCircleOutlined />, color: bad },
-    { title: t('dashboard.unstable'), value: stats?.unstableAgents ?? 0, icon: <WarningOutlined />, color: warn },
-    { title: t('dashboard.totalScripts'), value: stats?.scriptsAvailable === true && stats.totalScripts != null ? stats.totalScripts : unavailable, icon: <CodeOutlined />, color: accent },
-    { title: t('dashboard.totalTasks'), value: taskValue(stats?.totalTasks), icon: <PlayCircleOutlined />, color: accent },
-  ];
-
-  const todayCards = [
-    { title: t('dashboard.todayTasks'), value: taskValue(stats?.todayTasks), icon: <CalendarOutlined />, color: accent },
-    { title: t('dashboard.todaySuccess'), value: taskValue(stats?.todaySuccessTasks), icon: <CheckSquareOutlined />, color: ok },
-    { title: t('dashboard.todayFailed'), value: taskValue(stats?.todayFailedTasks), icon: <CloseSquareOutlined />, color: bad },
-  ];
-
-  const alertCount = (stats?.highCpuAgents ?? 0) + (stats?.highMemAgents ?? 0) + (stats?.highDiskAgents ?? 0);
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}><div><Typography.Title level={3} style={{ margin: 0 }}>{t('dashboard.overview', { defaultValue: '运行概览' })}</Typography.Title><Typography.Text type="secondary">{t('dashboard.overviewHint', { defaultValue: '基础设施状态、资源使用与最近执行，一目了然。' })}</Typography.Text></div><Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => fetchStats(true)}>{t('common.refresh')}</Button></div>
-      <Row gutter={[16, 16]}>
-        {statCards.map((s) => (
-          <Col xs={12} sm={8} lg={4} key={s.title}>
-            <StatTile
-              testId={`stat-card-${s.title}`}
-              title={s.title}
-              value={s.value}
-              icon={s.icon}
-              accent={s.color}
-            />
-          </Col>
-        ))}
-      </Row>
-
-      <Row gutter={[16, 16]}>
-        {todayCards.map((s) => (
-          <Col xs={12} sm={8} lg={6} key={s.title}>
-            <StatTile title={s.title} value={s.value} icon={s.icon} accent={s.color} />
-          </Col>
-        ))}
-        <Col xs={12} sm={8} lg={6}>
-          <StatTile
-            title={t('dashboard.taskSuccessRate')}
-            value={stats?.tasksAvailable === true && stats.taskSuccessRate != null ? Number(stats.taskSuccessRate).toFixed(1) : unavailable}
-            suffix={stats?.tasksAvailable === true && stats.taskSuccessRate != null ? '%' : undefined}
-            icon={<TrophyOutlined />}
-            accent={accent}
-          />
-        </Col>
-      </Row>
-
-      {alertCount > 0 && (
-        <Card
-          size="small"
-          style={{ borderLeft: `3px solid ${token.colorWarning}` }}
-          styles={{ body: { padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } }}
-        >
-          <AlertOutlined style={{ color: token.colorWarning, fontSize: 16 }} />
-          <Typography.Text strong style={{ color: token.colorText }}>{t('dashboard.resourceAlert')}</Typography.Text>
-          {(stats?.highCpuAgents ?? 0) > 0 && (
-            <Tooltip title={t('dashboard.cpuOver80')}>
-              <Tag color="red">{t('dashboard.highCpuCount', { count: stats?.highCpuAgents })}</Tag>
-            </Tooltip>
-          )}
-          {(stats?.highMemAgents ?? 0) > 0 && (
-            <Tooltip title={t('dashboard.memOver80')}>
-              <Tag color="orange">{t('dashboard.highMemCount', { count: stats?.highMemAgents })}</Tag>
-            </Tooltip>
-          )}
-          {(stats?.highDiskAgents ?? 0) > 0 && (
-            <Tooltip title={t('dashboard.diskOver90')}>
-              <Tag color="volcano">{t('dashboard.highDiskCount', { count: stats?.highDiskAgents })}</Tag>
-            </Tooltip>
-          )}
-        </Card>
-      )}
-
-      <Row gutter={[12, 12]}>
-        <Col xs={24} lg={8}>
-          <Card
-            size="small"
-            data-testid="resource-usage-card"
-            title={<span style={{ color: token.colorText }}><DashboardOutlined style={{ marginRight: 8 }} />{t('dashboard.avgResourceUsage')}</span>}
-             extra={<Typography.Text style={{ fontSize: 12, color: token.colorTextSecondary }}>{lastUpdated ? t('dashboard.updated', { time: lastUpdated }) : ''}</Typography.Text>}
-            style={{ height: '100%' }}
-          >
-            <Row gutter={8}>
-              <Col span={8}>
-                <GaugeCard title={t('dashboard.cpu')} value={stats?.avgCpuUsage ?? 0} color={token.colorPrimary} />
-              </Col>
-              <Col span={8}>
-                <GaugeCard title={t('dashboard.memory')} value={stats?.avgMemUsage ?? 0} color={token.colorSuccess} />
-              </Col>
-              <Col span={8}>
-                <GaugeCard title={t('dashboard.disk')} value={stats?.avgDiskUsage ?? 0} color={token.colorWarning} />
-              </Col>
-            </Row>
-          </Card>
-        </Col>
-        <Col xs={24} lg={16}>
-          <Card
-            size="small"
-            data-testid="online-agents-card"
-            title={<span style={{ color: token.colorText }}>{t('dashboard.onlineHostDetails')}</span>}
-          >
-            <Table<AgentBriefVO>
-              columns={agentColumns}
-              dataSource={stats?.onlineAgentDetails || []}
-              rowKey="id"
-              size="small"
-              pagination={false}
-              scroll={{ x: 600 }}
-            />
-          </Card>
-        </Col>
-      </Row>
-
-      <Card
-        size="small"
-        data-testid="recent-tasks-card"
-        title={<span style={{ color: token.colorText }}>{t('dashboard.recentTasks')}</span>}
-        extra={<SpaceForHistory />}
-      >
-        {stats?.tasksAvailable === true && stats.recentTasks != null ? <Table<Task>
-          columns={recentTaskColumns}
-          dataSource={stats.recentTasks}
-          rowKey="id"
-          size="small"
-          pagination={false}
-          scroll={{ x: 640 }}
-        /> : <Typography.Text>{unavailable}</Typography.Text>}
-      </Card>
-    </div>
-  );
-};
-
-function SpaceForHistory() {
-  const { t } = useTranslation();
-  return <Typography.Link href="/task">{t('dashboard.allExecutions', { defaultValue: '全部执行记录' })} →</Typography.Link>;
+    let disposed = false;
+    const accountEpoch = getSessionEpoch();
+    const unsubscribe = subscribeSessionEpoch(() => {
+      disposed = true;
+      setResult({ geo: null, status: 'unavailable' });
+    });
+    void getHostGeo(host.id).then(response => {
+      if (disposed || accountEpoch !== getSessionEpoch()) return;
+      if (response.code !== 200 || !response.data || response.data.agentId !== host.id) throw new Error();
+      setResult({ geo: response.data, status: 'ready' });
+    }).catch(() => {
+      if (!disposed && accountEpoch === getSessionEpoch()) setResult({ geo: null, status: 'unavailable' });
+    });
+    return () => { disposed = true; unsubscribe(); };
+  }, [host.id]);
+  const geo = result.geo;
+  const located = geo?.source === 'offline_geoip' && geo.unknownReason === null;
+  return <section aria-label={text('location')}>
+    <p>{text('reportedIp')}: {typeof host.reportedIp === 'string' && host.reportedIp || text('unavailable')}</p>
+    <p>{text('connectionIp')}: {typeof host.connectionIp === 'string' && host.connectionIp || text('unavailable')}</p>
+    <p>{text('ipSource')}: {text(addressSources[host.ipSource ?? ''] ?? 'unavailable')}</p>
+    {result.status === 'loading' && <p role="status">{text('geoLoading')}</p>}
+    {result.status === 'unavailable' && <p role="alert">{text('geoRequestUnavailable')}</p>}
+    {geo && <>
+      <p>{text('addressSource')}: {text(addressSources[geo.addressSource] ?? 'unavailable')}</p>
+      <p>{text('addressScope')}: {text(addressScopes[geo.addressScope] ?? 'unavailable')}</p>
+      <p>{text('location')}: {located ? [geo.countryCode, geo.region, geo.city].filter(Boolean).join(' / ') || text('unavailable') : text('unavailable')}</p>
+      {!located && <p>{text(geo.unknownReason ? geoReasons[geo.unknownReason] ?? 'geoUnknown' : 'geoUnknown')}</p>}
+    </>}
+  </section>;
 }
-
-export default Dashboard;
+function data<T>(response: ApiResponse<T>): T {
+  if (response.code !== 200 || response.data == null) throw new Error('Office request failed');
+  return response.data;
+}
+function Person({ supervisor = false }: { supervisor?: boolean }) {
+  return <svg className="office-person" viewBox="0 0 100 110" aria-hidden="true">
+    <ellipse cx="50" cy="101" rx="30" ry="5" fill="currentColor" opacity=".1" />
+    <path d="M35 81 32 99M65 81 68 99" stroke="var(--office-ink)" strokeWidth="7" strokeLinecap="round" />
+    <path d="M27 76Q24 48 50 48T73 76Z" fill="currentColor" />
+    <path d="m29 58-9 20m51-20 9 20" stroke="currentColor" strokeWidth="9" strokeLinecap="round" />
+    <circle cx="50" cy="31" r="19" fill="var(--office-skin)" />
+    <path d="M31 29Q26 6 50 9T69 30L61 21Q44 30 35 21Z" fill="var(--office-ink)" />
+    <circle cx="44" cy="32" r="1.6" fill="var(--office-ink)" /><circle cx="57" cy="32" r="1.6" fill="var(--office-ink)" />
+    <path d="M46 40q5 4 10-1" fill="none" stroke="var(--office-ink)" strokeWidth="1.5" strokeLinecap="round" />
+    {supervisor && <><path d="m47 52 3 6 4-6-2 17h-4Z" fill="var(--office-paper)" /><rect x="37" y="28" width="12" height="9" rx="3" fill="none" stroke="var(--office-ink)" /><rect x="52" y="28" width="12" height="9" rx="3" fill="none" stroke="var(--office-ink)" /></>}
+  </svg>;
+}
+export default function Dashboard() {
+  const { token } = theme.useToken();
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const text = (key: keyof typeof officeMessages['zh-CN'], options?: Record<string, unknown>) => t(`office.${key}`, { defaultValue: officeMessages['zh-CN'][key], ...options });
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [pending, setPending] = useState(true);
+  const [error, setError] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [conversationLocator, setConversationLocator] = useState<ResourceLocator | null>(null);
+  const [conversationOpen, setConversationOpen] = useState(false);
+  const [groupPending, setGroupPending] = useState(false);
+  const [groupError, setGroupError] = useState(false);
+  const groupRequest = useRef(0);
+  useEffect(() => () => { groupRequest.current += 1; }, []);
+  const openGroup = async (locator: ResourceLocator) => {
+    const requestId = ++groupRequest.current;
+    const accountEpoch = getSessionEpoch();
+    setGroupPending(true); setGroupError(false);
+    try {
+      const response = await resolveResourceAgent({ resourceType: locator.type, resourceId: locator.id });
+      if (requestId !== groupRequest.current || accountEpoch !== getSessionEpoch()) return;
+      const resource = data(response);
+      if (resource.resourceType !== locator.type || resource.resourceId !== locator.id || !resource.id || resource.id.length > 64 || resource.id.trim() !== resource.id) throw new Error();
+      navigate(`/ai/team?${new URLSearchParams({ resourceAgentId: resource.id, from: 'office' })}`);
+    } catch {
+      if (requestId === groupRequest.current && accountEpoch === getSessionEpoch()) setGroupError(true);
+    } finally {
+      if (requestId === groupRequest.current) setGroupPending(false);
+    }
+  };
+  const detailTrigger = useRef<HTMLButtonElement | null>(null);
+  const nextConversation = useRef<ResourceLocator | null>(null);
+  const openConversation = (locator: ResourceLocator) => {
+    nextConversation.current = locator;
+    setSelection(null);
+  };
+  const epoch = useRef(0);
+  const active = useRef(false);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const reload = useCallback(() => {
+    if (inFlight.current) return inFlight.current;
+    const generation = epoch.current;
+    setPending(true);
+    const job = (async () => {
+      try {
+        const [hostsResult, clustersResult, statsResult] = await Promise.allSettled([getHostList(), getClusterList(), getDashboardStats()]);
+        if (hostsResult.status !== 'fulfilled' || clustersResult.status !== 'fulfilled') throw new Error('Office unavailable');
+        const hosts = data(hostsResult.value);
+        const clusters = data(clustersResult.value);
+        const details = new Map<number, ClusterDetailVO>();
+        let cursor = 0;
+        await Promise.all(Array.from({ length: Math.min(4, clusters.length) }, async () => {
+          while (cursor < clusters.length && active.current && epoch.current === generation) {
+            const cluster = clusters[cursor++];
+            try { const detail = data(await getClusterDetail(cluster.id)); if (detail.id === cluster.id) details.set(cluster.id, detail); } catch { /* Membership remains unconfirmed. */ }
+          }
+        }));
+        if (!active.current || epoch.current !== generation) return;
+        let stats: DashboardStats | null = null;
+        try { if (statsResult.status === 'fulfilled') stats = data(statsResult.value); } catch { /* Events unavailable. */ }
+        setSnapshot({ hosts, clusters, details, stats, updated: Date.now() });
+        setError(false);
+      } catch {
+        if (active.current && epoch.current === generation) setError(true);
+      } finally {
+        if (active.current && epoch.current === generation) { setPending(false); setNow(Date.now()); }
+      }
+    })();
+    inFlight.current = job;
+    void job.finally(() => { if (inFlight.current === job) inFlight.current = null; });
+    return job;
+  }, []);
+  useEffect(() => {
+    active.current = true;
+    const generation = ++epoch.current;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => { await reload(); if (!disposed) timer = setTimeout(poll, 10_000); };
+    void poll();
+    return () => { disposed = true; active.current = false; epoch.current = generation + 1; inFlight.current = null; clearTimeout(timer); };
+  }, [reload]);
+  const office = buildOffice(snapshot?.hosts ?? [], snapshot?.clusters ?? [], snapshot?.details ?? new Map());
+  const selectedHost = selection?.kind === 'host' ? office.hosts.find(host => host.id === selection.id) : undefined;
+  const selectedZone = selection?.kind === 'cluster' ? office.zones.find(zone => zone.id === selection.id) : undefined;
+  const metricNames = [text('cpu'), text('memory'), text('disk')];
+  const metrics = (host: Agent) => hostMetrics(host, now).map((value, index) => <span key={index}>{metricNames[index]} <strong>{value === null ? text('unavailable') : `${value.toFixed(1)}%`}</strong></span>);
+  const taskStates = ['taskPending', 'taskRunning', 'taskSuccess', 'taskPartial', 'taskFailed', 'taskTimeout'] as const;
+  const styles = {
+    '--office-paper': token.colorBgContainer, '--office-floor': token.colorFillQuaternary,
+    '--office-ink': token.colorText, '--office-muted': token.colorTextSecondary,
+    '--office-line': token.colorBorderSecondary, '--office-primary': token.colorPrimary,
+    '--office-cool': token.colorSuccess, '--office-warm': token.colorWarning, '--office-hot': token.colorError,
+    '--office-skin': token.colorWarningBg,
+  } as CSSProperties;
+  return <div className="office" style={styles}>
+    <header className="office-header"><div><div className="office-eyebrow"><span className="office-live-dot" />{text('live')}</div><h1>{text('title')}</h1><p>{text('subtitle')}</p></div>
+      <Button icon={<ReloadOutlined />} loading={pending} onClick={() => void reload()}>{text('refresh')}</Button>
+    </header>
+    {error && <Alert type="warning" showIcon title={text('error')} />}
+    {snapshot && snapshot.details.size !== snapshot.clusters.length && <Alert type="warning" showIcon title={text('partial')} />}
+    <div className="office-summary">
+      <div><strong>{snapshot ? office.hosts.length : '—'}</strong><span>{text('hosts')}</span></div>
+      <div><strong>{snapshot ? snapshot.clusters.length : '—'}</strong><span>{text('clusters')}</span></div>
+      <div><strong>{snapshot ? office.hosts.filter(host => hostState(host, now) !== 'online' || hostMetrics(host, now).some(value => value === null) || (hostHeat(host, now) ?? 0) >= 80).length : '—'}</strong><span>{text('attention')}</span></div>
+      <p>{snapshot ? text('updated', { time: new Date(snapshot.updated).toLocaleTimeString() }) : text('loading')}</p>
+    </div>
+    <div className="office-content"><main className="office-map" aria-busy={pending}>
+      <div className="office-map-heading"><span>{text('legend')}</span><div className="office-legend">{(['cool', 'warm', 'hot', 'noMetrics'] as const).map(key => <span key={key}><i data-tone={key} />{text(key)}</span>)}</div></div>
+      {!snapshot && pending ? <div className="office-loading"><Spin /><p>{text('loading')}</p></div> : null}
+      {snapshot && !office.zones.length && <Empty description={text('empty')}><Button href="/host" type="primary">{text('start')}</Button></Empty>}
+      <div className="office-zones">{office.zones.map(zone => <section key={zone.id ?? 'ungrouped'} className="office-zone" data-testid={`office-zone-${zone.id ?? 'ungrouped'}`}>
+        <header className="office-zone-header"><div><h2>{zone.id === null ? text('ungrouped') : zone.name}</h2><span>{text('members', { count: zone.hosts.length })}</span></div><span className="office-zone-number">{zone.id === null ? '○' : `#${zone.id}`}</span></header>
+        {!zone.membershipKnown && <Tag>{text('unconfirmed')}</Tag>}
+        <div className="office-room">
+          {zone.id !== null && <button type="button" className="office-supervisor" onClick={event => { detailTrigger.current = event.currentTarget; setSelection({ kind: 'cluster', id: zone.id! }); }} aria-label={`${zone.name} · ${text('supervisor')}`}><Person supervisor /><span><strong>{text('supervisor')}</strong><small>{zone.name}</small></span><MessageOutlined /></button>}
+          <div className="office-desks">{zone.hosts.map(host => {
+            const heat = hostHeat(host, now);
+            const tone = heat === null ? 'unknown' : heat >= 80 ? 'hot' : heat >= 50 ? 'warm' : 'cool';
+            const state = hostState(host, now);
+            const others = (office.memberships.get(host.id) ?? []).slice(1);
+            return <button type="button" className="office-workstation" title={`${host.hostname || host.id}\n${text('ip')}: ${host.ip || text('unavailable')}\n${text('location')}: ${text('unavailable')}`} data-tone={tone} data-testid={`office-host-${host.id}`} key={host.id} onClick={event => { detailTrigger.current = event.currentTarget; setSelection({ kind: 'host', id: host.id }); }}>
+              <div className="office-desk-scene"><Person /><div className="office-monitor"><span>{heat === null ? '?' : `${Math.round(heat)}%`}</span><i /></div><div className="office-desk-top" /><span className="office-mug" />{tone === 'hot' && <span className="office-steam" aria-hidden="true">〰</span>}</div>
+              <strong className="office-hostname">{host.hostname || host.id}</strong><span className="office-host-state"><i />{text(state)}</span>
+              <div className="office-desk-metrics">{metrics(host)}</div>
+              {others.length > 0 && <small className="office-other-clusters">{text('otherClusters', { names: others.map(cluster => cluster.name).join(', ') })}</small>}
+            </button>;
+          })}</div>
+          {!zone.hosts.length && <p className="office-empty-room">{text('emptyCluster')}</p>}
+        </div>
+      </section>)}</div>
+      <p className="office-metrics-hint">{text('metricsHint')}</p>
+    </main><aside className="office-events" data-testid="recent-tasks-card"><div className="office-events-heading"><span className="office-eyebrow">{text('eventsHint')}</span><h2>{text('events')}</h2></div>
+      {snapshot?.stats?.tasksAvailable === true && snapshot.stats.recentTasks != null ? (snapshot.stats.recentTasks.length ? <ol>{snapshot.stats.recentTasks.map(task => <li key={task.id}><span className="office-event-dot" data-failed={task.status === 3} /><div><a href={`/task?taskId=${encodeURIComponent(task.id)}`}>{task.name || task.id}</a><span>{text(taskStates[task.status] ?? 'taskUnknown')}</span><time dateTime={task.createdAt}>{Number.isNaN(Date.parse(task.createdAt)) ? text('unavailable') : new Date(task.createdAt).toLocaleString()}</time></div></li>)}</ol> : <p>{text('noEvents')}</p>) : <p>{text('eventsUnavailable')}</p>}
+      <a className="office-all-events" href="/task">{text('allEvents')} <ArrowRightOutlined /></a>
+    </aside></div>
+    <Drawer open={Boolean(selectedHost ?? selectedZone)} onClose={() => { groupRequest.current += 1; setGroupPending(false); setGroupError(false); setSelection(null); }} title={selectedHost?.hostname || selectedZone?.name} size={400} closeIcon={<span aria-label={text('close')}>×</span>}
+      afterOpenChange={open => {
+        if (!open && nextConversation.current) {
+          setConversationLocator(nextConversation.current);
+          setConversationOpen(true);
+          nextConversation.current = null;
+        }
+      }}>
+      {groupError && <Alert type="error" title={t('teamPage.resourceUnavailable', { defaultValue: '无法验证资源，请返回办公室重试。' })} />}
+      {selectedHost && <div className="office-detail"><Tag>{text(hostState(selectedHost, now))}</Tag><p>{text('ip')}: {selectedHost.ip || text('unavailable')}</p><HostGeography key={selectedHost.id} host={selectedHost} /><div className="office-detail-metrics">{metrics(selectedHost)}</div><p>{text('heartbeat')}: {selectedHost.lastHeartbeat || text('unavailable')}</p><p>{text('metricsHint')}</p>
+        {(office.memberships.get(selectedHost.id)?.length ?? 0) > 1 && <p>{text('otherClusters', { names: office.memberships.get(selectedHost.id)!.slice(1).map(cluster => cluster.name).join(', ') })}</p>}
+        <Button type="primary" icon={<MessageOutlined />} onClick={() => openConversation({ type: 'HOST', id: selectedHost.id })}>{text('chatHost')}</Button><Button loading={groupPending} onClick={() => void openGroup({ type: 'HOST', id: selectedHost.id })}>{t('teamPage.createBound', { defaultValue: '创建资源协作群' })}</Button><Button href={`/host/${encodeURIComponent(selectedHost.id)}`}>{text('details')}</Button></div>}
+      {selectedZone && <div className="office-detail"><p>{text('supervisorHint')}</p><p>{text('members', { count: selectedZone.hosts.length })}</p>{!selectedZone.membershipKnown && <Tag>{text('unconfirmed')}</Tag>}<Button type="primary" icon={<MessageOutlined />} onClick={() => openConversation({ type: 'CLUSTER', id: String(selectedZone.id) })}>{text('chatCluster')}</Button><Button loading={groupPending} onClick={() => void openGroup({ type: 'CLUSTER', id: String(selectedZone.id) })}>{t('teamPage.createBound', { defaultValue: '创建资源协作群' })}</Button><Button href="/cluster">{text('details')}</Button></div>}
+    </Drawer>
+    {conversationLocator && <ResourceConversationPicker open={conversationOpen} onClose={() => setConversationOpen(false)} locator={conversationLocator}
+      onAfterClose={() => { setConversationLocator(null); detailTrigger.current?.focus(); }}
+      onSelect={sessionId => {
+        setConversationOpen(false);
+        navigate(`/ai/chat?${new URLSearchParams({ session: sessionId, from: 'office' })}`);
+      }} />}
+  </div>;
+}

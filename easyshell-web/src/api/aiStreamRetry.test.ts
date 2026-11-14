@@ -10,7 +10,7 @@ vi.mock('./request', () => ({
     return () => { session.listeners.delete(listener); };
   },
 }));
-vi.mock('../i18n', () => ({ default: { language: 'en-US' } }));
+vi.mock('../i18n', () => ({ default: { language: 'en-US', t: (key: string) => key } }));
 
 const start = (error = vi.fn(), complete = vi.fn()) =>
   sendChatStream({} as Parameters<typeof sendChatStream>[0], vi.fn(), error, complete);
@@ -20,6 +20,17 @@ beforeEach(() => { vi.useFakeTimers(); session.epoch = 0; session.listeners.clea
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('chat stream POST failures', () => {
+  it('does not report an EOF without a terminal event as completion or resend it', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read: () => Promise.resolve({ done: true }) }) } });
+    vi.stubGlobal('fetch', fetchMock);
+    const error = vi.fn(), complete = vi.fn();
+    start(error, complete);
+    await flush();
+    expect(error).toHaveBeenCalledOnce();
+    expect(complete).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(session.listeners.size).toBe(0);
+  });
   it.each([
     ['network rejection', () => Promise.reject(new Error('network'))],
     ['HTTP 500', () => Promise.resolve({ ok: false, status: 500, statusText: 'Server Error' })],

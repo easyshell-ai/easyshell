@@ -3,6 +3,7 @@ package com.easyshell.server.config;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.agent.AgentDefinitionRepository;
 import com.easyshell.server.ai.chat.SystemPrompts;
+import com.easyshell.server.ai.resource.ResourceAgentService;
 import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.ScriptRepository;
@@ -314,6 +315,16 @@ public class DataInitializer {
                 null, null,
                 SystemPrompts.REVIEWER_AGENT,
                 10, "审查Agent：验证执行结果正确性和完整性");
+
+        createAgentIfAbsent(ResourceAgentService.HOST_TEMPLATE_KEY, "主机资源助手", "subagent",
+                "[]", null, null,
+                "你是只读主机资源助手，仅通过服务端提供的资源范围内工具查询信息，不执行命令或委派任务。",
+                5, "主机资源聊天模板");
+
+        createAgentIfAbsent(ResourceAgentService.CLUSTER_TEMPLATE_KEY, "集群资源助手", "subagent",
+                "[]", null, null,
+                "你是只读集群资源助手，仅通过服务端提供的资源范围内工具查询信息，不执行命令或委派任务。",
+                5, "集群资源聊天模板");
 
         log.info("Agent definitions initialized");
     }

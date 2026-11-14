@@ -7,6 +7,7 @@ import java.util.List;
 @Data
 public class AiChatRequest {
     private String sessionId;
+    private String resourceAgentId;
     private String message;
     private String provider;
     private String model;

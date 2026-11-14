@@ -23,6 +23,7 @@ import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.*;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.common.exception.BusinessException;
@@ -37,8 +38,8 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Flux;
 
 import java.time.format.DateTimeFormatter;
@@ -65,6 +66,7 @@ public class AiChatService {
     private final SubAgentTool subAgentTool;
     private final DelegateTaskTool delegateTaskTool;
     private final GetTaskResultTool getTaskResultTool;
+    private final WorkflowDraftTool workflowDraftTool;
     private final SensitiveDataFilter sensitiveDataFilter;
     private final AiQuotaService quotaService;
     private final AuditLogService auditLogService;
@@ -75,12 +77,21 @@ public class AiChatService {
     private final TokenEstimator tokenEstimator;
     private final SessionSummarizer sessionSummarizer;
     private final AgentDefinitionRepository agentDefinitionRepository;
+    private final com.easyshell.server.ai.security.AiSessionAccess sessionAccess;
+    private final com.easyshell.server.ai.resourcechat.BoundResourceChatRunner boundChatRunner;
+    private final com.easyshell.server.ai.security.AiLegacySessionWriter legacyWriter;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess liteUsers;
     private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
 
     private <T> Flux<T> withSessionActor(String sid, OrchestratorRequest request, String username,
-                                       java.util.function.Supplier<Flux<T>> work) {
+                                        java.util.function.Supplier<Flux<T>> work) {
+        return withSessionActor(sid, request, username, work, new java.util.concurrent.CompletableFuture<>());
+    }
+
+    private <T> Flux<T> withSessionActor(String sid, OrchestratorRequest request, String username,
+                                        java.util.function.Supplier<Flux<T>> work,
+                                        java.util.concurrent.CompletableFuture<Void> finalized) {
         return Flux.defer(()->{
             Object lease=new Object();
             if(activeSessionActors.putIfAbsent(sid,lease)!=null)
@@ -90,9 +101,10 @@ public class AiChatService {
             run.quiescence().whenComplete((ignored, error) -> {
                 try {
                     String content = run.response();
-                    if (!content.isEmpty()) {
-                        saveMessage(sid, "assistant", content, null, null);
-                        updateSessionMessageCount(sid);
+                    var trustedResults = run.trustedToolResults();
+                    if (!content.isEmpty() || !trustedResults.isEmpty()) {
+                        if (trustedResults.isEmpty()) saveMessage(sid, "assistant", content, null, null);
+                        else legacyWriter.saveMessageWithTrustedResults(sid, "assistant", content, null, null, trustedResults);
                     }
                 } catch (Exception failure) {
                     run.fail();
@@ -103,8 +115,12 @@ public class AiChatService {
                         auditLogService.logSync(request.getUserId(), username, "AI_CHAT", "ai_chat_session", sid,
                                 "AI 对话", request.getSourceIp(), status);
                     } catch (Exception failure) {
+                        run.fail();
                         log.error("AI_RESPONSE_AUDIT_FAILED session={} exceptionClass={}", sid, failure.getClass().getName());
-                    } finally { activeSessionActors.remove(sid,lease); }
+                    } finally {
+                        activeSessionActors.remove(sid,lease);
+                        finalized.complete(null);
+                    }
                 }
             });
             return Flux.defer(() -> run.call(work::get)).doOnCancel(run::cancel).doOnError(error -> run.fail())
@@ -116,6 +132,13 @@ public class AiChatService {
 
     public Flux<AgentEvent> chatStream(AiChatRequest request, Long userId, String sourceIp) {
         if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
+        var admission = sessionAccess.requireChatContext(request.getSessionId(), request.getResourceAgentId(),
+                request.getTargetAgentIds(), userId, sourceIp);
+        if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.BoundChat bound) {
+            String message = sensitiveDataFilter.filter(request.getMessage());
+            return boundChatFlux(request, bound, userId, sourceIp, message, null, new java.util.concurrent.CompletableFuture<>());
+        }
+        AiChatSession existingSession = admission.session();
         requireTargetAccess(request.getTargetAgentIds(), userId);
         quotaService.checkAndIncrement(userId, "chat");
 
@@ -130,9 +153,7 @@ public class AiChatService {
             triggerPreviousSessionSummarization(userId, sid);
         } else {
             sid = request.getSessionId();
-            session = sessionRepository.findById(sid)
-                    .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-            liteUsers.requireActive(userId);
+            session = existingSession;
         }
 
         String providerKey = request.getProvider() != null ? request.getProvider() : session.getProvider();
@@ -167,7 +188,9 @@ public class AiChatService {
         if (Boolean.TRUE.equals(request.getPlanConfirmed())) orchRequest.setPlanConfirmed(true);
 
         String username = liteUsers.requireActive(userId).getUsername();
+        var subscriptionAdmission = new com.easyshell.server.ai.security.ChatAdmission.GlobalChat(session);
         return Flux.defer(() -> {
+            sessionAccess.revalidateChatContext(subscriptionAdmission, userId, sourceIp);
             OrchestratorRequest subscriptionRequest = orchRequest.subscriptionCopy();
             return withSessionActor(sid,subscriptionRequest,username,()-> {
                     // The finalizer belongs to the run, not to the disconnected subscriber.
@@ -190,6 +213,26 @@ public class AiChatService {
 
     public AiChatResponseVO chat(AiChatRequest request, Long userId, String sourceIp) {
         if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
+        var admission = sessionAccess.requireChatContext(request.getSessionId(), request.getResourceAgentId(),
+                request.getTargetAgentIds(), userId, sourceIp);
+        if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.BoundChat bound) {
+            String message = sensitiveDataFilter.filter(request.getMessage());
+            OrchestratorRequest lifetime = new OrchestratorRequest();
+            var finalized = new java.util.concurrent.CompletableFuture<Void>();
+            List<AgentEvent> events;
+            try {
+                events = boundChatFlux(request, bound, userId, sourceIp, message, lifetime, finalized).collectList().block();
+            } finally {
+                if (lifetime.getRun() != null) finalized.join();
+            }
+            OrchestrationRun run = lifetime.getRun();
+            if (run == null || run.isFailed() || run.isCancelled()
+                    || events == null || events.stream().anyMatch(event -> event.getType() == AgentEvent.Type.ERROR)) {
+                throw new BusinessException(502, "Resource chat failed");
+            }
+            return AiChatResponseVO.builder().sessionId(bound.session().getId()).content(run.response()).build();
+        }
+        AiChatSession existingSession = admission.session();
         requireTargetAccess(request.getTargetAgentIds(), userId);
         quotaService.checkAndIncrement(userId, "chat");
 
@@ -201,9 +244,7 @@ public class AiChatService {
             sid = session.getId();
         } else {
             sid = request.getSessionId();
-            session = sessionRepository.findById(sid)
-                    .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-            liteUsers.requireActive(userId);
+            session = existingSession;
         }
 
         Object lease=new Object();
@@ -240,21 +281,30 @@ public class AiChatService {
 
         ChatClient.Builder clientBuilder = ChatClient.builder(chatModel)
                 .defaultSystem(SystemPrompts.OPS_ASSISTANT);
+        SynchronousWorkflowDraftResults draftResults = new SynchronousWorkflowDraftResults();
 
         if (enableTools) {
             clientBuilder.defaultTools(tools);
+            clientBuilder.defaultToolCallbacks(draftResults.wrap(getWorkflowDraftCallbacks(userId, sourceIp, sid)));
         }
 
         ChatClient chatClient = clientBuilder.build();
 
-        ChatResponse response;
-        response = chatClient.prompt().messages(messages).call().chatResponse();
-
-        String responseText = response.getResult().getOutput().getText();
-        if (responseText == null) responseText = "";
-
-        saveMessage(sid, "assistant", responseText, null, null);
-        updateSessionMessageCount(sid);
+        String responseText = "";
+        boolean responseReceived = false;
+        try {
+            ChatResponse response = chatClient.prompt().messages(messages).call().chatResponse();
+            responseText = response.getResult().getOutput().getText();
+            if (responseText == null) responseText = "";
+            responseReceived = true;
+        } finally {
+            var trustedResults = draftResults.results();
+            if (!trustedResults.isEmpty()) {
+                legacyWriter.saveMessageWithTrustedResults(sid, "assistant", responseText, null, null, trustedResults);
+            } else if (responseReceived) {
+                saveMessage(sid, "assistant", responseText, null, null);
+            }
+        }
 
         auditLogService.log(userId, liteUsers.requireActive(userId).getUsername(),
                 "AI_CHAT", "ai_chat_session", sid,
@@ -264,8 +314,49 @@ public class AiChatService {
         return AiChatResponseVO.builder()
                 .sessionId(sid)
                 .content(responseText)
+                .toolResults(draftResults.results())
                 .build();
         } finally { activeSessionActors.remove(sid,lease); }
+    }
+
+    /** Both bound transports share the existing lease, run and quiescence finalizer. */
+    private Flux<AgentEvent> boundChatFlux(AiChatRequest request,
+            com.easyshell.server.ai.security.ChatAdmission.BoundChat admitted,
+            Long userId, String sourceIp, String message, OrchestratorRequest synchronousLifetime,
+            java.util.concurrent.CompletableFuture<Void> finalized) {
+        String provider = request.getProvider() != null ? request.getProvider() : admitted.session().getProvider();
+        String model = request.getModel();
+        boolean enableTools = request.getEnableTools() == null || request.getEnableTools();
+        String sid = admitted.context().sessionId();
+        return Flux.defer(() -> {
+            sessionAccess.revalidateChatContext(admitted, userId, sourceIp);
+            String username = liteUsers.requireActive(userId).getUsername();
+            OrchestratorRequest lifetime = synchronousLifetime != null ? synchronousLifetime : new OrchestratorRequest();
+            lifetime.setUserId(userId);
+            lifetime.setSourceIp(sourceIp);
+            lifetime.setSessionId(sid);
+            return withSessionActor(sid, lifetime, username, () -> {
+                var current = (com.easyshell.server.ai.security.ChatAdmission.BoundChat)
+                        sessionAccess.revalidateChatContext(admitted, userId, sourceIp);
+                quotaService.checkAndIncrement(userId, "chat");
+                saveMessage(sid, "user", message, null, null);
+                List<Message> history = new ArrayList<>();
+                for (AiChatMessage stored : messageRepository.findBySessionIdOrderByCreatedAtAsc(sid)) {
+                    String text = sensitiveDataFilter.filter(stored.getContent() == null ? "" : stored.getContent());
+                    if ("user".equals(stored.getRole())) history.add(new UserMessage(text));
+                    else if ("assistant".equals(stored.getRole())) history.add(new AssistantMessage(text));
+                }
+                var runnerRequest = new com.easyshell.server.ai.resourcechat.BoundResourceChatRunner.Request(
+                        current.context(), provider, model, history, enableTools,
+                        com.easyshell.server.ai.resourcechat.BoundResourceChatRunner.Limits.defaults());
+                return Flux.defer(() -> boundChatRunner.stream(runnerRequest, lifetime.getRun()))
+                        .doOnNext(event -> { if (event.getType() == AgentEvent.Type.ERROR) lifetime.getRun().fail(); })
+                        .onErrorResume(error -> {
+                            lifetime.getRun().fail();
+                            return Flux.just(AgentEvent.error("Resource chat failed"));
+                        });
+            }, finalized);
+        });
     }
 
     private Object[] getAllTools(Long userId, String sourceIp) {
@@ -275,6 +366,12 @@ public class AiChatService {
                 monitoringTool.forUser(userId, sourceIp), auditQueryTool.forUser(userId, sourceIp), scheduledTaskTool.forUser(userId, sourceIp), subAgentTool,
                 delegateTaskTool.forUser(userId, sourceIp), getTaskResultTool.forUser(userId, sourceIp)
         };
+    }
+
+    private ToolCallback[] getWorkflowDraftCallbacks(Long userId, String sourceIp, String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return new ToolCallback[0];
+        return workflowDraftTool.callbacks(
+                new AiToolContext(userId, sourceIp, sessionId, new AiToolContext.Global()));
     }
 
     private void requireTargetAccess(List<String> ids, Long userId) {
@@ -289,7 +386,9 @@ public class AiChatService {
     public List<AiChatSessionVO> listSessions(Long userId) {
         liteUsers.requireActive(userId);
         return sessionRepository.findAll(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "updatedAt")).stream()
-                .map(this::toSessionVO)
+                .filter(session -> session.getMode() == com.easyshell.server.ai.team.entity.TeamTypes.SessionMode.DIRECT
+                        && session.getTeamSchemaVersion() == null && session.getTeamEnabledAt() == null)
+                .map(AiChatService::toSessionVO)
                 .toList();
     }
 
@@ -302,25 +401,21 @@ public class AiChatService {
     }
 
     /**
-     * Loads a session and verifies the caller owns it. Every endpoint that takes a sessionId
-     * (including plan confirmation and iteration traces) must go through this.
+     * Historical access for any active Lite user; attribution is not an ACL.
      */
     public AiChatSession requireSessionOwner(String sessionId, Long userId) {
-        AiChatSession session = sessionRepository.findById(sessionId)
-                .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-        liteUsers.requireActive(userId);
-        return session;
+        return sessionAccess.requireReadable(sessionId, userId);
     }
 
-    @Transactional
-    public void deleteSession(String sessionId, Long userId) {
-        if(activeSessionActors.containsKey(sessionId)) throw new BusinessException(409,"Session has an active response");
-        AiChatSession session = sessionRepository.findById(sessionId)
-                .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-        liteUsers.requireActive(userId);
+    public AiChatSession requireSessionRunnable(String sessionId, Long userId) {
+        return sessionAccess.requireRunnable(sessionId, userId);
+    }
 
-        messageRepository.deleteBySessionId(sessionId);
-        sessionRepository.delete(session);
+    public void deleteSession(String sessionId, Long userId) {
+        sessionAccess.requireRunnable(sessionId, userId);
+        legacyWriter.deleteSession(sessionId, () -> {
+            if(activeSessionActors.containsKey(sessionId)) throw new BusinessException(409,"Session has an active response");
+        });
     }
 
     private AiChatSession createSession(Long userId, String firstMessage, String provider) {
@@ -334,26 +429,16 @@ public class AiChatService {
     }
 
     private void saveMessage(String sessionId, String role, String content, String toolCallId, String toolName) {
-        AiChatMessage msg = new AiChatMessage();
-        msg.setSessionId(sessionId);
-        msg.setRole(role);
-        msg.setContent(content);
-        msg.setToolCallId(toolCallId);
-        msg.setToolName(toolName);
-        messageRepository.save(msg);
+        legacyWriter.saveMessage(sessionId, role, content, toolCallId, toolName);
     }
 
-    @Transactional
     public void saveProcessData(String sessionId, Long userId, String processData) {
-        AiChatSession session = sessionRepository.findById(sessionId)
-                .orElseThrow(() -> new BusinessException(404, "会话不存在"));
-        liteUsers.requireActive(userId);
+        sessionAccess.requireRunnable(sessionId, userId);
 
         AiChatMessage lastAssistant = findLastAssistantMessageWithRetry(sessionId);
         
         if (lastAssistant != null) {
-            lastAssistant.setProcessData(processData);
-            messageRepository.save(lastAssistant);
+            legacyWriter.saveProcessData(sessionId, lastAssistant.getId(), processData);
             log.debug("Saved processData for message {} in session {}", lastAssistant.getId(), sessionId);
         } else {
             log.warn("No assistant message found to save processData for session {}", sessionId);
@@ -381,14 +466,6 @@ public class AiChatService {
             }
         }
         return null;
-    }
-
-    private void updateSessionMessageCount(String sessionId) {
-        sessionRepository.findById(sessionId).ifPresent(session -> {
-            long count = messageRepository.countBySessionId(sessionId);
-            session.setMessageCount((int) count);
-            sessionRepository.save(session);
-        });
     }
 
     private List<Message> buildMessages(List<AiChatMessage> history, String provider) {
@@ -456,9 +533,16 @@ public class AiChatService {
                 + content.substring(content.length() - tailLength);
     }
 
-    private AiChatSessionVO toSessionVO(AiChatSession session) {
+    static AiChatSessionVO toSessionVO(AiChatSession session) {
         return AiChatSessionVO.builder()
                 .id(session.getId())
+                .resourceAgentId(session.getResourceAgentId())
+                .mode(session.getMode())
+                .teamManaged(session.getTeamSchemaVersion() != null || session.getTeamEnabledAt() != null)
+                .teamSchemaVersion(session.getTeamSchemaVersion())
+                .teamEnabledAt(session.getTeamEnabledAt() != null ? session.getTeamEnabledAt().format(FMT) : null)
+                .archivedAt(session.getArchivedAt() != null ? session.getArchivedAt().format(FMT) : null)
+                .revision(session.getRevision())
                 .title(session.getTitle())
                 .provider(session.getProvider())
                 .messageCount(session.getMessageCount())
@@ -475,6 +559,7 @@ public class AiChatService {
                 .content(msg.getContent())
                 .toolName(msg.getToolName())
                 .processData(msg.getProcessData())
+                .serverToolResultsJson(msg.getServerToolResultsJson())
                 .createdAt(msg.getCreatedAt() != null ? msg.getCreatedAt().format(FMT) : null)
                 .build();
     }
@@ -484,6 +569,8 @@ public class AiChatService {
             List<AiChatSession> userSessions = sessionRepository.findByUserIdOrderByUpdatedAtDesc(userId);
             int triggered = 0;
             for (AiChatSession s : userSessions) {
+                if (!com.easyshell.server.ai.security.AiSessionAccess.isLegacyWritable(s)) continue;
+                if (s.getResourceAgentId() != null) continue;
                 if (s.getId().equals(currentSessionId)) continue;
                 if (Boolean.TRUE.equals(s.getSummaryGenerated())) continue;
                 if (s.getMessageCount() != null && s.getMessageCount() >= 3) {
@@ -506,6 +593,8 @@ public class AiChatService {
         List<AiChatSession> userSessions = sessionRepository.findAll();
         int triggered = 0;
         for (AiChatSession s : userSessions) {
+            if (!com.easyshell.server.ai.security.AiSessionAccess.isLegacyWritable(s)) continue;
+            if (s.getResourceAgentId() != null) continue;
             if (s.getUserId() == null || s.getUserId() <= 0) continue;
             if (Boolean.TRUE.equals(s.getSummaryGenerated())) continue;
             if (s.getMessageCount() != null && s.getMessageCount() >= 3) {
@@ -520,7 +609,7 @@ public class AiChatService {
     }
 
     public void triggerSessionSummarization(String sessionId, Long userId) {
-        var session=requireSessionOwner(sessionId,userId);
+        var session=requireSessionRunnable(sessionId,userId);
         sessionSummarizer.summarizeSession(sessionId, session.getUserId());
     }
 }

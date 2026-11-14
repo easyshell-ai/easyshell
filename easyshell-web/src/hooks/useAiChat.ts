@@ -1,12 +1,39 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getChatSessions, getChatMessages, deleteChatSession, sendChatStream, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint } from '../api/ai';
 import { getClusterList, getClusterDetail } from '../api/cluster';
 import { getHostList } from '../api/host';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
-import type { AiChatSession, AiChatMessage, ClusterDetailVO, Agent, AgentEvent, ExecutionPlan } from '../types';
+import type { AiChatSession, AiChatMessage, AiToolCall, ClusterDetailVO, Agent, AgentEvent, ExecutionPlan } from '../types';
 import type { ApprovalRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode } from '../pages/ai/chat/types';
+import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/ai/chat/workflowToolResult';
+
+// Client-written processData is presentation only: explicitly project legacy fields.
+function legacyProcessData(value: ProcessData): ProcessData {
+  return {
+    plan: value.plan ?? null,
+    thinkingLog: Array.isArray(value.thinkingLog) ? value.thinkingLog : [],
+    toolCalls: Array.isArray(value.toolCalls) ? value.toolCalls.map(tc => ({
+      toolCallId: tc.toolCallId, toolName: tc.toolName, toolArgs: tc.toolArgs, toolResult: tc.toolResult,
+    })) : [],
+    reviewResult: value.reviewResult,
+  };
+}
+
+function historyProcessData(msg: AiChatMessage): ProcessData | null {
+  let process: ProcessData | null = null;
+  if (msg.processData) {
+    try { process = legacyProcessData(JSON.parse(msg.processData)); } catch { /* Ignore invalid legacy display data. */ }
+  }
+  const toolResults = uniqueWorkflowDraftResults(msg.toolResults);
+  if (!process && !toolResults.length) return null;
+  return { ...(process || { plan: null, thinkingLog: [], toolCalls: [] }), toolResults };
+}
+
+function liveToolResults(calls: AiToolCall[]) {
+  return uniqueWorkflowDraftResults(calls.map(call => call.workflowDraftResult));
+}
 
 // Module-level mutable state — survives React navigation (unmount/remount).
 // These are intentionally NOT React state.
@@ -37,7 +64,18 @@ subscribeSessionEpoch(() => {
   }
 });
 
-export function useAiChat() {
+export function useAiChat(options?: {
+  resourceSession?: {
+    sessionId: string | null;
+    status: 'loading' | 'legacy' | 'bound' | 'blocked';
+    conversationAvailable: boolean;
+  };
+}) {
+  // Read admission at dispatch time, including from callbacks retained by children.
+  const resourceSessionRef = useRef(options?.resourceSession);
+  useLayoutEffect(() => {
+    resourceSessionRef.current = options?.resourceSession;
+  }, [options?.resourceSession]);
   const { token } = theme.useToken();
   const { t } = useTranslation();
 
@@ -61,7 +99,8 @@ export function useAiChat() {
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
   const [clusters, setClusters] = useState<ClusterDetailVO[]>([]);
   const [hosts, setHosts] = useState<Agent[]>([]);
-  const [loadingTargets, setLoadingTargets] = useState(false);
+  const [loadingTargets, setLoadingTargets] = useState(true);
+  const [targetsStatus, setTargetsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
 
   const [streamingContent, setStreamingContent] = useState('');
   const [streamingPlan, setStreamingPlan] = useState<ExecutionPlan | null>(null);
@@ -69,7 +108,7 @@ export function useAiChat() {
   const [streamingThinkingLog, setStreamingThinkingLog] = useState<string[]>([]);
   const [streamingAgent, setStreamingAgent] = useState('');
   const [streamingStepDescription, setStreamingStepDescription] = useState('');
-  const [streamingToolCalls, setStreamingToolCalls] = useState<Array<{ toolName: string; toolArgs: string; toolResult?: string }>>([]);
+  const [streamingToolCalls, setStreamingToolCalls] = useState<AiToolCall[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalLoading, setApprovalLoading] = useState(false);
@@ -100,7 +139,7 @@ export function useAiChat() {
   // Refs to capture current streaming state inside callbacks (closures capture stale state)
   const streamingPlanRef = useRef<ExecutionPlan | null>(null);
   const streamingThinkingLogRef = useRef<string[]>([]);
-  const streamingToolCallsRef = useRef<Array<{ toolName: string; toolArgs: string; toolResult?: string }>>([]);
+  const streamingToolCallsRef = useRef<AiToolCall[]>([]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<React.ComponentRef<typeof Input.TextArea>>(null);
@@ -229,6 +268,7 @@ export function useAiChat() {
       sessionsRequestRef.current++;
       setLoadingSessions(false);
       setLoadingTargets(false);
+      setTargetsStatus('loading');
       setSessionEpoch(getSessionEpoch());
       initialSessionsLoadedRef.current = false;
       abortRef.current = null;
@@ -313,36 +353,41 @@ export function useAiChat() {
   }, [loadSessions, sessionEpoch]);
 
   useEffect(() => {
+    let cancelled = false;
     const loadTargets = async () => {
       const epoch = getSessionEpoch();
+      const current = () => !cancelled && epoch === getSessionEpoch();
       setLoadingTargets(true);
+      setTargetsStatus('loading');
       try {
         const [clusterRes, hostRes] = await Promise.all([
           getClusterList(),
           getHostList(),
         ]);
 
-        if (epoch !== getSessionEpoch()) return;
+        if (!current()) return;
 
-        const allHosts = hostRes.code === 200 ? (hostRes.data || []) : [];
-        setHosts(allHosts);
+        if (hostRes.code !== 200 || !Array.isArray(hostRes.data) || clusterRes.code !== 200 || !Array.isArray(clusterRes.data)) throw new Error('Target catalog unavailable');
+        const allHosts = hostRes.data;
 
         if (clusterRes.code === 200 && clusterRes.data) {
           const detailPromises = clusterRes.data.map(c => getClusterDetail(c.id));
           const details = await Promise.all(detailPromises);
-          if (epoch !== getSessionEpoch()) return;
-          const clusterDetails = details
-            .filter(d => d.code === 200 && d.data)
-            .map(d => d.data as ClusterDetailVO);
+          if (!current()) return;
+          if (details.some(d => d.code !== 200 || !d.data)) throw new Error('Cluster details unavailable');
+          const clusterDetails = details.map(d => d.data as ClusterDetailVO);
           setClusters(clusterDetails);
         }
+        setHosts(allHosts);
+        setTargetsStatus('ready');
       } catch {
-        // ignore
+        if (current()) setTargetsStatus('error');
       } finally {
-        if (epoch === getSessionEpoch()) setLoadingTargets(false);
+        if (current()) setLoadingTargets(false);
       }
     };
     loadTargets();
+    return () => { cancelled = true; };
   }, [sessionEpoch]);
 
   const targetTreeData = useMemo<TreeNode[]>(() => {
@@ -395,11 +440,9 @@ export function useAiChat() {
         setMessages(msgs);
         const newProcessDataMap: Record<number, ProcessData> = {};
         for (const msg of msgs) {
-          if (msg.role === 'assistant' && msg.processData) {
-            try {
-              const parsed = JSON.parse(msg.processData) as ProcessData;
-              newProcessDataMap[msg.id] = parsed;
-            } catch { }
+          if (msg.role === 'assistant' && msg.sessionId === sessionId) {
+            const parsed = historyProcessData(msg);
+            if (parsed) newProcessDataMap[msg.id] = parsed;
           }
         }
         setProcessDataMap(prev => ({ ...prev, ...newProcessDataMap }));
@@ -433,7 +476,7 @@ export function useAiChat() {
   }, []);
 
   const handleSelectSession = useCallback((sessionId: string) => {
-    if (deletedSessions.has(sessionId)) return;
+    if (deletedSessions.has(sessionId)) return false;
     viewVersionRef.current++;
     currentSessionIdRef.current = sessionId;
     detachStream();
@@ -457,6 +500,7 @@ export function useAiChat() {
     } else {
       loadMessages(sessionId);
     }
+    return true;
   }, [loadMessages, resetStreamingUI, attachToActiveStream]);
 
   const handleNewChat = useCallback(() => {
@@ -556,9 +600,19 @@ export function useAiChat() {
     }
   }, []);
 
+  const canDecideLegacyApproval = useCallback((stream: ActiveStreamState) => {
+    if (!mountedRef.current || sessionEpoch !== getSessionEpoch()
+      || attachedStreamRef.current !== stream || activeStream !== stream
+      || (currentSessionIdRef.current || '') !== stream.sessionId) return false;
+    const resourceSession = resourceSessionRef.current;
+    return !resourceSession || (resourceSession.status === 'legacy'
+      && resourceSession.sessionId === currentSessionIdRef.current
+      && resourceSession.sessionId === stream.sessionId);
+  }, [sessionEpoch]);
+
   const handleApprove = useCallback(async (taskId: string) => {
     const stream = attachedStreamRef.current;
-    if (!stream || activeStream !== stream || !stream.pendingApprovals.some(a => a.taskId === taskId && a.status === 'pending')) return;
+    if (!stream || !canDecideLegacyApproval(stream) || !stream.pendingApprovals.some(a => a.taskId === taskId && a.status === 'pending')) return;
     const epoch = getSessionEpoch(), version = viewVersionRef.current;
     const valid = () => epoch === getSessionEpoch() && activeStream === stream;
     const visible = () => valid() && mountedRef.current && version === viewVersionRef.current && attachedStreamRef.current === stream;
@@ -578,11 +632,11 @@ export function useAiChat() {
     } finally {
       if (visible()) setApprovalLoading(false);
     }
-  }, []);
+  }, [canDecideLegacyApproval, t]);
 
   const handleReject = useCallback(async (taskId: string) => {
     const stream = attachedStreamRef.current;
-    if (!stream || activeStream !== stream || !stream.pendingApprovals.some(a => a.taskId === taskId && a.status === 'pending')) return;
+    if (!stream || !canDecideLegacyApproval(stream) || !stream.pendingApprovals.some(a => a.taskId === taskId && a.status === 'pending')) return;
     const epoch = getSessionEpoch(), version = viewVersionRef.current;
     const valid = () => epoch === getSessionEpoch() && activeStream === stream;
     const visible = () => valid() && mountedRef.current && version === viewVersionRef.current && attachedStreamRef.current === stream;
@@ -602,13 +656,24 @@ export function useAiChat() {
     } finally {
       if (visible()) setApprovalLoading(false);
     }
-  }, [t]);
+  }, [canDecideLegacyApproval, t]);
 
   const viewVersion = viewVersionRef.current;
   const doSend = useCallback(async (text: string, retryMessages?: AiChatMessage[]) => {
     if (!mountedRef.current || sessionEpoch !== getSessionEpoch() || viewVersion !== viewVersionRef.current || currentSessionIdRef.current !== currentSessionId) return;
     if (messages !== messagesRef.current) return;
-    if (!text || loading || activeStream) return;
+    const resourceSession = resourceSessionRef.current;
+    if (resourceSession && (
+      resourceSession.sessionId !== currentSessionIdRef.current
+      || resourceSession.status === 'loading'
+      || resourceSession.status === 'blocked'
+      || (resourceSession.status === 'bound' && !resourceSession.conversationAvailable)
+    )) return;
+    if (!text || loading) return;
+    if (activeStream) {
+      message.warning(t('workspace.otherSessionRunning'));
+      return;
+    }
     if (currentSessionId && deletedSessions.has(currentSessionId)) return;
     if (pendingSessionDeletes.size) {
       message.warning(t('chat.waitForSessionDelete', 'Wait for the conversation deletion to finish before sending a message.'));
@@ -651,7 +716,9 @@ export function useAiChat() {
       provider: provider === 'default' ? undefined : provider,
       model: model || undefined,
       enableTools,
-      targetAgentIds: actualTargetIds.length > 0 ? actualTargetIds : undefined,
+      ...(resourceSession?.status === 'bound' ? {} : {
+        targetAgentIds: actualTargetIds.length > 0 ? actualTargetIds : undefined,
+      }),
     };
 
     let streamSessionId = currentSessionId || '';
@@ -686,11 +753,13 @@ export function useAiChat() {
 
     const controller = sendChatStream(
       requestData,
-      (event: AgentEvent) => {
+      (event: AgentEvent & { toolCallId?: string }) => {
         if (!isCurrentEpoch() || activeStream !== singletonState) return;
+        if (event.type !== 'SESSION' && event.sessionId && event.sessionId !== singletonState.sessionId) return;
         switch (event.type) {
           case 'SESSION':
             if (event.sessionId) {
+              if (streamSessionId && event.sessionId !== streamSessionId) return;
               streamSessionId = event.sessionId;
               singletonState.sessionId = event.sessionId;
 
@@ -719,13 +788,26 @@ export function useAiChat() {
             }
             break;
           case 'TOOL_CALL': {
-            const newCall = { toolName: event.toolName || '', toolArgs: event.toolArgs || '' };
+            const toolCallId = event.callId ?? event.toolCallId ?? event.metadata?.callId;
+            const newCall: AiToolCall = { toolCallId, toolName: event.toolName || '', toolArgs: event.toolArgs || '' };
             singletonState.toolCalls = [...singletonState.toolCalls, newCall];
 
             break;
           }
           case 'TOOL_RESULT': {
-            const ridx = [...singletonState.toolCalls].reverse().findIndex(tc => tc.toolName === event.toolName && !tc.toolResult);
+            const toolCallId = event.callId ?? event.toolCallId ?? event.metadata?.callId;
+            const trusted = parseWorkflowDraftResult(event.workflowDraftResult);
+            if (trusted && event.callId === trusted.callId && event.toolName === trusted.toolName) {
+              const match = singletonState.toolCalls.findIndex(tc => tc.toolCallId === event.callId && tc.toolName === trusted.toolName);
+              if (match >= 0 && !singletonState.toolCalls.some(tc => tc.workflowDraftResult?.callId === trusted.callId)) {
+                singletonState.toolCalls = singletonState.toolCalls.map((tc, i) => i === match ? { ...tc, workflowDraftResult: trusted } : tc);
+              }
+            }
+            const ridx = [...singletonState.toolCalls].reverse().findIndex(tc =>
+              tc.toolResult === undefined && (toolCallId !== undefined
+                ? tc.toolCallId === toolCallId
+                : tc.toolCallId === undefined && tc.toolName === event.toolName)
+            );
             if (ridx >= 0) {
               const realIdx = singletonState.toolCalls.length - 1 - ridx;
               singletonState.toolCalls = singletonState.toolCalls.map((tc, i) => i === realIdx ? { ...tc, toolResult: event.toolResult } : tc);
@@ -931,13 +1013,21 @@ export function useAiChat() {
       (err: Error) => {
         if (!isCurrentEpoch() || activeStream !== singletonState) return;
         singletonState.isStreaming = false;
+        const interruptedId = Date.now() + 1;
+        const interruptedProcess: ProcessData = {
+          plan: singletonState.plan,
+          thinkingLog: [...singletonState.thinkingLog],
+          toolCalls: [...singletonState.toolCalls],
+          reviewResult: singletonState.reviewResult,
+        };
         const result: CompletedStreamResult = {
           sessionId: streamSessionId,
-          messages: singletonState.content ? [...singletonState.messages, {
-            id: Date.now() + 1, sessionId: streamSessionId, role: 'assistant',
-            content: singletonState.content, createdAt: new Date().toISOString(),
-          }] : [...singletonState.messages],
-          processDataMap: {},
+          messages: [...singletonState.messages, {
+            id: interruptedId, sessionId: streamSessionId, role: 'assistant',
+            toolResults: liveToolResults(singletonState.toolCalls),
+            content: `${singletonState.content}\n\n> ${t('workspace.streamInterrupted')}`, createdAt: new Date().toISOString(),
+          }],
+          processDataMap: { [interruptedId]: { ...interruptedProcess, toolResults: liveToolResults(singletonState.toolCalls) } },
         };
         streamResults.set(singletonState, result);
         completedStreamResult = result;
@@ -953,12 +1043,13 @@ export function useAiChat() {
         singletonState.isStreaming = false;
 
         const tempMsgId = Date.now() + 1;
-        if (singletonState.content) {
+        if (singletonState.content || liveToolResults(singletonState.toolCalls).length) {
           const assistantMsg: AiChatMessage = {
             id: tempMsgId,
             sessionId: streamSessionId,
             role: 'assistant',
             content: singletonState.content,
+            toolResults: liveToolResults(singletonState.toolCalls),
             createdAt: new Date().toISOString(),
           };
           singletonState.messages = [...singletonState.messages, assistantMsg];
@@ -972,6 +1063,7 @@ export function useAiChat() {
             thinkingLog: [...singletonState.thinkingLog],
             toolCalls: [...singletonState.toolCalls],
             reviewResult: singletonState.reviewResult,
+            toolResults: liveToolResults(singletonState.toolCalls),
           };
         }
 
@@ -1021,11 +1113,9 @@ export function useAiChat() {
                 const msgs = res.data || [];
                 const newProcessDataMap: Record<number, ProcessData> = {};
                 for (const msg of msgs) {
-                  if (msg.role === 'assistant' && msg.processData) {
-                    try {
-                      const parsed = JSON.parse(msg.processData) as ProcessData;
-                      newProcessDataMap[msg.id] = parsed;
-                    } catch { }
+                  if (msg.role === 'assistant' && msg.sessionId === streamSessionId) {
+                    const parsed = historyProcessData(msg);
+                    if (parsed) newProcessDataMap[msg.id] = parsed;
                   }
                 }
                 if (mountedRef.current && viewVersionRef.current === finalizeVersion && currentSessionIdRef.current === streamSessionId && !activeStream) {
@@ -1051,12 +1141,12 @@ export function useAiChat() {
         };
 
         if (isCurrentEpoch() && hasProcessData && streamSessionId) {
-          const processDataJson = JSON.stringify({
+          const processDataJson = JSON.stringify(legacyProcessData({
             plan: singletonState.plan,
             thinkingLog: [...singletonState.thinkingLog],
             toolCalls: [...singletonState.toolCalls],
             reviewResult: singletonState.reviewResult,
-          });
+          }));
           saveProcessData(streamSessionId, processDataJson).then(() => finalize()).catch(() => finalize());
         } else {
           finalize();
@@ -1091,12 +1181,13 @@ export function useAiChat() {
     const stoppedMessages = [...stoppedStream.messages];
     stoppedMessages.push({
         id: msgId, sessionId: stoppedStream.sessionId, role: 'assistant',
+        toolResults: liveToolResults(stoppedStream.toolCalls),
         content: (stoppedStream.content || '') + '\n\n*[' + t('chat.stopped') + ']*',
         createdAt: new Date().toISOString(),
       });
     const processDataMap: Record<number, ProcessData> = {};
     if (stoppedStream.plan || stoppedStream.thinkingLog.length || stoppedStream.toolCalls.length) {
-      processDataMap[msgId] = { plan: stoppedStream.plan, thinkingLog: [...stoppedStream.thinkingLog], toolCalls: [...stoppedStream.toolCalls] };
+      processDataMap[msgId] = { plan: stoppedStream.plan, thinkingLog: [...stoppedStream.thinkingLog], toolCalls: [...stoppedStream.toolCalls], toolResults: liveToolResults(stoppedStream.toolCalls) };
     }
     const result = { sessionId: stoppedStream.sessionId, messages: stoppedMessages, processDataMap };
     streamResults.set(stoppedStream, result);
@@ -1214,7 +1305,7 @@ export function useAiChat() {
     messages, loading,
     inputValue, setInputValue,
     provider, model, setModel, enableTools, setEnableTools,
-    selectedTargetIds, setSelectedTargetIds, targetTreeData, loadingTargets,
+    selectedTargetIds, setSelectedTargetIds, targetTreeData, loadingTargets, hosts, targetsStatus,
     streamingContent, streamingPlan, streamingStepIndex,
     streamingThinkingLog, streamingAgent, streamingStepDescription,
     streamingToolCalls, isStreaming, pendingApprovals, approvalLoading,

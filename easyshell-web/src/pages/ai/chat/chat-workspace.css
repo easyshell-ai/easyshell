@@ -1,0 +1,52 @@
+/* Scoped overrides retain legacy layout dimensions, not its chat bubbles. */
+.workspace-messages-shell { flex: 1; position: relative; overflow: hidden; min-height: 0; }
+.workspace-messages-shell .ai-chat-messages { height: 100%; padding: 32px 28px; box-sizing: border-box; }
+.workspace-reading-column { width: 100%; max-width: 800px; margin: 0 auto; }
+.workspace-message { margin-bottom: 28px; min-width: 0; }
+.workspace-message-label { font-size: 0.75rem; font-weight: 600; margin-bottom: 10px; }
+.workspace-message-body { font-size: 1rem; line-height: 1.8; overflow-wrap: anywhere; min-width: 0; }
+.workspace-user-message { padding: 16px 20px; border-radius: 14px; }
+.workspace-message-actions { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
+.workspace-empty { min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 32px 0; box-sizing: border-box; }
+.workspace-empty-eyebrow { font-size: 0.8rem; letter-spacing: 0.12em; margin-bottom: 18px; }
+.workspace-empty h2 { font-family: Georgia, 'Noto Serif CJK SC', 'Songti SC', serif; font-size: clamp(1.8rem, 4vw, 2.65rem); font-weight: 400; line-height: 1.3; letter-spacing: -0.04em; margin: 0 0 16px; }
+.workspace-empty-description { font-size: 1rem; line-height: 1.8; margin: 0 0 32px; max-width: 540px; }
+.workspace-suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.workspace-suggestion { appearance: none; font: inherit; text-align: left; padding: 18px; display: flex; align-items: flex-start; gap: 12px; line-height: 1.6; cursor: pointer; transition: background 160ms ease; }
+.workspace-suggestion:hover { background: var(--es-color-fill-tertiary) !important; }
+.workspace-suggestion:focus-visible, .workspace-session-select:focus-visible { outline: 2px solid var(--es-color-text-secondary); outline-offset: 3px; }
+.workspace-input.ai-chat-input-wrapper { padding: 12px 28px 16px; transition: none; }
+.workspace-input.ai-chat-input-wrapper::before { display: none; }
+.workspace-composer { max-width: 800px; margin: 0 auto; padding: 8px 10px 10px; }
+.workspace-composer .workspace-textarea { padding: 10px 12px; resize: none; font-size: 1rem; line-height: 1.7; box-shadow: none; }
+.workspace-composer-toolbar { display: flex; align-items: flex-end; gap: 8px; padding-top: 6px; }
+.workspace-composer-options { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.workspace-provider { width: 108px; max-width: 100%; }
+.workspace-model { width: 150px; max-width: 100%; }
+.workspace-targets { width: 180px; max-width: 100%; }
+.workspace-tools { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font-size: 0.75rem; min-height: 28px; }
+.workspace-input-note { max-width: 800px; margin: 8px auto 0; text-align: center; font-size: 0.72rem; line-height: 1.5; }
+.workspace-sidebar-header { padding: 18px 14px 8px; flex-shrink: 0; }
+.workspace-sidebar-label { margin: 24px 10px 6px; font-size: 0.75rem; }
+.workspace-session { display: flex; align-items: center; margin-bottom: 4px; padding-right: 4px; }
+.workspace-session-select { flex: 1; min-width: 0; text-align: left; padding: 10px 12px; font: inherit; background: none; border: 0; cursor: pointer; border-radius: inherit; }
+.workspace-session-title { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 0.875rem; }
+.workspace-session-date { display: block; margin-top: 4px; font-size: 0.7rem; }
+.workspace-session-delete { flex-shrink: 0; }
+.workspace-session:hover { background: var(--es-color-fill-tertiary); }
+@media (max-width: 767px) {
+  .workspace-messages-shell .ai-chat-messages { padding: 24px 16px; }
+  .workspace-input.ai-chat-input-wrapper { padding: 8px 12px 12px; }
+  .workspace-suggestions { grid-template-columns: 1fr; }
+  .workspace-empty { padding: 16px 0; }
+  .workspace-user-message { padding: 12px 14px; }
+  .workspace-composer-options { gap: 4px 0; }
+  .workspace-model { width: 135px; }
+  .workspace-targets { width: 160px; }
+  .workspace-input.ai-chat-input-wrapper { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .workspace-composer-toolbar > .ant-btn { min-width: 44px; min-height: 44px; flex-shrink: 0; }
+  .workspace-composer-options .ant-select { min-height: 36px; }
+  .workspace-composer .workspace-textarea { font-size: 16px; max-height: min(28dvh, 180px) !important; overflow-y: auto !important; }
+  .workspace-tools { min-height: 40px; }
+  .workspace-empty h2 { overflow-wrap: anywhere; }
+}

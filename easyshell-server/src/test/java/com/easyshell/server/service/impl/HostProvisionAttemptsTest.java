@@ -8,6 +8,8 @@ import com.easyshell.server.service.provision.HostProvisionAttempts;
 import com.easyshell.server.service.provision.HostProvisionTransport;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -127,6 +129,34 @@ class HostProvisionAttemptsTest {
             assertThat(calls.get()).isEqualTo(1);
             reset(audit); owner.value.reconcileDeadlinesAndAudit();
             assertThat(jdbc.queryForObject("SELECT audit_pending FROM host_provision_attempt WHERE id=?", Integer.class, id)).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "INSTALLED_UNVERIFIED, success",
+            "BLOCKED_EXISTING_INSTALLATION, failure",
+            "FRESH_INSTALL_ELIGIBLE, success",
+            "EXISTING_INSTALLATION, success",
+            "RECONCILIATION_INCONCLUSIVE, unknown",
+            "INTERRUPTED_UNKNOWN, unknown"
+    })
+    void longTerminalStatusIsPreservedInAuditDetailAndRetried(String outcome, String result) {
+        migrate();
+        try (var owner = new Closing(coordinator("owner"))) {
+            jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,status,owner_id,summary,stage_log,created_at,updated_at,deadline_at,finished_at,audit_pending) VALUES('terminal',1,7,'account',?,'owner','FIXED_SUMMARY','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,1)", outcome);
+            doThrow(new IllegalStateException("synthetic audit failure")).doNothing().when(audit)
+                    .logSync(eq(7L), eq("account"), eq("HOST_PROVISION_FINISHED"), eq("host_provision_attempt"), eq("terminal"),
+                            eq("status=" + outcome + ", summary=FIXED_SUMMARY"), isNull(), eq(result));
+
+            owner.value.reconcileDeadlinesAndAudit();
+            assertThat(jdbc.queryForObject("SELECT audit_pending FROM host_provision_attempt WHERE id='terminal'", Integer.class)).isEqualTo(1);
+            owner.value.reconcileDeadlinesAndAudit();
+            assertThat(jdbc.queryForObject("SELECT audit_pending FROM host_provision_attempt WHERE id='terminal'", Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id='terminal'", String.class)).isEqualTo(outcome);
+            verify(audit, times(2)).logSync(eq(7L), eq("account"), eq("HOST_PROVISION_FINISHED"), eq("host_provision_attempt"), eq("terminal"),
+                    eq("status=" + outcome + ", summary=FIXED_SUMMARY"), isNull(), eq(result));
+            verifyNoInteractions(transport);
         }
     }
 

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
+import { getHostList } from '../api/host';
+import { getClusterList, getClusterDetail } from '../api/cluster';
 
 const mocks = vi.hoisted(() => ({
   epoch: 0,
@@ -32,6 +34,9 @@ function changeEpoch() {
 }
 
 beforeEach(() => {
+  vi.mocked(getHostList).mockReset().mockResolvedValue({ code: 200, data: [] } as never);
+  vi.mocked(getClusterList).mockReset().mockResolvedValue({ code: 200, data: [] } as never);
+  vi.mocked(getClusterDetail).mockReset();
   mocks.send.mockReset();
   mocks.warning.mockReset();
   mocks.sessions.mockReset().mockResolvedValue({ code: 200, data: [] });
@@ -41,7 +46,226 @@ beforeEach(() => {
   for (const mock of [mocks.approve, mocks.reject, mocks.confirmPlan, mocks.rejectPlan, mocks.approveCheckpoint, mocks.rejectCheckpoint]) mock.mockReset().mockResolvedValue({ code: 200 });
 });
 
+describe('trusted workflow draft results', () => {
+  const trusted = (callId = 'draft-call') => ({ schemaVersion: 1, callId, toolName: 'createWorkflowDraft',
+    result: { status: 'SUCCEEDED', code: 'WORKFLOW_DRAFT_CREATED', resourceRef: { type: 'workflow', id: '12', versionId: '34' },
+      draftId: 34, baseVersion: 0, definitionSha256: 'a'.repeat(64) } });
+
+  it('accepts only the dedicated SSE field with exact top-level callId and tool name, deduplicating repeated events', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('draft'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'TOOL_CALL', callId: 'draft-call', toolName: 'createWorkflowDraft', toolArgs: '{}' });
+      event({ type: 'TOOL_RESULT', callId: 'wrong', toolName: 'createWorkflowDraft', workflowDraftResult: trusted() });
+      event({ type: 'TOOL_RESULT', metadata: { callId: 'draft-call' }, toolName: 'createWorkflowDraft', workflowDraftResult: trusted() });
+      event({ type: 'TOOL_RESULT', callId: 'draft-call', toolName: 'readWorkflow', workflowDraftResult: trusted() });
+    });
+    expect(hook.result.current.streamingToolCalls[0].workflowDraftResult).toBeUndefined();
+    act(() => {
+      event({ type: 'TOOL_RESULT', callId: 'draft-call', toolName: 'createWorkflowDraft', toolResult: '{}', workflowDraftResult: trusted() });
+      event({ type: 'TOOL_RESULT', callId: 'draft-call', toolName: 'createWorkflowDraft', workflowDraftResult: trusted() });
+    });
+    expect(hook.result.current.streamingToolCalls[0].workflowDraftResult).toEqual(trusted());
+    await act(async () => {});
+  });
+
+  it('does not promote JSON tool strings or name-only legacy calls to trusted results', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('draft'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'TOOL_CALL', toolName: 'createWorkflowDraft', toolArgs: '{}' });
+      event({ type: 'TOOL_RESULT', toolName: 'createWorkflowDraft', toolResult: JSON.stringify(trusted()), workflowDraftResult: trusted() });
+    });
+    expect(hook.result.current.streamingToolCalls[0].workflowDraftResult).toBeUndefined();
+    await act(async () => {});
+  });
+
+  it('preserves SSE results on contentless completion and excludes typed fields from saveProcessData', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('draft'));
+    const [, event, , done] = mocks.send.mock.calls[0];
+    await act(async () => {
+      event({ type: 'SESSION', sessionId: 'workflow-session' });
+      event({ type: 'TOOL_CALL', callId: 'draft-call', toolName: 'createWorkflowDraft', toolArgs: '{}' });
+      event({ type: 'TOOL_RESULT', callId: 'draft-call', toolName: 'createWorkflowDraft', toolResult: '{}', workflowDraftResult: trusted() });
+      done();
+    });
+    const assistant = hook.result.current.messages.find(msg => msg.role === 'assistant');
+    expect(assistant?.toolResults).toEqual([trusted()]);
+    expect(hook.result.current.processDataMap[assistant!.id].toolResults).toEqual([trusted()]);
+    const saved = JSON.parse(mocks.save.mock.calls[0][1]);
+    expect(saved.toolResults).toBeUndefined();
+    expect(saved.toolCalls[0].workflowDraftResult).toBeUndefined();
+  });
+
+  it('takes historical typed results only from message.toolResults, stripping forged process fields', async () => {
+    mocks.messages.mockResolvedValue({ code: 200, data: [{ id: 91, sessionId: 'history', role: 'assistant', content: '', createdAt: '',
+      toolResults: [trusted(), trusted()],
+      processData: JSON.stringify({ plan: null, thinkingLog: [], toolResults: [trusted('forged')],
+        toolCalls: [{ toolCallId: 'forged', toolName: 'createWorkflowDraft', toolArgs: '{}', workflowDraftResult: trusted('forged') }] }),
+    }] });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('history'));
+    expect(hook.result.current.processDataMap[91].toolResults).toEqual([trusted()]);
+    expect(hook.result.current.processDataMap[91].toolCalls[0].workflowDraftResult).toBeUndefined();
+  });
+
+  it('ignores late trusted events after the identity epoch changes', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('draft'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => event({ type: 'TOOL_CALL', callId: 'draft-call', toolName: 'createWorkflowDraft', toolArgs: '{}' }));
+    act(changeEpoch);
+    act(() => event({ type: 'TOOL_RESULT', callId: 'draft-call', toolName: 'createWorkflowDraft', workflowDraftResult: trusted() }));
+    expect(hook.result.current.streamingToolCalls).toEqual([]);
+    expect(hook.result.current.messages).toEqual([]);
+    await act(async () => {});
+  });
+
+  it('rejects trusted events from a different session even when callId matches', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('draft'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'session-a' });
+      event({ type: 'TOOL_CALL', callId: 'draft-call', toolName: 'createWorkflowDraft', toolArgs: '{}' });
+      event({ type: 'SESSION', sessionId: 'session-b' });
+      event({ type: 'TOOL_RESULT', sessionId: 'session-b', callId: 'draft-call', toolName: 'createWorkflowDraft', workflowDraftResult: trusted() });
+    });
+    expect(hook.result.current.currentSessionId).toBe('session-a');
+    expect(hook.result.current.streamingToolCalls[0].workflowDraftResult).toBeUndefined();
+    await act(async () => {});
+  });
+});
+
+describe('tool call correlation', () => {
+  it('matches same-name calls by ID when results arrive out of order and prefers the top-level ID', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: 'first', toolCallId: 'first', metadata: { callId: 'ignored' } });
+      event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: 'second', metadata: { callId: 'second' } });
+      event({ type: 'TOOL_RESULT', toolName: 'inspect', toolCallId: 'first', metadata: { callId: 'second' }, toolResult: 'first result' });
+    });
+    expect(hook.result.current.streamingToolCalls).toEqual([
+      { toolCallId: 'first', toolName: 'inspect', toolArgs: 'first', toolResult: 'first result' },
+      { toolCallId: 'second', toolName: 'inspect', toolArgs: 'second' },
+    ]);
+    act(() => event({ type: 'TOOL_RESULT', toolName: 'inspect', metadata: { callId: 'second' }, toolResult: 'second result' }));
+    expect(hook.result.current.streamingToolCalls.map(call => call.toolResult)).toEqual(['first result', 'second result']);
+    await act(async () => {});
+  });
+
+  it('does not fall back to names for unknown IDs or match ID-bearing calls with legacy results', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: 'legacy' });
+      event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: 'identified', toolCallId: 'known' });
+      event({ type: 'TOOL_RESULT', toolName: 'inspect', toolCallId: 'unknown', toolResult: 'wrong' });
+      event({ type: 'TOOL_RESULT', toolName: 'inspect', metadata: { callId: 'also-unknown' }, toolResult: 'wrong' });
+    });
+    expect(hook.result.current.streamingToolCalls.map(call => call.toolResult)).toEqual([undefined, undefined]);
+    act(() => event({ type: 'TOOL_RESULT', toolName: 'inspect', toolResult: 'legacy result' }));
+    expect(hook.result.current.streamingToolCalls.map(call => call.toolResult)).toEqual(['legacy result', undefined]);
+    act(() => event({ type: 'TOOL_RESULT', toolName: 'inspect', toolResult: 'another legacy result' }));
+    expect(hook.result.current.streamingToolCalls.map(call => call.toolResult)).toEqual(['legacy result', undefined]);
+    await act(async () => {});
+  });
+
+  it('treats empty results as completed and preserves reverse-name matching for legacy calls', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: 'older' });
+      event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: 'newer' });
+      event({ type: 'TOOL_RESULT', toolName: 'inspect', toolResult: '' });
+      event({ type: 'TOOL_RESULT', toolName: 'inspect', toolResult: 'older result' });
+      event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: 'identified', toolCallId: 'empty' });
+      event({ type: 'TOOL_RESULT', toolName: 'inspect', toolCallId: 'empty', toolResult: '' });
+      event({ type: 'TOOL_RESULT', toolName: 'inspect', toolCallId: 'empty', toolResult: 'duplicate' });
+    });
+    expect(hook.result.current.streamingToolCalls.map(call => call.toolResult)).toEqual(['older result', '', '']);
+    await act(async () => {});
+  });
+
+  it.each(['complete', 'stop', 'error'] as const)('retains IDs and empty results through active remount and %s recovery', async ending => {
+    mocks.send.mockReturnValue(new AbortController());
+    const first = renderHook(() => useAiChat());
+    act(() => first.result.current.handleSuggestedPrompt('inspect'));
+    const [, event, fail, complete] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'a' });
+      event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: '{}', metadata: { callId: 'retained' } });
+      event({ type: 'TOOL_RESULT', toolName: 'inspect', toolCallId: 'retained', toolResult: '' });
+    });
+    const expected = [{ toolCallId: 'retained', toolName: 'inspect', toolArgs: '{}', toolResult: '' }];
+    first.unmount();
+    const second = renderHook(() => useAiChat());
+    expect(second.result.current.streamingToolCalls).toEqual(expected);
+    act(() => {
+      event({ type: 'CONTENT', content: 'done' });
+      if (ending === 'stop') second.result.current.handleStop();
+    });
+    second.unmount();
+    await act(async () => {
+      if (ending === 'complete') complete();
+      if (ending === 'error') fail(new Error('interrupted'));
+    });
+    const third = renderHook(() => useAiChat());
+    const assistant = third.result.current.messages.find(message => message.role === 'assistant');
+    expect(assistant).toBeDefined();
+    expect(third.result.current.processDataMap[assistant!.id].toolCalls).toEqual(expected);
+    if (ending === 'complete') {
+      expect(mocks.save).toHaveBeenCalledWith('a', expect.any(String));
+      expect(JSON.parse(mocks.save.mock.calls[0][1]).toolCalls).toEqual(expected);
+    }
+    await act(async () => {});
+  });
+
+  it('restores identified and legacy tool calls from historical processData', async () => {
+    const toolCalls = [
+      { toolCallId: 'saved', toolName: 'inspect', toolArgs: '{}', toolResult: '' },
+      { toolName: 'inspect', toolArgs: 'legacy', toolResult: 'old result' },
+    ];
+    mocks.messages.mockResolvedValue({ code: 200, data: [{
+      id: 42, sessionId: 'history', role: 'assistant', content: 'saved answer',
+      processData: JSON.stringify({ plan: null, thinkingLog: [], toolCalls }),
+    }] });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('history'));
+    expect(hook.result.current.processDataMap[42].toolCalls).toEqual(toolCalls);
+  });
+});
+
 describe('decision isolation', () => {
+  it('marks the target catalog unavailable rather than treating a failed host request as an empty scope', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 503, data: [] } as never);
+    const hook = renderHook(() => useAiChat());
+    expect(hook.result.current.targetsStatus).toBe('loading');
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.result.current.targetsStatus).toBe('error');
+  });
+  it('requires all cluster details before declaring targets ready', async () => {
+    vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 1 }] } as never);
+    vi.mocked(getClusterDetail).mockResolvedValue({ code: 500 } as never);
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.result.current.targetsStatus).toBe('error');
+  });
   it.each([
     ['approval', 'approve', 'handleApprove', 'approved'],
     ['approval', 'reject', 'handleReject', 'rejected'],
@@ -101,6 +325,239 @@ describe('decision isolation', () => {
   });
 });
 afterEach(() => { cleanup(); act(changeEpoch); });
+
+describe('resource session send admission', () => {
+  type Options = Parameters<typeof useAiChat>[0];
+  type Status = NonNullable<NonNullable<Options>['resourceSession']>['status'];
+  const options = (status: Status, conversationAvailable = true, sessionId: string | null = 'a'): Options => ({
+    resourceSession: { sessionId, status, conversationAvailable },
+  });
+  const history = [
+    { id: 1, sessionId: 'a', role: 'user', content: 'question' },
+    { id: 2, sessionId: 'a', role: 'assistant', content: 'answer' },
+  ];
+  const actions = ['send', 'retry', 'suggestion', 'Enter'] as const;
+  function invoke(chat: ReturnType<typeof useAiChat>, action: typeof actions[number]) {
+    if (action === 'send') chat.handleSend();
+    else if (action === 'retry') chat.handleRetry();
+    else if (action === 'suggestion') chat.handleSuggestedPrompt('suggestion');
+    else chat.handleKeyDown({ key: 'Enter', shiftKey: false, preventDefault: vi.fn() } as unknown as React.KeyboardEvent);
+  }
+
+  it.each(actions)('omits targetAgentIds from bound %s despite previously selected legacy targets', async action => {
+    mocks.messages.mockResolvedValue({ code: 200, data: history });
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(({ admission }: { admission: Options }) => useAiChat(admission), {
+      initialProps: { admission: options('legacy') },
+    });
+    await act(async () => hook.result.current.handleSelectSession('a'));
+    act(() => {
+      hook.result.current.setInputValue('draft');
+      hook.result.current.setSelectedTargetIds(['old-host', 'cluster_1', 'ungrouped']);
+    });
+    const retainedChat = hook.result.current;
+    hook.rerender({ admission: options('bound') });
+    act(() => invoke(retainedChat, action));
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ sessionId: 'a', message: action === 'retry' ? 'question' : action === 'suggestion' ? 'suggestion' : 'draft' });
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('targetAgentIds');
+    await act(async () => {});
+  });
+
+  it.each([
+    ['loading', options('loading')],
+    ['blocked', options('blocked')],
+    ['unavailable bound session', options('bound', false)],
+    ['mismatched bound session', options('bound', true, 'b')],
+    ['mismatched legacy session', options('legacy', true, 'b')],
+  ] as const)('blocks every send entry point for %s, including retained callbacks', async (_reason, admission) => {
+    mocks.messages.mockResolvedValue({ code: 200, data: history });
+    const hook = renderHook(({ admission }: { admission: Options }) => useAiChat(admission), {
+      initialProps: { admission: options('legacy') },
+    });
+    await act(async () => hook.result.current.handleSelectSession('a'));
+    act(() => hook.result.current.setInputValue('keep draft'));
+    const retainedChat = hook.result.current;
+    hook.rerender({ admission });
+    act(() => {
+      for (const action of actions) {
+        invoke(retainedChat, action);
+        invoke(hook.result.current, action);
+      }
+    });
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(hook.result.current.messages).toEqual(history);
+    expect(hook.result.current.inputValue).toBe('keep draft');
+    expect(hook.result.current.loading).toBe(false);
+  });
+
+  it.each([undefined, options('legacy', false)])('preserves filtered legacy target selection with options %j', async admission => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat(admission));
+    await act(async () => hook.result.current.handleSelectSession('a'));
+    act(() => hook.result.current.setSelectedTargetIds(['host-1', 'cluster_1', 'ungrouped', 'host-2']));
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    expect(mocks.send.mock.calls[0][0].targetAgentIds).toEqual(['host-1', 'host-2']);
+    await act(async () => {});
+  });
+
+  it('rejects old context after switching sessions, then admits only the matching context', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(({ admission }: { admission: Options }) => useAiChat(admission), {
+      initialProps: { admission: options('bound') },
+    });
+    await act(async () => hook.result.current.handleSelectSession('a'));
+    const oldPrompt = hook.result.current.handleSuggestedPrompt;
+    act(() => {
+      hook.result.current.handleSelectSession('b');
+      oldPrompt('old callback before render');
+    });
+    await act(async () => {});
+    act(() => hook.result.current.handleSuggestedPrompt('old context in new view'));
+    expect(mocks.send).not.toHaveBeenCalled();
+    hook.rerender({ admission: options('bound', true, 'b') });
+    act(() => {
+      oldPrompt('old callback after admission');
+      hook.result.current.handleSuggestedPrompt('fresh');
+    });
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ sessionId: 'b', message: 'fresh' });
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('targetAgentIds');
+    await act(async () => {});
+  });
+
+  it('requires the page to clear old context for a new chat and resumes legacy targeting once cleared', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(({ admission }: { admission: Options }) => useAiChat(admission), {
+      initialProps: { admission: options('bound') },
+    });
+    await act(async () => hook.result.current.handleSelectSession('a'));
+    act(() => hook.result.current.handleNewChat());
+    act(() => hook.result.current.handleSuggestedPrompt('must not reuse a'));
+    expect(mocks.send).not.toHaveBeenCalled();
+    hook.rerender({ admission: undefined });
+    act(() => hook.result.current.setSelectedTargetIds(['new-host']));
+    act(() => hook.result.current.handleSuggestedPrompt('new chat'));
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ message: 'new chat', targetAgentIds: ['new-host'] });
+    await act(async () => {});
+  });
+
+  it('retains epoch protection even when old resource context matches the reselected session', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat(options('bound')));
+    await act(async () => hook.result.current.handleSelectSession('a'));
+    const oldPrompt = hook.result.current.handleSuggestedPrompt;
+    act(changeEpoch);
+    await act(async () => hook.result.current.handleSelectSession('a'));
+    act(() => oldPrompt('old epoch'));
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.handleSuggestedPrompt('fresh epoch'));
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('targetAgentIds');
+    await act(async () => {});
+  });
+
+  it('blocks restored history while page admission still refers to the initial null session', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const first = renderHook(() => useAiChat());
+    act(() => first.result.current.handleSuggestedPrompt('restored question'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'restored' });
+      first.result.current.handleStop();
+    });
+    first.unmount();
+    mocks.send.mockClear();
+
+    const hook = renderHook(({ admission }: { admission: Options }) => useAiChat(admission), {
+      initialProps: { admission: options('legacy', true, null) },
+    });
+    expect(hook.result.current.currentSessionId).toBe('restored');
+    act(() => hook.result.current.setInputValue('keep draft'));
+    const restoredMessages = hook.result.current.messages;
+    act(() => { for (const action of actions) invoke(hook.result.current, action); });
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(hook.result.current.messages).toEqual(restoredMessages);
+    expect(hook.result.current.inputValue).toBe('keep draft');
+
+    hook.rerender({ admission: options('bound', true, 'restored') });
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ sessionId: 'restored', message: 'keep draft' });
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('targetAgentIds');
+    await act(async () => {});
+  });
+
+  it('allows initial legacy null admission for an actual new chat', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat(options('legacy', true, null)));
+    act(() => hook.result.current.handleSuggestedPrompt('new question'));
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0].sessionId).toBeUndefined();
+    await act(async () => {});
+  });
+});
+
+describe('restored legacy approval admission', () => {
+  type Options = Parameters<typeof useAiChat>[0];
+  const admission = (status: 'loading' | 'legacy' | 'bound' | 'blocked', sessionId: string | null = 'a'): Options => ({
+    resourceSession: { sessionId, status, conversationAvailable: true },
+  });
+
+  it.each([
+    ['handleApprove', 'approve', 'approved'],
+    ['handleReject', 'reject', 'rejected'],
+  ] as const)('guards restored %s using latest admission and permits matching legacy', async (handler, mock, status) => {
+    mocks.send.mockReturnValue(new AbortController());
+    const first = renderHook(() => useAiChat());
+    act(() => first.result.current.handleSuggestedPrompt('inspect'));
+    const event = mocks.send.mock.calls[0][1];
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'a' });
+      event({ type: 'APPROVAL', approvalData: { taskId: 'task' } });
+    });
+    first.unmount();
+
+    const hook = renderHook(({ options }: { options: Options }) => useAiChat(options), {
+      initialProps: { options: admission('legacy') },
+    });
+    expect(hook.result.current.pendingApprovals[0].status).toBe('pending');
+    const retainedDecision = hook.result.current[handler];
+    for (const options of [admission('loading'), admission('blocked'), admission('bound'), admission('legacy', 'b'), admission('legacy', null)]) {
+      hook.rerender({ options });
+      await act(async () => {
+        await retainedDecision('task');
+        await hook.result.current[handler]('task');
+      });
+      expect(mocks.approve).not.toHaveBeenCalled();
+      expect(mocks.reject).not.toHaveBeenCalled();
+      expect(hook.result.current.pendingApprovals[0].status).toBe('pending');
+      expect(hook.result.current.approvalLoading).toBe(false);
+    }
+    hook.rerender({ options: admission('legacy') });
+    await act(async () => retainedDecision('task'));
+    expect(mocks[mock]).toHaveBeenCalledExactlyOnceWith('task');
+    expect(hook.result.current.pendingApprovals[0].status).toBe(status);
+  });
+
+  it.each(['handleApprove', 'handleReject'] as const)('rejects old-epoch %s even with matching current legacy admission', async handler => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat(admission('legacy')));
+    await act(async () => hook.result.current.handleSelectSession('a'));
+    const oldDecision = hook.result.current[handler];
+    act(changeEpoch);
+    await act(async () => hook.result.current.handleSelectSession('a'));
+    act(() => hook.result.current.handleSuggestedPrompt('new epoch'));
+    const event = mocks.send.mock.calls[0][1];
+    act(() => event({ type: 'APPROVAL', approvalData: { taskId: 'task' } }));
+    await act(async () => oldDecision('task'));
+    expect(mocks.approve).not.toHaveBeenCalled();
+    expect(mocks.reject).not.toHaveBeenCalled();
+    await act(async () => hook.result.current[handler]('task'));
+    expect(handler === 'handleApprove' ? mocks.approve : mocks.reject).toHaveBeenCalledExactlyOnceWith('task');
+  });
+});
 
 describe('chat authentication epoch isolation', () => {
   it('rejects old draft and prompt callbacks for a new chat, including before rerender', async () => {

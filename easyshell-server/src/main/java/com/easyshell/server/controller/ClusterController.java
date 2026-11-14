@@ -60,9 +60,7 @@ public class ClusterController {
     @DeleteMapping("/{id}")
     public R<Void> delete(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireAdmin(auth);
-        for (ClusterAgent member : clusterAgentRepository.findByClusterId(id)) {
-            requireView(userId, member.getAgentId());
-        }
+        // Retired/missing hosts must not prevent cleanup. The service locks and checks the parent.
         clusterService.delete(id);
         auditLogService.log(userId, AuditUsers.name(auth), "DELETE_CLUSTER", "cluster",
                 String.valueOf(id), null, httpRequest.getRemoteAddr(), "success");
@@ -107,7 +105,7 @@ public class ClusterController {
     public R<Void> removeAgent(@PathVariable Long id, @PathVariable String agentId,
                                Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireAdmin(auth);
-        requireView(userId, agentId);
+        // Removing a relation requires a live account and cluster, not a live host.
         clusterService.removeAgent(id, agentId);
         auditLogService.log(userId, AuditUsers.name(auth), "REMOVE_CLUSTER_AGENT", "cluster",
                 String.valueOf(id), agentId, httpRequest.getRemoteAddr(), "success");

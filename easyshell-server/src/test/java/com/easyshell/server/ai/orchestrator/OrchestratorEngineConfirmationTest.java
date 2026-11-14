@@ -75,6 +75,7 @@ class OrchestratorEngineConfirmationTest {
         }).collectList().block(Duration.ofSeconds(5));
         assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.PLAN, AgentEvent.Type.PLAN_CONFIRMED);
         verify(executor, times(1)).executePlan(any(), any(OrchestratorRequest.class), any(), any());
+        verifyNoInteractions(dependencies.get(com.easyshell.server.ai.tool.WorkflowDraftTool.class));
     }
 
     @Test

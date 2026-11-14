@@ -11,6 +11,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.ClusterAgentRepository;
 import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.service.ClusterService;
+import com.easyshell.server.service.ClusterMembershipService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -28,6 +29,7 @@ public class ClusterServiceImpl implements ClusterService {
     private final ClusterRepository clusterRepository;
     private final ClusterAgentRepository clusterAgentRepository;
     private final AgentRepository agentRepository;
+    private final ClusterMembershipService membershipService;
 
     @Override
     @Transactional
@@ -48,6 +50,7 @@ public class ClusterServiceImpl implements ClusterService {
     @Override
     @Transactional
     public ClusterVO update(Long id, ClusterRequest request) {
+        lockCluster(id);
         Cluster cluster = clusterRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "Cluster not found"));
 
@@ -66,10 +69,8 @@ public class ClusterServiceImpl implements ClusterService {
     @Override
     @Transactional
     public void delete(Long id) {
-        if (!clusterRepository.existsById(id)) {
-            throw new BusinessException(404, "Cluster not found");
-        }
-        clusterAgentRepository.deleteByClusterId(id);
+        lockCluster(id);
+        membershipService.deleteMembers(id);
         clusterRepository.deleteById(id);
     }
 
@@ -99,29 +100,13 @@ public class ClusterServiceImpl implements ClusterService {
     @Override
     @Transactional
     public void addAgents(Long clusterId, List<String> agentIds) {
-        if (!clusterRepository.existsById(clusterId)) {
-            throw new BusinessException(404, "Cluster not found");
-        }
-
-        for (String agentId : agentIds) {
-            if (!agentRepository.existsById(agentId)) {
-                log.warn("Agent not found, skipping: {}", agentId);
-                continue;
-            }
-            if (clusterAgentRepository.existsByClusterIdAndAgentId(clusterId, agentId)) {
-                continue;
-            }
-            ClusterAgent ca = new ClusterAgent();
-            ca.setClusterId(clusterId);
-            ca.setAgentId(agentId);
-            clusterAgentRepository.save(ca);
-        }
+        membershipService.addAgents(clusterId, agentIds);
     }
 
     @Override
     @Transactional
     public void removeAgent(Long clusterId, String agentId) {
-        clusterAgentRepository.deleteByClusterIdAndAgentId(clusterId, agentId);
+        membershipService.removeAgent(clusterId, agentId);
     }
 
     @Override
@@ -140,6 +125,10 @@ public class ClusterServiceImpl implements ClusterService {
                     .forEach(ca -> agentIds.add(ca.getAgentId()));
         }
         return agentIds.stream().distinct().collect(Collectors.toList());
+    }
+
+    private void lockCluster(Long clusterId) {
+        membershipService.requireParent(clusterId);
     }
 
     private ClusterVO toVO(Cluster cluster, int agentCount) {

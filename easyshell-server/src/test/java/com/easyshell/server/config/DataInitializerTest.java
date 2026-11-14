@@ -2,6 +2,7 @@ package com.easyshell.server.config;
 
 import com.easyshell.server.ai.agent.AgentDefinitionRepository;
 import com.easyshell.server.ai.agent.AgentDefinition;
+import com.easyshell.server.ai.resource.ResourceAgentService;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SetupStateRepository;
 import com.easyshell.server.repository.ScriptRepository;
@@ -12,10 +13,12 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
@@ -55,6 +58,24 @@ class DataInitializerTest {
         assertEquals("config.desc.ai_enabled", config.getDescription());
         assertEquals("false", config.getConfigValue());
         assertTrue(agent.getEnabled());
+        var resourceTemplates = List.of(
+                agentRecords.get(ResourceAgentService.HOST_TEMPLATE_KEY),
+                agentRecords.get(ResourceAgentService.CLUSTER_TEMPLATE_KEY));
+        for (AgentDefinition template : resourceTemplates) {
+            assertTrue(template.getEnabled());
+            assertEquals("[]", template.getPermissions());
+            assertEquals("subagent", template.getMode());
+            assertNull(template.getModelProvider());
+            assertNull(template.getModelName());
+            template.setEnabled(false);
+            template.setDisplayName("custom resource name");
+            template.setPermissions("[{\"tool\":\"*\",\"action\":\"deny\"}]");
+            template.setModelProvider("custom-provider");
+            template.setModelName("custom-model");
+            template.setSystemPrompt("custom resource prompt");
+            template.setMaxIterations(2);
+            template.setDescription("custom resource description");
+        }
         config.setDescription("自定义描述");
         config.setConfigValue("custom value");
         config.setConfigGroup("custom group");
@@ -69,6 +90,16 @@ class DataInitializerTest {
         assertEquals("custom group", config.getConfigGroup());
         assertFalse(agent.getEnabled());
         assertEquals("自定义 agent", agent.getDescription());
+        for (AgentDefinition template : resourceTemplates) {
+            assertFalse(template.getEnabled());
+            assertEquals("custom resource name", template.getDisplayName());
+            assertEquals("[{\"tool\":\"*\",\"action\":\"deny\"}]", template.getPermissions());
+            assertEquals("custom-provider", template.getModelProvider());
+            assertEquals("custom-model", template.getModelName());
+            assertEquals("custom resource prompt", template.getSystemPrompt());
+            assertEquals(2, template.getMaxIterations());
+            assertEquals("custom resource description", template.getDescription());
+        }
         verify(configs, never()).save(any(SystemConfig.class));
         verify(agents, never()).save(any(AgentDefinition.class));
         verifyNoInteractions(users, passwords);

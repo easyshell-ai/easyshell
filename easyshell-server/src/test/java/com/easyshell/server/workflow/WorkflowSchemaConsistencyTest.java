@@ -80,6 +80,14 @@ class WorkflowSchemaConsistencyTest {
     private WorkflowApprovalRepository workflowApprovalRepository;
 
     @Test
+    void explicitRepositoryScanIncludesTeamRepositoryPackage() {
+        var repositories = com.easyshell.server.config.JpaConfig.class.getAnnotation(
+                org.springframework.data.jpa.repository.config.EnableJpaRepositories.class);
+        assertThat(repositories.basePackages()).contains("com.easyshell.server.ai.team.repository",
+                "com.easyshell.server.ai.team.credential");
+    }
+
+    @Test
     @DisplayName("校验器清单覆盖全部工作流 JPA 实体")
     void checkerEntityListMatchesWorkflowJpaEntities() throws Exception {
         var field = WorkflowSchemaConsistencyChecker.class.getDeclaredField("WORKFLOW_ENTITIES");
@@ -89,10 +97,13 @@ class WorkflowSchemaConsistencyTest {
                 .map(entity -> entity.getJavaType())
                 .filter(type -> type.isAnnotationPresent(Table.class)
                         && (type.getAnnotation(Table.class).name().startsWith("workflow")
-                        || type.getAnnotation(Table.class).name().equals("dispatch_confirmation")))
+                         || Set.of("dispatch_confirmation", "resource_ai_agent", "ai_chat_session", "ai_chat_message",
+                                 "ai_team_identity", "ai_team_participant", "ai_team_topic", "ai_team_reception_operation",
+                                 "ai_team_event", "ai_team_message_mention", "ai_team_work_item", "ai_team_run", "ai_team_call", "ai_team_model_input", "ai_team_credential_metadata")
+                                 .contains(type.getAnnotation(Table.class).name())))
                 .collect(Collectors.toSet());
         assertThat(checked).isEqualTo(mapped);
-        assertThat(mapped).hasSize(7);
+        assertThat(mapped).hasSize(21);
     }
 
     @Test
@@ -238,6 +249,32 @@ class WorkflowSchemaConsistencyTest {
     }
 
     // ---------- 辅助 ----------
+    @Test
+    void resourceAndSessionColumnDriftIsDetected() throws Exception {
+        String url = freshMigratedSchema("drift-resource-session");
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("alter table resource_ai_agent drop column display_name");
+            statement.execute("alter table ai_chat_session alter column title varchar(64)");
+        }
+        assertThat(verifyOn(url))
+                .anyMatch(v -> v.contains("resource_ai_agent.display_name") && v.contains("实体有、DDL 无"))
+                .anyMatch(v -> v.contains("ai_chat_session.title") && v.contains("长度不一致"));
+    }
+
+    @Test
+    void teamParticipantAndEventColumnDriftIsDetected() throws Exception {
+        String url = freshMigratedSchema("drift-team-generated");
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("alter table ai_team_participant alter column display_name_snapshot varchar(64)");
+            statement.execute("alter table ai_team_event alter column type varchar(32)");
+        }
+        assertThat(verifyOn(url))
+                .anyMatch(v -> v.contains("ai_team_participant.display_name_snapshot") && v.contains("长度不一致"))
+                .anyMatch(v -> v.contains("ai_team_event.type") && v.contains("长度不一致"));
+    }
+
 
     /** 起一个独占的内存库并跑真实迁移脚本（与生产同一份 DDL） */
     private static String freshMigratedSchema(String dbName) {

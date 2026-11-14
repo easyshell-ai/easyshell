@@ -50,7 +50,7 @@ describe('run detail provenance', () => {
     render(<MemoryRouter initialEntries={['/workflow/run/r1']}><Routes><Route path="/workflow/run/:runId" element={<Monitor />} /></Routes></MemoryRouter>);
     await screen.findByText(/workflow.run.title/);
 
-    fireEvent.click(screen.getByTestId('canvas-node-n1'));
+    fireEvent.click(await screen.findByTestId('canvas-node-n1'));
     expect((await screen.findByTestId('run-node-inspector')).textContent).toContain('canvas-output');
     expect(screen.getByTestId('run-node-inspector').textContent).toContain('n1');
     expect(screen.getByTestId('run-node-inspector').textContent).not.toContain('old-attempt');

@@ -109,7 +109,11 @@ tasks.withType<Test> {
     // 上下文启动与 awaitility 轮询会互相挤。曾经出现过连续两次全量跑里
     // WorkflowApiContractTest 的两条审批用例随机超时（单独跑必过、clean 单跑也过），
     // 是负载抖动而非代码缺陷。限制并行度并保留失败详情，把这层噪声压掉。
-    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 2)
+    // Recycle workers before cached Spring contexts and H2's dynamically compiled
+    // migration triggers exhaust the test JVM during the full suite.
+    maxHeapSize = "1g"
+    forkEvery = 20
     testLogging {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showExceptions = true

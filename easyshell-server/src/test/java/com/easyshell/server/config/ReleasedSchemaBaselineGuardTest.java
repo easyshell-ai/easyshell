@@ -7,6 +7,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -39,14 +41,25 @@ class ReleasedSchemaBaselineGuardTest {
         }
     }
 
-    @Test void completeReleasedDatabaseIsAdoptedAndEmptyDatabaseStillRunsBothSqlMigrations() {
+    @Test void completeReleasedDatabaseIsAdoptedAndEmptyDatabaseRunsAllCurrentSqlMigrations() {
         var legacy = source();
         new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(legacy);
-        assertEquals(3, flyway(legacy).migrate().migrationsExecuted);
+        var legacyFlyway = flyway(legacy);
+        assertEquals(18, legacyFlyway.migrate().migrationsExecuted);
+        assertCurrentMigrationVersions(legacyFlyway);
         assertEquals(1, new JdbcTemplate(legacy).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
         var fresh = source();
-        assertEquals(4, flyway(fresh).migrate().migrationsExecuted);
+        var freshFlyway = flyway(fresh);
+        assertEquals(19, freshFlyway.migrate().migrationsExecuted);
+        assertCurrentMigrationVersions(freshFlyway);
         assertEquals(0, new JdbcTemplate(fresh).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
+    }
+
+    private void assertCurrentMigrationVersions(Flyway flyway) {
+        assertEquals(List.of("1.1.2", "1.2.0", "1.2.1", "1.2.2", "1.2.3", "1.2.4", "1.2.4.1",
+                        "1.2.5", "1.2.5.1", "1.2.6", "1.2.6.1", "1.2.7", "1.2.7.1", "1.2.8",
+                        "1.2.8.1", "1.2.9", "1.2.10", "1.2.11", "1.2.11.1"),
+                Arrays.stream(flyway.info().all()).map(info -> info.getVersion().toString()).distinct().toList());
     }
 
     @Test void proofGuardIsNotAllowedByProductionConstructor() {
@@ -59,11 +72,12 @@ class ReleasedSchemaBaselineGuardTest {
     }
 
     @Test void eachConflictingLiteColumnRefusesBaselineBeforeAnyNewBusinessDdl() {
-        for (String column : new String[]{"execution_user_id", "pending_task_id", "execution_task_id",
+        for (String column : new String[]{"resource_agent_id", "execution_user_id", "pending_task_id", "execution_task_id",
                 "postprocess_state", "postprocess_config_json"}) {
             var source = source(); var jdbc = new JdbcTemplate(source);
             new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(source);
-            String table = column.equals("execution_user_id") ? "ai_scheduled_task" : "ai_inspect_report";
+            String table = column.equals("resource_agent_id") ? "ai_chat_session"
+                    : column.equals("execution_user_id") ? "ai_scheduled_task" : "ai_inspect_report";
             jdbc.execute("ALTER TABLE " + table + " ADD COLUMN " + column
                     + (column.equals("execution_user_id") ? " BIGINT NULL" : " VARCHAR(64) NULL"));
             assertThrows(RuntimeException.class, () -> flyway(source).migrate(), column);
@@ -73,7 +87,7 @@ class ReleasedSchemaBaselineGuardTest {
                     + "'task_target_snapshot_item','workflow_run_provenance','workflow_run_provenance_task',"
                     + "'ai_inspect_report_task_binding','agent_enrollment_token','agent_bound_key','agent_key_challenge',"
                     + "'user_refresh_generation','workflow_recovery_run','workflow_recovery_batch','workflow_recovery_member',"
-                    + "'lite_setup_state','dispatch_confirmation')", Integer.class), column);
+                    + "'lite_setup_state','dispatch_confirmation','resource_ai_agent')", Integer.class), column);
             assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=SCHEMA() "
                     + "AND LOWER(table_name)=? AND LOWER(column_name)=?", Integer.class, table, column),
                     "Rejected migration must preserve the pre-existing column");
@@ -89,5 +103,54 @@ class ReleasedSchemaBaselineGuardTest {
             assertThrows(RuntimeException.class, () -> flyway(source).migrate(), name);
             assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() AND LOWER(table_name)='workflow'", Integer.class));
         }
+    }
+
+    @Test void preExistingResourceTableCannotBeAdoptedAsReleased112() {
+        var source = source();
+        var jdbc = new JdbcTemplate(source);
+        new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(source);
+        jdbc.execute("CREATE TABLE resource_ai_agent(id VARCHAR(64) PRIMARY KEY)");
+        assertThrows(RuntimeException.class, () -> flyway(source).migrate());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() "
+                + "AND LOWER(table_name)='workflow'", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=SCHEMA() "
+                + "AND LOWER(table_name)='ai_chat_session' AND LOWER(column_name)='resource_agent_id'", Integer.class));
+    }
+
+    @Test void everyTeamColumnConflictIsRejectedBeforeBaselineBusinessDdl() {
+        var columns = java.util.Map.of(
+                "ai_chat_session", "mode coordinator_participant_id revision archived_at last_message_seq last_event_seq team_schema_version team_enabled_at runtime_mode",
+                "ai_chat_message", "message_seq topic_id kind reply_to_message_id initiator_user_id payload_schema_version payload_json sender_kind sender_user_id sender_participant_id sender_agent_identity_id sender_producer sender_display_name_snapshot provenance_type reception_operation_id source_event_id legacy_message_id work_item_id run_id call_id consultation_call_id");
+        columns.forEach((table, names) -> {
+            for (String column : names.split(" ")) {
+                var source = source();
+                var jdbc = new JdbcTemplate(source);
+                new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(source);
+                jdbc.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " VARCHAR(64)");
+                assertThrows(RuntimeException.class, () -> flyway(source).migrate(), table + "." + column);
+                assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() "
+                        + "AND LOWER(table_name) IN ('workflow','resource_ai_agent','ai_team_identity')", Integer.class));
+            }
+        });
+    }
+
+    @Test void experimentalCallInputBindingRefusesReleasedBaselineBeforeBusinessDdl() {
+        var source = source();
+        var jdbc = new JdbcTemplate(source);
+        new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(source);
+        jdbc.execute("CREATE TABLE ai_team_call(id VARCHAR(64) PRIMARY KEY, model_input_id VARCHAR(64))");
+        assertThrows(RuntimeException.class, () -> flyway(source).migrate());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() "
+                + "AND LOWER(table_name) IN ('workflow','ai_team_model_input')", Integer.class));
+    }
+
+    @Test void credentialMetadataExperimentCannotBeAdoptedAsReleasedBaseline() {
+        var source = source();
+        var jdbc = new JdbcTemplate(source);
+        new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(source);
+        jdbc.execute("CREATE TABLE ai_team_credential_metadata(config_key VARCHAR(128) PRIMARY KEY)");
+        assertThrows(RuntimeException.class, () -> flyway(source).migrate());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() "
+                + "AND LOWER(table_name)='workflow'", Integer.class));
     }
 }

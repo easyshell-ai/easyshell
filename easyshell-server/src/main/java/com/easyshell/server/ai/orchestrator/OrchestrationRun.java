@@ -23,6 +23,24 @@ public final class OrchestrationRun {
     private boolean failed;
     private boolean quiescent;
     private String response = "";
+    private final java.util.Map<String, TrustedWorkflowDraftResult> trustedToolResults = new java.util.LinkedHashMap<>();
+
+    /** Application invocation identity; provider call IDs belong only to the model protocol. */
+    public String newToolInvocationId() {
+        return "stream-" + java.util.UUID.randomUUID();
+    }
+
+    /** Completed admitted calls may report after cancellation, but never after quiescence. */
+    public synchronized boolean recordTrustedToolResult(TrustedWorkflowDraftResult result) {
+        if (result == null || !result.isInvocationResult() || quiescent || trustedToolResults.containsKey(result.getCallId())
+                || trustedToolResults.size() >= TrustedWorkflowDraftResult.MAX_RESULTS) return false;
+        trustedToolResults.put(result.getCallId(), result);
+        return true;
+    }
+
+    public synchronized java.util.List<TrustedWorkflowDraftResult> trustedToolResults() {
+        return java.util.List.copyOf(trustedToolResults.values());
+    }
 
     public static OrchestrationRun current() { return CURRENT.get(); }
     public synchronized boolean isCancelled() { return cancelled; }

@@ -47,7 +47,7 @@ import java.util.Map;
  * 逐字段比对：列名集合、可空性、VARCHAR 长度、主键、唯一键、索引。任何不一致立即抛异常，
  * 让进程 fail-fast 起不来，而不是带着隐性漂移运行。</p>
  *
- * <p>范围说明（刻意为之）：只校验 Flyway 纳管的工作流 JPA 表；存量表的 schema 一致性继续由
+ * <p>范围说明（刻意为之）：校验 Flyway 纳管的工作流、资源身份与会话 JPA 表；其他存量表的 schema 一致性继续由
  * ddl-auto 自己保证。SQL 类型名不做逐字比对——MySQL 报 MEDIUMTEXT、H2(MODE=MySQL) 对同一列
  * 报 CHARACTER VARYING，逐字比会产生方言误报；类型级校验留给 M2 的全局 Hibernate validate。</p>
  */
@@ -55,11 +55,25 @@ import java.util.Map;
 @Component
 public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
 
-    /** Flyway 纳管的工作流 JPA 实体（顺序即校验顺序） */
+    /** Flyway 纳管的 JPA 实体（顺序即校验顺序）。历史字段名保留，供清单哨兵检查。 */
     private static final List<Class<?>> WORKFLOW_ENTITIES = List.of(
             Workflow.class, WorkflowVersion.class, WorkflowRun.class,
             WorkflowNodeRun.class, WorkflowApproval.class, WorkflowDispatchApprovalBinding.class,
-            com.easyshell.server.model.entity.DispatchConfirmation.class);
+            com.easyshell.server.model.entity.DispatchConfirmation.class,
+            com.easyshell.server.ai.resource.ResourceAgent.class,
+            com.easyshell.server.ai.model.entity.AiChatSession.class,
+            com.easyshell.server.ai.model.entity.AiChatMessage.class,
+            com.easyshell.server.ai.team.entity.AiTeamIdentity.class,
+            com.easyshell.server.ai.team.entity.AiTeamParticipant.class,
+            com.easyshell.server.ai.team.entity.AiTeamTopic.class,
+            com.easyshell.server.ai.team.entity.AiTeamReceptionOperation.class,
+            com.easyshell.server.ai.team.entity.AiTeamEvent.class,
+            com.easyshell.server.ai.team.entity.AiTeamMessageMention.class,
+            com.easyshell.server.ai.team.entity.AiTeamWorkItem.class,
+            com.easyshell.server.ai.team.entity.AiTeamRun.class,
+            com.easyshell.server.ai.team.entity.AiTeamCall.class,
+            com.easyshell.server.ai.team.entity.AiTeamModelInput.class,
+            com.easyshell.server.ai.team.credential.AiTeamCredentialMetadata.class);
 
     private final DataSource dataSource;
 

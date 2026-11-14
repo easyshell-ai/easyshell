@@ -200,6 +200,12 @@ class WorkflowMigrationH2Test {
     @Test
     @DisplayName("flyway_schema_history 每个 version 可追溯 SQL 资源或 Java migration 类（F3-③）")
     void schemaHistory_versionsResolveToScriptFiles() throws Exception {
+        assertThat(java.util.Arrays.stream(flyway.info().applied())
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(13);
+        assertThat(java.util.Arrays.stream(flyway.info().applied())
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
+                .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.11.1");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;
@@ -236,6 +242,61 @@ class WorkflowMigrationH2Test {
     void migrationScripts_neverTouchLegacyTables() throws Exception {
         for (Resource script : migrationScripts()) {
             if ("V1_1_2__released_schema.sql".equals(script.getFilename())) continue;
+            Map<String, String> reviewedAdditions = Map.of(
+                    "V1_2_9__cluster_membership_revision.sql", "c102b051b2f4e203ce5cc95b95b550b752ba6f900f218a2e815b87244faf625e",
+                    "V1_2_10__server_tool_results.sql", "142688e242a8b784afb2c08b4702953b9009377c1cf6843b7f61731950b6e8e2",
+                    "V1_2_11__agent_team_bound_facts.sql", "bf3e77dff84974e2afb3c2240fbe85287e0b136d88d326334ac0521fb5c28220");
+            if (reviewedAdditions.containsKey(script.getFilename())) {
+                String reviewed = stripComments(readScript(script));
+                assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
+                        .as("Exact reviewed additive membership, trusted result or bound scope migration: %s", script.getFilename())
+                        .isEqualTo(reviewedAdditions.get(script.getFilename()));
+                continue;
+            }
+            if ("V1_2_8__agent_team_one_round_consultation.sql".equals(script.getFilename())) {
+                String reviewed = stripComments(readScript(script));
+                assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
+                        .as("V1_2_8 exact approved one-round columns, generated keys and relations")
+                        .isEqualTo("e237db5a96111d77f32c2b171c5ffeb8acee277e01e74d8eb61219eef295867b");
+                continue;
+            }
+            if ("V1_2_7__agent_team_credential_metadata.sql".equals(script.getFilename())) {
+                String reviewed = stripComments(readScript(script));
+                assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
+                        .as("V1_2_7 exact approved non-secret three-column credential metadata")
+                        .isEqualTo("c5ca6a6d1d36f97ebe8da758722f21a1885c6b97c46c6ef1fc4b9ca61d97094f");
+                continue;
+            }
+            if ("V1_2_6__agent_team_model_input.sql".equals(script.getFilename())) {
+                String reviewed = stripComments(readScript(script));
+                assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
+                        .as("V1_2_6 exact approved model input snapshot and call binding")
+                        .isEqualTo("626d82c92df64eb2ece3e2da89dd834f29401147380b946e99f94e681b570faf");
+                continue;
+            }
+            if ("V1_2_5__agent_team_execution_ledger.sql".equals(script.getFilename())) {
+                String reviewed = stripComments(readScript(script));
+                assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
+                        .as("V1_2_5 exact approved root MODEL ledger and message relations")
+                        .isEqualTo("07614d4fe33a30b907c4124264893cc79e919452c3460cc2fe5dfa6ed7551957");
+                continue;
+            }
+            if ("V1_2_4__agent_team_foundation.sql".equals(script.getFilename())) {
+                // Exact reviewed DDL, including CHECK literals and nullable composite FKs.
+                // Any extra legacy write/ALTER/index (or author backfill) changes this digest.
+                // Hash stripComments output: Java split discards trailing empty lines.
+                String reviewed = stripComments(readScript(script));
+                assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
+                        .as("V1_2_4 exact approved additive schema; re-review any SQL change")
+                        .isEqualTo("e6c09d46f67698441614864139e64fb6f2d4e19ae8ad2fe42eed703ee7123b33");
+                continue;
+            }
             // String literals may name legacy tables in read-only metadata queries.
             String sql = stripComments(readScript(script)).replaceAll("'(?:''|[^'])*'", "''");
             String withoutApprovedAdditions = sql.replaceAll("(?i)alter\\s+table\\s+ai_scheduled_task\\s+add\\s+column\\s+execution_user_id\\s+bigint\\s+null\\s*;", "")
@@ -266,6 +327,16 @@ class WorkflowMigrationH2Test {
                 assertThat(withoutApprovedAdditions).contains(approvedBackfill);
                 withoutApprovedAdditions = withoutApprovedAdditions.replace(approvedBackfill, "");
             }
+            if ("V1_2_3__resource_ai_agent.sql".equals(script.getFilename())) {
+                for (String approved : List.of(
+                        "ALTER TABLE ai_chat_session ADD COLUMN resource_agent_id varchar(64) NULL;",
+                        "CREATE INDEX idx_ai_chat_session_resource ON ai_chat_session (resource_agent_id);",
+                        "ALTER TABLE ai_chat_session ADD CONSTRAINT fk_ai_chat_session_resource\n"
+                                + "    FOREIGN KEY (resource_agent_id) REFERENCES resource_ai_agent(id) ON DELETE RESTRICT ON UPDATE RESTRICT;")) {
+                    assertThat(withoutApprovedAdditions).contains(approved);
+                    withoutApprovedAdditions = withoutApprovedAdditions.replace(approved, "");
+                }
+            }
             assertThat(withoutApprovedAdditions).as("%s 除明确的lite新增字段外不得ALTER", script.getFilename()).doesNotContainPattern("(?i)\\balter\\b");
             assertThat(sql).as("%s 不得包含 DROP", script.getFilename()).doesNotContainPattern("(?i)\\bdrop\\b");
             for (String legacy : LEGACY_TABLES) {
@@ -273,6 +344,8 @@ class WorkflowMigrationH2Test {
                         .doesNotContainPattern("(?i)\\b(?:create|alter|drop|truncate)\\s+table\\s+"
                                 + "(?:if\\s+(?:not\\s+)?exists\\s+)?(?:`?\\w+`?\\.)?`?" + legacy + "`?\\b")
                         .doesNotContainPattern("(?i)\\b(?:insert\\s+into|update|delete\\s+from)\\s+"
+                                + "(?:`?\\w+`?\\.)?`?" + legacy + "`?\\b")
+                        .doesNotContainPattern("(?i)\\bcreate\\s+(?:unique\\s+)?index\\s+`?\\w+`?\\s+on\\s+"
                                 + "(?:`?\\w+`?\\.)?`?" + legacy + "`?\\b");
             }
         }

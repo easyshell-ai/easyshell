@@ -21,6 +21,11 @@ public class ToolSetSelector {
 
     private final AgenticConfigService configService;
 
+    // Preserve these capabilities across classifications only when trusted wiring registered them.
+    private static final Set<String> WORKFLOW_DRAFT_TOOLS = Set.of(
+            "createWorkflowDraft", "readWorkflow", "validateWorkflowDefinition", "saveWorkflowDraft"
+    );
+
     // Universal tools available to all task types (always included)
     private static final Set<String> UNIVERSAL_TOOLS = Set.of(
             "getCurrentTime", "parseTime", "timeDiff",
@@ -77,7 +82,8 @@ public class ToolSetSelector {
         ToolCallback[] filtered = Arrays.stream(allTools)
                 .filter(t -> {
                     String name = t.getToolDefinition().name();
-                    return whitelist.contains(name) || UNIVERSAL_TOOLS.contains(name);
+                    return whitelist.contains(name) || UNIVERSAL_TOOLS.contains(name)
+                            || WORKFLOW_DRAFT_TOOLS.contains(name);
                 })
                 .toArray(ToolCallback[]::new);
 

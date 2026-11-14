@@ -50,17 +50,44 @@ interface FrameSample {
   dt: number;
 }
 
-test('画布性能：100 节点 / 150 边拖拽帧时间不高于空闲基线的 1.6 倍', async ({ page }) => {
+test('画布性能：100 节点 / 150 边拖拽帧时间不高于空闲基线的 1.6 倍', async ({ page }, info) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (error) => pageErrors.push(error));
 
-  await bootstrap(page, 'dark');
+  const theme = info.project.name.startsWith('light') ? 'light' : 'dark';
+  await bootstrap(page, theme);
   await page.goto('/workflow/editor/3');
   await waitStable(page);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 
   const nodes = page.locator('.react-flow__node');
   await expect.poll(async () => nodes.count(), { timeout: 10_000 }).toBeGreaterThanOrEqual(20);
   console.log(`图已加载：可见节点 ${await nodes.count()} / 100，边 ${await page.locator('.react-flow__edge').count()} / 150`);
+
+  // 使用真实 wheel 事件设置 100% 缩放；不能直接改 DOM transform 绕过 React Flow 状态。
+  const canvas = page.getByTestId('workflow-canvas');
+  const viewport = canvas.locator('.react-flow__viewport');
+  const zoom = () => viewport.evaluate((element) => new DOMMatrixReadOnly(getComputedStyle(element).transform).a);
+  const canvasBox = await canvas.boundingBox();
+  expect(canvasBox).not.toBeNull();
+  await page.mouse.move(canvasBox!.x + canvasBox!.width / 2, canvasBox!.y + canvasBox!.height / 2);
+  // @xyflow/system 的 pixel-mode wheelDelta = -deltaY * 0.002，d3 按 2^delta 缩放。
+  await page.mouse.wheel(0, Math.log2(await zoom()) / 0.002);
+  await expect.poll(zoom).toBeCloseTo(1, 4);
+
+  // onlyRenderVisibleElements 不保证首个挂载节点未被画布裁切。
+  const targetId = await nodes.evaluateAll((elements) => {
+    const canvas = document.querySelector('[data-testid="workflow-canvas"]')!.getBoundingClientRect();
+    return elements.find((node) => {
+      const rect = node.getBoundingClientRect();
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      return rect.left >= canvas.left + 20 && rect.top >= canvas.top + 20 &&
+        rect.right + 240 <= canvas.right - 20 && rect.bottom + 80 <= canvas.bottom - 20 &&
+        document.elementFromPoint(x, y)?.closest('.react-flow__node') === node;
+    })?.getAttribute('data-id');
+  });
+  expect(targetId, '100% zoom must expose a fully visible, hittable node with room to drag').toBeTruthy();
+  const target = canvas.locator(`.react-flow__node[data-id="${targetId}"]`);
 
   // 帧采样器
   await page.evaluate(() => {
@@ -105,7 +132,6 @@ test('画布性能：100 节点 / 150 边拖拽帧时间不高于空闲基线的
   const idleP95 = p95(idle);
   console.log(`空闲帧时间：frames=${idle.length} median=${idleMedian.toFixed(2)}ms p95=${idleP95.toFixed(2)}ms`);
 
-  const target = nodes.first();
   const nodePosition = () => target.evaluate((node) => {
     const transform = new DOMMatrixReadOnly(getComputedStyle(node).transform);
     return { x: transform.m41, y: transform.m42 };
@@ -115,6 +141,10 @@ test('画布性能：100 节点 / 150 边拖拽帧时间不高于空闲基线的
   expect(box).not.toBeNull();
   const startX = box!.x + box!.width / 2;
   const startY = box!.y + box!.height / 2;
+  expect(await page.evaluate(({ x, y }) =>
+    document.elementFromPoint(x, y)?.closest('.react-flow__node')?.getAttribute('data-id'),
+  { x: startX, y: startY })).toBe(targetId);
+  console.log(`拖拽目标：id=${targetId} zoom=${await zoom()} position=${JSON.stringify(initialPosition)}`);
 
   const startedAt = await page.evaluate(() => performance.now());
   await page.mouse.move(startX, startY);

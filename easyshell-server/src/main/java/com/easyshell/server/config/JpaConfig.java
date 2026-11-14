@@ -9,7 +9,10 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 @EnableJpaRepositories(basePackages = {
         "com.easyshell.server.repository",
         "com.easyshell.server.ai.repository",
-        "com.easyshell.server.ai.agent"
+        "com.easyshell.server.ai.agent",
+        "com.easyshell.server.ai.resource",
+        "com.easyshell.server.ai.team.repository",
+        "com.easyshell.server.ai.team.credential"
 })
 public class JpaConfig {
 }
