@@ -15,7 +15,6 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Sinks;
 
 import java.util.*;
 
@@ -88,12 +87,13 @@ public class CopilotResponsesChatModel implements ChatModel {
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(requestJson)
                 .retrieve()
+                .onStatus(status -> status.isError(), response -> response.releaseBody()
+                        .thenReturn(new ResponsesApiException("Copilot Responses API HTTP request failed")))
                 .bodyToFlux(String.class)
                 .flatMap(this::parseSSELine)
-                .onErrorResume(e -> {
-                    log.error("Copilot Responses API streaming error: {}", e.getMessage(), e);
-                    return Flux.error(e);
-                });
+                // Neither exception messages nor causes may retain upstream response bodies.
+                .onErrorMap(e -> e instanceof ResponsesApiException ? e
+                        : new ResponsesApiException("Copilot Responses API stream failed"));
     }
 
     private Flux<ChatResponse> parseSSELine(String line) {
@@ -153,21 +153,20 @@ public class CopilotResponsesChatModel implements ChatModel {
                     }
                     yield Flux.empty();
                 }
-                case "response.completed", "response.failed" -> {
-                    if ("response.failed".equals(eventType)) {
-                        String errorMsg = event.at("/response/error/message").asText(
-                                event.at("/error/message").asText("Unknown Responses API error"));
-                        log.error("Copilot Responses API returned error: {}", errorMsg);
-                        AssistantMessage msg = new AssistantMessage("[Error] " + errorMsg);
-                        yield Flux.just(new ChatResponse(List.of(new Generation(msg))));
-                    }
-                    yield Flux.empty();
-                }
+                case "response.failed", "error" -> Flux.error(
+                        new ResponsesApiException("Copilot Responses API response failed"));
+                case "response.completed" -> Flux.empty();
                 default -> Flux.empty();
             };
         } catch (Exception e) {
-            log.trace("Failed to parse Responses API SSE event: {}", data, e);
-            return Flux.empty();
+            return Flux.error(new ResponsesApiException("Copilot Responses API event is invalid"));
+        }
+    }
+
+    /** Stable public failure type, deliberately containing no upstream payload or cause. */
+    public static final class ResponsesApiException extends RuntimeException {
+        private ResponsesApiException(String message) {
+            super(message);
         }
     }
 
