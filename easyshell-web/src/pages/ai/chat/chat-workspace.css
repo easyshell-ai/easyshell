@@ -280,3 +280,14 @@
 .workspace-info-heading { margin-bottom: 18px; padding-bottom: 10px; border-bottom: 1px solid var(--es-color-border-secondary); }
 .workspace-info-block > .ant-typography { font-size: 0.72rem; letter-spacing: 0.01em; }
 .workspace-info-block > div { font-size: 0.8rem; }
+
+/* Structured questions above the composer. */
+.workspace-questions-dock { padding: 0 28px 8px; display: flex; flex-direction: column; gap: 8px; max-height: 42vh; overflow-y: auto; }
+.workspace-question-card { border: 1px solid var(--es-color-border); border-left: 3px solid var(--es-color-primary); border-radius: 8px; padding: 10px 12px; background: var(--es-color-bg-container); }
+.workspace-question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; font-size: 0.82rem; margin-bottom: 6px; }
+.workspace-question-text { font-size: 0.9rem; line-height: 1.55; margin-bottom: 8px; overflow-wrap: anywhere; }
+.workspace-question-options { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.workspace-question-option { border: 1px solid var(--es-color-border); background: transparent; color: var(--es-color-text); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 0.8rem; cursor: pointer; }
+.workspace-question-option.is-selected { border-color: var(--es-color-primary); background: var(--es-color-primary-bg, var(--es-color-fill-tertiary)); }
+.workspace-question-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+@media (max-width: 600px) { .workspace-questions-dock { padding-inline: 12px; } }

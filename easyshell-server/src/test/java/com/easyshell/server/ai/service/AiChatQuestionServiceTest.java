@@ -1,0 +1,96 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class AiChatQuestionServiceTest {
+    private JdbcTemplate jdbc;
+    private AiChatQuestionService service;
+    private final LiteUserAccess users = mock(LiteUserAccess.class);
+    private final AiSessionAccess access = mock(AiSessionAccess.class);
+    private final AuditLogService audit = mock(AuditLogService.class);
+    private final QuestionWaiter waiter = new QuestionWaiter();
+    private final AiChatSession session = new AiChatSession();
+
+    @BeforeEach void setup() {
+        var source = new DriverManagerDataSource("jdbc:h2:mem:questions-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        jdbc = new JdbcTemplate(source);
+        jdbc.execute("CREATE TABLE ai_chat_session(id varchar PRIMARY KEY, parent_session_id varchar)");
+        jdbc.execute("CREATE TABLE ai_chat_run_snapshot(session_id varchar, run_id varchar, finished boolean, created_at timestamp)");
+        db.support.ChatQuestionSchema.DDL.forEach(jdbc::execute);
+        var user = new User(); user.setId(1L); user.setUsername("operator"); user.setStatus(1);
+        when(users.requireActive(1L)).thenReturn(user);
+        when(access.requireReadable(anyString(), eq(1L))).thenReturn(session);
+        service = new AiChatQuestionService(jdbc, new ObjectMapper(), users, access, audit,
+                new SensitiveDataFilter(), waiter, new DataSourceTransactionManager(source));
+    }
+
+    @Test void questionBlocksThenReturnsTheAtomicAnswer() throws Exception {
+        var context = new AiToolContext(1L, "ip", "chat_1", new AiToolContext.Global());
+        var future = CompletableFuture.supplyAsync(() -> service.ask(context, "Which host?",
+                List.of("a", "b"), false, true, true, 30));
+        String id = null;
+        for (int i = 0; i < 50 && id == null; i++) {
+            Thread.sleep(20);
+            id = jdbc.query("SELECT id FROM ai_chat_question WHERE state='PENDING'", rs -> rs.next() ? rs.getString(1) : null);
+        }
+        assertThat(id).isNotNull();
+        var view = service.answer(id, new AiChatQuestionService.AnswerRequest(
+                "ANSWER", List.of("b"), "because it is the target", 1), 1L, "ip");
+        assertThat(view.state()).isEqualTo("ANSWERED");
+        assertThat(view.answerValues()).containsExactly("b");
+        assertThat(future.get(5, TimeUnit.SECONDS)).contains("\"status\":\"ANSWERED\"")
+                .contains("because it is the target");
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id=?", String.class, id))
+                .isEqualTo("ANSWERED");
+    }
+
+    @Test void answerRejectsWrongVersionAndInvalidOptionWithoutChangingTheRow() {
+        insert("q1", "chat_1", "PENDING", "{\"options\":[\"a\",\"b\"],\"multiple\":false,\"allowText\":true,\"allowSkip\":true}");
+        assertThatThrownBy(() -> service.answer("q1", new AiChatQuestionService.AnswerRequest(
+                "ANSWER", List.of("c"), null, 1), 1L, "ip")).hasMessage("QUESTION_OPTION_INVALID");
+        assertThatThrownBy(() -> service.answer("q1", new AiChatQuestionService.AnswerRequest(
+                "ANSWER", List.of("a"), null, 2), 1L, "ip")).hasMessage("QUESTION_VERSION_CONFLICT");
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
+                .isEqualTo("PENDING");
+    }
+
+    @Test void listIsScopedToTheSessionTreeAndSkipsExpiredRows() {
+        jdbc.update("INSERT INTO ai_chat_session(id,parent_session_id) VALUES('chat_1',NULL),('child','chat_1'),('other',NULL)");
+        insert("q1", "chat_1", "PENDING", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
+        insert("q2", "child", "PENDING", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
+        insert("q3", "other", "PENDING", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
+        when(access.requireReadable("chat_1", 1L)).thenReturn(session);
+        assertThat(service.list("chat_1", 1L, true)).extracting(AiChatQuestionService.QuestionView::id)
+                .containsExactly("q1", "q2");
+        assertThat(service.list("chat_1", 1L, false)).extracting(AiChatQuestionService.QuestionView::id)
+                .containsExactly("q1");
+    }
+
+    private void insert(String id, String sessionId, String state, String schema) {
+        jdbc.update("INSERT INTO ai_chat_question(id,session_id,request_type,question_text,schema_json,state,"
+                        + "request_version,expires_at) VALUES(?,?,?,?,?,?,1,DATEADD('SECOND',300,CURRENT_TIMESTAMP))",
+                id, sessionId, "ASK", "question " + id, schema, state);
+    }
+}

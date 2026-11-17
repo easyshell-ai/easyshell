@@ -3207,4 +3207,16 @@
     "executionPlan": "执行计划",
     "noData": "没有可展示的过程数据"
   }
+,
+  "questions": {
+      "title": "需要你的回答",
+      "fromChild": "子 Agent 需要你的回答",
+      "multiple": "多选",
+      "single": "单选",
+      "textPlaceholder": "补充说明（可选）",
+      "text": "回答文本",
+      "submit": "提交回答",
+      "skip": "跳过",
+      "reject": "拒绝"
+  }
 }

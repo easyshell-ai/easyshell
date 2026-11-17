@@ -27,6 +27,7 @@ public final class PlanToolPolicy {
         SCOPED_OPERATIONS("getTaskStatus", "getTaskOutput"),
         // This origin must only wrap DelegateTaskTool.forContext: children inherit the ceiling.
         TRUSTED_DELEGATION("delegateTask"),
+        USER_QUESTION("askUser"),
         DELEGATED_RESULT("getTaskResult"),
         TIME("getCurrentTime", "parseTime", "timeDiff"),
         CALCULATOR("calculate", "convertStorageUnit"),

@@ -3208,4 +3208,16 @@
     "executionPlan": "Execution plan",
     "noData": "No process data to show"
   }
+,
+  "questions": {
+      "title": "Your answer is needed",
+      "fromChild": "A subagent needs your answer",
+      "multiple": "Multiple choice",
+      "single": "Single choice",
+      "textPlaceholder": "Additional notes (optional)",
+      "text": "Answer text",
+      "submit": "Submit answer",
+      "skip": "Skip",
+      "reject": "Reject"
+  }
 }

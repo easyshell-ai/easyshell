@@ -14,6 +14,8 @@ import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { useResourceSessionAdmission } from './useResourceSessionAdmission';
 import { useSessionApprovals } from '../../../hooks/useSessionApprovals';
 import SessionInfoPanel from './SessionInfoPanel';
+import ChatQuestionsDock from './ChatQuestionsDock';
+import { useChatQuestions } from '../../../hooks/useChatQuestions';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatTrace } from '../../../api/ai';
@@ -36,6 +38,7 @@ const AiChat: React.FC = () => {
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
   const sessionApprovals = useSessionApprovals(chat.currentSessionId, chat.isStreaming);
+  const chatQuestions = useChatQuestions(chat.currentSessionId, chat.isStreaming);
   useEffect(() => { setTraceProcess(null); }, [chat.currentSessionId]);
   const openSessionTrace = async () => {
     const sessionId = chat.currentSessionId;
@@ -680,6 +683,8 @@ const AiChat: React.FC = () => {
             running={chat.isStreaming} onOpenSession={handleSelectSession} />
         </div>
 
+        <ChatQuestionsDock questions={chatQuestions.questions} currentSessionId={chat.currentSessionId}
+          answering={chatQuestions.answering} onDecide={chatQuestions.decide} />
         {childReadOnly ? <div className="workspace-input" style={{ padding: 16 }}>
           <span>{t('workspace.childReadOnly', { defaultValue: '子 Agent 会话只读，请在主会话中调整任务。' })}</span>
           <Button danger disabled={!chat.isStreaming} onClick={chat.handleStop} style={{ marginInlineStart: 12 }}>

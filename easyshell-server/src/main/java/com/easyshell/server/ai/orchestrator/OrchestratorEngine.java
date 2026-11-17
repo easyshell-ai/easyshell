@@ -87,6 +87,7 @@ public class OrchestratorEngine {
     private final SubAgentTool subAgentTool;
     private final DelegateTaskTool delegateTaskTool;
     private final GetTaskResultTool getTaskResultTool;
+    private final AskUserTool askUserTool;
     private final WorkflowDraftTool workflowDraftTool;
     private final PlanExecutor planExecutor;
     private final PlanConfirmationManager planConfirmationManager;
@@ -189,6 +190,7 @@ public class OrchestratorEngine {
             SubAgentTool subAgentTool,
             @Lazy DelegateTaskTool delegateTaskTool,
             GetTaskResultTool getTaskResultTool,
+            AskUserTool askUserTool,
             WorkflowDraftTool workflowDraftTool,
             @Lazy PlanExecutor planExecutor,
             PlanConfirmationManager planConfirmationManager,
@@ -227,6 +229,7 @@ public class OrchestratorEngine {
         this.subAgentTool = subAgentTool;
         this.delegateTaskTool = delegateTaskTool;
         this.getTaskResultTool = getTaskResultTool;
+        this.askUserTool = askUserTool;
         this.workflowDraftTool = workflowDraftTool;
         this.planExecutor = planExecutor;
         this.planConfirmationManager = planConfirmationManager;
@@ -753,6 +756,7 @@ public class OrchestratorEngine {
             register(callbacks, context, Origin.SCOPED_READ, scopedReadTools.createBound(context));
             register(callbacks, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
             register(callbacks, context, Origin.DELEGATED_RESULT, ToolCallbacks.from(getTaskResultTool.forContext(context)));
+            register(callbacks, context, Origin.USER_QUESTION, ToolCallbacks.from(askUserTool.forContext(context)));
             if (workspaceOperations != null) register(callbacks, context, Origin.SCOPED_OPERATIONS, workspaceOperations.callbacks(context));
             return callbacks.toArray(ToolCallback[]::new);
         }
@@ -780,6 +784,7 @@ public class OrchestratorEngine {
         register(result, context, Origin.SCHEDULES, ToolCallbacks.from(scheduledTaskTool.forUser(user, ip)));
         register(result, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
         register(result, context, Origin.DELEGATED_RESULT, ToolCallbacks.from(getTaskResultTool.forContext(context)));
+        register(result, context, Origin.USER_QUESTION, ToolCallbacks.from(askUserTool.forContext(context)));
         register(result, context, Origin.TIME, ToolCallbacks.from(dateTimeTool));
         register(result, context, Origin.CALCULATOR, ToolCallbacks.from(calculatorTool));
         register(result, context, Origin.TEXT, ToolCallbacks.from(textProcessTool));
@@ -826,6 +831,7 @@ public class OrchestratorEngine {
                 dataFormatTool, encodingTool
         ));
         tools.add(knowledgeBaseTool);
+        if (context != null) tools.add(askUserTool.forContext(context));
         return tools.toArray();
     }
 

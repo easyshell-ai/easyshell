@@ -1,0 +1,35 @@
+import request from './request';
+import type { ApiResponse } from '../types';
+
+export interface ChatQuestion {
+  id: string;
+  sessionId: string;
+  runId?: string | null;
+  question: string;
+  options: string[];
+  multiple: boolean;
+  allowText: boolean;
+  allowSkip: boolean;
+  state: 'PENDING' | 'ANSWERED' | 'REJECTED' | 'SKIPPED' | 'EXPIRED' | 'CANCELLED';
+  version: number;
+  createdAt: string;
+  expiresAt: string;
+  answerValues?: string[];
+  answerText?: string | null;
+  resolvedBy?: number | null;
+}
+
+export interface ChatQuestionDecision {
+  action: 'ANSWER' | 'SKIP' | 'REJECT';
+  values?: string[];
+  text?: string;
+  expectedVersion: number;
+}
+
+export function getChatQuestions(sessionId: string, includeDescendants = true): Promise<ApiResponse<ChatQuestion[]>> {
+  return request.get('/v1/ai/chat/questions', { params: { sessionId, includeDescendants } });
+}
+
+export function decideChatQuestion(questionId: string, decision: ChatQuestionDecision): Promise<ApiResponse<ChatQuestion>> {
+  return request.post(`/v1/ai/chat/questions/${encodeURIComponent(questionId)}/answer`, decision);
+}

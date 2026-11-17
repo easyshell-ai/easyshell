@@ -27,7 +27,7 @@ public class ToolSetSelector {
     );
 
     // Classification never grants capabilities: retain only server-registered coordination tools.
-    private static final Set<String> COORDINATION_TOOLS = Set.of("delegateTask", "getTaskResult");
+    private static final Set<String> COORDINATION_TOOLS = Set.of("delegateTask", "getTaskResult", "askUser");
 
     // Universal tools available to all task types (always included)
     private static final Set<String> UNIVERSAL_TOOLS = Set.of(
