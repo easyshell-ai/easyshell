@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Input, Spin, Empty, Popconfirm, Tooltip, Dropdown, Modal, message, theme } from 'antd';
-import { PlusOutlined, DeleteOutlined, SearchOutlined, FolderOutlined, MoreOutlined } from '@ant-design/icons';
+import { Button, Input, Spin, Empty, Popconfirm, Tooltip, Dropdown, Modal, Tag, message, theme } from 'antd';
+import { PlusOutlined, DeleteOutlined, SearchOutlined, FolderOutlined, MoreOutlined, CaretRightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { AiChatSession } from '../../../types';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
-import { readRecentSessionIds, subscribeRecentSessions } from '../../../utils/recentSessions';
+import { readRecentSessions, subscribeRecentSessions } from '../../../utils/recentSessions';
 import { exportSessionMarkdown } from '../../../utils/sessionExport';
 import './chat-workspace.css';
 
@@ -42,8 +42,35 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const [renameTarget, setRenameTarget] = useState<AiChatSession | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [limits, setLimits] = useState<Record<string, number>>({});
-  const [recentIds, setRecentIds] = useState<string[]>(() => readRecentSessionIds());
-  useEffect(() => subscribeRecentSessions(() => setRecentIds(readRecentSessionIds())), []);
+  const [recentEntries, setRecentEntries] = useState(() => readRecentSessions());
+  const [sections, setSections] = useState<{ recent: boolean; all: boolean }>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('easyshell-sidebar-sections') || 'null');
+      return { recent: saved?.recent !== false, all: saved?.all !== false };
+    } catch { return { recent: true, all: true }; }
+  });
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => subscribeRecentSessions(() => setRecentEntries(readRecentSessions())), []);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const toggleSection = (key: 'recent' | 'all') => {
+    setSections(previous => {
+      const next = { ...previous, [key]: !previous[key] };
+      try { localStorage.setItem('easyshell-sidebar-sections', JSON.stringify(next)); } catch { /* optional preference */ }
+      return next;
+    });
+  };
+  const formatElapsed = (startedAt: number | null | undefined) => {
+    if (!startedAt) return '';
+    const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+    if (seconds > 7 * 86400) return '';
+    if (seconds < 60) return `${seconds}s`;
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+    return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  };
   const DEFAULT_SESSION_LIMIT = 5;
   const limited = (key: string, list: AiChatSession[]) => {
     const currentIndex = currentSessionId ? list.findIndex(session => session.id === currentSessionId) : -1;
@@ -64,6 +91,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const roots = sessions.filter(session => !isChild(session));
   const activeRoots = roots.filter(session => !session.archivedAt);
   const archivedRoots = roots.filter(session => !!session.archivedAt);
+  const recentIds = recentEntries.map(entry => entry.id);
+  const recentStartedAt = new Map(recentEntries.map(entry => [entry.id, entry.at]));
   const recentSet = new Set(recentIds);
   const recentSessions = recentIds.map(id => activeRoots.find(session => session.id === id))
     .filter((session): session is AiChatSession => !!session);
@@ -75,13 +104,20 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   };
   // Children stay reachable from the transcript's child panel, never as ordinary project roots.
   const visibleRecentSessions = recentSessions.filter(matches);
-  const renderSession = (session: AiChatSession, archived = false) => (
+  const renderSession = (session: AiChatSession, archived = false) => {
+    const status = statuses.get(session.id);
+    const running = isRunning(session);
+    const elapsed = running ? formatElapsed(status?.startedAtEpochMs ?? recentStartedAt.get(session.id)) : '';
+    return (
     <div key={session.id} className="workspace-session" style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius }}>
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
         <span className="workspace-session-title">{maskChatSecrets(session.title)}</span>{' '}
-        {(isRunning(session) || (workspaceStatusState === 'ready' && statuses.has(session.id)
-          && statuses.get(session.id)?.aggregateRunStatus !== 'IDLE')) && <span className="workspace-session-date">
-          {t(`workspace.runStatus.${isRunning(session) ? 'RUNNING' : statuses.get(session.id)?.aggregateRunStatus}`)}
+        {running && <span className="workspace-session-running">
+          <span className="workspace-running-dot" aria-hidden="true" />
+          {t('workspace.runStatus.RUNNING')}{elapsed ? ` · ${elapsed}` : ''}
+        </span>}
+        {!running && workspaceStatusState === 'ready' && status && status.aggregateRunStatus !== 'IDLE' && <span className="workspace-session-date">
+          {t(`workspace.runStatus.${status.aggregateRunStatus}`)}
         </span>}
         <span className="workspace-session-date" style={{ color: token.colorTextTertiary }}>{session.updatedAt}</span>
       </button>
@@ -100,6 +136,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
       </Popconfirm>
     </div>
   );
+  };
   const sessionGroups = (groups ?? [{ key: 'global', title: t('workspace.globalSessions'), sessions: roots }])
     .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt
       && !recentSet.has(session.id)) }));
@@ -112,50 +149,68 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           placeholder={t('workspace.searchSessions', { defaultValue: '搜索会话' })} style={{ marginTop: token.marginSM }} />
       </div>
       <div className="ai-chat-sidebar-list">
-        {visibleRecentSessions.length > 0 && <section aria-label={t('workspace.inProgress')}>
-          <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.inProgress')}</div>
-          {visibleRecentSessions.slice(0, 5).map(session => renderSession(session))}
+        {visibleRecentSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.inProgress')}>
+          <button type="button" className="workspace-section-toggle" aria-expanded={sections.recent || !!search.trim()}
+            onClick={() => toggleSection('recent')}>
+            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.recent || !!search.trim() ? 90 : 0} />
+            <span>{t('workspace.inProgress')}</span>
+            <Tag>{visibleRecentSessions.length}</Tag>
+            {visibleRecentSessions.some(isRunning) && <span className="workspace-running-dot" aria-hidden="true" />}
+          </button>
+          {(sections.recent || !!search.trim()) && <div className="workspace-sidebar-section-body">
+            {visibleRecentSessions.slice(0, 5).map(session => renderSession(session))}
+          </div>}
         </section>}
-        {children}
-        {workspaceStatusState === 'error' && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}
-        {loadingSessions ? (
-          <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
-        ) : sessionGroups.map(group => {
-          const filtered = group.sessions.filter(matches);
-          const page = limited(group.key, filtered);
-          return <section key={group.key} className="workspace-project" aria-label={group.title}>
-            {group.key === 'global' ? !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>
-              : group.key === sessionGroups.find(item => item.key !== 'global')?.key && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.projects')}</div>}
-            {group.onSelect && <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
-              style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
-              <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
-            </button>}
-            {group.key !== 'global' && !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
-            <div className={group.key === 'global' ? undefined : 'workspace-project-sessions'}>
-              {page.visible.map(session => renderSession(session))}
-              {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, [group.key]: (prev[group.key] ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
-                {t('workspace.loadMore')}
-              </Button>}
-              {filtered.length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
-                {search.trim() ? t('workspace.noMatchingSessions') : t('chat.noConversations')}
-              </div>}
-            </div>
-          </section>;
-        })}
-        {archivedRoots.filter(matches).length > 0 && <section className="workspace-project" aria-label={t('workspace.archived')}>
-          <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.archived')}</div>
-          {(() => {
-            const filtered = archivedRoots.filter(matches);
-            const page = limited('archived', filtered);
-            return <>
-              {page.visible.map(session => renderSession(session, true))}
-              {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, archived: (prev.archived ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
-                {t('workspace.loadMore')}
-              </Button>}
-            </>;
-          })()}
-        </section>}
-        {!loadingSessions && search.trim() && !roots.some(matches) && <Empty description={t('workspace.noMatchingSessions')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+        <section className="workspace-sidebar-section" aria-label={t('workspace.allSessions', { defaultValue: '全部会话' })}>
+          <button type="button" className="workspace-section-toggle" aria-expanded={sections.all || !!search.trim()}
+            onClick={() => toggleSection('all')}>
+            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.all || !!search.trim() ? 90 : 0} />
+            <span>{t('workspace.allSessions', { defaultValue: '全部会话' })}</span>
+            <Tag>{activeRoots.length}</Tag>
+          </button>
+          {(sections.all || !!search.trim()) && <div className="workspace-sidebar-section-body">
+            {children}
+            {workspaceStatusState === 'error' && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}
+            {loadingSessions ? (
+              <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
+            ) : sessionGroups.map(group => {
+              const filtered = group.sessions.filter(matches);
+              const page = limited(group.key, filtered);
+              return <section key={group.key} className="workspace-project" aria-label={group.title}>
+                {group.key === 'global' ? !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>
+                  : group.key === sessionGroups.find(item => item.key !== 'global')?.key && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.projects')}</div>}
+                {group.onSelect && <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
+                  style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
+                  <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
+                </button>}
+                {group.key !== 'global' && !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
+                <div className={group.key === 'global' ? undefined : 'workspace-project-sessions'}>
+                  {page.visible.map(session => renderSession(session))}
+                  {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, [group.key]: (prev[group.key] ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
+                    {t('workspace.loadMore')}
+                  </Button>}
+                  {filtered.length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
+                    {search.trim() ? t('workspace.noMatchingSessions') : t('chat.noConversations')}
+                  </div>}
+                </div>
+              </section>;
+            })}
+            {archivedRoots.filter(matches).length > 0 && <section className="workspace-project" aria-label={t('workspace.archived')}>
+              <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.archived')}</div>
+              {(() => {
+                const filtered = archivedRoots.filter(matches);
+                const page = limited('archived', filtered);
+                return <>
+                  {page.visible.map(session => renderSession(session, true))}
+                  {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, archived: (prev.archived ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
+                    {t('workspace.loadMore')}
+                  </Button>}
+                </>;
+              })()}
+            </section>}
+            {!loadingSessions && search.trim() && !roots.some(matches) && <Empty description={t('workspace.noMatchingSessions')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+          </div>}
+        </section>
       </div>
       <Modal open={!!renameTarget} title={t('workspace.renameTitle')} okText={t('common.save')} cancelText={t('common.cancel')}
         onCancel={() => setRenameTarget(null)} onOk={() => {

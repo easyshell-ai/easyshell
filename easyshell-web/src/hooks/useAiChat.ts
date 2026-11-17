@@ -6,6 +6,7 @@ import * as aiApi from '../api/ai';
 import * as agentApi from '../api/agent';
 import { getMe } from '../api/auth';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
+import { markRecentSession } from '../utils/recentSessions';
 import { MAX_CHAT_ATTACHMENTS, uploadChatAttachment, validateChatAttachment } from '../api/chatAttachments';
 import type { PendingChatAttachment } from '../api/chatAttachments';
 import type { WorkspaceAgentKey } from '../api/agent';
@@ -1099,6 +1100,7 @@ export function useAiChat(options?: {
               if (streamSessionId && event.sessionId !== streamSessionId) return;
               if (!('sendChatRunStream' in aiApi)) acceptTargetSubmission(event.sessionId);
               const assignedSessionId = event.sessionId;
+              if (!recovered) markRecentSession(assignedSessionId);
               streamSessionId = assignedSessionId;
               singletonState.sessionId = assignedSessionId;
               if (!currentSessionIdRef.current) {

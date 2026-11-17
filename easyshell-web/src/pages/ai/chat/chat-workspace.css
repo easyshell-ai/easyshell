@@ -233,3 +233,50 @@
 }
 .workspace-child-sessions { margin: 2px 0 4px; }
 .workspace-child-list { padding: 4px 8px 8px 26px; }
+
+/* Sidebar sections and recent-work identifiers. */
+.workspace-sidebar-section { margin-top: 8px; }
+.workspace-section-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--es-color-text-secondary);
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: start;
+  cursor: pointer;
+}
+.workspace-section-toggle:hover { background: var(--es-color-fill-tertiary); color: var(--es-color-text); }
+.workspace-section-toggle > span:nth-child(2) { font-weight: 600; }
+.workspace-section-toggle .ant-tag { margin-inline-start: auto; font-size: 0.65rem; line-height: 16px; padding: 0 5px; }
+.workspace-sidebar-section-body { padding-top: 2px; }
+.workspace-session-running { display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; color: var(--es-color-primary); font-size: 0.68rem; }
+.workspace-running-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--es-color-primary); flex-shrink: 0; animation: workspace-pulse 1.6s ease-in-out infinite; }
+@keyframes workspace-pulse { 50% { opacity: 0.35; } }
+.workspace-sidebar-label { margin: 12px 10px 4px; font-size: 0.72rem; }
+.workspace-session-select { padding: 8px 10px; }
+.workspace-session { margin-bottom: 2px; }
+.workspace-session-delete, .workspace-session-more { min-width: 28px; padding-inline: 4px; }
+
+/* Flatter chat surfaces closer to OpenChamber. */
+.workspace-user-message {
+  background: transparent !important;
+  border-left: 2px solid var(--es-color-primary);
+  border-radius: 0 !important;
+  padding: 10px 0 10px 14px !important;
+}
+.workspace-message-label { font-size: 0.7rem; letter-spacing: 0.02em; margin-bottom: 8px; }
+.workspace-message { margin-bottom: 26px; }
+.workspace-shell-meta { justify-content: flex-start; gap: 6px; }
+.workspace-shell-status { width: 6px; height: 6px; border-radius: 50%; background: var(--es-color-text-tertiary); flex-shrink: 0; }
+.workspace-shell-status[data-state="running"] { background: var(--es-color-primary); animation: workspace-pulse 1.6s ease-in-out infinite; }
+.workspace-shell-status[data-state="pending"] { background: var(--es-color-warning, #d48806); }
+.workspace-shell-status[data-state="done"] { background: var(--es-color-success, #389e0d); }
+.workspace-info-heading { margin-bottom: 18px; padding-bottom: 10px; border-bottom: 1px solid var(--es-color-border-secondary); }
+.workspace-info-block > .ant-typography { font-size: 0.72rem; letter-spacing: 0.01em; }
+.workspace-info-block > div { font-size: 0.8rem; }

@@ -2,6 +2,10 @@ import { Button, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { WorkspaceModelsState } from '../../../hooks/useWorkspaceModels';
 
+const PROVIDER_LABELS: Record<string, string> = {
+  openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini', ollama: 'Ollama', 'github-copilot': 'GitHub Copilot',
+};
+
 export interface WorkspaceModelSelectProps extends WorkspaceModelsState {
   provider: string;
   model: string;
@@ -20,7 +24,7 @@ export default function WorkspaceModelSelect({ provider, model, onChange, groups
       { value: JSON.stringify(['', '']), label: t('workspaceModels.inherit'), search: '', disabled: false },
     ] },
     ...groups.filter(group => group.models.length).map(group => ({
-      label: group.provider,
+      label: PROVIDER_LABELS[group.provider] || group.provider,
       options: group.models.map(item => ({ value: JSON.stringify([item.provider, item.model]),
         label: item.label, search: `${item.provider} ${item.model} ${item.label}`, disabled: false })),
     })),

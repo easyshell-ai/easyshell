@@ -2,11 +2,14 @@ import { useEffect, useState } from 'react';
 import { Alert, Button, Space, Spin, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getActualUsage, type UsageReport } from '../../../api/usage';
+import { getChatTrace } from '../../../api/ai';
 import type { SessionApproval } from '../../../api/ai';
+import type { ChatTraceEntry } from '../../../types';
 import type { AiChatSession, AiToolCall } from '../../../types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
 const DAY_MS = 86_400_000;
+interface ShellRow { command: string; status: string; toolName: string; }
 
 function shellCommand(toolArgs: string): string {
   try {
@@ -42,6 +45,7 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
   const { t } = useTranslation();
   const [report, setReport] = useState<UsageReport | null>(null);
   const [usageError, setUsageError] = useState(false);
+  const [traceShells, setTraceShells] = useState<ShellRow[]>([]);
 
   useEffect(() => {
     if (!sessionId) { setReport(null); setUsageError(false); return; }
@@ -69,6 +73,58 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
     const timer = setInterval(() => { void load(); }, isStreaming ? 5000 : 15000);
     return () => { disposed = true; clearInterval(timer); };
   }, [sessionId, isStreaming]);
+
+  useEffect(() => {
+    if (!sessionId) { setTraceShells([]); return; }
+    let disposed = false;
+    let busy = false;
+    const load = async () => {
+      if (busy || disposed) return;
+      busy = true;
+      try {
+        const response = await getChatTrace(sessionId);
+        if (disposed || response.code !== 200) return;
+        const entries = response.data || [];
+        const results = new Map<string, string>();
+        const taskStates = new Map<string, string>();
+        for (const entry of entries) {
+          if (!entry.toolResult) continue;
+          try {
+            const parsed = JSON.parse(entry.toolResult);
+            if (typeof parsed?.taskId === 'string') {
+              if (typeof parsed.status === 'number') {
+                taskStates.set(parsed.taskId, parsed.status === 2 ? 'done' : [3, 4].includes(parsed.status) ? 'failed' : 'pending');
+              } else if (typeof parsed.status === 'string' && parsed.status === 'DISPATCHED') {
+                taskStates.set(parsed.taskId, 'pending');
+              }
+            }
+            if (entry.toolName && entry.iteration != null) results.set(`${entry.iteration}:${entry.toolName}`, entry.toolResult);
+          } catch { /* Non-JSON tool results are not shell task facts. */ }
+        }
+        const rows = entries.flatMap((entry: ChatTraceEntry) => {
+          if (entry.toolName !== 'executeScript' || entry.role !== 'tool_call') return [];
+          const command = shellCommand(entry.toolArgs || '');
+          if (!command) return [];
+          const result = results.get(`${entry.iteration}:${entry.toolName}`) || '';
+          let taskId = '';
+          try { taskId = JSON.parse(result)?.taskId || ''; } catch { /* optional */ }
+          const raw = taskStates.get(taskId) || toolResultStatus(result);
+          return [{ command, status: raw, toolName: entry.toolName }];
+        });
+        setTraceShells(rows.slice(-8));
+      } catch {
+        // Shell history is supplementary; keep the live rows visible.
+      } finally { busy = false; }
+    };
+    void load();
+    const timer = setInterval(() => { void load(); }, isStreaming ? 5000 : 15000);
+    return () => { disposed = true; clearInterval(timer); };
+  }, [sessionId, isStreaming]);
+
+  const liveShells = toolCalls
+    .map(call => ({ command: shellCommand(call.toolArgs), status: toolResultStatus(call.toolResult), toolName: call.toolName }))
+    .filter((row): row is ShellRow => !!row.command);
+  const shellRows = [...new Map([...traceShells, ...liveShells].map(row => [row.command, row])).values()].slice(-8);
 
   const number = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString();
   const known = report?.totals.complete ? report.totals.inputTokens : report?.totals.knownInputTokens;
@@ -99,23 +155,21 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
         </>}
     </div>
     <div className="workspace-info-block">
-      <Typography.Text strong>{t('workspace.liveShell', { defaultValue: '执行中的 Shell' })}</Typography.Text>
-      {toolCalls.filter(call => shellCommand(call.toolArgs)).length === 0 ? <Typography.Text type="secondary">{t('workspace.noLiveShell', { defaultValue: '暂无执行中的 Shell' })}</Typography.Text>
+      <Typography.Text strong>{t('workspace.shellHistory', { defaultValue: 'Shell 历史' })}</Typography.Text>
+      {shellRows.length === 0 ? <Typography.Text type="secondary">{t('workspace.noShellHistory', { defaultValue: '暂无 Shell 记录' })}</Typography.Text>
         : <div className="workspace-shell-list">
-          {toolCalls.filter(call => shellCommand(call.toolArgs)).slice(-8).map((call, index) => {
-            const command = shellCommand(call.toolArgs);
-            const status = toolResultStatus(call.toolResult);
-            return <div key={`${call.toolCallId || index}`} className="workspace-shell-item">
-              <div className="workspace-shell-meta">
-                <span>{call.toolName}</span>
-                <Tag color={status === 'running' ? 'processing' : status === 'DISPATCHED' ? 'warning' : 'default'}>
-                  {status === 'running' ? t('workspace.toolRunning', { defaultValue: '执行中' }) : status}
-                </Tag>
-              </div>
-              {command ? <pre className="workspace-shell-command">{maskChatSecrets(command)}</pre>
-                : <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('workspace.shellNoCommand', { defaultValue: '该工具没有可展示的 shell 命令' })}</Typography.Text>}
-            </div>;
-          })}
+          {shellRows.map((row, index) => <div key={`${row.command}-${index}`} className="workspace-shell-item">
+            <div className="workspace-shell-meta">
+              <span className="workspace-shell-status" data-state={row.status === 'running' ? 'running'
+                : row.status === 'pending' || row.status === 'DISPATCHED' ? 'pending'
+                  : row.status === 'failed' ? 'failed' : 'done'} />
+              <span>{row.status === 'running' ? t('workspace.toolRunning', { defaultValue: '执行中' })
+                : row.status === 'pending' || row.status === 'DISPATCHED' ? t('workspace.dispatched', { defaultValue: '已派发' })
+                  : row.status === 'failed' ? t('workspace.failed', { defaultValue: '失败' })
+                    : t('workspace.done', { defaultValue: '完成' })}</span>
+            </div>
+            <pre className="workspace-shell-command">{maskChatSecrets(row.command)}</pre>
+          </div>)}
         </div>}
     </div>
     <div className="workspace-info-block">

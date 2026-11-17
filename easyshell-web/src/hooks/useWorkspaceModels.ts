@@ -58,27 +58,36 @@ export function useWorkspaceModels() {
         return;
       }
       const configured = new Map<string, string>();
-      for (const item of available || []) {
-        if (item.configured === true && typeof item.key === 'string' && item.key.trim()) {
-          configured.set(item.key, typeof item.model === 'string' ? item.model.trim() : '');
+      const hasAuthoritativeProviders = Array.isArray(available);
+      if (hasAuthoritativeProviders) {
+        // The server computes this flag from the real stored credential. Never infer a
+        // configured provider from the masked value returned by the config endpoint.
+        for (const item of available) {
+          if (item.configured === true && typeof item.key === 'string' && item.key.trim()) {
+            configured.set(item.key, typeof item.model === 'string' ? item.model.trim() : '');
+          }
         }
-      }
-      for (const [provider, settings] of Object.entries(config?.providers || {})) {
-        if (!settings || provider === 'github-copilot') continue;
-        // Credentials are masked by the existing config API; never retain them in hook state.
-        const known = available?.find(item => item.key === provider);
-        if (known ? known.configured : !!settings.apiKey?.trim() || (provider === 'ollama' && !!settings.baseUrl?.trim())) {
-          configured.set(provider, settings.model?.trim() || configured.get(provider) || '');
+      } else {
+        // Configuration endpoint fallback for older servers; reject masked placeholders.
+        for (const [provider, settings] of Object.entries(config?.providers || {})) {
+          if (!settings || provider === 'github-copilot') continue;
+          const key = typeof settings.apiKey === 'string' ? settings.apiKey.trim() : '';
+          const realKey = !!key && !/^[*•\s]+$/.test(key);
+          if (realKey || (provider === 'ollama' && !!settings.baseUrl?.trim())) {
+            configured.set(provider, settings.model?.trim() || '');
+          }
         }
       }
       const failedProviders: string[] = [];
+      const defaultProvider = config?.defaultProvider;
       if (config?.providers['github-copilot']) {
         try {
           const status = await copilotGetStatus();
-          if (status.code !== 200 || typeof status.data?.authenticated !== 'boolean') throw new Error('status unavailable');
-          if (status.data.authenticated) configured.set('github-copilot', config.providers['github-copilot'].model?.trim() || '');
+          if (status.code === 200 && status.data?.authenticated === true) {
+            configured.set('github-copilot', config.providers['github-copilot'].model?.trim() || '');
+          }
         } catch {
-          failedProviders.push('github-copilot');
+          // Copilot auth is a separate OAuth state; it is not a configured provider failure.
         }
       }
       const groups = await Promise.all([...configured].map(async ([provider, defaultModel]) => {
@@ -93,13 +102,17 @@ export function useWorkspaceModels() {
             models.set(model, { provider, model, label: typeof item.name === 'string' && item.name.trim() ? item.name : model });
           }
         } catch {
+          // A non-default provider with a broken/unusable credential must not appear in the
+          // picker as a selectable model. Keep only the configured default provider's model.
+          if (provider !== defaultProvider) return { provider, models: [] };
           failedProviders.push(provider);
         }
         return { provider, models: [...models.values()] };
       }));
       if (!current()) return;
-      const hasModels = groups.some(group => group.models.length > 0);
-      setState({ groups, failedProviders: failedProviders.sort(), configurationUnavailable,
+      const visibleGroups = groups.filter(group => group.models.length > 0);
+      const hasModels = visibleGroups.length > 0;
+      setState({ groups: visibleGroups, failedProviders: failedProviders.sort(), configurationUnavailable,
         status: configurationUnavailable || failedProviders.length ? 'partial' : hasModels ? 'ready' : 'empty' });
     }
     void load();

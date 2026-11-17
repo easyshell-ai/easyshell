@@ -14,7 +14,7 @@ beforeEach(() => {
     { key: 'openai', configured: true, model: 'configured-private-model' },
     { key: 'anthropic', configured: false, model: 'must-not-appear' },
   ] });
-  mocks.config.mockReset().mockResolvedValue({ code: 200, data: { providers: {
+  mocks.config.mockReset().mockResolvedValue({ code: 200, data: { defaultProvider: 'openai', providers: {
     openai: { model: 'configured-private-model', apiKey: '***' },
     anthropic: { model: 'must-not-appear', apiKey: '' },
   } } });
@@ -46,6 +46,25 @@ describe('workspace model configuration', () => {
     expect(result.current.status).toBe('partial');
     expect(result.current.failedProviders).toEqual(['openai']);
     expect(result.current.groups[0].models.map(item => item.model)).toEqual(['configured-private-model']);
+  });
+
+  it('hides a non-default configured provider when its model discovery is unusable', async () => {
+    mocks.available.mockResolvedValue({ code: 200, data: [
+      { key: 'openai', configured: true, model: 'configured-private-model' },
+      { key: 'gemini', configured: true, model: 'placeholder-model' },
+    ] });
+    mocks.config.mockResolvedValue({ code: 200, data: { defaultProvider: 'openai', providers: {
+      openai: { model: 'configured-private-model', apiKey: '***' },
+      gemini: { model: 'placeholder-model', apiKey: '***' },
+    } } });
+    mocks.models.mockImplementation((provider: string) => provider === 'openai'
+      ? Promise.resolve({ code: 200, data: [{ id: 'connected-model' }] })
+      : Promise.reject(new Error('provider unavailable')));
+    const { result } = renderHook(useWorkspaceModels);
+    await act(async () => {});
+    expect(result.current.groups.map(group => group.provider)).toEqual(['openai']);
+    expect(result.current.failedProviders).toEqual([]);
+    expect(result.current.status).toBe('ready');
   });
 
   it('reports empty configuration without inventing models', async () => {

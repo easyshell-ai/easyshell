@@ -22,7 +22,7 @@ public class WorkspaceStatusService {
 
     // Same active-before-latest policy as AiChatRuns.latest, without content/events decoding or N+1.
     static final String RUN_FACTS = """
-            SELECT r.session_id, r.run_id, r.status, r.finished, r.latest_sequence
+            SELECT r.session_id, r.run_id, r.status, r.finished, r.latest_sequence, r.created_at
             FROM ai_chat_run_snapshot r
             WHERE r.run_order = (
               SELECT x.run_order
@@ -32,10 +32,12 @@ public class WorkspaceStatusService {
             """;
 
     // API finalized is the persisted finished column, not inferred from status or events_json.
-    public record RunFact(String sessionId, String runId, String status, boolean finalized, long statusVersion) {}
+    public record RunFact(String sessionId, String runId, String status, boolean finalized, long statusVersion,
+                          java.time.LocalDateTime startedAt) {}
     public record SessionStatus(String sessionId, String parentSessionId, Long workspaceClusterId,
                                 String runId, String runStatus, boolean finalized, long statusVersion,
-                                boolean active, int activeDescendantCount, String aggregateRunStatus) {}
+                                boolean active, int activeDescendantCount, String aggregateRunStatus,
+                                Long startedAtEpochMs) {}
     public record Snapshot(String serverTime, List<SessionStatus> sessions) {}
 
     public Snapshot snapshot(Authentication authentication) {
@@ -66,14 +68,17 @@ public class WorkspaceStatusService {
             return new SessionStatus(session.getId(), session.getParentSessionId(), session.getWorkspaceClusterId(),
                     own == null ? null : own.runId(), own == null ? "IDLE" : own.status(),
                     own == null || own.finalized(), own == null ? 0 : own.statusVersion(),
-                    own != null && !own.finalized() || activeDescendants > 0, activeDescendants, aggregate);
+                    own != null && !own.finalized() || activeDescendants > 0, activeDescendants, aggregate,
+                    own == null || own.startedAt() == null ? null
+                            : own.startedAt().toInstant(java.time.ZoneOffset.UTC).toEpochMilli());
         }).toList();
         return new Snapshot(Instant.now().toString(), result);
     }
 
     static final org.springframework.jdbc.core.RowMapper<RunFact> RUN_MAPPER = (row, index) ->
             new RunFact(row.getString("session_id"), row.getString("run_id"), row.getString("status"),
-                    row.getBoolean("finished"), row.getLong("latest_sequence"));
+                    row.getBoolean("finished"), row.getLong("latest_sequence"),
+                    row.getObject("created_at", java.time.LocalDateTime.class));
 
     static void collect(String id, Map<String, List<String>> children, Set<String> visited) {
         var pending = new ArrayDeque<String>();

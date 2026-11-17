@@ -39,8 +39,12 @@ export function markRecentSession(sessionId: string | null | undefined): void {
   write(entries);
 }
 
+export function readRecentSessions(): RecentSessionEntry[] {
+  return safeRead().sort((a, b) => b.at - a.at);
+}
+
 export function readRecentSessionIds(): string[] {
-  return safeRead().sort((a, b) => b.at - a.at).map(entry => entry.id);
+  return readRecentSessions().map(entry => entry.id);
 }
 
 export function subscribeRecentSessions(listener: () => void): () => void {

@@ -19,7 +19,6 @@ import { getChatContext, revertChatContext, restoreChatContext, commitChatContex
 import { getChatTrace } from '../../../api/ai';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
-import { markRecentSession } from '../../../utils/recentSessions';
 import type { ProcessData } from './types';
 import { getWorkspaceStatus } from '../../../api/workspaceStatus';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
@@ -37,7 +36,7 @@ const AiChat: React.FC = () => {
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
   const sessionApprovals = useSessionApprovals(chat.currentSessionId, chat.isStreaming);
-  useEffect(() => { markRecentSession(chat.currentSessionId); setTraceProcess(null); }, [chat.currentSessionId]);
+  useEffect(() => { setTraceProcess(null); }, [chat.currentSessionId]);
   const openSessionTrace = async () => {
     const sessionId = chat.currentSessionId;
     if (!sessionId || traceLoading) return;
@@ -424,6 +423,7 @@ const AiChat: React.FC = () => {
 
   const sessionTitle = maskChatSecrets(admission.detail?.session.title
     || chat.sessions.find(session => session.id === chat.currentSessionId)?.title || t('ai.chat.new_chat'));
+
   const workspaceCluster = chat.targetTreeData.find(node => node.value === `cluster_${chat.activeWorkspaceClusterId}`);
   const workspaceTitle = resource ? maskChatSecrets(resource.displayName)
     : workspaceCluster ? maskChatSecrets(workspaceCluster.title)

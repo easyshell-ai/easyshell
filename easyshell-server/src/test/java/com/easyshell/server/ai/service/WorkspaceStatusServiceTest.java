@@ -83,6 +83,7 @@ class WorkspaceStatusServiceTest {
         when(row.getString("status")).thenReturn("FAILED");
         when(row.getBoolean("finished")).thenReturn(false);
         when(row.getLong("latest_sequence")).thenReturn(9L);
+        when(row.getObject("created_at", java.time.LocalDateTime.class)).thenReturn(java.time.LocalDateTime.parse("2026-11-17T10:00:00"));
         var fact = WorkspaceStatusService.RUN_MAPPER.mapRow(row, 0);
         assertNotNull(fact);
         assertFalse(fact.finalized());
@@ -92,6 +93,7 @@ class WorkspaceStatusServiceTest {
         verify(row).getString("status");
         verify(row).getBoolean("finished");
         verify(row).getLong("latest_sequence");
+        verify(row).getObject("created_at", java.time.LocalDateTime.class);
         verifyNoMoreInteractions(row);
     }
 
@@ -122,7 +124,7 @@ class WorkspaceStatusServiceTest {
     }
 
     private static WorkspaceStatusService.RunFact fact(String id, String status, boolean finalized) {
-        return new WorkspaceStatusService.RunFact(id, "run-" + id, status, finalized, 3);
+        return new WorkspaceStatusService.RunFact(id, "run-" + id, status, finalized, 3, java.time.LocalDateTime.parse("2026-11-17T10:00:00"));
     }
 
     private static AiChatSession session(String id, String parent, Long project) {

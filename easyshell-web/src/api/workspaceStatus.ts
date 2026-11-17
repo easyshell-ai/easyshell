@@ -16,6 +16,8 @@ export interface WorkspaceSessionStatus {
   active: boolean;
   activeDescendantCount: number;
   aggregateRunStatus: WorkspaceRunStatus;
+  /** Epoch millis of the selected run; null when there is no persisted run. */
+  startedAtEpochMs?: number | null;
 }
 
 export interface WorkspaceStatusSnapshot {
