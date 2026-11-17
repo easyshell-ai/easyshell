@@ -13,7 +13,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AiLegacySessionFenceTest {
-    @ParameterizedTest @ValueSource(strings = {"group", "schema", "enabled", "archived", "unknown"})
+    @ParameterizedTest @ValueSource(strings = {"archived"})
     void allLegacyGuardsRejectButHistoricalReadAllowsOtherActiveUser(String kind) {
         var sessions = mock(AiChatSessionRepository.class);
         var users = mock(LiteUserAccess.class);

@@ -6,7 +6,7 @@ import { getMe } from '../api/auth';
 
 const session = vi.hoisted(() => ({ epoch: 0, token: 'present' as string | null, navigate: vi.fn(), listeners: new Set<() => void>(), unmount: vi.fn() }));
 const appearance = vi.hoisted(() => ({ dark: false, language: 'en-US' }));
-const responsive = vi.hoisted(() => ({ mobile: false }));
+const responsive = vi.hoisted(() => ({ mobile: false, pathname: '/' }));
 vi.mock('../api/request', () => ({
   getToken: () => session.token,
   clearSession: vi.fn(),
@@ -14,7 +14,7 @@ vi.mock('../api/request', () => ({
   subscribeSessionEpoch: (listener: () => void) => { session.listeners.add(listener); return () => { session.listeners.delete(listener); }; },
 }));
 vi.mock('../api/auth', () => ({ getMe: vi.fn() }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => session.navigate, useLocation: () => ({ pathname: '/' }), Link: ({ children }: { children: React.ReactNode }) => <>{children}</>, Outlet: () => <TestOutlet /> }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => session.navigate, useLocation: () => ({ pathname: responsive.pathname }), Link: ({ children }: { children: React.ReactNode }) => <>{children}</>, Outlet: () => <TestOutlet /> }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: appearance.language, changeLanguage: vi.fn() } }) }));
 vi.mock('../contexts/themeContext', () => ({ useTheme: () => ({ isDark: appearance.dark, toggleTheme: vi.fn(), resetTheme: vi.fn() }) }));
 vi.mock('../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: responsive.mobile }) }));
@@ -40,10 +40,28 @@ function deferred() {
 
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }) });
 
-beforeEach(() => { session.epoch = 0; session.token = 'present'; vi.resetAllMocks(); });
-afterEach(cleanup);
+beforeEach(() => {
+  session.epoch = 0; session.token = 'present'; responsive.mobile = false; responsive.pathname = '/'; vi.resetAllMocks();
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('MainLayout session epoch', () => {
+  it.each([false, true])('shows primary entries at the same menu level (mobile: %s)', async mobile => {
+    responsive.mobile = mobile;
+    responsive.pathname = '/overview';
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
+    render(<MainLayout />);
+    await screen.findByTestId('main-layout');
+    if (mobile) fireEvent.click(screen.getByRole('button', { name: 'header.open_menu' }));
+    const chat = await screen.findByRole('menuitem', { name: /nav.ai_chat/ });
+    const dashboard = screen.getByRole('menuitem', { name: /nav.dashboard/ });
+    expect(chat.parentElement).toBe(dashboard.parentElement);
+    expect(dashboard.classList.contains('ant-menu-item-selected')).toBe(true);
+    expect(screen.queryByText('nav.group.overview')).toBeNull();
+    fireEvent.click(chat);
+    expect(session.navigate).toHaveBeenCalledWith('/ai/chat');
+  });
   it('starts categories collapsed and expands destinations inline', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);
@@ -51,8 +69,20 @@ describe('MainLayout session epoch', () => {
     expect(screen.queryByRole('menuitem', { name: /nav.host/ })).toBeNull();
     fireEvent.click(screen.getByText('nav.group.infrastructure'));
     expect(await screen.findByRole('menuitem', { name: /nav.host/ })).toBeTruthy();
-    fireEvent.click(screen.getByText('nav.system'));
+    fireEvent.click(screen.getByRole('button', { name: 'nav.system' }));
     expect(await screen.findByRole('menuitem', { name: /nav.system_ai/ })).toBeTruthy();
+  });
+  it.each([false, true])('opens settings beside the version in the sidebar footer (mobile: %s)', async mobile => {
+    responsive.mobile = mobile;
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
+    render(<MainLayout />);
+    await screen.findByTestId('main-layout');
+    if (mobile) fireEvent.click(screen.getByRole('button', { name: 'header.open_menu' }));
+    const settings = await screen.findByRole('button', { name: 'nav.system' });
+    expect(settings.closest('.workspace-sidebar-footer')?.textContent).toContain('EasyShell');
+    fireEvent.click(settings);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /nav.system_config/ }));
+    expect(session.navigate).toHaveBeenCalledWith('/system/config');
   });
   it('uses a native collapse button and preserves its expanded state', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);

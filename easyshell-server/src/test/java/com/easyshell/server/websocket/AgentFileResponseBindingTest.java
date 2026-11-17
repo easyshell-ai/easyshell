@@ -18,12 +18,24 @@ class AgentFileResponseBindingTest {
     @Test
     void fileResponsesUseAuthenticatedIdentityNotPayloadOrPath() {
         AgentWebSocketHandler handler = new AgentWebSocketHandler(mock(TaskService.class), mock(JobRepository.class), mock(org.springframework.jdbc.core.JdbcTemplate.class));
+        var identities = mock(com.easyshell.server.service.HostIdentityService.class);
+        when(identities.lock("attacker")).thenReturn(new com.easyshell.server.service.HostIdentityService.Identity("attacker", 1, true));
+        var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);
+        when(manager.getTransaction(any())).thenAnswer(i -> new org.springframework.transaction.support.SimpleTransactionStatus());
+        handler.setSendProtocol(new com.easyshell.server.service.AgentConnectionFence(identities, manager),
+                mock(com.easyshell.server.service.JobSendLedger.class));
         FileProxyService service = mock(FileProxyService.class);
         handler.setFileProxyService(service);
-        WebSocketSession session = mock(WebSocketSession.class);
+        WebSocketSession session = mock(WebSocketSession.class, withSettings().extraInterfaces(
+                org.springframework.web.socket.adapter.NativeWebSocketSession.class));
+        var tomcat = mock(org.apache.tomcat.websocket.WsSession.class);
+        when(tomcat.getUserProperties()).thenReturn(new HashMap<>());
+        when(((org.springframework.web.socket.adapter.NativeWebSocketSession) session).getNativeSession()).thenReturn(tomcat);
         Map<String, Object> attributes = new HashMap<>();
         attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_ID, "attacker");
         attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND, WebSocketAuthInterceptor.AgentAuthKind.LEGACY);
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_GENERATION, 1L);
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_EXPIRES_AT, java.time.Instant.now().plusSeconds(600));
         when(session.getAttributes()).thenReturn(attributes);
         when(session.isOpen()).thenReturn(true);
         when(session.getUri()).thenReturn(URI.create("ws://localhost/ws/agent/owner"));

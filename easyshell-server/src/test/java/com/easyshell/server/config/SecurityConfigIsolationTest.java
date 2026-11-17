@@ -13,11 +13,13 @@ import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** The authentication filter's direct dependencies are explicit in MVC slices. */
@@ -55,6 +57,19 @@ class SecurityConfigIsolationTest {
     }
 
     @Test
+    void onlyExactPostIdentityBootstrapPathsArePublic() throws Exception {
+        for (String path : new String[]{"/api/v1/agent/identity/bind", "/api/v1/agent/identity/challenge",
+                "/api/v1/agent/identity/authenticate"}) {
+            mvc.perform(post(path)).andExpect(status().isOk());
+            mvc.perform(get(path)).andExpect(status().is4xxClientError());
+        }
+        mvc.perform(post("/api/v1/agent/identity/other")).andExpect(status().is4xxClientError());
+        mvc.perform(post("/api/v1/hosts/host/identity/enrollment")).andExpect(status().is4xxClientError());
+        mvc.perform(post("/api/v1/hosts/host/identity/enrollment").with(user("host").roles("AGENT")))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void invalidUserTokenCannotFallBackToAnyAuthenticatedIdentity() throws Exception {
         when(jwt.validateToken("stale")).thenReturn(true);
         when(jwt.getTokenType("stale")).thenReturn(JwtUtils.TOKEN_TYPE_ACCESS);
@@ -70,5 +85,9 @@ class SecurityConfigIsolationTest {
         @GetMapping({"/api/v1/authentication-probe", "/actuator/authentication-probe",
                 "/api/v1/agent/authentication-probe"})
         String probe() { return "ok"; }
+        @PostMapping({"/api/v1/agent/identity/bind", "/api/v1/agent/identity/challenge",
+                "/api/v1/agent/identity/authenticate", "/api/v1/agent/identity/other",
+                "/api/v1/hosts/host/identity/enrollment"})
+        String identityProbe() { return "ok"; }
     }
 }

@@ -83,11 +83,24 @@ public class HostProvisionAttempts {
         return queue(credentialId,operation,null);
     }
     private String queue(Long credentialId,String operation,String confirmationId) {
+        return queue(credentialId,operation,confirmationId,tx,id -> {});
+    }
+
+    /** The tool reference and attempt commit before any transport can start. */
+    public String queueLinked(Long credentialId, java.util.function.Consumer<String> persistReference) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("PROVISION_REFERENCE_TRANSACTION_REQUIRED");
+        var joined = new TransactionTemplate(tx.getTransactionManager());
+        return queue(credentialId,"INSTALL",null,joined,persistReference);
+    }
+
+    private String queue(Long credentialId,String operation,String confirmationId,TransactionTemplate transaction,
+                         java.util.function.Consumer<String> persistReference) {
         if (!Set.of("INSTALL","INSPECT","REINSTALL","UNINSTALL").contains(operation)) throw new BusinessException(400,"INVALID_OPERATION");
         if (!ready) throw new BusinessException(503, "PROVISION_OWNER_NOT_READY");
         Long actor = users.requireActive(SecurityContextHolder.getContext().getAuthentication()).getId();
         var frozen=settings.freeze();
-        return tx.execute(status -> {
+        return transaction.execute(status -> {
             // Shared row serializes normalized duplicate saves and attempt/archive changes.
             requireOwner();
             var user = userRepository.findByIdForUpdate(actor).filter(u -> Integer.valueOf(1).equals(u.getStatus()))
@@ -120,6 +133,7 @@ public class HostProvisionAttempts {
             jdbc.update("UPDATE host_credential SET active_attempt_id=?,latest_attempt_id=?,provision_status='QUEUED' WHERE id=?", id, id, credentialId);
             if(confirmation!=null)jdbc.update("UPDATE host_provision_attempt SET managed_install_id=?,artifact_sha256=? WHERE id=?",confirmation.get("install_id"),confirmation.get("artifact_sha256"),id);
             audit.logSync(actor, user.getUsername(), "HOST_PROVISION_QUEUED", "host_provision_attempt", id, "QUEUED", null, "success");
+            persistReference.accept(id);
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override public void afterCommit() { snapshots.put(id,frozen); submit(id, credentialId); }
             });
@@ -315,6 +329,15 @@ public class HostProvisionAttempts {
 
     public record Confirmation(String id,String operation,String installId,long installRevision,long targetRevision,String artifactSha256,Instant expiresAt){}
     public Confirmation prepareConfirmation(Long credential,String operation){
+        return prepareConfirmation(credential,operation,tx);
+    }
+
+    public Confirmation prepareLinkedConfirmation(Long credential,String operation){
+        if(!TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("PROVISION_REFERENCE_TRANSACTION_REQUIRED");
+        return prepareConfirmation(credential,operation,new TransactionTemplate(tx.getTransactionManager()));
+    }
+
+    private Confirmation prepareConfirmation(Long credential,String operation,TransactionTemplate transaction){
         if(!Set.of("REINSTALL","UNINSTALL").contains(operation))throw new BusinessException(400,"INVALID_MANAGED_OPERATION");
         var actor=users.requireActive(SecurityContextHolder.getContext().getAuthentication());
         String sha="";
@@ -325,7 +348,7 @@ public class HostProvisionAttempts {
             catch(Exception unavailable){throw new BusinessException(503,"APPROVED_ARTIFACT_REQUIRED");}
         }
         String digest=sha;
-        return tx.execute(status->{
+        return transaction.execute(status->{
             requireOwner();
             userRepository.findByIdForUpdate(actor.getId()).filter(u->Integer.valueOf(1).equals(u.getStatus()))
                     .orElseThrow(()->new BusinessException(401,"ACTIVE_USER_REQUIRED"));
@@ -333,7 +356,7 @@ public class HostProvisionAttempts {
             if(rows.size()!=1)throw new BusinessException(409,"PROVEN_MANAGED_INSTALL_REQUIRED");
             var row=rows.get(0);
             if(row.get("active_attempt_id")!=null)throw new BusinessException(409,"PROVISION_ALREADY_ACTIVE");
-            String id=UUID.randomUUID().toString();Instant expiry=Instant.now().plusSeconds(600);
+            String id=UUID.randomUUID().toString();Instant expiry=Instant.now().plusSeconds(600).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
             jdbc.update("INSERT INTO host_provision_confirmation(id,actor_id,credential_id,install_id,install_revision,target_revision,operation,artifact_sha256,expires_at) VALUES(?,?,?,?,?,?,?,?,?)",id,actor.getId(),credential,row.get("id"),row.get("revision"),row.get("target_revision"),operation,digest,Timestamp.from(expiry));
             audit.logSync(actor.getId(),actor.getUsername(),"HOST_MANAGED_INTENT","host_provision_confirmation",id,operation,null,"success");
             return new Confirmation(id,operation,(String)row.get("id"),((Number)row.get("revision")).longValue(),((Number)row.get("target_revision")).longValue(),digest,expiry);

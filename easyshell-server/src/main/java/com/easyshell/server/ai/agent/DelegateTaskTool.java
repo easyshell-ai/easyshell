@@ -18,6 +18,31 @@ public class DelegateTaskTool {
     private final ChatModelFactory chatModelFactory;
     private final Long userId;
     private final String sourceIp;
+    private AgentExecutionResolver agentExecutionResolver;
+    private com.easyshell.server.ai.service.AiDelegatedSessionService delegatedSessions;
+    private com.easyshell.server.ai.tool.scope.AiToolContext context;
+    private boolean finalWorkspace;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setEnvironment(org.springframework.core.env.Environment environment) {
+        finalWorkspace = environment.acceptsProfiles(org.springframework.core.env.Profiles.of("workspace-final"));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setDelegatedSessions(com.easyshell.server.ai.service.AiDelegatedSessionService service) {
+        this.delegatedSessions = service;
+    }
+
+    public DelegateTaskTool forContext(com.easyshell.server.ai.tool.scope.AiToolContext context) {
+        DelegateTaskTool scoped = forUser(context.userId(), context.sourceIp());
+        scoped.context = context;
+        return scoped;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setAgentExecutionResolver(AgentExecutionResolver resolver) {
+        this.agentExecutionResolver = resolver;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public DelegateTaskTool(
@@ -39,50 +64,51 @@ public class DelegateTaskTool {
     }
 
     public DelegateTaskTool forUser(Long userId, String sourceIp) {
-        return new DelegateTaskTool(agentDefinitionRepository, backgroundTaskManager, orchestratorEngine, chatModelFactory, userId, sourceIp);
+        DelegateTaskTool scoped = new DelegateTaskTool(agentDefinitionRepository, backgroundTaskManager, orchestratorEngine, chatModelFactory, userId, sourceIp);
+        scoped.agentExecutionResolver = agentExecutionResolver;
+        scoped.delegatedSessions = delegatedSessions;
+        scoped.finalWorkspace = finalWorkspace;
+        return scoped;
     }
 
-    @Tool(description = "委派任务给子Agent执行。适用于需要并行处理或专门技能的复杂任务。简单查询不需要委派。调用前请先确认可用的agent类型。")
+    @Tool(description = "按需委派任务给 expert（分析协调）、operations（资源运维）或 security（安全审查）。三个槽位能力相同，均可主可子，子任务可继续委派。继承当前资源范围与风险门禁；简单查询直接处理。异步返回 childSessionId/runId，使用 getTaskResult(runId) 读取结果。")
     public String delegateTask(
-            @ToolParam(description = "子Agent类型，从可用列表中选择") String agentType,
+            @ToolParam(description = "正式Agent槽位：expert / operations / security") String agentType,
             @ToolParam(description = "任务描述（简要说明）") String description,
             @ToolParam(description = "详细任务提示词，提供足够的上下文和具体要求") String prompt,
-            @ToolParam(description = "是否异步执行: true=后台执行并立即返回taskId, false=同步等待结果返回") boolean async) {
+            @ToolParam(description = "是否异步执行: true=后台执行并立即返回childSessionId与runId, false=等待结果；子会话可下钻读取") boolean async) {
 
         if (userId == null || userId <= 0) return "错误：无法确定当前用户身份，已拒绝委派。";
-        log.info("DelegateTask invoked: agent={}, async={}, desc={}", agentType, async, description);
+        if (agentType == null || agentType.isBlank()) return "错误: 请选择Agent类型: " + String.join(", ", AgentDefinitionCatalog.KEYS);
+        if (!AgentDefinitionCatalog.KEYS.contains(agentType)) {
+            return "错误: 不支持的Agent类型。当前可用类型: " + String.join(", ", AgentDefinitionCatalog.KEYS);
+        }
+        String stableType = agentType;
+        log.info("DelegateTask invoked: sessionId={}, type={}, async={}",
+                context == null ? null : context.sessionId(), stableType == null ? "custom" : stableType, async);
 
-        var availableAgents = agentDefinitionRepository.findByEnabledTrue().stream()
-                .filter(a -> !"primary".equals(a.getMode()))
-                .map(a -> a.getName() + "(" + (a.getDescription() != null ? a.getDescription() : a.getDisplayName()) + ")")
-                .toList();
-
-        AgentDefinition agentDef = agentDefinitionRepository.findByNameAndEnabledTrue(agentType)
-                .orElse(null);
+        var availableAgents = AgentDefinitionCatalog.KEYS;
+        AgentDefinition agentDef = agentExecutionResolver == null ? null
+                : agentExecutionResolver.delegation(agentType, null);
         if (agentDef == null) {
             return "错误: 未找到可用的Agent类型 '" + agentType + "'。当前可用类型: " + String.join(", ", availableAgents);
         }
 
-        if ("primary".equals(agentDef.getMode())) {
+        if (stableType == null && "primary".equals(agentDef.getMode())) {
             return "错误: 不能委派给主Agent";
         }
 
         try {
-            if (async) {
-                var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
-                String taskId = run == null
-                        ? backgroundTaskManager.submit(agentDef, prompt, orchestratorEngine, chatModelFactory, userId, sourceIp)
-                        : run.call(() -> backgroundTaskManager.submit(agentDef, prompt, orchestratorEngine, chatModelFactory, userId, sourceIp));
-                log.info("Async task submitted: taskId={}, agent={}", taskId, agentType);
-                return "异步任务已提交。任务ID: " + taskId + "，可使用 get_task_result 工具查询结果。";
-            } else {
-                String result = orchestratorEngine.executeAsSubAgent(agentDef, prompt, chatModelFactory, userId, sourceIp);
-                log.info("Sync delegation completed: agent={}, resultLength={}", agentType, result != null ? result.length() : 0);
-                return "<task_result agent=\"" + agentType + "\">\n" + (result != null ? result : "(无结果)") + "\n</task_result>";
+            if (delegatedSessions != null) {
+                if (context == null) return "错误：缺少父会话上下文，已拒绝委派。";
+                var delegated = delegatedSessions.delegate(context, agentDef, description, prompt, async);
+                return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(delegated);
             }
+            return "错误：持久委派服务不可用，已拒绝委派。";
         } catch (Exception e) {
-            log.error("DelegateTask failed: agent={}", agentType, e);
-            return "委派任务失败: " + e.getMessage();
+            log.error("DelegateTask failed: sessionId={}, type={}, failureType={}",
+                    context == null ? null : context.sessionId(), stableType == null ? "custom" : stableType, e.getClass().getSimpleName());
+            return "委派任务失败，请查看子会话状态。";
         }
     }
 }

@@ -1,148 +1,222 @@
 package com.easyshell.server.websocket;
 
 import com.easyshell.server.config.WebSocketAuthInterceptor;
+import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.repository.JobRepository;
-import com.easyshell.server.service.TaskService;
+import com.easyshell.server.service.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
-import org.springframework.web.socket.CloseStatus;
-import org.springframework.web.socket.TextMessage;
-import org.springframework.web.socket.WebSocketSession;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.web.socket.*;
 
 import java.time.Instant;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class AgentWebSocketGenerationTest {
     private TaskService tasks;
-    private JdbcTemplate jdbc;
+    private HostIdentityService identities;
+    private JobSendLedger ledger;
     private AgentWebSocketHandler handler;
     private WebSocketSession session;
-    private Map<String, Object> attributes;
+    private Job job;
 
-    @BeforeEach
-    void setup() {
+    @BeforeEach void setup() {
         tasks = mock(TaskService.class);
-        jdbc = mock(JdbcTemplate.class);
-        handler = new AgentWebSocketHandler(tasks, mock(JobRepository.class), jdbc);
-        session = mock(WebSocketSession.class);
-        attributes = new HashMap<>();
-        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_ID, "host");
-        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND, WebSocketAuthInterceptor.AgentAuthKind.LEGACY);
-        when(session.getAttributes()).thenReturn(attributes);
-        when(session.isOpen()).thenReturn(true);
+        identities = mock(HostIdentityService.class);
+        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
+        ledger = mock(JobSendLedger.class);
+        when(ledger.safeOutput(any())).thenAnswer(i -> i.getArgument(0));
+        var manager = mock(PlatformTransactionManager.class);
+        when(manager.getTransaction(any())).thenAnswer(i -> new SimpleTransactionStatus());
+        handler = new AgentWebSocketHandler(tasks, mock(JobRepository.class), mock(JdbcTemplate.class));
+        handler.setSendProtocol(new AgentConnectionFence(identities, manager), ledger);
+        session = connection(3, false);
         handler.afterConnectionEstablished(session);
+        job = new Job();
+        job.setId("j"); job.setAgentId("host"); job.setTaskId("t"); job.setTargetGeneration(3L);
+        when(ledger.start(eq("j"), eq("host"), eq(3L), anyString(), anyString(), anyBoolean(), eq(30)))
+                .thenReturn("attempt");
     }
 
-    private void bound(Instant expiry) {
-        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND, WebSocketAuthInterceptor.AgentAuthKind.BOUND);
-        attributes.put(WebSocketAuthInterceptor.ATTR_BOUND_AGENT,
-                new WebSocketAuthInterceptor.BoundAgent("host", 3, expiry));
+    private WebSocketSession connection(long generation, boolean bound) {
+        WebSocketSession result = mock(WebSocketSession.class, withSettings().extraInterfaces(
+                org.springframework.web.socket.adapter.NativeWebSocketSession.class));
+        var tomcat = mock(org.apache.tomcat.websocket.WsSession.class);
+        when(tomcat.getUserProperties()).thenReturn(new HashMap<>());
+        when(((org.springframework.web.socket.adapter.NativeWebSocketSession) result).getNativeSession()).thenReturn(tomcat);
+        Map<String,Object> attributes = new HashMap<>();
+        Instant expiry = Instant.now().plusSeconds(600);
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_ID, "host");
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_GENERATION, generation);
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_EXPIRES_AT, expiry);
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND, bound
+                ? WebSocketAuthInterceptor.AgentAuthKind.BOUND : WebSocketAuthInterceptor.AgentAuthKind.LEGACY);
+        if (bound) attributes.put(WebSocketAuthInterceptor.ATTR_BOUND_AGENT,
+                new WebSocketAuthInterceptor.BoundAgent("host", generation, expiry));
+        when(result.getAttributes()).thenReturn(attributes);
+        when(result.isOpen()).thenReturn(true);
+        return result;
     }
 
-    @Test
-    void currentIdentityAllowsTraffic() throws Exception {
-        Instant expiry = Instant.now().plusSeconds(60);
-        bound(expiry);
-        when(jdbc.query(anyString(), any(RowMapper.class), any(), any()))
-                .thenReturn(List.of(new WebSocketAuthInterceptor.BoundAgent("host", 3, expiry)));
-        assertThat(handler.sendToAgent("host", "{}")).isTrue();
-        handler.handleTextMessage(session, new TextMessage("{\"type\":\"log\",\"jobId\":\"j\",\"log\":\"x\"}"));
-        verify(session).sendMessage(any());
-        verify(tasks).appendJobLog("j", "x", "host");
+    @Test void legacyGlobalStillSendsAfterDurableClaim() throws Exception {
+        assertThat(handler.dispatchJob("host", job, "echo ok", 30, 3, false))
+                .isEqualTo(AgentWebSocketHandler.DispatchOutcome.SENT);
+        var order = inOrder(identities, ledger, session);
+        order.verify(identities).lock("host"); // registration
+        order.verify(identities).lock("host"); // dispatch
+        order.verify(ledger).hasAttempt("j");
+        order.verify(ledger).start(eq("j"), eq("host"), eq(3L), anyString(), eq("LEGACY"), eq(false), eq(30));
+        order.verify(session).sendMessage(any());
     }
 
-    @Test
-    void retiredIdentityRejectsIncomingMessageAndRemovesConnection() throws Exception {
-        bound(Instant.now().plusSeconds(60));
-        when(jdbc.query(anyString(), any(RowMapper.class), any(), any())).thenReturn(List.of());
-        handler.handleTextMessage(session, new TextMessage("{\"type\":\"log\",\"jobId\":\"j\",\"log\":\"x\"}"));
-        verify(tasks, never()).appendJobLog(anyString(), anyString(), anyString());
-        verify(session).close(CloseStatus.POLICY_VIOLATION);
-        assertThat(handler.isAgentConnected("host")).isFalse();
-    }
-
-    @Test
-    void expiryRejectsOutgoingMessageWithoutDatabaseLookup() throws Exception {
-        bound(Instant.now().minusSeconds(1));
-        assertThat(handler.sendToAgent("host", "{}")).isFalse();
-        verifyNoInteractions(jdbc);
-        verify(session).close(CloseStatus.POLICY_VIOLATION);
+    @Test void resourceRejectsLegacyAndGenerationMismatchBeforeClaim() throws Exception {
+        assertThat(handler.dispatchJob("host", job, "x", 30, 3, true))
+                .isEqualTo(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
+        assertThat(handler.dispatchJob("host", job, "x", 30, 4, false))
+                .isEqualTo(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
+        verify(ledger, never()).start(any(), any(), anyLong(), any(), any(), anyBoolean(), anyInt());
         verify(session, never()).sendMessage(any());
-        assertThat(handler.isAgentConnected("host")).isFalse();
     }
 
-    @Test
-    void databaseFailureRejectsOutgoingMessage() throws Exception {
-        bound(Instant.now().plusSeconds(60));
-        when(jdbc.query(anyString(), any(RowMapper.class), any(), any()))
-                .thenThrow(new IllegalStateException());
-        assertThat(handler.sendToAgent("host", "{}")).isFalse();
-        verify(session).close(CloseStatus.POLICY_VIOLATION);
+    @Test void sendExceptionIsUnknownAndNeverReportsSafeFailure() throws Exception {
+        var remoteReceived = new java.util.concurrent.atomic.AtomicBoolean();
+        doAnswer(inv -> {
+            remoteReceived.set(true);
+            throw new java.io.IOException("peer received frame before write acknowledgement failed");
+        }).when(session).sendMessage(any());
+        assertThat(handler.dispatchJob("host", job, "x", 30, 3, false))
+                .isEqualTo(AgentWebSocketHandler.DispatchOutcome.UNKNOWN);
+        assertThat(remoteReceived).isTrue();
+        verify(ledger).unknown("j");
+        when(ledger.hasAttempt("j")).thenReturn(true);
+        assertThat(handler.dispatchJob("host", job, "x", 30)).isTrue();
+        verify(session, times(1)).sendMessage(any());
+    }
+
+    @Test void connectionReplacementWaitsForInFlightSendLatch() throws Exception {
+        var enteredSend = new java.util.concurrent.CountDownLatch(1);
+        var releaseSend = new java.util.concurrent.CountDownLatch(1);
+        var replacementStarted = new java.util.concurrent.CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        doAnswer(inv -> {
+            enteredSend.countDown();
+            assertThat(releaseSend.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            return null;
+        }).when(session).sendMessage(any());
+        try {
+            var send = executor.submit(() -> handler.dispatchJob("host", job, "x", 30, 3, false));
+            assertThat(enteredSend.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            when(session.isOpen()).thenReturn(false);
+            WebSocketSession replacement = connection(3, false);
+            var replace = executor.submit(() -> {
+                replacementStarted.countDown();
+                handler.afterConnectionEstablished(replacement);
+            });
+            assertThat(replacementStarted.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> replace.get(100, java.util.concurrent.TimeUnit.MILLISECONDS))
+                    .isInstanceOf(java.util.concurrent.TimeoutException.class);
+            releaseSend.countDown();
+            assertThat(send.get(5, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(AgentWebSocketHandler.DispatchOutcome.SENT);
+            replace.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(handler.sendToAgent("host", "{}")).isTrue();
+            verify(ledger).disconnected(eq("host"), anyString());
+        } finally { releaseSend.countDown(); executor.shutdownNow(); }
+    }
+
+    @Test void callerTimeoutDoesNotReleaseIdentityWhileWriteIgnoresInterruptAndCloseCallbackIsDeferred() throws Exception {
+        var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                "jdbc:h2:mem:" + java.util.UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000", "sa", "");
+        var jdbc = new JdbcTemplate(source);
+        jdbc.execute("CREATE TABLE host_identity (agent_id VARCHAR(64) PRIMARY KEY,generation BIGINT,active BOOLEAN)");
+        jdbc.update("INSERT INTO host_identity VALUES ('host',3,TRUE)");
+        var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(source);
+        var realIdentities = new HostIdentityService(jdbc, mock(com.easyshell.server.repository.AgentRepository.class));
+        handler.setSendProtocol(new AgentConnectionFence(realIdentities, manager), ledger);
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var exited = new java.util.concurrent.CountDownLatch(1);
+        var retirementStarted = new java.util.concurrent.CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var writer = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        doAnswer(inv -> {
+            writer.set(Thread.currentThread()); entered.countDown();
+            while (release.getCount() != 0) {
+                try { release.await(); } catch (InterruptedException ignored) { /* emulate transport ignoring interrupts */ }
+            }
+            handler.afterConnectionClosed(session, CloseStatus.SERVER_ERROR);
+            exited.countDown();
+            return null;
+        }).when(session).sendMessage(any());
+        try {
+            var send = executor.submit(() -> handler.dispatchJob("host", job, "x", 30, 3, false));
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var retire = executor.submit(() -> new org.springframework.transaction.support.TransactionTemplate(manager)
+                    .executeWithoutResult(tx -> {
+                        retirementStarted.countDown();
+                        var identity = realIdentities.lock("host"); realIdentities.retire(identity);
+                    }));
+            assertThat(retirementStarted.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            writer.get().interrupt();
+            assertThat(send.get(7, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(AgentWebSocketHandler.DispatchOutcome.UNKNOWN);
+            assertThat(exited.getCount()).isEqualTo(1);
+            assertThatThrownBy(() -> retire.get(100, java.util.concurrent.TimeUnit.MILLISECONDS))
+                    .isInstanceOf(java.util.concurrent.TimeoutException.class);
+            release.countDown();
+            retire.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(exited.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            verify(ledger, timeout(3000)).unknown("j");
+            verify(ledger, timeout(3000)).disconnected(eq("host"), anyString());
+        } finally { release.countDown(); executor.shutdownNow(); handler.stopSocketWriters(); }
+    }
+
+    @Test void deadlineExpiringDuringClaimNeverAllowsFutureSocketWrite() throws Exception {
+        doAnswer(inv -> {
+            java.util.concurrent.locks.LockSupport.parkNanos(java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(5200));
+            return "attempt";
+        }).when(ledger).start(any(), any(), anyLong(), any(), any(), anyBoolean(), anyInt());
+        assertThat(handler.dispatchJob("host", job, "x", 30, 3, false))
+                .isEqualTo(AgentWebSocketHandler.DispatchOutcome.UNKNOWN);
+        verify(ledger, timeout(3000)).unknown("j");
         verify(session, never()).sendMessage(any());
-        assertThat(handler.isAgentConnected("host")).isFalse();
     }
 
-    @Test
-    void legacyConnectionStillSendsAndReceives() throws Exception {
-        assertThat(handler.sendToAgent("host", "{}")).isTrue();
-        handler.handleTextMessage(session, new TextMessage("{\"type\":\"log\",\"jobId\":\"j\",\"log\":\"x\"}"));
-        verify(session).sendMessage(any());
-        verify(tasks).appendJobLog("j", "x", "host");
-        verify(jdbc, times(2)).query(contains("agent_bound_key"), any(RowMapper.class), eq("host"));
+    @Test void claimCommitFailureIsUnknownWithoutSending() throws Exception {
+        when(ledger.start(any(), any(), anyLong(), any(), any(), anyBoolean(), anyInt()))
+                .thenThrow(new IllegalStateException("lost commit acknowledgement"));
+        assertThat(handler.dispatchJob("host", job, "x", 30, 3, false))
+                .isEqualTo(AgentWebSocketHandler.DispatchOutcome.UNKNOWN);
+        verify(session, never()).sendMessage(any());
     }
 
-    @Test
-    void legacyBindingOrLedgerFailureStopsTraffic() throws Exception {
-        when(jdbc.query(contains("agent_bound_key"), any(RowMapper.class), eq("host")))
-                .thenReturn(List.of("host"));
-        handler.handleTextMessage(session, new TextMessage("{\"type\":\"log\",\"jobId\":\"j\",\"log\":\"x\"}"));
-        verify(tasks, never()).appendJobLog(anyString(), anyString(), anyString());
-        verify(session).close(CloseStatus.POLICY_VIOLATION);
-        assertThat(handler.sendToAgent("host", "{}")).isFalse();
-    }
-
-    @Test
-    void legacyLedgerFailureAndMissingMarkerFailClosed() throws Exception {
-        when(jdbc.query(contains("agent_bound_key"), any(RowMapper.class), eq("host")))
-                .thenThrow(new IllegalStateException());
-        assertThat(handler.sendToAgent("host", "{}")).isFalse();
-        verify(session).close(CloseStatus.POLICY_VIOLATION);
-
-        WebSocketSession other = mock(WebSocketSession.class);
-        attributes.remove(WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND);
-        when(other.getAttributes()).thenReturn(attributes);
-        when(other.isOpen()).thenReturn(true);
-        handler.afterConnectionEstablished(other);
-        assertThat(handler.sendToAgent("host", "{}")).isFalse();
-        verify(other).close(CloseStatus.POLICY_VIOLATION);
-    }
-
-    @Test
-    void duplicateAndStaleSessionsCannotSendOrFailReplacementJobs() throws Exception {
-        WebSocketSession duplicate = mock(WebSocketSession.class);
-        when(duplicate.getAttributes()).thenReturn(new HashMap<>(attributes));
-        when(duplicate.isOpen()).thenReturn(true);
-        handler.afterConnectionEstablished(duplicate);
-        handler.handleTextMessage(duplicate, new TextMessage("{\"type\":\"log\",\"jobId\":\"j\",\"log\":\"x\"}"));
-        verify(tasks, never()).appendJobLog(anyString(), anyString(), anyString());
-        verify(tasks, never()).failRunningJobsForAgent(anyString(), anyString());
-
-        when(session.isOpen()).thenReturn(false);
-        WebSocketSession replacement = mock(WebSocketSession.class);
-        when(replacement.getAttributes()).thenReturn(new HashMap<>(attributes));
-        when(replacement.isOpen()).thenReturn(true);
+    @Test void replacementGenerationCannotReceiveOldJobAndOldCloseOnlyTouchesOldConnection() throws Exception {
+        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
+        WebSocketSession replacement = connection(4, true);
         handler.afterConnectionEstablished(replacement);
+        assertThat(handler.dispatchJob("host", job, "x", 30, 3, false))
+                .isEqualTo(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
         handler.afterConnectionClosed(session, CloseStatus.NORMAL);
-        verify(tasks, never()).failRunningJobsForAgent(anyString(), anyString());
         assertThat(handler.sendToAgent("host", "{}")).isTrue();
-        verify(replacement).sendMessage(any());
+        verify(ledger, times(1)).disconnected(eq("host"), anyString());
+        verify(tasks, never()).failRunningJobsForAgent(any(), any());
+        verify(replacement, times(1)).sendMessage(any());
+    }
+
+    @Test void resultAndLogMustBelongToPersistedSendingConnection() {
+        handler.handleTextMessage(session, new TextMessage("{\"type\":\"log\",\"jobId\":\"j\",\"log\":\"x\"}"));
+        verify(tasks, never()).appendJobLog(any(), any(), any());
+        when(ledger.owns(eq("j"), eq("host"), eq(3L), anyString())).thenReturn(true);
+        handler.handleTextMessage(session, new TextMessage("{\"type\":\"log\",\"jobId\":\"j\",\"log\":\"x\"}"));
+        verify(tasks).appendJobLog("j", "x", "host");
+        handler.handleTextMessage(session, new TextMessage("{\"type\":\"result\",\"jobId\":\"j\",\"status\":2}"));
+        verify(ledger).result(any(), eq("host"), eq(3L), anyString());
+        verify(tasks, never()).reportJobResult(any(), any());
     }
 }

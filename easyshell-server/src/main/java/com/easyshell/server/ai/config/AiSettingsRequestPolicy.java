@@ -36,18 +36,10 @@ public final class AiSettingsRequestPolicy {
         }
         if (request.getOrchestrator() != null) {
             var config = request.getOrchestrator();
-            put(values, "ai.orchestrator.max-iterations", config.getMaxIterations());
-            put(values, "ai.orchestrator.max-tool-calls", config.getMaxToolCalls());
             put(values, "ai.orchestrator.max-consecutive-errors", config.getMaxConsecutiveErrors());
             put(values, "ai.memory.sop-enabled", config.getSopEnabled());
             put(values, "ai.memory.enabled", config.getMemoryEnabled());
             put(values, "ai.orchestrator.system-prompt-override", config.getSystemPromptOverride());
-        }
-        if (request.getQuota() != null) {
-            var config = request.getQuota();
-            put(values, "ai.quota.daily-limit", config.getDailyLimit());
-            put(values, "ai.quota.max-tokens", config.getMaxTokens());
-            put(values, "ai.chat.timeout", config.getChatTimeout());
         }
         if (request.getChannelContext() != null) {
             var config = request.getChannelContext();

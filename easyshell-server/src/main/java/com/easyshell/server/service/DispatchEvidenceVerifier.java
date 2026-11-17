@@ -21,7 +21,13 @@ public interface DispatchEvidenceVerifier {
     /** 最终派发内容；目标集合固定，taskId 与随后落库的真实任务一致。 */
     record DispatchContext(String scriptContent, Long userId,
                            List<TaskTargetSnapshot.Target> targets,
-                            int timeoutSeconds, String taskId, String scriptType) {
+                            int timeoutSeconds, String taskId, String scriptType,
+                            com.easyshell.server.model.dto.DispatchProvenance provenance) {
+        public DispatchContext(String scriptContent, Long userId, List<TaskTargetSnapshot.Target> targets,
+                               int timeoutSeconds, String taskId, String scriptType) {
+            this(scriptContent, userId, targets, timeoutSeconds, taskId, scriptType,
+                    com.easyshell.server.model.dto.DispatchProvenance.global(userId));
+        }
         /** Existing workflow producers dispatch shell content. */
         public DispatchContext(String scriptContent, Long userId, List<TaskTargetSnapshot.Target> targets,
                                int timeoutSeconds, String taskId) {
@@ -29,6 +35,8 @@ public interface DispatchEvidenceVerifier {
         }
         public DispatchContext {
             targets = List.copyOf(targets);
+            if (provenance == null || !java.util.Objects.equals(userId, provenance.actorUserId()))
+                throw new IllegalArgumentException("Dispatch provenance required");
         }
 
         @Override

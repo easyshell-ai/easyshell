@@ -1,5 +1,6 @@
 import type { ThemeConfig } from 'antd';
 import { theme } from 'antd';
+import { accentAlpha, DEFAULT_ACCENT, normalizeAccent, readableAccent } from './appearance';
 
 /** 全站 AntD / --es-* 单一来源。来源、推导和差异：docs/ai-native-theme-tokens.md。 */
 const FONT_SANS = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif";
@@ -17,7 +18,7 @@ const palette = {
   errorOnDark: '#ff8484',
 } as const;
 
-function createTheme(isDark: boolean): ThemeConfig {
+function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig {
   const p = palette;
   const surface = isDark ? p.darkSoft : p.canvas;
   const elevated = isDark ? p.darkElevated : p.canvas;
@@ -29,11 +30,12 @@ function createTheme(isDark: boolean): ThemeConfig {
   const muted = isDark ? p.darkMuted : p.muted;
   const border = isDark ? p.body : p.hairline;
   const split = isDark ? p.strong : p.hairlineSoft;
-  const primary = p.coralActive; // 白字 CTA（含 hover）保持 >= 4.5:1
-  const accent = isDark ? p.coral : p.coralActive;
+  const custom = accentColor !== DEFAULT_ACCENT;
+  const primary = custom ? readableAccent(accentColor, p.white) : p.coralActive;
+  const accent = custom ? readableAccent(accentColor, surface) : isDark ? p.coral : p.coralActive;
   // 深色 coral 在高透明度叠色后对比不足；选择底与 hover 同样按正文 AA 校验。
-  const selected = 'rgba(204,120,92,0.03)';
-  const selectedHover = 'rgba(204,120,92,0.04)';
+  const selected = custom ? accentAlpha(accentColor, 0.03) : 'rgba(204,120,92,0.03)';
+  const selectedHover = custom ? accentAlpha(accentColor, 0.04) : 'rgba(204,120,92,0.04)';
   const success = isDark ? p.green : p.successText;
   const warning = isDark ? p.amber : p.warningText;
   const error = isDark ? p.red : p.errorText;
@@ -48,7 +50,7 @@ function createTheme(isDark: boolean): ThemeConfig {
     }),
     cssVar: { key: 'es', prefix: 'es' },
     token: {
-      colorPrimary: primary, colorPrimaryHover: primary, colorPrimaryActive: p.coralActive,
+      colorPrimary: primary, colorPrimaryHover: primary, colorPrimaryActive: primary,
       colorPrimaryBorder: accent, colorPrimaryBg: selected, colorPrimaryBgHover: selectedHover,
       colorPrimaryText: accent, colorPrimaryTextHover: accent,
       colorInfo: info, colorSuccess: success, colorWarning: warning, colorError: error,
@@ -145,7 +147,7 @@ function createTheme(isDark: boolean): ThemeConfig {
       Input: {
         colorBgContainer: surface, activeBg: surface, hoverBg: surface,
         activeBorderColor: accent, hoverBorderColor: muted, addonBg: fill,
-        activeShadow: '0 0 0 3px rgba(204,120,92,0.15)', paddingBlock: 5, paddingInline: 11,
+        activeShadow: `0 0 0 3px ${custom ? accentAlpha(accentColor, 0.15) : 'rgba(204,120,92,0.15)'}`, paddingBlock: 5, paddingInline: 11,
       },
       Select: {
         colorBgContainer: surface, selectorBg: surface, optionSelectedBg: selected,
@@ -202,4 +204,7 @@ function createTheme(isDark: boolean): ThemeConfig {
 
 export const darkTheme = createTheme(true);
 export const lightTheme = createTheme(false);
-export const themeByMode = (isDark: boolean): ThemeConfig => (isDark ? darkTheme : lightTheme);
+export const themeByMode = (isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig => {
+  const accent = normalizeAccent(accentColor) ?? DEFAULT_ACCENT;
+  return accent === DEFAULT_ACCENT ? (isDark ? darkTheme : lightTheme) : createTheme(isDark, accent);
+};

@@ -17,9 +17,19 @@ public class AiChatMessageVO {
     private String toolName;
     private String processData;
     private String createdAt;
+    @Builder.Default
+    private java.util.List<com.easyshell.server.ai.attachment.AttachmentService.Metadata> attachments = java.util.List.of();
 
     @com.fasterxml.jackson.annotation.JsonIgnore
     private String serverToolResultsJson;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String serverTargetRefsJson;
+
+    @com.fasterxml.jackson.annotation.JsonProperty(value = "refs", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public java.util.List<ChatTargetRef> getRefs() {
+        return ChatTargetRef.readServerColumn(serverTargetRefsJson);
+    }
 
     @com.fasterxml.jackson.annotation.JsonProperty(value = "toolResults", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
     public java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> getToolResults() {

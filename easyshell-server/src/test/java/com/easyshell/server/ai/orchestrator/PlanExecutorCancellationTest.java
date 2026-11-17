@@ -20,6 +20,35 @@ import static org.mockito.Mockito.*;
 
 class PlanExecutorCancellationTest {
     @Test
+    void finalPlanStepExecutesOperationsSlotWithoutLegacyRows() throws Exception {
+        var engine = mock(OrchestratorEngine.class);
+        var definitions = mock(AgentDefinitionRepository.class);
+        var config = mock(AgenticConfigService.class);
+        when(config.getInt(anyString(), anyInt())).thenAnswer(call -> call.getArgument(1));
+        var settings = mock(com.easyshell.server.ai.agent.AgentDefinitionSettingsService.class);
+        when(settings.resolve("operations")).thenReturn(com.easyshell.server.ai.agent.AgentDefinitionCatalog.defaults("operations"));
+        var executor = new PlanExecutor(engine, mock(ChatModelFactory.class), definitions, config, null,
+                mock(ReviewerAgent.class), mock(DagExecutor.class));
+        executor.setAgentExecutionResolver(new com.easyshell.server.ai.agent.AgentExecutionResolver(settings));
+        var request = new OrchestratorRequest();
+        request.setRun(new OrchestrationRun());
+        when(engine.delegateSubAgent(any(), anyString(), eq("inspect"), same(request))).thenReturn("done");
+        var step = ExecutionPlan.PlanStep.builder().index(1).agent("execute").description("inspect").build();
+        try {
+            executor.executePlan(ExecutionPlan.builder().steps(List.of(step)).build(), request,
+                    mock(FluxSink.class), new AtomicBoolean());
+            assertThat(step.getStatus()).isEqualTo("completed");
+            assertThat(step.getResult()).isEqualTo("done");
+            var captured = org.mockito.ArgumentCaptor.forClass(AgentDefinition.class);
+            verify(engine).delegateSubAgent(captured.capture(), anyString(), eq("inspect"), same(request));
+            assertThat(captured.getValue().getName()).isEqualTo("operations");
+            verifyNoInteractions(definitions);
+        } finally {
+            ((ExecutorService) org.springframework.test.util.ReflectionTestUtils.getField(executor, "parallelExecutor")).shutdownNow();
+        }
+    }
+
+    @Test
     void cancellationDuringStepPreventsRetryNextStepReviewAndLateResult() throws Exception {
         OrchestratorEngine engine = mock(OrchestratorEngine.class);
         AgentDefinitionRepository agents = mock(AgentDefinitionRepository.class);
@@ -34,12 +63,15 @@ class PlanExecutorCancellationTest {
         OrchestratorRequest request = new OrchestratorRequest();
         request.setRun(run);
         request.setUserId(1L);
-        when(engine.executeAsSubAgent(any(), anyString(), any(), anyLong(), any())).thenAnswer(invocation -> {
+        when(engine.delegateSubAgent(any(), anyString(), anyString(), eq(request))).thenAnswer(invocation -> {
             run.cancel();
             return "late";
         });
         PlanExecutor executor = new PlanExecutor(engine, mock(ChatModelFactory.class), agents, config,
                 null, reviewer, mock(DagExecutor.class));
+        var settings = mock(com.easyshell.server.ai.agent.AgentDefinitionSettingsService.class);
+        when(settings.resolve("operations")).thenReturn(com.easyshell.server.ai.agent.AgentDefinitionCatalog.defaults("operations"));
+        executor.setAgentExecutionResolver(new com.easyshell.server.ai.agent.AgentExecutionResolver(settings));
         var first = ExecutionPlan.PlanStep.builder().index(0).agent("execute").description("first").build();
         var next = ExecutionPlan.PlanStep.builder().index(1).agent("execute").description("next").build();
         try {
@@ -48,7 +80,7 @@ class PlanExecutorCancellationTest {
             run.quiescence().get(1, TimeUnit.SECONDS);
             assertThat(first.getResult()).isNull();
             assertThat(next.getResult()).isNull();
-            verify(engine, times(1)).executeAsSubAgent(any(), anyString(), any(), anyLong(), any());
+            verify(engine, times(1)).delegateSubAgent(any(), anyString(), anyString(), eq(request));
             verifyNoInteractions(reviewer);
         } finally {
             ((ExecutorService) org.springframework.test.util.ReflectionTestUtils.getField(executor, "parallelExecutor")).shutdownNow();

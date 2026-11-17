@@ -14,7 +14,6 @@ public class AiConfigVO {
     private Map<String, ProviderConfigVO> providers;
     private EmbeddingConfigVO embedding;
     private OrchestratorConfigVO orchestrator;
-    private QuotaVO quota;
     private ChannelContextVO channelContext;
     private Map<String, ChannelConfigVO> channels;
 
@@ -42,20 +41,10 @@ public class AiConfigVO {
     @Data
     @Builder
     public static class OrchestratorConfigVO {
-        private int maxIterations;
-        private int maxToolCalls;
         private int maxConsecutiveErrors;
         private boolean sopEnabled;
         private boolean memoryEnabled;
         private String systemPromptOverride;
-    }
-
-    @Data
-    @Builder
-    public static class QuotaVO {
-        private int dailyLimit;
-        private int maxTokens;
-        private int chatTimeout;
     }
 
     @Data

@@ -38,6 +38,8 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
     public static final String ATTR_AGENT_ID = "WS_AGENT_ID";
     public static final String ATTR_BOUND_AGENT = "WS_BOUND_AGENT";
     public static final String ATTR_AGENT_AUTH_KIND = "WS_AGENT_AUTH_KIND";
+    public static final String ATTR_AGENT_GENERATION = "WS_AGENT_GENERATION";
+    public static final String ATTR_AGENT_EXPIRES_AT = "WS_AGENT_EXPIRES_AT";
 
     public enum AgentAuthKind { LEGACY, BOUND }
 
@@ -46,6 +48,12 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
     private final JwtUtils jwtUtils;
     private final UserSessionAccess userSessions;
     private final AgentCredentialGenerationValidator generationValidator;
+    private com.easyshell.server.service.HostIdentityService hostIdentities;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setHostIdentities(com.easyshell.server.service.HostIdentityService hostIdentities) {
+        this.hostIdentities = hostIdentities;
+    }
 
     @Override
     public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
@@ -79,6 +87,14 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
                 if (pathAgentId == null || !pathAgentId.equals(subject)) {
                     return reject(response, path, "agent token subject mismatch");
                 }
+                // Even GLOBAL/LEGACY connections are fenced to the installation at handshake.
+                var generation = hostIdentities.activeGeneration(subject);
+                if (generation.isEmpty() || claims.getExpiration() == null
+                        || (boundAgent != null && boundAgent.generation() != generation.getAsLong())) {
+                    return reject(response, path, "installation unavailable");
+                }
+                attributes.put(ATTR_AGENT_GENERATION, generation.getAsLong());
+                attributes.put(ATTR_AGENT_EXPIRES_AT, claims.getExpiration().toInstant());
                 attributes.put(ATTR_AGENT_ID, subject);
                 attributes.put(ATTR_AGENT_AUTH_KIND, boundAgent == null ? AgentAuthKind.LEGACY : AgentAuthKind.BOUND);
                 if (boundAgent != null) attributes.put(ATTR_BOUND_AGENT, boundAgent);

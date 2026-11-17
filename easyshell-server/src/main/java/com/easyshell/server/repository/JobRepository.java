@@ -50,6 +50,14 @@ public interface JobRepository extends JpaRepository<Job, String> {
                               @Param("output") String output,
                               @Param("finishedAt") LocalDateTime finishedAt);
 
+    /** Only authoritative evidence from the persisted sending connection may resolve UNKNOWN. */
+    @Modifying(flushAutomatically = true)
+    @Query("update Job j set j.status = :status, j.exitCode = :exitCode, j.output = :output, " +
+            "j.finishedAt = :finishedAt where j.id = :id and j.status in (1, 6)")
+    int resolveSentJobAtomically(@Param("id") String jobId, @Param("status") int status,
+                                @Param("exitCode") Integer exitCode, @Param("output") String output,
+                                @Param("finishedAt") LocalDateTime finishedAt);
+
     /**
      * 原子追加一行 job 日志。
      * <p>

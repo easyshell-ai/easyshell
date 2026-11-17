@@ -201,11 +201,11 @@ class WorkflowMigrationH2Test {
     @DisplayName("flyway_schema_history 每个 version 可追溯 SQL 资源或 Java migration 类（F3-③）")
     void schemaHistory_versionsResolveToScriptFiles() throws Exception {
         assertThat(java.util.Arrays.stream(flyway.info().applied())
-                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(13);
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(25);
         assertThat(java.util.Arrays.stream(flyway.info().applied())
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
-                .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.12");
+                .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.29");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;
@@ -242,6 +242,17 @@ class WorkflowMigrationH2Test {
     void migrationScripts_neverTouchLegacyTables() throws Exception {
         for (Resource script : migrationScripts()) {
             if ("V1_1_2__released_schema.sql".equals(script.getFilename())) continue;
+            if ("V1_2_29__chat_target_refs.sql".equals(script.getFilename())) {
+                // Only this nullable historical snapshot column is reviewed; no backfill or other DDL.
+                assertThat(stripComments(readScript(script)).replaceAll("\\s+", " ").trim())
+                        .isEqualTo("ALTER TABLE ai_chat_message ADD COLUMN server_target_refs_json MEDIUMTEXT NULL;");
+                continue;
+            }
+            if ("V1_2_26__chat_session_workspace.sql".equals(script.getFilename())) {
+                assertThat(stripComments(readScript(script)).replaceAll("\\s+", " ").trim())
+                        .isEqualTo("ALTER TABLE ai_chat_session ADD COLUMN workspace_cluster_id BIGINT NULL; CREATE INDEX idx_chat_session_workspace ON ai_chat_session (workspace_cluster_id, updated_at);");
+                continue;
+            }
             Map<String, String> reviewedAdditions = Map.of(
                     "V1_2_9__cluster_membership_revision.sql", "c102b051b2f4e203ce5cc95b95b550b752ba6f900f218a2e815b87244faf625e",
                     "V1_2_10__server_tool_results.sql", "142688e242a8b784afb2c08b4702953b9009377c1cf6843b7f61731950b6e8e2",
@@ -336,6 +347,37 @@ class WorkflowMigrationH2Test {
                     assertThat(withoutApprovedAdditions).contains(approved);
                     withoutApprovedAdditions = withoutApprovedAdditions.replace(approved, "");
                 }
+            }
+            if ("V1_2_15__dispatch_resource_provenance.sql".equals(script.getFilename())) {
+                for (String approved : List.of(
+                        "ALTER TABLE dispatch_confirmation ADD COLUMN signature_version integer NOT NULL DEFAULT 1;",
+                        "ALTER TABLE dispatch_confirmation ADD COLUMN provenance_json MEDIUMTEXT NULL;",
+                        "ALTER TABLE task ADD COLUMN provenance_json MEDIUMTEXT NULL;",
+                        "ALTER TABLE dispatch_confirmation ADD CONSTRAINT ck_dispatch_confirmation_provenance\n"
+                                + "    CHECK ((signature_version = 1 AND provenance_json IS NULL)\n"
+                                + "        OR (signature_version = 2 AND provenance_json IS NOT NULL));")) {
+                    assertThat(withoutApprovedAdditions).contains(approved);
+                    withoutApprovedAdditions = withoutApprovedAdditions.replace(approved, "");
+                }
+            }
+            if ("V1_2_16__job_send_ledger.sql".equals(script.getFilename())) {
+                for (String approved : List.of(
+                        "ALTER TABLE job ADD COLUMN target_generation BIGINT NULL;",
+                        "ALTER TABLE job ADD COLUMN bound_required BOOLEAN NOT NULL DEFAULT FALSE;",
+                        "ALTER TABLE job ADD CONSTRAINT ck_job_target_generation CHECK (target_generation IS NULL OR target_generation > 0);",
+                        "ALTER TABLE job ADD CONSTRAINT ck_job_bound_generation CHECK (bound_required = FALSE OR target_generation IS NOT NULL);",
+                        "ALTER TABLE task_target_snapshot_item ADD CONSTRAINT uq_send_snapshot_identity UNIQUE (task_id, agent_id, generation);",
+                        "ALTER TABLE job ADD CONSTRAINT fk_job_send_snapshot FOREIGN KEY (task_id, agent_id, target_generation)\n"
+                                + "    REFERENCES task_target_snapshot_item (task_id, agent_id, generation);",
+                        "ALTER TABLE job ADD CONSTRAINT uq_send_job_identity UNIQUE (id, task_id, agent_id, target_generation);")) {
+                    assertThat(withoutApprovedAdditions).contains(approved);
+                    withoutApprovedAdditions = withoutApprovedAdditions.replace(approved, "");
+                }
+            }
+            if ("V1_2_18__team_tool_provision_references.sql".equals(script.getFilename())) {
+                String approved = "ALTER TABLE ai_team_tool_call ADD CONSTRAINT uk_tool_internal_parent UNIQUE (parent_call_id,id);";
+                assertThat(withoutApprovedAdditions).contains(approved);
+                withoutApprovedAdditions = withoutApprovedAdditions.replace(approved, "");
             }
             assertThat(withoutApprovedAdditions).as("%s 除明确的lite新增字段外不得ALTER", script.getFilename()).doesNotContainPattern("(?i)\\balter\\b");
             assertThat(sql).as("%s 不得包含 DROP", script.getFilename()).doesNotContainPattern("(?i)\\bdrop\\b");

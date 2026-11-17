@@ -180,7 +180,7 @@ class WorkflowDefinitionH2Test {
                 new WaitNodeExecutor(),
                 new com.easyshell.server.workflow.node.LlmNodeExecutor(
                         mock(com.easyshell.server.ai.service.ChatModelFactory.class), new SensitiveDataFilter(),
-                        mock(com.easyshell.server.ai.security.AiQuotaService.class), expressionEvaluator,
+                        expressionEvaluator,
                         mock(java.util.concurrent.ExecutorService.class), properties, objectMapper)));
 
         var scriptUsers = mock(com.easyshell.server.repository.UserRepository.class);

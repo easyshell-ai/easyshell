@@ -28,11 +28,18 @@ class ActualUsageBudgetMigrationTest {
         var before = historicalRows(j);
         var guards = j.queryForList("SELECT trigger_name,event_manipulation,action_timing FROM information_schema.triggers ORDER BY trigger_name,event_manipulation");
 
-        assertEquals(1, Flyway.configure().dataSource(url, "sa", "").load().migrate().migrationsExecuted);
+        assertEquals(1, Flyway.configure().dataSource(url, "sa", "").target("1.2.12").load().migrate().migrationsExecuted);
 
         // Compare every pre-existing column and row, including the opaque ciphertext.
-        assertTrue(before.equals(historicalRows(j)), "Upgrade must preserve historical rows verbatim");
+        assertTrue(before.equals(historicalRows(j, before)), "Upgrade must preserve historical rows verbatim");
         assertTrue(j.queryForList("SELECT trigger_name,event_manipulation,action_timing FROM information_schema.triggers ORDER BY trigger_name,event_manipulation").containsAll(guards), "Historical guards must remain installed");
+        // Later routing migrations replace named guards and add columns. Compare only the
+        // columns captured at 1.2.11.1, then exercise retention with the last pre-retirement guards.
+        var remaining = Flyway.configure().dataSource(url, "sa", "").target("1.2.29").load();
+        int pending = remaining.info().pending().length;
+        assertTrue(pending > 0, "The historical schema must include the subsequent routing migrations");
+        assertEquals(pending, remaining.migrate().migrationsExecuted);
+        assertTrue(before.equals(historicalRows(j, before)), "Later migrations must preserve historical rows verbatim");
         for (String table : List.of("ai_team_work_item", "ai_team_call", "ai_team_model_input")) {
             assertEquals(2, j.queryForObject("SELECT count(*) FROM " + table + " WHERE budget_mode='STRICT'", Integer.class));
         }
@@ -40,12 +47,12 @@ class ActualUsageBudgetMigrationTest {
         rejected(() -> j.update("UPDATE ai_team_model_input SET input_json='changed' WHERE id='planning-input'"));
         rejected(() -> j.update("DELETE FROM ai_team_model_input WHERE id='planning-input'"));
         rejected(() -> j.update("UPDATE ai_team_call SET decision_json='changed' WHERE id='c0'"));
-        assertEquals(0, Flyway.configure().dataSource(url, "sa", "").load().migrate().migrationsExecuted);
+        assertEquals(0, Flyway.configure().dataSource(url, "sa", "").target("1.2.29").load().migrate().migrationsExecuted);
     }
 
     @Test void budgetModeIsImmutableForRootChildCallAndInput() throws Exception {
         for (String mode : List.of("STRICT", "ACTUAL_USAGE")) {
-            String url = latest();
+            String url = usageMigration();
             var j = fixtureJdbc(url, mode, Map.of());
             consultation("setup", j);
             consultation("planning", j);
@@ -68,13 +75,13 @@ class ActualUsageBudgetMigrationTest {
         for (String mode : List.of("STRICT", "ACTUAL_USAGE")) {
             String other = mode.equals("STRICT") ? "ACTUAL_USAGE" : "STRICT";
             for (String table : List.of("ai_team_call", "ai_team_model_input")) {
-                String url = latest();
+                String url = usageMigration();
                 var j = fixtureJdbc(url, mode, Map.of(table, other));
                 var failure = assertThrows(DataAccessException.class, () -> consultation("setup", j));
                 assertTrue(hasReason(failure, "BUDGET_MODE_RELATION"), "Mode mismatch must reach the budget relation guard");
                 assertEquals(0, j.queryForObject("SELECT count(*) FROM " + table, Integer.class));
             }
-            String url = latest();
+            String url = usageMigration();
             var j = fixtureJdbc(url, mode, Map.of());
             consultation("setup", j);
             consultation("planning", j);
@@ -88,13 +95,13 @@ class ActualUsageBudgetMigrationTest {
     @Test void nonCanonicalModeStringsAreRejectedOnRootChildCallAndInputInsertion() throws Exception {
         for (String invalid : List.of("strict", "actual_usage", "STRICT ", "ACTUAL_USAGE ", "", "UNKNOWN")) {
             for (String table : List.of("ai_team_work_item", "ai_team_call", "ai_team_model_input")) {
-                String url = latest();
+                String url = usageMigration();
                 var j = fixtureJdbc(url, "STRICT", Map.of(table, invalid));
                 var failure = assertThrows(DataAccessException.class, () -> consultation("setup", j));
                 assertTrue(hasReason(failure, "BUDGET_MODE"), "Noncanonical mode must be rejected by the budget guard");
                 assertEquals(0, j.queryForObject("SELECT count(*) FROM " + table, Integer.class));
             }
-            String url = latest();
+            String url = usageMigration();
             var j = fixtureJdbc(url, "STRICT", Map.of());
             consultation("setup", j);
             consultation("planning", j);
@@ -106,7 +113,7 @@ class ActualUsageBudgetMigrationTest {
     }
 
     @Test void actualUsageAllowsUnknownNullableMeasurementsButStrictRejectsEachNull() throws Exception {
-        String actualUrl = latest();
+        String actualUrl = usageMigration();
         var actual = fixtureJdbc(actualUrl, "ACTUAL_USAGE", Map.of());
         consultation("setup", actual);
         consultation("planning", actual);
@@ -115,7 +122,7 @@ class ActualUsageBudgetMigrationTest {
         assertEquals(2, actual.queryForObject("SELECT count(*) FROM ai_team_work_item WHERE budget_mode='ACTUAL_USAGE' AND max_tokens=0", Integer.class));
         assertEquals(2, actual.queryForObject("SELECT count(*) FROM ai_team_call WHERE budget_mode='ACTUAL_USAGE' AND reserved_tokens=0", Integer.class));
         for (String column : List.of("token_counter", "input_token_count", "max_input_tokens")) {
-            String strictUrl = latest();
+            String strictUrl = usageMigration();
             var strict = fixtureJdbc(strictUrl, "STRICT", Map.of());
             // Alter the INSERT, not an immutable existing input, to exercise the nullable CHECK.
             var nullInput = new JdbcTemplate(new DriverManagerDataSource(strictUrl, "sa", "")) {
@@ -135,8 +142,8 @@ class ActualUsageBudgetMigrationTest {
         }
     }
 
-    @Test void latestMigrationPreservesGuardsAndMakesOnlyInputMeasurementsNullable() throws Exception {
-        String url=url(); Flyway.configure().dataSource(url,"sa","").load().migrate();
+    @Test void actualUsageMigrationPreservesGuardsAndMakesOnlyInputMeasurementsNullable() throws Exception {
+        String url=url(); Flyway.configure().dataSource(url,"sa","").target("1.2.12").load().migrate();
         try(var c=DriverManager.getConnection(url,"sa",""); var s=c.createStatement()) {
             try(var r=s.executeQuery("SELECT count(*) FROM information_schema.check_constraints WHERE constraint_name LIKE '%usage'")) {
                 r.next(); assertEquals(3,r.getInt(1));
@@ -155,16 +162,17 @@ class ActualUsageBudgetMigrationTest {
             s.execute("ALTER TABLE ai_team_work_item DROP CONSTRAINT ck_team_work_shape_b4");
             s.execute("ALTER TABLE ai_team_work_item ADD CONSTRAINT ck_team_work_shape_b4 CHECK (revision>=0)");
         }
-        assertThrows(Exception.class, () -> Flyway.configure().dataSource(url,"sa","").load().migrate());
+        assertThrows(Exception.class, () -> Flyway.configure().dataSource(url,"sa","").target("1.2.12").load().migrate());
         try(var c=DriverManager.getConnection(url,"sa","");var s=c.createStatement();var r=s.executeQuery("SELECT count(*) FROM information_schema.columns WHERE table_name='ai_team_work_item' AND column_name='budget_mode'")) {
             r.next(); assertEquals(0,r.getInt(1));
         }
     }
     private String url() { return "jdbc:h2:mem:usage_"+UUID.randomUUID()+";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"; }
 
-    private String latest() {
+    /** V12's STRICT/ACTUAL_USAGE compatibility contract; latest usage-only has separate tests. */
+    private String usageMigration() {
         String url = url();
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+        Flyway.configure().dataSource(url, "sa", "").target("1.2.12").load().migrate();
         return url;
     }
 
@@ -228,12 +236,19 @@ class ActualUsageBudgetMigrationTest {
     }
 
     private static Map<String, List<Map<String, Object>>> historicalRows(JdbcTemplate j) {
+        return historicalRows(j, null);
+    }
+
+    private static Map<String, List<Map<String, Object>>> historicalRows(JdbcTemplate j,
+            Map<String, List<Map<String, Object>>> before) {
         var result = new LinkedHashMap<String, List<Map<String, Object>>>();
         for (String table : List.of("ai_chat_session", "ai_team_identity", "ai_team_participant", "ai_team_topic",
                 "ai_team_reception_operation", "ai_chat_message", "ai_team_work_item", "ai_team_run", "ai_team_call",
                 "ai_team_model_input", "ai_team_message_mention", "ai_team_credential_metadata", "system_config")) {
             // Select the historical columns explicitly so the new columns do not mask row preservation.
-            String columns = String.join(",", j.queryForList("SELECT column_name FROM information_schema.columns WHERE table_name=? AND column_name NOT IN ('budget_mode','input_count_status') ORDER BY ordinal_position", String.class, table));
+            String columns = before != null && !before.get(table).isEmpty()
+                    ? String.join(",", before.get(table).get(0).keySet())
+                    : String.join(",", j.queryForList("SELECT column_name FROM information_schema.columns WHERE table_name=? AND column_name NOT IN ('budget_mode','input_count_status') ORDER BY ordinal_position", String.class, table));
             result.put(table, j.query("SELECT " + columns + " FROM " + table + " ORDER BY 1", (row, index) -> {
                 var values = new LinkedHashMap<String, Object>();
                 var metadata = row.getMetaData();

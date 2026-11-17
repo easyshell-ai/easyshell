@@ -77,6 +77,45 @@ class HostProvisionAttemptsTest {
         }
     }
 
+    @Test void linkedReferenceRollbackNeverStartsTransport() {
+        migrate();
+        jdbc.execute("CREATE TABLE test_link(parent_call_id VARCHAR(64),tool_call_id VARCHAR(128),credential_id BIGINT,provision_attempt_id VARCHAR(36),operation VARCHAR(16),submitted_by BIGINT)");
+        try(var owner=new Closing(coordinator("owner"))) {
+            var transaction=new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(source));
+            assertThatThrownBy(()->transaction.execute(status->owner.value.queueLinked(1L,id->{
+                jdbc.update("INSERT INTO test_link(parent_call_id,tool_call_id,credential_id,provision_attempt_id,operation,submitted_by) VALUES('parent','tool',1,?,'INSTALL',7)",id);
+                throw new IllegalStateException("REFERENCE_COMMIT_FAILED");
+            }))).hasMessage("REFERENCE_COMMIT_FAILED");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt",Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM test_link",Integer.class)).isZero();
+            verifyNoInteractions(transport);
+        }
+    }
+
+    @Test void linkedAttemptIsVisibleWithReferenceBeforeTransportAndSurvivesRecovery() throws Exception {
+        migrate();
+        jdbc.execute("CREATE TABLE test_link(parent_call_id VARCHAR(64),tool_call_id VARCHAR(128),credential_id BIGINT,provision_attempt_id VARCHAR(36),operation VARCHAR(16),submitted_by BIGINT)");
+        var seen=new CountDownLatch(1);
+        when(transport.getIfAvailable()).thenReturn(context->{
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM test_link r JOIN host_provision_attempt a ON a.id=r.provision_attempt_id WHERE r.parent_call_id='parent' AND r.tool_call_id='tool'",Integer.class)).isEqualTo(1);
+            seen.countDown();
+            return new HostProvisionTransport.Result("INTERRUPTED_UNKNOWN","unknown");
+        });
+        String id;
+        try(var owner=new Closing(coordinator("owner"))) {
+            var transaction=new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(source));
+            id=transaction.execute(status->owner.value.queueLinked(1L,attempt->jdbc.update(
+                    "INSERT INTO test_link(parent_call_id,tool_call_id,credential_id,provision_attempt_id,operation,submitted_by) VALUES('parent','tool',1,?,'INSTALL',7)",attempt)));
+            assertThat(seen.await(5,TimeUnit.SECONDS)).isTrue(); awaitTerminal(id);
+        }
+        reset(transport);
+        try(var recovered=new Closing(coordinator("owner"))) {
+            assertThat(jdbc.queryForObject("SELECT provision_attempt_id FROM test_link WHERE parent_call_id='parent' AND tool_call_id='tool'",String.class)).isEqualTo(id);
+            assertThatThrownBy(()->recovered.value.queue(1L)).hasMessage("TARGET_RECONCILIATION_REQUIRED");
+            verifyNoInteractions(transport);
+        }
+    }
+
     @Test void fakeTransportSeesCommitAndConcurrentQueueIsRejected() throws Exception {
         migrate();
         var entered = new CountDownLatch(1); var release = new CountDownLatch(1);

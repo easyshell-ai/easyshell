@@ -24,7 +24,7 @@ export function useResourceSessionAdmission(sessionId: string | null, routeKey: 
     };
     getResourceChatSessionDetail(sessionId).then(response => {
       const detail = response.data;
-      if (response.code !== 200 || detail?.session?.id !== sessionId || detail.session.mode === 'GROUP' || detail.session.teamManaged) {
+      if (response.code !== 200 || detail?.session?.id !== sessionId) {
         finish({ sessionId, status: 'blocked', conversationAvailable: false, detail: null });
         return;
       }

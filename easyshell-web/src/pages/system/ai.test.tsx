@@ -3,8 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router-dom';
 import { message } from 'antd';
 import AiConfig from './ai';
-import { getAiConfig, saveAiConfig } from '../../api/ai';
+import { getAiConfig, saveAiConfig, testAiConnection, copilotRequestDeviceCode } from '../../api/ai';
 import { getSettingCatalog } from '../../api/system';
+import type { AiConfigVO } from '../../types';
 vi.mock('../../api/ai', () => ({ getAiConfig: vi.fn(), saveAiConfig: vi.fn(), copilotGetStatus: vi.fn().mockResolvedValue({ code: 200, data: { authenticated: false } }), getProviderModels: vi.fn().mockResolvedValue({ code: 200, data: [] }), getCopilotModels: vi.fn().mockResolvedValue({ code: 200, data: [] }), testAiConnection: vi.fn(), copilotRequestDeviceCode: vi.fn(), copilotPollToken: vi.fn(), copilotLogout: vi.fn() }));
 vi.mock('../../api/system', () => ({ getSettingCatalog: vi.fn() }));
 const translation = vi.hoisted(() => ({ t: (key: string) => key }));
@@ -12,6 +13,13 @@ vi.mock('react-i18next', () => ({ useTranslation: () => translation }));
 vi.mock('../../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: false }) }));
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+const config: AiConfigVO = {
+  enabled: true,
+  defaultProvider: 'openai',
+  providers: { openai: { provider: 'openai', apiKey: '***', baseUrl: 'https://example.test', model: 'gpt-4o', maxTokens: 8192 } },
+  channels: {},
+  orchestrator: { maxConsecutiveErrors: 3, sopEnabled: true, memoryEnabled: true, systemPromptOverride: '' },
+};
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(getSettingCatalog).mockResolvedValue({ code: 200, data: [{ key: 'ai.enabled', supportStatus: 'SUPPORTED', writeSurfaces: ['AI_CONFIG'], applicability: null }] } as never); });
 afterEach(async () => { cleanup(); await act(async () => { message.destroy(); await new Promise(resolve => setTimeout(resolve, 350)); }); });
 it('blocks save after initial config failure even when catalog succeeds', async () => {
@@ -21,7 +29,7 @@ it('blocks save after initial config failure even when catalog succeeds', async 
   expect((screen.getByRole('button', { name: /aiConfig.saveConfig$/ }) as HTMLButtonElement).disabled).toBe(true);
 });
 it('keeps Save disabled while a failed catalog request is retried and unresolved', async () => {
-  vi.mocked(getAiConfig).mockResolvedValue({ code: 200, data: { enabled: true, defaultProvider: 'openai', providers: {}, quota: { dailyLimit: 100, maxTokens: 4096, chatTimeout: 120 }, channels: {} } } as never);
+  vi.mocked(getAiConfig).mockResolvedValue({ code: 200, message: '', data: config });
   let resolve!: (value: never) => void;
   vi.mocked(getSettingCatalog).mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(new Promise(done => { resolve = done; }));
   render(<MemoryRouter><AiConfig /></MemoryRouter>);
@@ -36,7 +44,7 @@ it('keeps Save disabled while a failed catalog request is retried and unresolved
   await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
 });
 it('freezes the admission switch during a deferred save', async () => {
-  vi.mocked(getAiConfig).mockResolvedValue({ code: 200, data: { enabled: true, defaultProvider: 'openai', providers: {}, quota: { dailyLimit: 100, maxTokens: 4096, chatTimeout: 120 }, channels: {} } } as never);
+  vi.mocked(getAiConfig).mockResolvedValue({ code: 200, message: '', data: config });
   let resolve!: (value: never) => void;
   vi.mocked(saveAiConfig).mockReturnValue(new Promise(done => { resolve = done; }));
   render(<MemoryRouter><AiConfig /></MemoryRouter>);
@@ -47,4 +55,52 @@ it('freezes the admission switch during a deferred save', async () => {
   expect((screen.getAllByRole('switch')[0] as HTMLButtonElement).disabled).toBe(true);
   await act(async () => resolve({ code: 200 } as never));
   await waitFor(() => expect((screen.getByRole('button', { name: /aiConfig.saveConfig$/ }) as HTMLButtonElement).disabled).toBe(false));
+});
+
+it('saves the current DTO fields while preserving provider output settings and masked secrets', async () => {
+  vi.mocked(getAiConfig).mockResolvedValue({ code: 200, message: '', data: config });
+  vi.mocked(saveAiConfig).mockResolvedValue({ code: 200, message: '', data: null });
+  render(<MemoryRouter><AiConfig /></MemoryRouter>);
+  const save = await screen.findByRole('button', { name: /aiConfig.saveConfig$/ });
+  await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.queryByText('aiConfig.quota.title')).toBeNull();
+  expect(screen.queryByText('aiConfig.orchestrator.maxIterations')).toBeNull();
+  expect(screen.queryByText('aiConfig.orchestrator.maxToolCalls')).toBeNull();
+  fireEvent.click(save);
+  await waitFor(() => expect(saveAiConfig).toHaveBeenCalledOnce());
+  const request = vi.mocked(saveAiConfig).mock.calls[0][0];
+  expect(Object.keys(request).sort()).toEqual(['defaultProvider', 'embedding', 'enabled', 'orchestrator', 'providers']);
+  expect(Object.keys(request.orchestrator!).sort()).toEqual(['maxConsecutiveErrors', 'memoryEnabled', 'sopEnabled', 'systemPromptOverride']);
+  expect(request.providers?.openai).toEqual({ baseUrl: 'https://example.test', model: 'gpt-4o', maxTokens: 8192 });
+});
+
+it('tests with the saved credential and sends only an explicit replacement secret', async () => {
+  vi.mocked(getAiConfig).mockResolvedValue({ code: 200, message: '', data: config });
+  vi.mocked(testAiConnection).mockResolvedValue({ code: 200, message: '', data: { success: true, message: 'connected', responseTimeMs: 10, modelInfo: 'gpt-4o' } });
+  render(<MemoryRouter><AiConfig /></MemoryRouter>);
+  const test = await screen.findByRole('button', { name: /aiConfig.provider.testConnection$/ });
+  await waitFor(() => expect((test as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(test);
+  await waitFor(() => expect(testAiConnection).toHaveBeenCalledWith({ provider: 'openai', apiKey: undefined, baseUrl: 'https://example.test', model: 'gpt-4o' }));
+  await screen.findByText('connected');
+  fireEvent.change(screen.getByPlaceholderText('aiConfig.provider.apiKeyPlaceholder'), { target: { value: 'replacement-key' } });
+  fireEvent.click(test);
+  await waitFor(() => expect(testAiConnection).toHaveBeenLastCalledWith({ provider: 'openai', apiKey: 'replacement-key', baseUrl: 'https://example.test', model: 'gpt-4o' }));
+});
+
+it('keeps provider details selectable and Copilot authorization separate from API keys', async () => {
+  vi.mocked(getAiConfig).mockResolvedValue({ code: 200, message: '', data: config });
+  vi.mocked(copilotRequestDeviceCode).mockResolvedValue({ code: 200, message: '', data: { deviceCode: 'device', userCode: 'ABCD', verificationUri: 'https://github.com/login/device', interval: 8, expiresIn: 900 } });
+  const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+  render(<MemoryRouter><AiConfig /></MemoryRouter>);
+  const copilot = await screen.findByRole('tab', { name: /GitHub Copilot/ });
+  fireEvent.click(copilot);
+  expect(copilot.getAttribute('aria-selected')).toBe('true');
+  const login = screen.getByRole('button', { name: /aiConfig.provider.copilotLogin/ });
+  await waitFor(() => expect((login as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(login);
+  await screen.findByText('ABCD');
+  expect(open).toHaveBeenCalledWith('https://github.com/login/device', '_blank', 'noopener,noreferrer');
+  expect(screen.queryByRole('button', { name: /aiConfig.provider.testConnection$/ })).toBeNull();
+  open.mockRestore();
 });

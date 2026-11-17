@@ -7,7 +7,6 @@ import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -17,7 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Unwired primitives, not an authentication endpoint. Callers must authorize token issuance.
+/** Enrollment/proof primitives used by AgentIdentityEnrollmentService. Callers must authorize token issuance.
  * All operations require a caller transaction; exceptions must not be swallowed before rollback.
  * Signing input is UTF-8: easyshell-agent-proof-v1, agent ID, decimal generation and challenge,
  * each separated by a newline. Keys are canonical X.509 SubjectPublicKeyInfo Ed25519 bytes.
@@ -64,9 +63,8 @@ public class AgentBoundKeyService {
         if (expiresAt == null || !lockActive(agentId, generation) || key(agentId, generation) == null) {
             throw new IllegalArgumentException("Invalid challenge request");
         }
-        Timestamp databaseTime = jdbc.queryForObject("SELECT CURRENT_TIMESTAMP(6)", Timestamp.class);
-        if (databaseTime == null || !expiresAt.isAfter(databaseTime.toInstant())
-                || expiresAt.isAfter(databaseTime.toInstant().plusSeconds(300))) {
+        long ttl = java.time.Duration.between(Instant.now(), expiresAt).getSeconds();
+        if (ttl < 1 || ttl > 300) {
             throw new IllegalArgumentException("Invalid challenge request");
         }
         // A locking read sees committed rows even under MySQL's REPEATABLE READ isolation.
@@ -79,8 +77,10 @@ public class AgentBoundKeyService {
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         String challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        if (jdbc.update("INSERT INTO agent_key_challenge (challenge_hash, agent_id, generation, expires_at) VALUES (?, ?, ?, ?)",
-                digest(challenge), agentId, generation, Timestamp.from(expiresAt)) != 1) {
+        // Store relative to the database clock: never reinterpret a naive SQL timestamp as UTC.
+        if (jdbc.update("INSERT INTO agent_key_challenge (challenge_hash, agent_id, generation, expires_at) "
+                        + "VALUES (?, ?, ?, TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP(6)))",
+                digest(challenge), agentId, generation, ttl) != 1) {
             throw new IllegalStateException("Challenge was not stored");
         }
         return challenge;

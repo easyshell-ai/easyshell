@@ -1,6 +1,5 @@
 package com.easyshell.server.workflow.node;
 
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
@@ -46,7 +45,6 @@ class ClassifierNodeExecutorTest {
 
     private ChatModelFactory chatModelFactory;
     private ChatModel chatModel;
-    private AiQuotaService aiQuotaService;
     private ExecutorService aiPool;
     private ClassifierNodeExecutor executor;
 
@@ -54,14 +52,13 @@ class ClassifierNodeExecutorTest {
     void setUp() {
         chatModelFactory = mock(ChatModelFactory.class);
         chatModel = mock(ChatModel.class);
-        aiQuotaService = mock(AiQuotaService.class);
         aiPool = Executors.newFixedThreadPool(2, runnable -> {
             Thread thread = new Thread(runnable, "workflow-ai-test");
             thread.setDaemon(true);
             return thread;
         });
         ObjectMapper objectMapper = new ObjectMapper();
-        executor = new ClassifierNodeExecutor(chatModelFactory, new SensitiveDataFilter(), aiQuotaService,
+        executor = new ClassifierNodeExecutor(chatModelFactory, new SensitiveDataFilter(),
                 new ExpressionEvaluator(objectMapper), aiPool, new WorkflowProperties(), objectMapper);
         when(chatModelFactory.getChatModel((String) null, (String) null, (Double) null))
                 .thenReturn(chatModel);
@@ -131,7 +128,6 @@ class ClassifierNodeExecutorTest {
         assertThat(output.get("class")).isEqualTo("disk");
         assertThat((String) output.get("reason")).contains("***").doesNotContain("abc123");
         assertThat((String) output.get("raw")).contains("***");
-        verify(aiQuotaService).checkAndIncrement(eq(42L), eq("workflow-classifier"));
 
         ArgumentCaptor<Prompt> prompt = ArgumentCaptor.forClass(Prompt.class);
         verify(chatModel).call(prompt.capture());

@@ -1,9 +1,7 @@
 package com.easyshell.server.workflow.node;
 
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
-import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.workflow.engine.NodeContext;
@@ -50,7 +48,6 @@ class LlmNodeExecutorTest {
 
     private ChatModelFactory chatModelFactory;
     private ChatModel chatModel;
-    private AiQuotaService aiQuotaService;
     private ExecutorService aiPool;
     private LlmNodeExecutor executor;
 
@@ -58,14 +55,13 @@ class LlmNodeExecutorTest {
     void setUp() {
         chatModelFactory = mock(ChatModelFactory.class);
         chatModel = mock(ChatModel.class);
-        aiQuotaService = mock(AiQuotaService.class);
         aiPool = Executors.newFixedThreadPool(2, runnable -> {
             Thread thread = new Thread(runnable, "workflow-ai-test");
             thread.setDaemon(true);
             return thread;
         });
         ObjectMapper objectMapper = new ObjectMapper();
-        executor = new LlmNodeExecutor(chatModelFactory, new SensitiveDataFilter(), aiQuotaService,
+        executor = new LlmNodeExecutor(chatModelFactory, new SensitiveDataFilter(),
                 new ExpressionEvaluator(objectMapper), aiPool, new WorkflowProperties(), objectMapper);
         when(chatModelFactory.getChatModel((String) null, (String) null, (Double) null))
                 .thenReturn(chatModel);
@@ -150,7 +146,6 @@ class LlmNodeExecutorTest {
         assertThat(output.get("structured")).isEqualTo(false);
         assertThat((String) output.get("text")).doesNotContain("abc123");
         assertThat((String) output.get("text")).contains("***");
-        verify(aiQuotaService).checkAndIncrement(eq(42L), eq("workflow-llm"));
     }
 
     @Test void systemPromptResolvesAndMasksBeforeProviderAdmission() {
@@ -167,7 +162,7 @@ class LlmNodeExecutorTest {
         assertThatThrownBy(() -> executor.execute(context(node("Analyze", "text",
                 Map.of("systemPrompt", "prefix ${nodes.missing.output} suffix")), new VariableStore())))
                 .isInstanceOf(NodeFailedException.class);
-        org.mockito.Mockito.verifyNoInteractions(chatModelFactory, aiQuotaService, chatModel);
+        org.mockito.Mockito.verifyNoInteractions(chatModelFactory, chatModel);
     }
 
     @Test
@@ -206,8 +201,6 @@ class LlmNodeExecutorTest {
         Map<String, Object> json = (Map<String, Object>) output.get("json");
         assertThat(json.get("ok")).isEqualTo(true);
         verify(chatModel, times(2)).call(any(Prompt.class));
-        verify(aiQuotaService).checkAndIncrement(42L, "workflow-llm");
-        verify(aiQuotaService).checkAndIncrement(42L, "workflow-llm-repair");
     }
 
     @Test
@@ -226,14 +219,12 @@ class LlmNodeExecutorTest {
     }
 
     @Test
-    @DisplayName("配额超限：AI_QUOTA_EXCEEDED，且不调用模型")
-    void quotaExceededDoesNotCallModel() {
-        doThrow(new BusinessException(429, "quota exceeded"))
-                .when(aiQuotaService).checkAndIncrement(42L, "workflow-llm");
-
+    @DisplayName("线程池拒绝仍返回 AI_UNAVAILABLE，且不调用模型")
+    void poolAdmissionFailureDoesNotCallModel() {
+        aiPool.shutdownNow();
         assertThatThrownBy(() -> executor.execute(context(node("x", "text", null), new VariableStore())))
                 .isInstanceOfSatisfying(NodeFailedException.class, e ->
-                        assertThat(e.getCode()).isEqualTo("AI_QUOTA_EXCEEDED"));
+                        assertThat(e.getCode()).isEqualTo("AI_UNAVAILABLE"));
         verify(chatModel, never()).call(any(Prompt.class));
     }
 

@@ -108,6 +108,17 @@ function showPage(path = '/task') {
 }
 
 describe('task cross-module entry', () => {
+  it('keeps UNKNOWN readable and queryable until a trusted late result resolves it', async () => {
+    vi.mocked(getTaskDetail).mockResolvedValueOnce({ code: 200, data: { task: { id: 'unknown', name: 'Unresolved dispatch', status: 7 }, jobs: [{ id: 'job', taskId: 'unknown', agentId: 'host', status: 6 }] } } as never)
+      .mockResolvedValue({ code: 200, data: { task: { id: 'unknown', name: 'Resolved dispatch', status: 2 }, jobs: [{ id: 'job', taskId: 'unknown', agentId: 'host', status: 2 }] } } as never);
+    showPage('/task?taskId=unknown');
+    expect(await screen.findByText(i18next.t('task.unknownHint'))).toBeTruthy();
+    expect(screen.getAllByText(i18next.t('status.task.unknown')).length).toBeGreaterThan(1);
+    fireEvent.click(screen.getByRole('button', { name: name => name.endsWith(i18next.t('task.refresh')) }));
+    expect(await screen.findByText('Resolved dispatch')).toBeTruthy();
+    expect(screen.queryByText(i18next.t('task.unknownHint'))).toBeNull();
+    expect(getTaskDetail).toHaveBeenCalledTimes(2);
+  });
   it('rejects a detail response for a different task ID', async () => {
     vi.mocked(getTaskDetail).mockResolvedValue({ code: 200, data: { task: { id: 'wrong', name: 'Wrong detail', status: 2 }, jobs: [] } } as never);
     showPage('/task?taskId=requested');

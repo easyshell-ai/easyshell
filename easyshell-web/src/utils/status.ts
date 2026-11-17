@@ -18,7 +18,7 @@ export interface StatusEntryWithLabel {
 }
 
 /**
- * Task status: 0-待执行, 1-执行中, 2-成功, 3-部分失败, 4-失败, 5-超时
+ * Task and Job use distinct backend enums. UNKNOWN is unresolved, never retryable completion.
  */
 export const taskStatusMap: Record<number, StatusEntry> = {
   0: { color: 'default', text: 'status.task.pending' },
@@ -27,12 +27,19 @@ export const taskStatusMap: Record<number, StatusEntry> = {
   3: { color: 'warning', text: 'status.task.partialFailed' },
   4: { color: 'error', text: 'status.task.failed' },
   5: { color: 'orange', text: 'status.task.timeout' },
+  6: { color: 'warning', text: 'status.task.confirmation' },
+  7: { color: 'warning', text: 'status.task.unknown' },
 };
 
-/**
- * Job status (same values as task status)
- */
-export const jobStatusMap: Record<number, StatusEntry> = taskStatusMap;
+export const jobStatusMap: Record<number, StatusEntry> = {
+  0: { color: 'default', text: 'status.task.pending' },
+  1: { color: 'processing', text: 'status.task.running' },
+  2: { color: 'success', text: 'status.task.success' },
+  3: { color: 'error', text: 'status.task.failed' },
+  4: { color: 'orange', text: 'status.task.timeout' },
+  5: { color: 'default', text: 'status.task.cancelled' },
+  6: { color: 'warning', text: 'status.task.unknown' },
+};
 
 /**
  * Host/Agent status: 0-离线, 1-在线, 2-不稳定

@@ -1,6 +1,5 @@
 package com.easyshell.server.workflow.node;
 
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.workflow.engine.NodeCancelledException;
@@ -56,12 +55,11 @@ public class ClassifierNodeExecutor implements NodeExecutor {
 
     public ClassifierNodeExecutor(ChatModelFactory chatModelFactory,
                                   SensitiveDataFilter sensitiveDataFilter,
-                                  AiQuotaService aiQuotaService,
                                   ExpressionEvaluator expressionEvaluator,
                                   @Qualifier("workflowAiPool") ExecutorService aiPool,
                                   WorkflowProperties properties,
                                   ObjectMapper objectMapper) {
-        this.aiCaller = new WorkflowAiCaller(chatModelFactory, aiQuotaService, aiPool);
+        this.aiCaller = new WorkflowAiCaller(chatModelFactory, aiPool);
         this.sensitiveDataFilter = sensitiveDataFilter;
         this.expressionEvaluator = expressionEvaluator;
         this.properties = properties;
@@ -157,7 +155,7 @@ public class ClassifierNodeExecutor implements NodeExecutor {
         int waitSec = Math.max(1, Math.min(
                 node.timeoutSecOrDefault(properties.getEngine().getDefaultNodeTimeoutSec()),
                 WorkflowAiCaller.MAX_WAIT_SECONDS));
-        String raw = aiCaller.call(ctx.run().getStartedBy(), "workflow-classifier", chatModel,
+        String raw = aiCaller.call(chatModel,
                 systemPrompt, filteredInput, waitSec, WorkflowAiCaller.MAX_WAIT_SECONDS);
         if (ctx.isCancelled()) {
             throw new NodeCancelledException("运行已取消，丢弃分类结果");

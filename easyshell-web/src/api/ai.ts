@@ -1,6 +1,8 @@
 import request from './request';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from './request';
 import i18n from '../i18n';
+import { newIdempotencyKey } from '../utils/idempotencyKey';
+import type { ChatRunSnapshot, ChatRecoverySnapshot } from '../pages/ai/chat/types';
 import type {
   ApiResponse,
   PageResponse,
@@ -54,6 +56,12 @@ export function getChatSessions(): Promise<ApiResponse<AiChatSession[]>> {
   return request.get('/v1/ai/chat/sessions');
 }
 
+/** Reads the existing session list; child discovery never starts a run. */
+export async function getChildChatSessions(parentSessionId: string): Promise<ApiResponse<AiChatSession[]>> {
+  const response = await getChatSessions();
+  return { ...response, data: response.data?.filter(session => session.parentSessionId === parentSessionId) };
+}
+
 export function sendChat(data: AiChatRequest, timeout?: number): Promise<ApiResponse<AiChatResponse>> {
   return request.post('/v1/ai/chat', data, { timeout: timeout || 120000 });
 }
@@ -99,6 +107,283 @@ export function getPendingApprovals(): Promise<ApiResponse<Task[]>> {
 }
 
 const STREAM_TIMEOUT_MS = 180_000;
+
+/** Display facts at latestSequence. These never authorize execution or resubmission. */
+export type RecoverableChatRun = ChatRunSnapshot & {
+  finalized?: boolean;
+  presentationEvents?: AgentEvent[];
+  error?: string | null;
+};
+
+export function isChatRunFinalized(run: RecoverableChatRun): boolean {
+  return run.finalized ?? !['RUNNING', 'STOPPING'].includes(run.status);
+}
+
+export function getChatRecovery(sessionId: string): Promise<ApiResponse<ChatRecoverySnapshot>> {
+  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/recovery`);
+}
+
+export function getChatRun(runId: string): Promise<ApiResponse<ChatRunSnapshot>> {
+  return request.get(`/v1/ai/chat/runs/${encodeURIComponent(runId)}`);
+}
+
+export function stopChatRun(runId: string): Promise<ApiResponse<null>> {
+  return request.post(`/v1/ai/chat/runs/${encodeURIComponent(runId)}/stop`);
+}
+
+export interface ChatSubmissionResult {
+  status: 'ASSOCIATED' | 'UNKNOWN';
+  retryable: false;
+  runId: string | null;
+  sessionId: string | null;
+  run: ChatRunSnapshot | null;
+}
+
+const SUBMISSION_KEY = 'easyshell-chat-submission';
+const SUBMISSION_GENERATION = 'easyshell-chat-submission-generation';
+interface PendingSubmission { key: string; accountId: string; generation: string; sessionId?: string }
+subscribeSessionEpoch(() => {
+  try {
+    sessionStorage.removeItem(SUBMISSION_KEY);
+    sessionStorage.removeItem(SUBMISSION_GENERATION);
+  } catch { /* Storage policy must not interrupt logout and other epoch listeners. */ }
+});
+
+async function submissionOwner(epoch: number): Promise<{ accountId: string; generation: string }> {
+  // Never infer an account from a token, a display name or persisted client data.
+  const response = await request.get<never, ApiResponse<{ id: number | string }>>('/v1/auth/me');
+  if (epoch !== getSessionEpoch()) throw new Error('Request belongs to an expired session');
+  const id = response.code === 200 ? response.data?.id : null;
+  if ((typeof id !== 'number' && typeof id !== 'string') || !String(id).trim()) throw new Error('Account unavailable');
+  let generation = sessionStorage.getItem(SUBMISSION_GENERATION);
+  if (!generation) {
+    generation = newIdempotencyKey();
+    sessionStorage.setItem(SUBMISSION_GENERATION, generation);
+  }
+  return { accountId: String(id), generation };
+}
+
+function pendingSubmission(owner: { accountId: string; generation: string }): PendingSubmission | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;
+    if (value && value.accountId === owner.accountId && value.generation === owner.generation
+      && typeof value.key === 'string' && /^[\da-f-]{36}$/i.test(value.key)) return value;
+  } catch { /* Corrupt metadata must never become an execution request. */ }
+  sessionStorage.removeItem(SUBMISSION_KEY);
+  return null;
+}
+
+const submissionUnknown = () => new Error('UNKNOWN: submission outcome is unresolved. Reload to query the same submission; it will not be sent again.');
+
+async function lookupSubmission(pending: PendingSubmission, epoch: number, signal?: AbortSignal): Promise<ChatRunSnapshot> {
+  // Bounded reads only. A 404 can race admission/association and is not permission to POST.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached');
+    try {
+      const response = await request.get<never, ApiResponse<ChatSubmissionResult>>('/v1/ai/chat/runs/submission', {
+        headers: { 'Idempotency-Key': pending.key }, signal,
+      });
+      if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached');
+      const result = response.code === 200 ? response.data : null;
+      if (result?.status === 'ASSOCIATED' && result.run && result.run.runId === result.runId && result.run.sessionId === result.sessionId) {
+        sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: result.sessionId }));
+        return result.run;
+      }
+      if ([400, 401, 403, 409].includes(response.code)) break;
+    } catch {
+      if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached');
+    }
+  }
+  throw submissionUnknown();
+}
+
+/** A reload without a session locator can still find a lost new-session POST. */
+export async function recoverChatSubmission(): Promise<ChatRunSnapshot | null> {
+  if (!sessionStorage.getItem(SUBMISSION_KEY)) return null;
+  const epoch = getSessionEpoch();
+  const owner = await submissionOwner(epoch);
+  const pending = pendingSubmission(owner);
+  return pending ? lookupSubmission(pending, epoch) : null;
+}
+
+/** Clear only after React has committed the associated session locator. */
+export function acknowledgeChatSubmission(sessionId: string): void {
+  try {
+    const pending = JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;
+    if (pending?.sessionId === sessionId) sessionStorage.removeItem(SUBMISSION_KEY);
+  } catch { /* Leave uncertain metadata for the authenticated recovery path. */ }
+}
+
+async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: AbortSignal): Promise<ChatRunSnapshot> {
+  const owner = await submissionOwner(epoch);
+  if (signal.aborted || epoch !== getSessionEpoch()) throw new Error('Submission reader detached');
+  let pending = pendingSubmission(owner);
+  if (pending) return lookupSubmission(pending, epoch, signal);
+  if (!data) throw submissionUnknown();
+  pending = { ...owner, key: newIdempotencyKey() };
+  // Save before POST. Storage failure fails closed before any execution request.
+  sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify(pending));
+  try {
+    const response = await request.post<never, ApiResponse<ChatSubmissionResult>>('/v1/ai/chat/runs', data, {
+      headers: { 'Idempotency-Key': pending.key }, signal,
+    });
+    if (epoch !== getSessionEpoch() || signal.aborted) throw new Error('Submission reader detached');
+    const result = response.code === 200 ? response.data : null;
+    if (result?.status === 'ASSOCIATED' && result.run && result.run.runId === result.runId && result.run.sessionId === result.sessionId) {
+      sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: result.sessionId }));
+      return result.run;
+    }
+  } catch {
+    if (epoch !== getSessionEpoch() || signal.aborted) throw new Error('Submission reader detached');
+  }
+  return lookupSubmission(pending, epoch, signal);
+}
+
+/** Starts once; every recovery request is a GET. Aborting only detaches the reader. */
+export function sendChatRunStream(
+  data: AiChatRequest | null,
+  onEvent: (event: AgentEvent) => void,
+  onError: (error: Error) => void,
+  onComplete: () => void,
+  recovered?: ChatRunSnapshot,
+  onRun?: (run: RecoverableChatRun) => void,
+  onSnapshot?: (run: RecoverableChatRun) => void,
+): AbortController {
+  const controller = new AbortController();
+  const epoch = getSessionEpoch();
+  const valid = () => !controller.signal.aborted && epoch === getSessionEpoch();
+  const unsubscribe = subscribeSessionEpoch(() => { if (epoch !== getSessionEpoch()) controller.abort(); });
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryResolve: (() => void) | undefined;
+  const cleanup = () => { unsubscribe(); clearTimeout(retryTimer); retryResolve?.(); };
+  controller.signal.addEventListener('abort', cleanup, { once: true });
+  const pause = () => new Promise<void>(resolve => {
+    retryResolve = resolve;
+    retryTimer = setTimeout(resolve, 1000);
+  });
+  void (async () => {
+    try {
+      const run = recovered ?? await submitChatRun(data, epoch, controller.signal);
+      if (!valid()) return;
+      const pending = JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;
+      if (pending && !recovered) sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: run.sessionId }));
+      onEvent({ type: 'SESSION', sessionId: run.sessionId });
+      if (['INTERRUPTED', 'UNKNOWN'].includes(run.status)) throw new Error(i18n.t('workspace.streamInterrupted'));
+      let cursor = 0;
+      let snapshot: RecoverableChatRun = run;
+      const rebuild = (next: RecoverableChatRun) => {
+        if (next.runId !== run.runId || next.sessionId !== run.sessionId
+          || !Number.isSafeInteger(next.latestSequence) || next.latestSequence < cursor)
+          throw Object.assign(new Error('Invalid run snapshot'), { fatal: true });
+        onRun?.(next);
+        if (next.presentationEvents) {
+          if (onSnapshot) onSnapshot(next);
+          else {
+            if (cursor > 0) throw Object.assign(new Error('Snapshot replacement requires a display consumer'), { fatal: true });
+            onEvent({ type: 'CONTENT', content: next.content });
+            next.presentationEvents.forEach(onEvent);
+          }
+          cursor = next.latestSequence;
+        } else {
+          // Old servers can only supply a complete contiguous replay.
+          if (next.contentTruncated || next.oldestSequence > 1)
+            throw Object.assign(new Error('Event gap; reload persisted session messages'), { fatal: true });
+          for (const item of next.events) apply(item.sequence, item.event);
+          if (cursor !== next.latestSequence) throw Object.assign(new Error('Incomplete run snapshot'), { fatal: true });
+        }
+        snapshot = next;
+      };
+      const apply = (sequence: number, event: AgentEvent) => {
+        if (sequence <= cursor) return;
+        if (sequence !== cursor + 1) throw new Error('Event gap; reload persisted session messages');
+        cursor = sequence;
+        onEvent(event);
+      };
+      const refresh = async () => {
+        const result = await getChatRun(run.runId);
+        if (!valid()) return;
+        if (result.code !== 200 || !result.data) throw Object.assign(new Error(result.message || 'Run unavailable'), { fatal: true });
+        rebuild(result.data);
+      };
+      rebuild(run);
+      let failures = 0;
+      while (valid()) {
+        if (isChatRunFinalized(snapshot) && cursor === snapshot.latestSequence) {
+          if (['INTERRUPTED', 'UNKNOWN'].includes(snapshot.status)) throw new Error(i18n.t('workspace.streamInterrupted'));
+          onComplete();
+          return;
+        }
+        let connected = false;
+        try {
+          const response = await fetch(`/api/v1/ai/chat/runs/${encodeURIComponent(run.runId)}/events?after=${cursor}`, {
+            method: 'GET', signal: controller.signal,
+            headers: { Authorization: getToken() ? `Bearer ${getToken()}` : '', Accept: 'text/event-stream', 'Accept-Language': i18n.language || 'zh-CN' },
+          });
+          connected = true;
+          if (!valid()) return;
+          if (!response.ok) {
+            if (response.status === 401) { clearSession(); return; }
+            if (response.status === 409) { await refresh(); continue; }
+            if ([400, 401, 403, 410].includes(response.status)) throw Object.assign(new Error(`HTTP ${response.status}`), { fatal: true });
+            throw new Error(`HTTP ${response.status}`);
+          }
+          const reader = response.body?.getReader();
+          if (!reader) throw new Error('No response body');
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let reset = false;
+          try {
+            while (valid()) {
+              const chunk = await reader.read();
+              if (!valid()) return;
+              if (chunk.done) break;
+              buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, '\n');
+              let boundary: number;
+              while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+                const frame = buffer.slice(0, boundary);
+                buffer = buffer.slice(boundary + 2);
+                const lines = frame.split('\n');
+                const payload = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+                 if (!payload) continue;
+                 if (lines.some(line => line.trim() === 'event: reset')) {
+                   reset = true;
+                   break;
+                 }
+                const id = lines.find(line => line.startsWith('id:'))?.slice(3).trim();
+                const sequence = Number(id);
+                if (!id || !Number.isSafeInteger(sequence)) throw Object.assign(new Error('Invalid event cursor'), { fatal: true });
+                 if (sequence > cursor + 1) { reset = true; break; }
+                 try { apply(sequence, JSON.parse(payload)); }
+                 catch (error) { throw Object.assign(error as Error, { fatal: true }); }
+                failures = 0;
+               }
+               if (reset) { await reader.cancel(); break; }
+            }
+          } finally { reader.releaseLock(); }
+          await refresh();
+          if (!valid()) return;
+          // EOF may precede finalization; reconnect from the last applied waterline.
+          if (!isChatRunFinalized(snapshot)) await pause();
+        } catch (error) {
+          if (!valid()) return;
+          if ((error as { fatal?: boolean }).fatal || ++failures >= 5) throw error;
+          // An SSE read can fail after the service has finalized (including FAILED).
+          // Ask for facts before reconnecting; never infer completion from EOF alone.
+          try { if (connected) await refresh(); }
+          catch (refreshError) {
+            if ((refreshError as { fatal?: boolean }).fatal) throw refreshError;
+          }
+          if (!valid()) return;
+          if (isChatRunFinalized(snapshot)) continue;
+          await pause();
+        }
+      }
+    } catch (error) {
+      if (valid()) onError(error instanceof Error ? error : new Error(String(error)));
+    } finally { cleanup(); }
+  })();
+  return controller;
+}
 
 export function sendChatStream(
   data: AiChatRequest,

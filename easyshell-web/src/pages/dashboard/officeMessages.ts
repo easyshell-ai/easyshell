@@ -1,6 +1,14 @@
 /** Merge these into the shared locale files from the parent session. */
 export const officeMessages = {
   'zh-CN': {
+    refreshBase: '刷新状态', loadingBase: '正在同步基地…', racks: '主机机柜', zones: '集群分区', rackCount: '{{count}} 台机柜',
+    resourceUsage: '资源使用率', usageLow: '低于 50%', usageMedium: '50–79%', usageHigh: '80% 及以上',
+    emptyZone: '此分区暂无机柜', emptyBase: '基地暂无主机或集群', taskActivity: '任务动态',
+    baseTitle: '运维基地', baseSubtitle: '集群分区与主机机柜，呈现真实运行状态。',
+    zoneDetails: '集群详情', analyzeResource: 'AI 分析', analysisHint: '进入 AI 工作台并预选此资源；由你输入任务后发送。',
+    listView: '列表查看', sceneView: '场景查看',
+    overview: '运行总览', notOnline: '非在线', arithmeticAverageSamples: '算术均值 · 有效样本 {{count}}',
+    searchHosts: '搜索主机或集群', filterStatus: '筛选状态', allHosts: '全部主机', showingHosts: '显示 {{visible}} / {{total}} 台主机', noMatches: '没有匹配的主机', showMore: '显示更多',
     reportedIp: '主机上报 IP', connectionIp: '连接 IP', ipSource: 'IP 来源', addressSource: '定位地址来源', addressScope: '地址范围',
     sourceAgent: '主机上报', sourceConnection: '连接观测', sourceLegacy: '历史记录',
     scopePublic: '公网', scopePrivate: '私网', scopeLoopback: '回环', scopeLinkLocal: '链路本地', scopeReserved: '保留地址', scopeInvalid: '无效地址',
@@ -23,6 +31,14 @@ export const officeMessages = {
     taskPartial: '部分失败', taskTimeout: '超时', taskUnknown: '状态未知', close: '关闭', ip: 'IP 地址', location: '地区 / 国家',
   },
   'en-US': {
+    refreshBase: 'Refresh status', loadingBase: 'Syncing base…', racks: 'Host racks', zones: 'Cluster zones', rackCount: '{{count}} racks',
+    resourceUsage: 'Resource utilization', usageLow: 'Below 50%', usageMedium: '50–79%', usageHigh: '80% and above',
+    emptyZone: 'No racks in this zone', emptyBase: 'No hosts or clusters in the base', taskActivity: 'Task activity',
+    baseTitle: 'Operations base', baseSubtitle: 'Cluster zones and host racks show real operational status.',
+    zoneDetails: 'Cluster details', analyzeResource: 'AI analysis', analysisHint: 'Open the AI workspace with this resource selected. Enter and send a task when ready.',
+    listView: 'List view', sceneView: 'Scene view',
+    overview: 'Overview', notOnline: 'Not online', arithmeticAverageSamples: 'Arithmetic mean · {{count}} valid samples',
+    searchHosts: 'Search hosts or clusters', filterStatus: 'Filter status', allHosts: 'All hosts', showingHosts: 'Showing {{visible}} / {{total}} hosts', noMatches: 'No matching hosts', showMore: 'Show more',
     reportedIp: 'Host-reported IP', connectionIp: 'Connection IP', ipSource: 'IP source', addressSource: 'Location address source', addressScope: 'Address scope',
     sourceAgent: 'Host report', sourceConnection: 'Observed connection', sourceLegacy: 'Legacy record',
     scopePublic: 'Public', scopePrivate: 'Private', scopeLoopback: 'Loopback', scopeLinkLocal: 'Link-local', scopeReserved: 'Reserved', scopeInvalid: 'Invalid address',

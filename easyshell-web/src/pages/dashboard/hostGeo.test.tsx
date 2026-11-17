@@ -31,7 +31,7 @@ describe('office on-demand host geography', () => {
     mount();
     const desk = await screen.findByTestId('office-host-h1');
     fireEvent.mouseOver(desk);
-    fireEvent.click(screen.getByRole('button', { name: /刷新办公室/ }));
+    fireEvent.click(screen.getByRole('button', { name: /刷新状态/ }));
     expect(getHostGeo).not.toHaveBeenCalled();
     fireEvent.click(desk);
     expect(await screen.findByText('未配置定位来源。')).toBeTruthy();
@@ -41,7 +41,7 @@ describe('office on-demand host geography', () => {
     expect(screen.getByText('IP 来源: 主机上报')).toBeTruthy();
     expect(screen.getByText('地址范围: 公网')).toBeTruthy();
     expect(screen.getByText('地区 / 国家: 未知')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /刷新办公室/ }));
+    fireEvent.click(screen.getByRole('button', { name: /刷新状态/ }));
     await waitFor(() => expect(getHostGeo).toHaveBeenCalledTimes(1));
     expect(getHostGeo).toHaveBeenCalledWith('h1');
   });
@@ -72,6 +72,6 @@ describe('office on-demand host geography', () => {
     await act(async () => resolve({ code: 200, message: '', data: { ...unknown, source: 'offline_geoip', unknownReason: null, countryCode: 'LATE_COUNTRY' } }));
     expect(screen.queryByText(/LATE_COUNTRY/)).toBeNull();
     if (action === 'switch') expect(await screen.findByText('未配置定位来源。')).toBeTruthy();
-    if (action === 'epoch') expect(screen.getByRole('alert').textContent).toContain('定位请求不可用');
+    if (action === 'epoch') expect(screen.queryByTestId('office-host-h1')).toBeNull();
   });
 });

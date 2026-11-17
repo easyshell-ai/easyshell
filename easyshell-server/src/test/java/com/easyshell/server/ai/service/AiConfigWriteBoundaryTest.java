@@ -5,7 +5,6 @@ import com.easyshell.server.ai.config.AiConfigRefreshService;
 import com.easyshell.server.ai.controller.AiConfigController;
 import com.easyshell.server.ai.model.dto.AiConfigSaveRequest;
 import com.easyshell.server.ai.model.dto.AiTestRequest;
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.service.AuditLogService;
@@ -21,6 +20,22 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AiConfigWriteBoundaryTest {
+    @Test void configurationResponseOmitsRetiredLimitsDespiteHistoricalRows() throws Exception {
+        var repository = mock(SystemConfigRepository.class);
+        var legacy = new com.easyshell.server.model.entity.SystemConfig(); legacy.setConfigValue("17");
+        when(repository.findByConfigKey(anyString())).thenReturn(java.util.Optional.of(legacy));
+        String json = new ObjectMapper().writeValueAsString(controller(repository, mock(CryptoUtils.class),
+                mock(ChatModelFactory.class), mock(CopilotAuthService.class)).getConfig().getData());
+        assertFalse(json.contains("\"quota\""));
+        assertFalse(json.contains("\"maxIterations\""));
+        assertFalse(json.contains("\"maxToolCalls\""));
+        assertTrue(json.contains("\"maxConsecutiveErrors\":17"));
+        assertTrue(json.contains("\"maxTokens\":17"));
+        verify(repository, never()).findByConfigKey("ai.quota.daily-limit");
+        verify(repository, never()).findByConfigKey("ai.orchestrator.max-iterations");
+        verify(repository, never()).findByConfigKey("ai.orchestrator.max-tool-calls");
+    }
+
     @Test void literalAsterisksInNewCredentialsAndNonsecretChannelStringsArePersisted() {
         var repository = mock(SystemConfigRepository.class);
         var crypto = mock(CryptoUtils.class);
@@ -76,8 +91,8 @@ class AiConfigWriteBoundaryTest {
         var request = new AiConfigSaveRequest(); request.setEnabled(true);
         var provider = new AiConfigSaveRequest.ProviderConfig(); provider.setApiKey("synthetic-only-key");
         request.setProviders(Map.of("openai", provider));
-        var quota = new AiConfigSaveRequest.QuotaConfig(); quota.setChatTimeout(120); quota.setMaxTokens(4096);
-        request.setQuota(quota);
+        var embedding = new AiConfigSaveRequest.EmbeddingConfig(); embedding.setBaseUrl("");
+        request.setEmbedding(embedding);
         var auth = mock(Authentication.class); when(auth.getPrincipal()).thenReturn(1L);
         controller.saveConfig(request, auth, mock(HttpServletRequest.class));
         var saved = org.mockito.ArgumentCaptor.forClass(com.easyshell.server.model.entity.SystemConfig.class);
@@ -107,24 +122,19 @@ class AiConfigWriteBoundaryTest {
         var request = new AiConfigSaveRequest(); request.setEnabled(true);
         var provider = new AiConfigSaveRequest.ProviderConfig(); provider.setApiKey("synthetic-only-key");
         request.setProviders(Map.of("openai", provider));
-        var quota = new AiConfigSaveRequest.QuotaConfig(); quota.setChatTimeout(999);
-        request.setQuota(quota);
+        var orchestrator = new AiConfigSaveRequest.OrchestratorConfig(); orchestrator.setMaxConsecutiveErrors(0);
+        request.setOrchestrator(orchestrator);
         var auth = mock(Authentication.class); when(auth.getPrincipal()).thenReturn(1L);
         assertTrue(assertThrows(BusinessException.class,
-                () -> controller.saveConfig(request, auth, mock(HttpServletRequest.class))).getMessage().contains("ai.chat.timeout"));
+                () -> controller.saveConfig(request, auth, mock(HttpServletRequest.class))).getMessage().contains("ai.orchestrator.max-consecutive-errors"));
         verifyNoInteractions(crypto);
         verify(repository, never()).save(any());
     }
 
     static AiConfigController controller(SystemConfigRepository repository, CryptoUtils crypto,
                                          ChatModelFactory models, CopilotAuthService copilot) {
-        var metadata = mock(com.easyshell.server.ai.team.credential.AiTeamCredentialRepository.class);
-        var row = new com.easyshell.server.ai.team.credential.AiTeamCredentialMetadata();
-        row.setConfigKey("ai.openai.api-key");
-        row.setCredentialRef("00000000-0000-4000-8000-000000000001");
-        when(metadata.lockByConfigKey("ai.openai.api-key")).thenReturn(java.util.Optional.of(row));
-        var writer = new com.easyshell.server.ai.team.credential.AiTeamCredentialWriter(metadata, repository, crypto);
-        return new AiConfigController(repository, crypto, models, mock(AuditLogService.class), mock(AiQuotaService.class),
+        var writer = new com.easyshell.server.ai.config.AiCredentialWriter(repository, crypto);
+        return new AiConfigController(repository, crypto, models, mock(AuditLogService.class),
                 mock(AiConfigRefreshService.class), new ObjectMapper(), mock(ChannelMessageRouter.class), copilot, writer);
     }
 }

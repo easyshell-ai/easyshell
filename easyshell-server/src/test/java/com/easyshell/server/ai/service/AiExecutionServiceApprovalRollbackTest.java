@@ -85,6 +85,10 @@ class AiExecutionServiceApprovalRollbackTest {
     @MockitoBean private DispatchEvidenceVerifier evidenceVerifier;
     @MockitoBean private com.easyshell.server.service.DispatchConfirmationService confirmations;
     @MockitoBean private com.easyshell.server.security.LiteUserAccess liteUsers;
+    @MockitoBean private com.easyshell.server.service.AgentConnectionFence connectionFence;
+    @MockitoBean private com.easyshell.server.service.JobSendLedger sendLedger;
+    @MockitoBean private com.easyshell.server.security.JwtUtils jwtUtils;
+    @MockitoBean private com.easyshell.server.security.AgentCredentialGenerationValidator credentialGenerations;
 
     @Test
     void rejectedOrdinaryApprovalEvidenceRollsBackApprovalAndDoesNotDispatch() {

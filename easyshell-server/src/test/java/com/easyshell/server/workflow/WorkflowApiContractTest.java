@@ -3,13 +3,13 @@ package com.easyshell.server.workflow;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
-import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
+import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostIdentityService;
-import com.easyshell.server.service.TaskService;
+import com.easyshell.server.service.JobSendLedger;
 import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.repository.WorkflowApprovalRepository;
@@ -30,9 +30,14 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.adapter.standard.StandardWebSocketSession;
 
 import java.util.UUID;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -40,6 +45,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -79,12 +86,13 @@ class WorkflowApiContractTest {
     @MockitoBean
     private StringRedisTemplate stringRedisTemplate;
 
-    @MockitoBean
+    @Autowired
     private AgentWebSocketHandler agentTransport;
     @Autowired private AgentRepository agents;
     @Autowired private HostIdentityService identities;
     @Autowired private HostAclService acl;
-    @Autowired private TaskService taskService;
+    @Autowired private JobSendLedger sendLedger;
+    @Autowired private com.easyshell.server.repository.JobRepository jobs;
     @Autowired private TaskTargetSnapshotRepository targetSnapshots;
 
     @Autowired
@@ -108,12 +116,17 @@ class WorkflowApiContractTest {
 
     private String token;
     private Long ownerId;
+    private final List<WebSocketSession> fixtureSockets = new java.util.ArrayList<>();
 
     @org.junit.jupiter.api.AfterEach
     void closeActiveFixtureRuns() throws Exception {
-        if (ownerId == null || token == null) return;
-        for (var run : runRepository.findByStatusIn(java.util.List.of("pending", "queued", "running", "waiting"))) {
-            if (ownerId.equals(run.getStartedBy())) cancelFixture(run.getId());
+        try {
+            if (ownerId == null || token == null) return;
+            for (var run : runRepository.findByStatusIn(java.util.List.of("pending", "queued", "running", "waiting"))) {
+                if (ownerId.equals(run.getStartedBy())) cancelFixture(run.getId());
+            }
+        } finally {
+            for (var socket : fixtureSockets) agentTransport.afterConnectionClosed(socket, CloseStatus.NORMAL);
         }
     }
 
@@ -973,7 +986,7 @@ class WorkflowApiContractTest {
     // ------------------------------------------------------------------
 
     private record HostApprovalFixture(long workflowId, String runId, String agentId,
-                                       LinkedBlockingQueue<Job> dispatched) {}
+                                       LinkedBlockingQueue<Job> dispatched, WebSocketSession socket) {}
 
     private HostApprovalFixture startHostApproval(String key) throws Exception {
         String agentId = "contract-" + UUID.randomUUID();
@@ -988,8 +1001,7 @@ class WorkflowApiContractTest {
         assertThat(acl.allowedForGeneration(ownerId, agentId, 1L, HostAclService.Permission.EXECUTE)).isTrue();
 
         var dispatched = new LinkedBlockingQueue<Job>();
-        when(agentTransport.dispatchJob(eq(agentId), any(Job.class), eq("df -h"), anyInt()))
-                .thenAnswer(call -> { dispatched.add(call.getArgument(1)); return true; });
+        WebSocketSession socket = boundSocket(agentId, dispatched);
         String definition = """
                 {"schemaVersion":1,"defaultOnUpstreamFailure":"skip","onRejection":"abort",
                  "variables":{},"nodes":[
@@ -1002,7 +1014,7 @@ class WorkflowApiContractTest {
                 """.formatted(agentId);
         long workflowId = publishedWorkflowWithDefinition(definition);
         String runId = triggerPure(workflowId, key);
-        return new HostApprovalFixture(workflowId, runId, agentId, dispatched);
+        return new HostApprovalFixture(workflowId, runId, agentId, dispatched, socket);
     }
 
     private void completeHostJob(HostApprovalFixture fixture) throws Exception {
@@ -1010,13 +1022,58 @@ class WorkflowApiContractTest {
         assertThat(job).as("真实任务经 Agent 传输派发").isNotNull();
         assertThat(targetSnapshots.findComplete(job.getTaskId()).orElseThrow().targets())
                 .containsExactly(new TaskTargetSnapshot.Target(fixture.agentId(), 1L));
-        taskService.reportJobResult(new JobResultRequest(job.getId(), fixture.agentId(), 2, 0, "disk result"),
-                fixture.agentId());
+        assertThat(jobs.findById(job.getId()).orElseThrow().getStatus()).isEqualTo(1);
+        agentTransport.handleMessage(fixture.socket(), new TextMessage(
+                new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of(
+                        "type", "result", "jobId", job.getId(), "status", 2, "exitCode", 0, "output", "disk result"))));
+        assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id=?", String.class, job.getId()))
+                .isEqualTo("RESULT");
+        assertThat(jobs.findById(job.getId()).orElseThrow().getStatus()).isEqualTo(2);
         await().atMost(java.time.Duration.ofSeconds(40)).untilAsserted(() -> {
             var provenance = provenanceRepository.findComplete(fixture.runId()).orElseThrow();
             assertThat(provenance.kind()).isEqualTo("HOST");
             assertThat(provenance.taskIds()).containsExactly(job.getTaskId());
         });
+    }
+
+    private WebSocketSession boundSocket(String agentId, LinkedBlockingQueue<Job> dispatched) throws Exception {
+        var socket = mock(StandardWebSocketSession.class);
+        var nativeSocket = mock(org.apache.tomcat.websocket.WsSession.class);
+        when(nativeSocket.getUserProperties()).thenReturn(new java.util.HashMap<>());
+        when(socket.getNativeSession()).thenReturn(nativeSocket);
+        var expiry = java.time.Instant.now().plusSeconds(3600);
+        when(socket.getAttributes()).thenReturn(Map.of(
+                WebSocketAuthInterceptor.ATTR_AGENT_ID, agentId,
+                WebSocketAuthInterceptor.ATTR_AGENT_GENERATION, 1L,
+                WebSocketAuthInterceptor.ATTR_AGENT_EXPIRES_AT, expiry,
+                WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND, WebSocketAuthInterceptor.AgentAuthKind.BOUND,
+                WebSocketAuthInterceptor.ATTR_BOUND_AGENT, new WebSocketAuthInterceptor.BoundAgent(agentId, 1L, expiry)));
+        when(socket.getId()).thenReturn("contract-socket-" + agentId);
+        when(socket.isOpen()).thenReturn(true);
+        doAnswer(call -> {
+            TextMessage message = call.getArgument(0);
+            var payload = new com.fasterxml.jackson.databind.ObjectMapper().readTree(message.getPayload());
+            assertThat(payload.path("type").asText()).isEqualTo("execute");
+            assertThat(payload.path("script").asText()).isEqualTo("df -h");
+            assertThat(payload.path("timeout").asInt()).isEqualTo(60);
+            String jobId = payload.path("jobId").asText();
+            assertThat(sendLedger.hasAttempt(jobId)).isTrue();
+            assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id=?", String.class, jobId))
+                    .isEqualTo("SEND_STARTED");
+            assertThat(jdbc.queryForObject("SELECT auth_kind FROM job_send_attempt WHERE job_id=?", String.class, jobId))
+                    .isEqualTo("BOUND");
+            assertThat(jdbc.queryForObject("SELECT generation FROM job_send_attempt WHERE job_id=?", Long.class, jobId))
+                    .isEqualTo(1L);
+            Job job = jobs.findById(jobId).orElseThrow();
+            assertThat(job.getAgentId()).isEqualTo(agentId);
+            assertThat(job.getTaskId()).isEqualTo(payload.path("taskId").asText());
+            dispatched.add(job);
+            return null;
+        }).when(socket).sendMessage(any());
+        fixtureSockets.add(socket);
+        agentTransport.afterConnectionEstablished(socket);
+        assertThat(agentTransport.isAgentConnected(agentId)).isTrue();
+        return socket;
     }
 
     private void cancelFixture(String runId) throws Exception {

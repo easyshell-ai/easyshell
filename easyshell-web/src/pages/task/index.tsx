@@ -71,7 +71,7 @@ const TaskPage: React.FC = () => {
       if (res.code === 200 && res.data?.task?.id === taskId) {
         setTaskDetail(res.data);
         const status = res.data?.task?.status;
-        if (status !== undefined && status !== 0 && status !== 1) {
+        if (status !== undefined && status !== 0 && status !== 1 && status !== 6 && status !== 7) {
           if (detailTimerRef.current) {
             clearInterval(detailTimerRef.current);
             detailTimerRef.current = null;
@@ -275,7 +275,7 @@ const TaskPage: React.FC = () => {
     {
       title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 100,
       render: (status: number) => {
-        const s = taskStatusMap[status] || taskStatusMap[0];
+        const s = taskStatusMap[status] || { color: 'warning', text: 'common.unknown' };
         return <Tag color={s.color}>{t(s.text)}</Tag>;
       },
     },
@@ -311,7 +311,7 @@ const TaskPage: React.FC = () => {
     {
       title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 100,
       render: (status: number) => {
-        const s = jobStatusMap[status] || jobStatusMap[0];
+        const s = jobStatusMap[status] || { color: 'warning', text: 'common.unknown' };
         return <Tag color={s.color}>{t(s.text)}</Tag>;
       },
     },
@@ -349,7 +349,7 @@ const TaskPage: React.FC = () => {
         <Table
            columns={[
              { title: t('task.col.name'), key: 'name', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? row.name : <><Tag color="blue">{t('taskCenter.workflowRun', { defaultValue: '工作流运行' })}</Tag> {row.name}</> },
-             { title: t('task.col.status'), key: 'status', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <Tag color={(taskStatusMap[row.status] || taskStatusMap[0]).color}>{t((taskStatusMap[row.status] || taskStatusMap[0]).text)}</Tag> : <Tag>{t(`workflow.nodeStatus.${row.status}`, { defaultValue: row.status })}</Tag> },
+             { title: t('task.col.status'), key: 'status', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <Tag color={taskStatusMap[row.status]?.color ?? 'warning'}>{t(taskStatusMap[row.status]?.text ?? 'common.unknown')}</Tag> : <Tag>{t(`workflow.nodeStatus.${row.status}`, { defaultValue: row.status })}</Tag> },
              { title: t('task.col.progress'), key: 'progress', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <span><Tag color="green">{row.task.successCount}</Tag>{row.task.failedCount > 0 && <Tag color="red">{row.task.failedCount}</Tag>}<span style={{ color: token.colorTextTertiary }}>/ {row.task.totalCount}</span></span> : <span style={{ color: token.colorTextTertiary }}>—</span> },
              { title: t('task.col.createdAt'), key: 'createdAt', render: (_: unknown, row: typeof historyRows[number]) => row.createdAt ? dayjs(row.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-' },
              { title: t('task.col.actions'), key: 'action', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(row.id)}>{t('task.detail')}</Button> : <Button type="link" size="small" onClick={() => navigate(`/workflow/run/${row.id}`)}>{t('common.view')}</Button> },
@@ -408,6 +408,7 @@ const TaskPage: React.FC = () => {
                 {taskDetail.task.createdAt ? dayjs(taskDetail.task.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-'}
               </Descriptions.Item>
             </Descriptions>
+            {taskDetail.task.status === 7 && <Alert type="warning" showIcon title={t('status.task.unknown')} description={t('task.unknownHint')} />}
 
             {taskDetail.confirmation && <Alert style={{ marginTop: 16 }} showIcon
               type={taskDetail.confirmation.dispatchedTaskId ? 'success' : taskDetail.confirmation.confirmable ? 'warning' : 'info'}

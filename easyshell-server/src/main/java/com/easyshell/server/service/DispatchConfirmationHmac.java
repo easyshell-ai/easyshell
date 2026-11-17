@@ -24,13 +24,23 @@ public final class DispatchConfirmationHmac {
 
     public String sign(DispatchConfirmation c) {
         DispatchIntentHmac signer = configuredSigner();
+        int version = c.getSignatureVersion() == null ? 0 : c.getSignatureVersion();
+        if (version != 1 && version != 2) throw new IllegalArgumentException("Unsupported confirmation signature version");
+        if (version == 1 && c.getProvenanceJson() != null) throw new IllegalArgumentException("Legacy confirmation cannot carry provenance");
         StringBuilder value = new StringBuilder();
-        for (String field : new String[]{"easyshell.dispatch.confirmation.v1", c.getId(), c.getPendingTaskId(),
+        for (String field : new String[]{"easyshell.dispatch.confirmation.v" + version, c.getId(), c.getPendingTaskId(),
                 String.valueOf(c.getSubmittedBy()), c.getSubmittedUsername(), c.getSource(), c.getScriptType(), c.getFinalScript(),
                 c.getTargetsJson(), String.valueOf(c.getTimeoutSeconds()), c.getScriptPreview(), c.getRiskLevel(),
                 c.getCreatedAt().toString(), c.getExpiresAt().toString()}) {
             if (field == null) throw new IllegalArgumentException("Missing confirmation intent");
             value.append(field.length()).append(':').append(field);
+        }
+        if (version == 2) {
+            var provenance = new DispatchProvenanceCodec().decode(c.getProvenanceJson());
+            if (!java.util.Objects.equals(provenance.actorUserId(), c.getSubmittedBy()))
+                throw new IllegalArgumentException("Confirmation actor mismatch");
+            String canonical = provenance.canonical();
+            value.append(canonical.length()).append(':').append(canonical);
         }
         return signer.scriptHmac(value.toString());
     }

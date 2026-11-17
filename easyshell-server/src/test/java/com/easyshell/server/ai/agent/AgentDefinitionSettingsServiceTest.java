@@ -1,0 +1,92 @@
+package com.easyshell.server.ai.agent;
+
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.entity.SystemConfig;
+import com.easyshell.server.repository.SystemConfigRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.hibernate.cfg.Configuration;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
+import org.springframework.orm.jpa.JpaTransactionManager;
+import org.springframework.orm.jpa.SharedEntityManagerCreator;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.*;
+
+class AgentDefinitionSettingsServiceTest {
+    @Test void editsSelectionAndResetSurviveNewServiceAndPersistenceContext() {
+        var config = new Configuration().addAnnotatedClass(SystemConfig.class);
+        config.setProperties(properties());
+        try (var factory = config.buildSessionFactory()) {
+            var em = SharedEntityManagerCreator.createSharedEntityManager(factory);
+            var repository = new JpaRepositoryFactory(em).getRepository(SystemConfigRepository.class);
+            var transactions = new TransactionTemplate(new JpaTransactionManager(factory));
+            var service = new AgentDefinitionSettingsService(repository, new ObjectMapper());
+            transactions.executeWithoutResult(status -> {
+                assertThat(service.settings().slots()).extracting(AgentDefinitionCatalog.Slot::key)
+                        .containsExactly("expert", "operations", "security");
+                assertThat(service.settings().legacyExecutionIntegrated()).isTrue();
+                assertThat(service.settings().legacyRoleMapping()).isEmpty();
+                assertThat(service.settings().slots()).allSatisfy(slot -> {
+                    assertThat(slot.canBePrimary()).isTrue();
+                    assertThat(slot.canBeSubagent()).isTrue();
+                });
+                service.save("operations", new AgentDefinitionCatalog.Edit("My operator", "custom duties", "openai", "test-model"));
+                service.selectDefault("security");
+            });
+            var restarted = new AgentDefinitionSettingsService(repository, new ObjectMapper());
+            transactions.executeWithoutResult(status -> {
+                var saved = restarted.resolve("operations");
+                assertThat(saved.displayName()).isEqualTo("My operator");
+                assertThat(saved.systemPrompt()).isEqualTo("custom duties");
+                assertThat(saved.modelProvider()).isEqualTo("openai");
+                assertThat(saved.modelName()).isEqualTo("test-model");
+                assertThat(saved.canBePrimary()).isTrue();
+                assertThat(saved.canBeSubagent()).isTrue();
+                assertThat(restarted.defaultAgentKey()).isEqualTo("security");
+                restarted.reset("operations");
+            });
+            transactions.executeWithoutResult(status -> {
+                assertThat(service.resolve("operations")).isEqualTo(AgentDefinitionCatalog.defaults("operations"));
+                assertThat(service.defaultAgentKey()).isEqualTo("security");
+            });
+            transactions.executeWithoutResult(status -> {
+                service.save("expert", new AgentDefinitionCatalog.Edit("rollback", "rollback", null, null));
+                status.setRollbackOnly();
+            });
+            transactions.executeWithoutResult(status ->
+                    assertThat(service.resolve("expert")).isEqualTo(AgentDefinitionCatalog.defaults("expert")));
+        }
+    }
+
+    @Test void mappingIsExplicitAndConfigurationDoesNotExposeIterationLimits() throws Exception {
+        assertThat(AgentDefinitionCatalog.LEGACY_ROLE_MAPPING).containsAllEntriesOf(Map.of(
+                "orchestrator", "expert", "planner", "expert", "analyze", "expert",
+                "explore", "operations", "execute", "operations", "reviewer", "security"));
+        var json = new ObjectMapper();
+        assertThat(json.writeValueAsString(AgentDefinitionCatalog.defaults("expert"))).doesNotContain("\"maxIterations\":", "\"mode\":", "\"permissions\":");
+        assertThat(json.writeValueAsString(new AgentDefinition())).doesNotContain("maxIterations");
+        var request = json.readValue("{\"maxIterations\":999}", com.easyshell.server.ai.model.dto.AgentDefinitionRequest.class);
+        assertThat(request.getMaxIterations()).isEqualTo(5);
+    }
+
+    @Test void rejectsExtraSlotsAndPartialModelSelection() {
+        var service = new AgentDefinitionSettingsService(org.mockito.Mockito.mock(SystemConfigRepository.class), new ObjectMapper());
+        assertThatThrownBy(() -> service.selectDefault("orchestrator")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.resolve("custom")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.save("expert", new AgentDefinitionCatalog.Edit("name", "prompt", "openai", null)))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    private java.util.Properties properties() {
+        var properties = new java.util.Properties();
+        properties.setProperty("hibernate.connection.url", "jdbc:h2:mem:agent-settings-" + UUID.randomUUID());
+        properties.setProperty("hibernate.connection.driver_class", "org.h2.Driver");
+        properties.setProperty("hibernate.hbm2ddl.auto", "create-drop");
+        properties.setProperty("hibernate.show_sql", "false");
+        return properties;
+    }
+}

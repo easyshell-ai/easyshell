@@ -51,6 +51,19 @@ class LiteDispatchMySqlTest {
     @Import({TaskServiceImpl.class, TaskCounterService.class, DispatchConfirmationService.class,
             DispatchConfirmationFailureAudit.class, TaskTargetSnapshotRepository.class})
     static class Config {
+        @Bean static org.springframework.context.support.PropertySourcesPlaceholderConfigurer syntheticAuthProperties() {
+            // Plain AnnotationConfigApplicationContext does not load Boot's application properties.
+            // @Value injection still runs on @Bean Mockito instances, including JwtUtils.
+            var properties = new Properties();
+            properties.setProperty("easyshell.auth.jwt-secret", "synthetic-lite-dispatch-proof-key-32-bytes");
+            properties.setProperty("easyshell.auth.jwt-expire", "3600000");
+            properties.setProperty("easyshell.auth.refresh-expire", "86400000");
+            properties.setProperty("easyshell.auth.agent-token-expire", "3600000");
+            var configurer = new org.springframework.context.support.PropertySourcesPlaceholderConfigurer();
+            configurer.setProperties(properties);
+            configurer.setLocalOverride(true);
+            return configurer;
+        }
         @Bean LocalContainerEntityManagerFactoryBean entityManagerFactory(DataSource source) {
             var f = new LocalContainerEntityManagerFactoryBean(); f.setDataSource(source);
             f.setPackagesToScan("com.easyshell.server.model.entity"); f.setJpaVendorAdapter(new HibernateJpaVendorAdapter());
@@ -59,6 +72,17 @@ class LiteDispatchMySqlTest {
         }
         @Bean PlatformTransactionManager transactionManager(EntityManagerFactory factory) { return new JpaTransactionManager(factory); }
         @Bean JdbcTemplate jdbc(DataSource source) { return new JdbcTemplate(source); }
+        @Bean AgentConnectionFence connectionFence(HostIdentityService identities, PlatformTransactionManager manager) {
+            return new AgentConnectionFence(identities, manager);
+        }
+        @Bean JobSendLedger sendLedger(JdbcTemplate jdbc, JobRepository jobs, TaskCounterService counters,
+                                       PlatformTransactionManager manager) {
+            return new JobSendLedger(jdbc, jobs, counters, manager);
+        }
+        @Bean com.easyshell.server.security.JwtUtils jwtUtils() { return mock(com.easyshell.server.security.JwtUtils.class); }
+        @Bean com.easyshell.server.security.AgentCredentialGenerationValidator credentialGenerations() {
+            return mock(com.easyshell.server.security.AgentCredentialGenerationValidator.class);
+        }
         @Bean LiteUserAccess users(UserRepository users) { return new LiteUserAccess(users); }
         @Bean AuditLogService audit(AuditLogRepository logs) { return new AuditLogServiceImpl(logs); }
         @Bean ObjectMapper mapper() { return new ObjectMapper(); }
@@ -90,7 +114,7 @@ class LiteDispatchMySqlTest {
         @Bean AtomicInteger sends() { return new AtomicInteger(); }
         @Bean AgentWebSocketHandler sender(AtomicInteger sends, DataSource source) {
             var sender = mock(AgentWebSocketHandler.class);
-            when(sender.dispatchJob(eq("mysql-proof-host"), any(), anyString(), anyInt())).thenAnswer(inv -> {
+            when(sender.dispatchJob(eq("mysql-proof-host"), any(), anyString(), anyInt(), eq(7L), eq(false))).thenAnswer(inv -> {
                 assertEquals("echo {{B}}", inv.getArgument(2));
                 assertEquals(60, (Integer) inv.getArgument(3));
                 var job = (com.easyshell.server.model.entity.Job) inv.getArgument(1);
@@ -101,7 +125,7 @@ class LiteDispatchMySqlTest {
                     statement.setString(1, job.getId());
                     try (var row = statement.executeQuery()) { assertTrue(row.next()); assertEquals(1, row.getInt(1)); }
                 }
-                sends.incrementAndGet(); return true;
+                sends.incrementAndGet(); return AgentWebSocketHandler.DispatchOutcome.SENT;
             }); return sender;
         }
     }
@@ -117,8 +141,8 @@ class LiteDispatchMySqlTest {
             // official fresh-install migrations run, without recreating business tables.
             var flyway = Flyway.configure().dataSource(source).locations("classpath:db/migration")
                     .baselineOnMigrate(true).baselineVersion("0").cleanDisabled(true).load();
-            assertEquals(20, flyway.migrate().migrationsExecuted);
-            assertEquals("1.2.12", flyway.info().current().getVersion().getVersion());
+            assertEquals(32, flyway.migrate().migrationsExecuted);
+            assertEquals("1.2.20", flyway.info().current().getVersion().getVersion());
             assertEquals(0, flyway.migrate().migrationsExecuted);
             flyway.validate();
             var jdbc = new JdbcTemplate(source); fixture(jdbc);

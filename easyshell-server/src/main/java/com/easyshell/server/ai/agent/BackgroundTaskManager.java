@@ -21,7 +21,6 @@ public class BackgroundTaskManager {
     private final ConcurrentHashMap<String, Long> owners = new ConcurrentHashMap<>();
     private final ExecutorService executor;
     private final ScheduledExecutorService scheduler;
-    private final int defaultTimeoutSec;
 
     public BackgroundTaskManager(AgenticConfigService agenticConfigService) {
         int poolSize = agenticConfigService.getInt("ai.agent.background-pool-size", 5);
@@ -35,17 +34,23 @@ public class BackgroundTaskManager {
             t.setDaemon(true);
             return t;
         });
-        this.defaultTimeoutSec = agenticConfigService.getInt("ai.agent.task-timeout-sec", 120);
-        log.info("BackgroundTaskManager initialized with pool size {}, default timeout {}s", poolSize, defaultTimeoutSec);
+        log.info("BackgroundTaskManager initialized with pool size {}", poolSize);
     }
 
     public String submit(AgentDefinition agent, String prompt,
                          OrchestratorEngine engine, ChatModelFactory chatModelFactory, Long userId, String sourceIp) {
-        return submit(agent, prompt, engine, chatModelFactory, defaultTimeoutSec, userId, sourceIp);
+        throw new IllegalArgumentException("Trusted parent session/scope required; use context-aware background submission");
     }
 
     public String submit(AgentDefinition agent, String prompt,
                          OrchestratorEngine engine, ChatModelFactory chatModelFactory, int timeoutSec, Long userId, String sourceIp) {
+        throw new IllegalArgumentException("Trusted parent session/scope required; use context-aware background submission");
+    }
+
+    public String submit(AgentDefinition agent, String prompt, OrchestratorEngine engine,
+                         com.easyshell.server.ai.tool.scope.AiToolContext context) {
+        Long userId = context.userId();
+        String sourceIp = context.sourceIp();
         if (userId == null || userId <= 0) throw new IllegalArgumentException("Missing user identity");
         users.requireActive(userId);
         String taskId = "task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -53,12 +58,13 @@ public class BackgroundTaskManager {
         owners.put(taskId, userId);
         tasks.put(taskId, task);
 
-        Future<?> future = executor.submit(() -> {
+        var parentRun = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
+        Runnable work = () -> {
             task.setStatus("running");
             task.setStartedAt(Instant.now());
             try {
                 users.requireActive(userId);
-                String result = engine.executeAsSubAgent(agent, prompt, chatModelFactory, userId, sourceIp);
+                String result = engine.delegateSubAgent(agent, prompt, agent.getName(), context);
                 task.setResult(result);
                 task.setStatus("completed");
                 task.setCompletedAt(Instant.now());
@@ -71,22 +77,15 @@ public class BackgroundTaskManager {
                 task.setDurationMs(task.getCompletedAt().toEpochMilli() - task.getStartedAt().toEpochMilli());
                 log.error("Background task {} ({}) failed", taskId, agent.getName(), e);
             }
-        });
-
-        if (timeoutSec > 0) {
-            scheduler.schedule(() -> {
-                if (!"completed".equals(task.getStatus()) && !"failed".equals(task.getStatus())) {
-                    future.cancel(true);
-                    task.setStatus("failed");
-                    task.setError("Task timed out after " + timeoutSec + "s");
-                    task.setCompletedAt(Instant.now());
-                    if (task.getStartedAt() != null) {
-                        task.setDurationMs(task.getCompletedAt().toEpochMilli() - task.getStartedAt().toEpochMilli());
-                    }
-                    log.warn("Background task {} ({}) timed out after {}s", taskId, agent.getName(), timeoutSec);
-                }
-            }, timeoutSec, TimeUnit.SECONDS);
+        };
+        if (parentRun == null) executor.submit(work); else {
+            parentRun.onCancel(() -> {
+                task.setStatus("failed");
+                task.setError("Parent execution cancelled");
+            });
+            parentRun.submit(executor, work);
         }
+
 
         return taskId;
     }
@@ -94,10 +93,14 @@ public class BackgroundTaskManager {
     public List<BackgroundTask> submitBatchAndWait(List<BatchTaskRequest> requests,
                                                     OrchestratorEngine engine,
                                                     ChatModelFactory chatModelFactory, Long userId, String sourceIp) {
+        throw new IllegalArgumentException("Trusted parent session/scope required for batch delegation");
+    }
+
+    public List<BackgroundTask> submitBatchAndWait(List<BatchTaskRequest> requests, OrchestratorEngine engine,
+                                                    com.easyshell.server.ai.tool.scope.AiToolContext context) {
         List<String> taskIds = new ArrayList<>();
         for (BatchTaskRequest req : requests) {
-            String taskId = submit(req.getAgentDefinition(), req.getPrompt(), engine, chatModelFactory,
-                    req.getTimeoutSec() > 0 ? req.getTimeoutSec() : defaultTimeoutSec, userId, sourceIp);
+            String taskId = submit(req.getAgentDefinition(), req.getPrompt(), engine, context);
             BackgroundTask task = tasks.get(taskId);
             if (task != null) {
                 task.setHostId(req.getHostId());
@@ -106,16 +109,12 @@ public class BackgroundTaskManager {
             taskIds.add(taskId);
         }
 
-        long deadline = System.currentTimeMillis() + (long) defaultTimeoutSec * 1000 * 2;
         for (String taskId : taskIds) {
             BackgroundTask task = tasks.get(taskId);
             if (task == null) continue;
             while (!"completed".equals(task.getStatus()) && !"failed".equals(task.getStatus())) {
-                if (System.currentTimeMillis() > deadline) {
-                    task.setStatus("failed");
-                    task.setError("Batch wait deadline exceeded");
-                    break;
-                }
+                if (com.easyshell.server.ai.orchestrator.OrchestrationRun.current() != null
+                        && com.easyshell.server.ai.orchestrator.OrchestrationRun.current().isCancelled()) break;
                 try {
                     Thread.sleep(200);
                 } catch (InterruptedException e) {

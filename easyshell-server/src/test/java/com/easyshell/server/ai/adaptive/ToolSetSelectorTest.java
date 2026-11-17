@@ -25,6 +25,23 @@ class ToolSetSelectorTest {
 
     @ParameterizedTest
     @EnumSource(TaskType.class)
+    void registeredCoordinationSurvivesWithoutAddingCapabilities(TaskType taskType) {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        var callbacks = new ToolCallback[]{mockTool("listHosts"), mockTool("delegateTask"),
+                mockTool("getTaskResult"), mockTool("customTool")};
+        assertThat(selector.selectTools(taskType, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("delegateTask", "getTaskResult");
+        assertThat(selector.selectTools(taskType, new ToolCallback[]{mockTool("listHosts")}))
+                .extracting(callback -> callback.getToolDefinition().name()).containsExactly("listHosts");
+        if (taskType == TaskType.QUERY || taskType == TaskType.MONITOR || taskType == TaskType.GENERAL) {
+            assertThat(selector.selectTools(taskType, callbacks))
+                    .extracting(callback -> callback.getToolDefinition().name()).doesNotContain("customTool");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(TaskType.class)
     void registeredDraftToolsSurviveClassificationWithoutEmptyFallback(TaskType taskType) {
         when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
         ToolCallback[] callbacks = {

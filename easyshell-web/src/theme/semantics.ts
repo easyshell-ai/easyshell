@@ -1,4 +1,5 @@
-import { darkTheme, lightTheme } from './themeConfig';
+import { darkTheme, lightTheme, themeByMode } from './themeConfig';
+import { DEFAULT_ACCENT } from './appearance';
 
 /** 业务含义保持不变；颜色复用全站 token，不再维护第二套品牌/中性色。 */
 export type SemanticKey =
@@ -50,10 +51,14 @@ export function semanticVar(key: SemanticKey, part: keyof SemanticColors = 'text
   return `var(--${SEMANTIC_CSS_PREFIX}-${kebab(key)}-${part})`;
 }
 /** 唯一业务语义变量注入点；AntD 基础色由 cssVar 输出。 */
-export function applySemanticColors(mode: SemanticMode): void {
+export function applySemanticColors(mode: SemanticMode, accentColor = DEFAULT_ACCENT): void {
   if (typeof document === 'undefined') return;
+  const token = themeByMode(mode === 'dark', accentColor).token!;
   for (const [key, modes] of Object.entries(SEMANTIC)) {
-    for (const [part, color] of Object.entries(modes[mode])) {
+    const colors = key === 'waiting' || key === 'approvalWaiting'
+      ? { text: token.colorPrimaryText!, bg: token.colorPrimaryBg!, border: token.colorPrimaryBorder! }
+      : modes[mode];
+    for (const [part, color] of Object.entries(colors)) {
       document.documentElement.style.setProperty(`--${SEMANTIC_CSS_PREFIX}-${kebab(key)}-${part}`, color);
     }
   }

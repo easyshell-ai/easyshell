@@ -18,7 +18,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.vectorstore.VectorStore;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -32,6 +36,7 @@ class SessionSummarizerTest {
     @Mock private ChatModelFactory chatModelFactory;
     @Mock private AgenticConfigService configService;
     @Mock private SopExtractor sopExtractor;
+    @Mock private AiBackgroundTasks backgroundTasks;
 
     private SessionSummarizer summarizer;
 
@@ -42,10 +47,52 @@ class SessionSummarizerTest {
                 chatModelFactory, configService, sopExtractor,
                 new com.easyshell.server.ai.security.AiSessionAccess(sessionRepository,
                         mock(com.easyshell.server.security.LiteUserAccess.class)),
-                new com.easyshell.server.ai.security.AiLegacySessionWriter(sessionRepository, messageRepository));
+                 new com.easyshell.server.ai.security.AiLegacySessionWriter(sessionRepository, messageRepository),
+                 backgroundTasks);
+        lenient().when(backgroundTasks.submit(anyString(), anyString(), any())).thenAnswer(call -> {
+            call.<Runnable>getArgument(2).run();
+            return true;
+        });
         AiChatSession source = new AiChatSession();
         source.setUserId(1L);
         lenient().when(sessionRepository.findById("session-1")).thenReturn(java.util.Optional.of(source));
+    }
+
+    @Test
+    void overlappingTriggersForSameSession_doNotRepeatBackgroundWork() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
+        when(summaryRepository.existsBySessionId("session-1")).thenAnswer(call -> {
+            entered.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timed out");
+            return true;
+        });
+
+        CompletableFuture<Void> first = CompletableFuture.runAsync(() ->
+                summarizer.summarizeSession("session-1", 1L));
+        try {
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            summarizer.summarizeSession("session-1", 1L);
+            verify(summaryRepository, times(1)).existsBySessionId("session-1");
+        } finally {
+            release.countDown();
+            first.get(5, TimeUnit.SECONDS);
+        }
+        verifyNoInteractions(chatModelFactory);
+    }
+
+    @Test
+    void failedTrigger_releasesSessionForLaterAttempt() {
+        when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
+        when(summaryRepository.existsBySessionId("session-1"))
+                .thenThrow(new IllegalStateException("repository unavailable"))
+                .thenReturn(true);
+
+        summarizer.summarizeSession("session-1", 1L);
+        summarizer.summarizeSession("session-1", 1L);
+
+        verify(summaryRepository, times(2)).existsBySessionId("session-1");
     }
 
     @Test
@@ -110,17 +157,18 @@ class SessionSummarizerTest {
         verify(sessionRepository, never()).save(any());
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"group", "schema", "enabled", "archived"})
-    void teamOrArchivedSessionCannotGenerateMemory(String kind) {
+    @Test
+    void archivedSessionCannotGenerateMemory() {
+        AiChatSession archived = new AiChatSession();
+        archived.setArchivedAt(java.time.LocalDateTime.now());
         when(sessionRepository.findById("session-1")).thenReturn(java.util.Optional.of(
-                com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced(kind)));
+                archived));
         when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
         summarizer.summarizeSession("session-1", 1L);
         verifyNoInteractions(messageRepository, summaryRepository, chatModelFactory, sopExtractor);
     }
 
-    @Test void sessionBecomesTeamManagedDuringModelCallCannotCommitSummary() {
+    @Test void sessionArchivedDuringModelCallCannotCommitSummary() {
         when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
         when(configService.getInt(eq("ai.memory.min-messages-for-summary"), anyInt())).thenReturn(1);
         when(configService.getInt(eq("ai.memory.summary-input-max-chars"), anyInt())).thenReturn(8000);
@@ -131,8 +179,10 @@ class SessionSummarizerTest {
         var response = mock(org.springframework.ai.chat.model.ChatResponse.class, RETURNS_DEEP_STUBS);
         when(response.getResult().getOutput().getText()).thenReturn("{\"summary\":\"test\",\"outcome\":\"SUCCESS\"}");
         when(model.call(any(org.springframework.ai.chat.prompt.Prompt.class))).thenAnswer(call -> {
+            AiChatSession archived = new AiChatSession();
+            archived.setArchivedAt(java.time.LocalDateTime.now());
             when(sessionRepository.findByIdForUpdate("session-1")).thenReturn(java.util.Optional.of(
-                    com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("schema")));
+                    archived));
             return response;
         });
         summarizer.summarizeSession("session-1", 1L);

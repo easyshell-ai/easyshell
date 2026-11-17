@@ -11,13 +11,11 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class AiChatSessionVO {
     private String id;
+    private Long workspaceClusterId;
+    private String parentSessionId;
+    private String agentName;
     private String resourceAgentId;
-    private com.easyshell.server.ai.team.entity.TeamTypes.SessionMode mode;
-    private boolean teamManaged;
-    private Integer teamSchemaVersion;
-    private String teamEnabledAt;
     private String archivedAt;
-    private Long revision;
     private String title;
     private String provider;
     private Integer messageCount;

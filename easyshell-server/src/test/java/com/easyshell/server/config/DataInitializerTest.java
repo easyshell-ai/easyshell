@@ -25,7 +25,49 @@ import static org.mockito.Mockito.*;
 
 class DataInitializerTest {
     @Test
-    void restartPreservesExistingConfigAndDisabledBuiltinAgent() {
+    void initializationKeepsOnlyThreeEditableSlotsSeparateFromInternalResourceTemplates() {
+        var configs = mock(SystemConfigRepository.class);
+        var agents = mock(AgentDefinitionRepository.class);
+        var records = new HashMap<String, AgentDefinition>();
+        var edits = new HashMap<String, SystemConfig>();
+        var custom = new SystemConfig();
+        custom.setConfigKey("ai.workspace.agent.expert");
+        custom.setConfigValue("{\"displayName\":\"自定义专家\",\"systemPrompt\":\"保留用户提示词\"}");
+        edits.put(custom.getConfigKey(), custom);
+        when(configs.findByConfigKey(anyString())).thenAnswer(call -> Optional.ofNullable(edits.get(call.getArgument(0))));
+        when(configs.save(any(SystemConfig.class))).thenAnswer(call -> {
+            SystemConfig row = call.getArgument(0); edits.put(row.getConfigKey(), row); return row;
+        });
+        when(agents.findByName(anyString())).thenAnswer(call -> Optional.ofNullable(records.get(call.getArgument(0))));
+        when(agents.save(any(AgentDefinition.class))).thenAnswer(call -> {
+            AgentDefinition row = call.getArgument(0); records.put(row.getName(), row); return row;
+        });
+        var initializer = new DataInitializer(mock(ScriptRepository.class), configs, agents, mock(SetupStateRepository.class));
+
+        initializer.initialize();
+
+        assertEquals(java.util.Set.of(ResourceAgentService.HOST_TEMPLATE_KEY, ResourceAgentService.CLUSTER_TEMPLATE_KEY), records.keySet());
+        var settings = new com.easyshell.server.ai.agent.AgentDefinitionSettingsService(configs, new com.fasterxml.jackson.databind.ObjectMapper());
+        assertEquals(List.of("expert", "operations", "security"), settings.settings().slots().stream().map(s -> s.key()).toList());
+        assertEquals("自定义专家", settings.resolve("expert").displayName());
+        assertEquals("保留用户提示词", settings.resolve("expert").systemPrompt());
+        var host = records.get(ResourceAgentService.HOST_TEMPLATE_KEY);
+        host.setSystemPrompt("用户已有资源模板"); host.setEnabled(false);
+        clearInvocations(agents, configs);
+
+        initializer.initialize();
+
+        assertEquals("用户已有资源模板", host.getSystemPrompt());
+        assertFalse(host.getEnabled());
+        verify(agents, never()).save(any());
+        verify(configs, never()).save(any());
+        for (String legacy : List.of("orchestrator", "explore", "execute", "analyze", "planner", "reviewer")) {
+            verify(agents, never()).findByName(legacy);
+        }
+    }
+
+    @Test
+    void restartPreservesExistingConfigAndDisabledInternalResourceTemplates() {
         var state = mock(SetupStateRepository.class);
         var users = mock(UserRepository.class);
         var scripts = mock(ScriptRepository.class);
@@ -54,14 +96,19 @@ class DataInitializerTest {
 
         initializer.initialize();
         SystemConfig config = configRecords.get("ai.enabled");
-        AgentDefinition agent = agentRecords.get("explore");
         assertEquals("config.desc.ai_enabled", config.getDescription());
         assertEquals("false", config.getConfigValue());
-        assertTrue(agent.getEnabled());
-        assertEquals(100, agentRecords.get("orchestrator").getMaxIterations());
-        assertEquals("100", configRecords.get("ai.orchestrator.max-iterations").getConfigValue());
-        assertEquals("100", configRecords.get("ai.orchestrator.max-tool-calls").getConfigValue());
-        agentRecords.get("orchestrator").setMaxIterations(25);
+        assertEquals(java.util.Set.of(ResourceAgentService.HOST_TEMPLATE_KEY,
+                ResourceAgentService.CLUSTER_TEMPLATE_KEY), agentRecords.keySet());
+        for (String legacy : List.of("orchestrator", "explore", "execute", "analyze", "planner", "reviewer")) {
+            verify(agents, never()).findByName(legacy);
+        }
+        assertFalse(configRecords.containsKey("ai.orchestrator.max-iterations"));
+        assertFalse(configRecords.containsKey("ai.orchestrator.max-tool-calls"));
+        assertFalse(configRecords.containsKey("ai.quota.daily-limit"));
+        assertFalse(configRecords.containsKey("ai.quota.max-tokens"));
+        assertFalse(configRecords.containsKey("ai.planning.max-iterations"));
+        assertFalse(configRecords.containsKey("ai.review.max-iterations"));
         var resourceTemplates = List.of(
                 agentRecords.get(ResourceAgentService.HOST_TEMPLATE_KEY),
                 agentRecords.get(ResourceAgentService.CLUSTER_TEMPLATE_KEY));
@@ -83,8 +130,6 @@ class DataInitializerTest {
         config.setDescription("自定义描述");
         config.setConfigValue("custom value");
         config.setConfigGroup("custom group");
-        agent.setEnabled(false);
-        agent.setDescription("自定义 agent");
         clearInvocations(configs, agents);
 
         initializer.initialize();
@@ -92,9 +137,8 @@ class DataInitializerTest {
         assertEquals("自定义描述", config.getDescription());
         assertEquals("custom value", config.getConfigValue());
         assertEquals("custom group", config.getConfigGroup());
-        assertFalse(agent.getEnabled());
-        assertEquals("自定义 agent", agent.getDescription());
-        assertEquals(25, agentRecords.get("orchestrator").getMaxIterations());
+        assertEquals(java.util.Set.of(ResourceAgentService.HOST_TEMPLATE_KEY,
+                ResourceAgentService.CLUSTER_TEMPLATE_KEY), agentRecords.keySet());
         for (AgentDefinition template : resourceTemplates) {
             assertFalse(template.getEnabled());
             assertEquals("custom resource name", template.getDisplayName());
@@ -107,6 +151,9 @@ class DataInitializerTest {
         }
         verify(configs, never()).save(any(SystemConfig.class));
         verify(agents, never()).save(any(AgentDefinition.class));
+        for (String legacy : List.of("orchestrator", "explore", "execute", "analyze", "planner", "reviewer")) {
+            verify(agents, never()).findByName(legacy);
+        }
         verifyNoInteractions(users, passwords);
         verify(state, times(2)).lock();
     }

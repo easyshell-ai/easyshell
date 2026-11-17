@@ -4,7 +4,7 @@ import { confirmPlan, rejectPlan } from './ai';
 import en from '../i18n/locales/en-US.json';
 import zh from '../i18n/locales/zh-CN.json';
 
-vi.mock('./request', () => ({ default: { post: vi.fn() } }));
+vi.mock('./request', () => ({ default: { post: vi.fn() }, subscribeSessionEpoch: () => () => {} }));
 
 describe('plan confirmation contract', () => {
   it('sends the displayed plan identifier for either decision', () => {

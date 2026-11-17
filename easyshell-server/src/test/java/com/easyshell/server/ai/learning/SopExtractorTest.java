@@ -38,6 +38,7 @@ class SopExtractorTest {
     @Mock ChatModelFactory factory;
     @Mock AgenticConfigService config;
     @Mock ChatModel model;
+    @Mock com.easyshell.server.ai.memory.AiBackgroundTasks backgroundTasks;
     private SopExtractor extractor;
 
     @BeforeEach
@@ -46,7 +47,11 @@ class SopExtractorTest {
                 new com.easyshell.server.ai.security.AiSessionAccess(sessions,
                         mock(com.easyshell.server.security.LiteUserAccess.class)),
                 new com.easyshell.server.ai.security.AiLegacySessionWriter(sessions,
-                        mock(com.easyshell.server.ai.repository.AiChatMessageRepository.class)));
+                         mock(com.easyshell.server.ai.repository.AiChatMessageRepository.class)), backgroundTasks);
+        lenient().when(backgroundTasks.submit(anyString(), anyString(), any())).thenAnswer(call -> {
+            call.<Runnable>getArgument(2).run();
+            return true;
+        });
         when(config.getBoolean("ai.sop.enabled", true)).thenReturn(true);
     }
 
@@ -66,7 +71,7 @@ class SopExtractorTest {
 
     private void modelResponse() {
         AiIterationMessage message = new AiIterationMessage();
-        message.setRole("assistant");
+        message.setRole("tool_result");
         when(iterations.findBySessionIdOrderByCreatedAtAsc("s1")).thenReturn(List.of(message, message));
         when(config.getInt("ai.sop.extraction-input-max-chars", 6000)).thenReturn(6000);
         when(factory.getChatModel(null)).thenReturn(model);
@@ -86,6 +91,33 @@ class SopExtractorTest {
     }
 
     @Test
+    void zeroToolResultsCannotRequestSopModel() {
+        summary(1L);
+        session(1L);
+        AiIterationMessage message = new AiIterationMessage();
+        message.setRole("assistant");
+        when(iterations.findBySessionIdOrderByCreatedAtAsc("s1")).thenReturn(List.of(message, message));
+        extractor.tryExtractFromSession("s1");
+        verifyNoInteractions(factory, model, templates);
+    }
+
+    @Test
+    void scheduledExtractionSubmitsInsteadOfExecutingOnSchedulerThread() {
+        AiSessionSummary summary = new AiSessionSummary();
+        summary.setSessionId("s1");
+        summary.setOutcome("SUCCESS");
+        when(summaries.findAll()).thenReturn(List.of(summary));
+        session(1L);
+        when(backgroundTasks.submit(eq("sop-extract"), eq("s1"), any())).thenReturn(true);
+
+        extractor.extractSopPatterns();
+
+        verify(backgroundTasks).submit(eq("sop-extract"), eq("s1"), any());
+        verify(summaries, never()).findBySessionId(any());
+        verifyNoInteractions(factory, model);
+    }
+
+    @Test
     void missingSessionFailsClosed() {
         when(sessions.findById("s1")).thenReturn(Optional.empty());
         extractor.tryExtractFromSession("s1");
@@ -102,15 +134,15 @@ class SopExtractorTest {
     }
 
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"group", "schema", "enabled", "archived"})
-    void teamOrArchivedSessionCannotExtract(String kind) {
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"archived"})
+    void archivedSessionCannotExtract(String kind) {
         when(sessions.findById("s1")).thenReturn(Optional.of(
                 com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced(kind)));
         extractor.tryExtractFromSession("s1");
         verifyNoInteractions(summaries, iterations, templates, factory);
     }
 
-    @Test void sessionBecomesTeamManagedDuringModelCallCannotCommitSop() {
+    @Test void sessionBecomesArchivedDuringModelCallCannotCommitSop() {
         summary(1L);
         session(1L);
         modelResponse();
@@ -118,7 +150,7 @@ class SopExtractorTest {
         ChatResponse response = model.call(new Prompt("synthetic fixture"));
         doAnswer(call -> {
             when(sessions.findByIdForUpdate("s1")).thenReturn(Optional.of(
-                    com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("schema")));
+                    com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("archived")));
             return response;
         }).when(model).call(any(Prompt.class));
         extractor.tryExtractFromSession("s1");

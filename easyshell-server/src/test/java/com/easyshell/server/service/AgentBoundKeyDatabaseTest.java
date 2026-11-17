@@ -66,7 +66,7 @@ class AgentBoundKeyDatabaseTest {
         assertEquals(Boolean.TRUE, tx.execute(s -> service.verify("host", 1, fresh, sign(pair, "host", 1, fresh))));
         assertNotNull(tx.execute(s -> service.challenge("host", 1, Instant.now().plusSeconds(120))));
         assertEquals(limit + 2, jdbc.queryForObject("SELECT COUNT(*) FROM agent_key_challenge WHERE agent_id = 'host'", Integer.class));
-        Instant dbNow = jdbc.queryForObject("SELECT CURRENT_TIMESTAMP(6)", java.sql.Timestamp.class).toInstant();
+        Instant dbNow = Instant.now();
         assertThrows(IllegalArgumentException.class, () -> tx.execute(s -> service.challenge("other", 1, dbNow.minusSeconds(1))));
         assertThrows(IllegalArgumentException.class, () -> tx.execute(s -> service.challenge("other", 1, dbNow.plusSeconds(310))));
     }

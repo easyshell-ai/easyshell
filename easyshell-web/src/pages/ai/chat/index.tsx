@@ -1,17 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Alert, Drawer, Button } from 'antd';
+import { Alert, Drawer, Button, Modal } from 'antd';
 import { HistoryOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
-import ChatSidebar from './ChatSidebar';
+import WorkspaceSidebar from './WorkspaceSidebar';
 import ChatMessages from './ChatMessages';
 import ChatInput from './ChatInput';
 import ProcessModal from './ProcessModal';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { useResourceSessionAdmission } from './useResourceSessionAdmission';
+import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
+import { getChatContext, revertChatContext, restoreChatContext, forkChatContext } from '../../../api/chatContext';
+import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
+import { newIdempotencyKey } from '../../../utils/idempotencyKey';
+import { getWorkspaceStatus } from '../../../api/workspaceStatus';
+import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
+
+type ContextAction = { sessionId: string; epoch: number; revision: number; kind: 'revert' | 'restore' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
 
 const AiChat: React.FC = () => {
   const { t } = useTranslation();
@@ -21,6 +29,81 @@ const AiChat: React.FC = () => {
   const routeSessionId = new URLSearchParams(location.search).get('session') || null;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
+  const [workspaceStatus, setWorkspaceStatus] = useState<{
+    epoch: number; state: 'loading' | 'ready' | 'error'; snapshot?: WorkspaceStatusSnapshot;
+  }>(() => ({ epoch: renderEpoch, state: 'loading' }));
+  const currentWorkspaceStatus = workspaceStatus.epoch === renderEpoch ? workspaceStatus : undefined;
+  const sessionExecutionActive = currentWorkspaceStatus?.snapshot?.sessions.some(status => status.sessionId === chat.currentSessionId && status.active) === true;
+  useEffect(() => {
+    let disposed = false;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | undefined;
+    const poll = async () => {
+      if (disposed || inFlight || document.hidden || renderEpoch !== getSessionEpoch()) return;
+      inFlight = true;
+      const requestController = new AbortController();
+      controller = requestController;
+      try {
+        const response = await getWorkspaceStatus(requestController.signal);
+        if (disposed || requestController.signal.aborted || renderEpoch !== getSessionEpoch()) return;
+        if (response.code !== 200 || !Array.isArray(response.data?.sessions)) throw new Error('Workspace status unavailable');
+        setWorkspaceStatus({ epoch: renderEpoch, state: 'ready', snapshot: response.data });
+      } catch {
+        if (!disposed && !requestController.signal.aborted && renderEpoch === getSessionEpoch()) {
+          setWorkspaceStatus({ epoch: renderEpoch, state: 'error' });
+        }
+      } finally {
+        inFlight = false;
+        if (!disposed && !document.hidden && renderEpoch === getSessionEpoch()) timer = setTimeout(() => { void poll(); }, 5000);
+      }
+    };
+    const onVisibility = () => {
+      clearTimeout(timer);
+      if (document.hidden) controller?.abort();
+      else void poll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    void poll();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      controller?.abort();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [renderEpoch]);
+  const [contextState, setContextState] = useState<{ epoch: number; view: ChatContextView } | null>(null);
+  const [contextError, setContextError] = useState<{ epoch: number; sessionId: string; code: 'conflict' | 'unavailable' | 'failed' } | null>(null);
+  const [contextAction, setContextAction] = useState<ContextAction | null>(null);
+  const [contextBusy, setContextBusy] = useState(false);
+  const contextMutation = useRef(false);
+  const contextReadVersion = useRef(0);
+  const visibleSession = useRef(chat.currentSessionId);
+  useLayoutEffect(() => { visibleSession.current = chat.currentSessionId; }, [chat.currentSessionId]);
+  const activeContext = contextState?.epoch === renderEpoch && contextState.view.sessionId === chat.currentSessionId
+    ? contextState.view : null;
+  const activeContextError = contextError?.epoch === renderEpoch && contextError.sessionId === chat.currentSessionId
+    ? contextError.code : null;
+  const activeContextAction = contextAction?.epoch === renderEpoch && contextAction.sessionId === chat.currentSessionId ? contextAction : null;
+
+  useEffect(() => {
+    const sessionId = chat.currentSessionId;
+    if (!sessionId || chat.loading || chat.isStreaming || contextMutation.current) return;
+    const controller = new AbortController();
+    const version = ++contextReadVersion.current;
+    void Promise.resolve().then(() => getChatContext(sessionId, controller.signal)).then(response => {
+      if (controller.signal.aborted || version !== contextReadVersion.current || renderEpoch !== getSessionEpoch()) return;
+      if (response.code !== 200 || response.data?.sessionId !== sessionId) {
+        setContextError({ epoch: renderEpoch, sessionId, code: 'unavailable' });
+        return;
+      }
+      setContextState({ epoch: renderEpoch, view: response.data });
+      setContextError(null);
+    }).catch(() => {
+      if (!controller.signal.aborted && renderEpoch === getSessionEpoch()) setContextError({ epoch: renderEpoch, sessionId, code: 'unavailable' });
+    });
+    return () => controller.abort();
+  }, [chat.currentSessionId, chat.messages, chat.loading, chat.isStreaming, renderEpoch]);
   const resourceScopeLocked = admission.status !== 'legacy';
   const resourceBlocked = !admission.conversationAvailable;
   const resource = admission.detail?.resourceAgent;
@@ -31,11 +114,11 @@ const AiChat: React.FC = () => {
   } | null>(null);
   const targetRequest = useRef<{ key: string; epoch: number; started: boolean; finished: boolean } | null>(null);
   const targetParams = new URLSearchParams(location.search);
+  const workspaceLocator = targetParams.get('workspace');
+  const workspaceApplied = useRef<string | null>(null);
   const hasTargetQuery = targetParams.has('targetHost') || targetParams.has('targetCluster');
   const activeTargetContext = targetContext?.epoch === renderEpoch ? targetContext : null;
-  const validSelectedTargets = chat.selectedTargetIds.length > 0 && chat.selectedTargetIds.every(
-    id => chat.hosts.some(host => host.id === id),
-  );
+  const validSelectedTargets = chat.selectedTargetIds.every(id => chat.hosts.some(host => host.id === id));
   const targetBlocked = hasTargetQuery || (!!activeTargetContext && (
     activeTargetContext.status !== 'ready' || chat.targetsStatus !== 'ready' || !validSelectedTargets
   ));
@@ -49,6 +132,10 @@ const AiChat: React.FC = () => {
     const search = new URLSearchParams(location.search);
     search.delete('targetHost');
     search.delete('targetCluster');
+    const session = id ? chat.sessions.find(item => item.id === id) : undefined;
+    const workspaceId = id ? session?.workspaceClusterId : chat.activeWorkspaceClusterId;
+    if (workspaceId != null) search.set('workspace', String(workspaceId));
+    else if (!id || session) search.delete('workspace');
     if (id) search.set('session', id);
     else search.delete('session');
     const nextSearch = search.toString();
@@ -56,15 +143,18 @@ const AiChat: React.FC = () => {
   };
 
   useEffect(() => subscribeSessionEpoch(() => {
+    setWorkspaceStatus({ epoch: getSessionEpoch(), state: 'loading' });
     // Clear the old account's locator before any new-epoch render can read it.
     synced.current = { locationKey: location.key, sessionId: null, resetting: true };
     pendingSelection.current = null;
     targetRequest.current = null;
+    workspaceApplied.current = null;
     setTargetContext(null);
     const search = new URLSearchParams(location.search);
     search.delete('session');
     search.delete('targetHost');
     search.delete('targetCluster');
+    search.delete('workspace');
     navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash }, { replace: true });
   }), [location, navigate]);
 
@@ -88,6 +178,7 @@ const AiChat: React.FC = () => {
       synced.current = { locationKey: location.key, sessionId: null, resetting: false };
       pendingSelection.current = { id: null };
       chat.handleNewChat();
+      chat.setActiveWorkspaceClusterId?.(null);
       chat.setSelectedTargetIds([]);
       setTargetContext({ epoch: renderEpoch, status: 'loading', label: '' });
     }
@@ -103,6 +194,12 @@ const AiChat: React.FC = () => {
     const ids = host ? [host.id] : [...new Set(cluster?.children?.map(child => child.value) || [])];
     const valid = ids.length > 0 && ids.every(id => chat.hosts.some(item => item.id === id));
     const status = chat.targetsStatus === 'error' ? 'error' : valid ? 'ready' : 'invalid';
+    const clusterId = cluster && /^[1-9]\d*$/.test(clusterIds[0]) ? Number(clusterIds[0]) : null;
+    if (clusterId != null && Number.isSafeInteger(clusterId)) {
+      chat.setActiveWorkspaceClusterId?.(clusterId);
+      params.set('workspace', String(clusterId));
+      workspaceApplied.current = `${renderEpoch}:${clusterId}`;
+    } else params.delete('workspace');
     if (status === 'ready') chat.setSelectedTargetIds(ids);
     // The router is the external source; this records its consumed target for the visible context bar.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -113,6 +210,36 @@ const AiChat: React.FC = () => {
     params.delete('session');
     navigate({ pathname: location.pathname, search: params.toString() ? `?${params}` : '', hash: location.hash }, { replace: true });
   }, [renderEpoch, hasTargetQuery, location, chat, navigate]);
+
+  useEffect(() => {
+    if (renderEpoch !== getSessionEpoch() || hasTargetQuery || routeSessionId || synced.current.resetting) return;
+    const key = `${renderEpoch}:${workspaceLocator || ''}`;
+    if (workspaceApplied.current === key) return;
+    if (workspaceLocator && chat.targetsStatus === 'loading') return;
+    workspaceApplied.current = key;
+    if (!workspaceLocator) {
+      chat.setActiveWorkspaceClusterId?.(null);
+      return;
+    }
+    const id = /^[1-9]\d*$/.test(workspaceLocator) ? Number(workspaceLocator) : NaN;
+    const cluster = Number.isSafeInteger(id) ? chat.targetTreeData.find(node => node.value === `cluster_${id}`) : undefined;
+    const ids = cluster?.children?.map(child => child.value) || [];
+    chat.handleNewChat();
+    chat.setActiveWorkspaceClusterId?.(Number.isSafeInteger(id) ? id : null);
+    const valid = !!cluster && ids.length > 0 && ids.every(value => chat.hosts.some(host => host.id === value));
+    if (valid) chat.resetTargetSelection?.();
+    else chat.setSelectedTargetIds([]);
+    // The router is the external source for a restored workspace draft.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTargetContext({ epoch: renderEpoch, status: chat.targetsStatus === 'error' ? 'error' : valid ? 'ready' : 'invalid', label: cluster?.title || '' });
+  }, [renderEpoch, hasTargetQuery, routeSessionId, workspaceLocator, chat]);
+
+  useEffect(() => {
+    // Hook cleanup invalidates in-flight recovery during StrictMode replay.
+    // Reconcile the explicit URL again in the new effect lifetime so that
+    // recovery is retried as a GET, without accepting the previous view's data.
+    synced.current.locationKey = null;
+  }, []);
 
   useEffect(() => {
     if (renderEpoch !== getSessionEpoch() || hasTargetQuery) return;
@@ -166,24 +293,122 @@ const AiChat: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (!routeSessionId || hasTargetQuery || chat.currentSessionId !== routeSessionId || renderEpoch !== getSessionEpoch()) return;
+    const session = chat.sessions.find(item => item.id === routeSessionId);
+    if (!session) return;
+    const workspace = session.workspaceClusterId == null ? null : String(session.workspaceClusterId);
+    if (workspace !== workspaceLocator) navigateToSession(routeSessionId, true);
+  });
+
   const handleNewChat = () => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
-    setTargetContext(null);
-    if (new URLSearchParams(location.search).has('session') || hasTargetQuery) navigateToSession(null);
+    if (chat.activeWorkspaceClusterId == null) setTargetContext(null);
+    if (new URLSearchParams(location.search).has('session') || hasTargetQuery) {
+      workspaceApplied.current = null;
+      navigateToSession(null);
+    }
     else chat.handleNewChat();
     setSidebarVisible(false);
   };
 
-  const canSend = () => renderEpoch === getSessionEpoch() && !synced.current.resetting && !targetBlocked
+  const handleSelectCluster = (id: string) => {
+    if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
+    const search = new URLSearchParams(location.search);
+    search.delete('session');
+    search.delete('targetHost');
+    search.set('targetCluster', id);
+    navigate({ pathname: location.pathname, search: `?${search}`, hash: location.hash });
+    setSidebarVisible(false);
+  };
+
+  const handleSelectGlobal = () => {
+    if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
+    chat.handleNewChat();
+    chat.setActiveWorkspaceClusterId?.(null);
+    chat.resetTargetSelection?.();
+    setTargetContext(null);
+    workspaceApplied.current = `${renderEpoch}:`;
+    const search = new URLSearchParams(location.search);
+    ['session', 'workspace', 'targetHost', 'targetCluster'].forEach(key => search.delete(key));
+    navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash });
+    setSidebarVisible(false);
+  };
+
+  const sessionTitle = maskChatSecrets(admission.detail?.session.title
+    || chat.sessions.find(session => session.id === chat.currentSessionId)?.title || t('ai.chat.new_chat'));
+  const workspaceCluster = chat.targetTreeData.find(node => node.value === `cluster_${chat.activeWorkspaceClusterId}`);
+  const workspaceTitle = resource ? maskChatSecrets(resource.displayName)
+    : workspaceCluster ? maskChatSecrets(workspaceCluster.title)
+    : activeTargetContext?.status === 'ready' && !targetBlocked
+      ? t('workspace.targetContext', { target: maskChatSecrets(activeTargetContext.label), count: chat.selectedTargetIds.length })
+      : t('workspace.title');
+
+  const currentSession = chat.sessions.find(session => session.id === chat.currentSessionId);
+  const childReadOnly = !!currentSession?.parentSessionId;
+  const canSend = () => !contextMutation.current && !childReadOnly && renderEpoch === getSessionEpoch() && !synced.current.resetting && !targetBlocked
     && !resourceBlocked && (!routeSessionId || chat.currentSessionId === routeSessionId);
-  const canUseLegacyActions = () => !resourceScopeLocked && renderEpoch === getSessionEpoch()
+  const canUseLegacyActions = () => !contextMutation.current && !activeContext?.canRestore && !activeContext?.branchSourceSessionId
+    && !resourceScopeLocked && renderEpoch === getSessionEpoch()
     && !synced.current.resetting && (!routeSessionId || chat.currentSessionId === routeSessionId);
   const handleTargetChange = (ids: string[]) => {
     if (renderEpoch !== getSessionEpoch() || hasTargetQuery || resourceScopeLocked) return;
     chat.setSelectedTargetIds(ids);
-    if (activeTargetContext) {
-      const valid = chat.targetsStatus === 'ready' && ids.length > 0 && ids.every(id => chat.hosts.some(host => host.id === id));
-      setTargetContext({ epoch: renderEpoch, status: valid ? 'ready' : 'invalid', label: t('workspace.targetSelection', { count: ids.length }) });
+    setTargetContext(null);
+  };
+
+  const canChangeContext = () => canSend() && !!chat.currentSessionId && !chat.loading && !chat.isStreaming && !sessionExecutionActive && !!activeContext;
+  const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming
+    || sessionExecutionActive || targetBlocked || resourceBlocked || !activeContext || activeContextError === 'unavailable'
+    || (!!routeSessionId && routeSessionId !== chat.currentSessionId);
+  const prepareContextAction = (kind: ContextAction['kind'], messageId?: number, boundary?: ChatBranchBoundary) => {
+    if (!canChangeContext() || !activeContext) return;
+    setContextError(null);
+    setContextAction({ sessionId: activeContext.sessionId, epoch: renderEpoch, revision: activeContext.revision,
+      kind, messageId, boundary, key: kind === 'fork' ? newIdempotencyKey() : undefined });
+  };
+  const confirmContextAction = async () => {
+    const action = activeContextAction;
+    if (!action || !canChangeContext() || contextMutation.current) return;
+    contextMutation.current = true;
+    contextReadVersion.current++;
+    setContextBusy(true);
+    const stillCurrent = () => action.epoch === getSessionEpoch() && visibleSession.current === action.sessionId;
+    try {
+      const response = action.kind === 'fork'
+        ? await forkChatContext(action.sessionId, action.messageId!, action.boundary!, action.revision, action.key!)
+        : action.kind === 'revert'
+          ? await revertChatContext(action.sessionId, action.messageId!, action.revision)
+          : await restoreChatContext(action.sessionId, action.revision);
+      if (!stillCurrent()) return;
+      if (response.code !== 200 || !response.data || response.data.externalOperationsReverted !== false) {
+        setContextError({ epoch: action.epoch, sessionId: action.sessionId, code: response.code === 409 ? 'conflict' : 'failed' });
+        if (response.code === 409) {
+          setContextAction(null);
+          const latest = await getChatContext(action.sessionId);
+          if (stillCurrent() && latest.code === 200 && latest.data?.sessionId === action.sessionId) setContextState({ epoch: action.epoch, view: latest.data });
+        }
+        return;
+      }
+      setContextAction(null);
+      setContextError(null);
+      if (action.kind === 'fork') {
+        navigateToSession(response.data.sessionId);
+        chat.handleSelectSession(response.data.sessionId);
+      } else {
+        const view = response.data as ChatContextView;
+        if (view.sessionId !== action.sessionId) throw new Error('Unexpected context session');
+        setContextState({ epoch: action.epoch, view });
+        const refreshed = await chat.reloadCurrentSessionHistory();
+        if (refreshed === false && stillCurrent()) {
+          setContextError({ epoch: action.epoch, sessionId: action.sessionId, code: 'unavailable' });
+        }
+      }
+    } catch {
+      if (stillCurrent()) setContextError({ epoch: action.epoch, sessionId: action.sessionId, code: 'failed' });
+    } finally {
+      contextMutation.current = false;
+      setContextBusy(false);
     }
   };
 
@@ -197,7 +422,15 @@ const AiChat: React.FC = () => {
           width={280}
           styles={{ body: { padding: 0 } }}
         >
-          <ChatSidebar
+          <WorkspaceSidebar
+            workspaceStatus={currentWorkspaceStatus?.snapshot}
+            workspaceStatusState={currentWorkspaceStatus?.state || 'loading'}
+            activeWorkspaceClusterId={chat.activeWorkspaceClusterId}
+            onSelectGlobal={handleSelectGlobal}
+            targetTreeData={chat.targetTreeData}
+            hosts={chat.hosts}
+            targetsStatus={chat.targetsStatus}
+            onSelectCluster={handleSelectCluster}
             sessions={chat.sessions}
             currentSessionId={chat.currentSessionId}
             loadingSessions={chat.loadingSessions}
@@ -207,7 +440,15 @@ const AiChat: React.FC = () => {
           />
         </Drawer>
       ) : (
-        <ChatSidebar
+        <WorkspaceSidebar
+          workspaceStatus={currentWorkspaceStatus?.snapshot}
+          workspaceStatusState={currentWorkspaceStatus?.state || 'loading'}
+          activeWorkspaceClusterId={chat.activeWorkspaceClusterId}
+          onSelectGlobal={handleSelectGlobal}
+          targetTreeData={chat.targetTreeData}
+          hosts={chat.hosts}
+          targetsStatus={chat.targetsStatus}
+          onSelectCluster={handleSelectCluster}
           sessions={chat.sessions}
           currentSessionId={chat.currentSessionId}
           loadingSessions={chat.loadingSessions}
@@ -218,33 +459,24 @@ const AiChat: React.FC = () => {
       )}
 
       <div className="ai-chat-main" style={{ background: chat.token.colorBgLayout }}>
-        {isMobile && (
-          <div className="ai-chat-mobile-header" style={{
-            padding: '8px 16px',
+          <header className="workspace-conversation-header" style={{
             borderBottom: `1px solid ${chat.token.colorBorderSecondary}`,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 12,
             background: chat.token.colorBgContainer,
           }}>
+            {isMobile && (
             <Button
               type="text"
               icon={<HistoryOutlined />}
               aria-label={t('workspace.openSessions')}
               onClick={() => setSidebarVisible(true)}
             />
-            <span style={{ 
-              fontSize: 14, 
-              fontWeight: 500,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}>
-              {maskChatSecrets(chat.sessions.find(s => s.id === chat.currentSessionId)?.title || t('workspace.title'))}
-            </span>
-          </div>
-        )}
-        {(hasTargetQuery || activeTargetContext) && (
+            )}
+            <div className="workspace-conversation-titles">
+              <div className="workspace-context-title" style={{ color: chat.token.colorTextSecondary }}>{workspaceTitle}</div>
+              <h1 className="workspace-conversation-title">{sessionTitle}</h1>
+            </div>
+          </header>
+        {(hasTargetQuery || activeTargetContext) && targetBlocked && (
           <Alert
             showIcon
             type={targetBlocked ? (hasTargetQuery || activeTargetContext?.status === 'loading' ? 'info' : 'warning') : 'info'}
@@ -256,32 +488,36 @@ const AiChat: React.FC = () => {
                 : t('workspace.targetContext', { target: maskChatSecrets(activeTargetContext?.label || ''), count: chat.selectedTargetIds.length })}
           />
         )}
-        {resourceScopeLocked && (
+        {resourceScopeLocked && (admission.status !== 'bound' || resourceBlocked || !resource?.qualification.executionAvailable) && (
           <Alert
             showIcon
             type={resourceBlocked && admission.status !== 'loading' ? 'warning' : 'info'}
             style={{ margin: '12px 16px 0' }}
             title={t(admission.status === 'loading' ? 'workspace.resourceSessionLoading'
               : admission.status === 'blocked' ? 'workspace.resourceSessionUnavailable'
-                : 'workspace.resourceSessionIdentity', {
-              name: maskChatSecrets(resource?.displayName || ''),
-              type: resource?.resourceType || '',
-              id: resource?.resourceId || '',
-              generation: resource?.resourceGeneration ?? '',
-            })}
+                : resourceBlocked ? 'workspace.resourceSessionReadOnly' : 'workspace.resourceExecutionUnavailable', {
+                  defaultValue: admission.status === 'bound' && !resourceBlocked
+                    ? '当前工作空间仅支持对话，暂不可执行操作' : undefined,
+                })}
             description={resource ? <>
-              <div>{t('workspace.resourceSessionQualification', {
-                conversation: t(resource.qualification.conversationAvailable ? 'workspace.resourceAvailable' : 'workspace.resourceUnavailable'),
-                execution: t(resource.qualification.executionAvailable ? 'workspace.resourceAvailable' : 'workspace.resourceUnavailable'),
-                history: t(resource.qualification.historyReadable ? 'workspace.resourceAvailable' : 'workspace.resourceUnavailable'),
-              })}</div>
               <div>{t(`workspace.resourceQualificationReasons.${resource.qualification.reason}`)}</div>
-              {!admission.conversationAvailable && <div>{t('workspace.resourceSessionReadOnly')}</div>}
             </> : undefined}
           />
         )}
+        <ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId} running={chat.isStreaming} />
+        {(activeContextError || activeContext?.canRestore || activeContext?.branchSourceSessionId) && <Alert
+          type={activeContextError ? 'warning' : 'info'} showIcon style={{ margin: '12px 16px 0' }}
+          title={t(activeContextError ? `workspace.context.${activeContextError}` : activeContext?.canRestore ? 'workspace.context.reverted' : 'workspace.context.branched')}
+          description={<div style={{ overflowWrap: 'anywhere' }}>{t('workspace.context.externalNotice')}
+            {activeContext?.canRestore && <div><Button disabled={contextActionsDisabled} onClick={() => prepareContextAction('restore')}>
+              {t('workspace.context.restore')}
+            </Button></div>}
+          </div>} />}
         <ChatMessages
-          messages={chat.messages}
+          contextActionsDisabled={contextActionsDisabled}
+          onRevertMessage={messageId => prepareContextAction('revert', messageId)}
+          onBranchMessage={(messageId, boundary) => prepareContextAction('fork', messageId, boundary)}
+          messages={!chat.loading && !chat.isStreaming && activeContext ? activeContext.activeMessages : chat.messages}
           loading={chat.loading}
           processDataMap={chat.processDataMap}
           streamingContent={chat.streamingContent}
@@ -320,16 +556,42 @@ const AiChat: React.FC = () => {
           checkpointLoading={chat.checkpointLoading}
         />
 
-        <ChatInput
+        {childReadOnly ? <div className="workspace-input" style={{ padding: 16 }}>
+          <Button type="text" onClick={() => handleSelectSession(currentSession!.parentSessionId!)}>
+            {t('workspace.returnToParent', { defaultValue: '返回主会话' })}
+          </Button>
+          <span>{t('workspace.childReadOnly', { defaultValue: '子 Agent 会话只读，请在主会话中调整任务。' })}</span>
+        </div> : <ChatInput
+          executionMode={chat.executionMode}
+          onExecutionModeChange={mode => {
+            if (!canSend() || chat.loading || chat.isStreaming) return;
+            chat.setExecutionMode(mode);
+          }}
+          attachments={chat.attachments}
+          attachmentsUploading={chat.attachmentsUploading}
+          onAddAttachments={chat.handleAddAttachments}
+          onRemoveAttachment={chat.handleRemoveAttachment}
+          agentKey={chat.agentKey}
+          agentOptions={chat.agentOptions}
+          onAgentChange={key => {
+            if (key === 'expert' || key === 'operations' || key === 'security') chat.setAgentKey(key);
+          }}
           resourceScopeLocked={resourceScopeLocked}
           provider={chat.provider}
           model={chat.model}
           enableTools={chat.enableTools}
           inputValue={chat.inputValue}
-          loading={chat.loading || targetBlocked || resourceBlocked}
+          loading={chat.loading || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked}
           isStreaming={chat.isStreaming}
           targetTreeData={resourceScopeLocked ? [] : chat.targetTreeData}
           selectedTargetIds={resourceScopeLocked ? [] : chat.selectedTargetIds}
+          targetSelectionMode={chat.targetSelectionMode}
+          defaultTargetScope={chat.activeWorkspaceClusterId == null ? 'global' : 'cluster'}
+          onResetTargetSelection={() => {
+            if (renderEpoch !== getSessionEpoch() || hasTargetQuery || resourceScopeLocked) return;
+            chat.resetTargetSelection?.();
+            setTargetContext(null);
+          }}
           loadingTargets={chat.loadingTargets}
           inputRef={chat.inputRef}
           onProviderChange={chat.handleProviderChange}
@@ -343,7 +605,7 @@ const AiChat: React.FC = () => {
             if (canSend()) chat.handleKeyDown(event);
             else if (event.key === 'Enter' && !event.shiftKey) event.preventDefault();
           }}
-        />
+        />}
       </div>
 
       <ProcessModal
@@ -354,6 +616,15 @@ const AiChat: React.FC = () => {
         }}
         processData={chat.viewingProcessMsgId !== null ? chat.processDataMap[chat.viewingProcessMsgId] || null : null}
       />
+      <Modal open={!!activeContextAction} title={t(`workspace.context.${activeContextAction?.kind || 'revert'}Title`)}
+        onCancel={() => { if (!contextBusy) setContextAction(null); }} onOk={confirmContextAction}
+        confirmLoading={contextBusy} cancelButtonProps={{ disabled: contextBusy }}
+        okButtonProps={{ disabled: contextActionsDisabled }} okText={t('workspace.context.confirm')} cancelText={t('common.cancel')}
+        closable={!contextBusy} maskClosable={!contextBusy}>
+        <p>{t(`workspace.context.${activeContextAction?.kind || 'revert'}Description`)}</p>
+        <p>{t('workspace.context.externalNotice')}</p>
+        {activeContextError && <Alert showIcon type="error" title={t(`workspace.context.${activeContextError}`)} />}
+      </Modal>
     </div>
   );
 };

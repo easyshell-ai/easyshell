@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 
 	"gopkg.in/yaml.v3"
@@ -22,6 +23,11 @@ type ServerConfig struct {
 }
 
 type AgentConfig struct {
+	AuthMode          string     `yaml:"auth-mode"`
+	IdentityDir       string     `yaml:"identity-dir"`
+	IdentityServerURL string     `yaml:"identity-server-url"`
+	Generation        int64      `yaml:"generation"`
+	EnrollmentFile    string     `yaml:"enrollment-token-file"`
 	ID                string     `yaml:"id"`
 	InstallationProof string     `yaml:"installation-proof"`
 	File              FileConfig `yaml:"file"`
@@ -94,6 +100,15 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.Agent.File.MaxListEntries <= 0 {
 		cfg.Agent.File.MaxListEntries = 1000
+	}
+	if cfg.Agent.AuthMode == "" {
+		cfg.Agent.AuthMode = "legacy"
+	}
+	if cfg.Agent.AuthMode != "legacy" && cfg.Agent.AuthMode != "bound" {
+		return nil, fmt.Errorf("agent.auth-mode must be legacy or bound")
+	}
+	if cfg.Agent.AuthMode == "bound" && (cfg.Agent.ID == "" || cfg.Agent.IdentityDir == "" || cfg.Agent.Generation <= 0) {
+		return nil, fmt.Errorf("bound mode requires explicit agent.id, identity-dir and positive generation")
 	}
 
 	return cfg, nil

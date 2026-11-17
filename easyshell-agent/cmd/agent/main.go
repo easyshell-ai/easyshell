@@ -19,6 +19,7 @@ import (
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/executor"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/fileserver"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/heartbeat"
+	"github.com/easyshell-org/easyshell/easyshell-agent/internal/identity"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/ws"
 )
 
@@ -57,7 +58,6 @@ func main() {
 
 	slog.Info("easyshell-agent starting",
 		"version", version,
-		"server_url", cfg.Server.URL,
 		"agent_id", agentID,
 	)
 
@@ -83,7 +83,25 @@ func main() {
 		InstallationProof: cfg.Agent.InstallationProof,
 	}
 
-	if err := httpClient.Register(regReq); err != nil {
+	if cfg.Agent.AuthMode == "bound" {
+		if err := ensureFileRoot(cfg.Agent.File.Root); err != nil {
+			slog.Error("unsafe file root", "error", err)
+			os.Exit(1)
+		}
+		err = identity.PrepareDirectory(cfg.Agent.IdentityDir)
+		if err == nil {
+			err = identity.ValidateDirectorySeparation(cfg.Agent.IdentityDir, cfg.Agent.File.Root)
+		}
+		if err == nil {
+			httpClient, err = client.NewBoundWithIdentityOrigin(cfg.Server.URL, cfg.Agent.IdentityServerURL, cfg.Agent.IdentityDir, agentID, cfg.Agent.Generation)
+		}
+		if err == nil {
+			err = httpClient.StartBound(context.Background(), cfg.Agent.EnrollmentFile, regReq)
+		}
+	} else {
+		err = httpClient.Register(regReq)
+	}
+	if err != nil {
 		slog.Error("failed to register agent", "error", err)
 		os.Exit(1)
 	}

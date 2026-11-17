@@ -10,6 +10,7 @@ import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.repository.TaskRepository;
+import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.DispatchAuthority;
@@ -27,6 +28,7 @@ import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabas
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
@@ -57,13 +59,20 @@ import static org.mockito.Mockito.when;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn"})
-@Import({TaskServiceImpl.class, TaskCounterService.class, CommandRiskEngine.class})
+@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn",
+        "spring.datasource.url=jdbc:h2:mem:task_risk_gate;DB_CLOSE_DELAY=0;MODE=MySQL"})
+@Import({TaskServiceImpl.class, TaskCounterService.class, CommandRiskEngine.class,
+        TaskTargetSnapshotRepository.class})
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("TaskServiceImpl — 咽喉要道的风险门禁（B1-b）")
 class TaskServiceImplRiskGateTest {
     @MockitoBean private com.easyshell.server.service.DispatchConfirmationService confirmations;
     @MockitoBean private com.easyshell.server.security.LiteUserAccess liteUsers;
+    @MockitoBean private com.easyshell.server.service.JobSendLedger sendLedger;
+    @MockitoBean private com.easyshell.server.service.AgentConnectionFence connectionFence;
+    @MockitoBean private com.easyshell.server.security.JwtUtils jwt;
+    @MockitoBean private com.easyshell.server.security.AgentCredentialGenerationValidator credentials;
 
     @BeforeEach
     void activeIdentity() {
@@ -103,7 +112,6 @@ class TaskServiceImplRiskGateTest {
     private HostAclService hostAclService;
 
     @MockitoBean private com.easyshell.server.service.HostIdentityService hostIdentityService;
-    @MockitoBean private com.easyshell.server.repository.TaskTargetSnapshotRepository targetSnapshots;
     @MockitoBean private com.easyshell.server.security.ScriptAccess scriptAccess;
 
     @Test
@@ -135,9 +143,8 @@ class TaskServiceImplRiskGateTest {
 
     @BeforeEach
     void setUp() {
-        jobRepository.deleteAll();
-        taskRepository.deleteAll();
-        agentRepository.deleteAll();
+        // Generation-bound jobs and completed target snapshots are retained by DB guards.
+        // Each method gets a fresh database when the previous context closes its pool.
         lenient().when(configService.getStringSet(anyString(), eq(Collections.emptySet())))
                 .thenReturn(Collections.emptySet());
         lenient().when(configService.getStringList(anyString(), eq(Collections.emptyList())))
@@ -148,7 +155,8 @@ class TaskServiceImplRiskGateTest {
         lenient().when(hostIdentityService.lock(anyString())).thenAnswer(inv ->
                 new com.easyshell.server.service.HostIdentityService.Identity(inv.getArgument(0), 1L, true));
         lenient().when(hostAclService.allowedForGeneration(any(), anyString(), org.mockito.ArgumentMatchers.anyLong(), eq(HostAclService.Permission.EXECUTE))).thenReturn(true);
-        lenient().when(agentWebSocketHandler.dispatchJob(any(), any(), any(), anyInt())).thenReturn(true);
+        lenient().when(agentWebSocketHandler.dispatchJob(any(), any(), any(), anyInt(),org.mockito.ArgumentMatchers.anyLong(),eq(false)))
+                .thenReturn(AgentWebSocketHandler.DispatchOutcome.SENT);
     }
 
     @Test

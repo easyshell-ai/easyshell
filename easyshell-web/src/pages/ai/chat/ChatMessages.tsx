@@ -3,20 +3,26 @@ import { Button, Tooltip, theme } from 'antd';
 import { CopyOutlined, CheckOutlined, EyeOutlined, ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
+import MessageAttachments from '../../../components/conversation/MessageAttachments';
+import MessageTargetRefs from '../../../components/conversation/MessageTargetRefs';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
-import { ExecutionPlanView, ToolCallView, ThinkingLog, AgentStatusHeader, ApprovalCard } from './components';
+import { ExecutionPlanView, ToolCallView, AgentStatusHeader, ApprovalCard } from './components';
 import PlanCard from './PlanCard';
 import ParallelTaskPanel from './ParallelTaskPanel';
 import ReviewResultCard from './ReviewResultCard';
 import { SUGGESTED_PROMPTS } from './constants';
-import type { AiChatMessage, AiToolCall, ExecutionPlan } from '../../../types';
+import type { AiToolCall, ExecutionPlan } from '../../../types';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
 import type { ApprovalRequest, ProcessData } from './types';
+import type { ChatContextMessage } from '../../../api/chatContext';
 import './chat-workspace.css';
 
 interface ChatMessagesProps {
-  messages: AiChatMessage[];
+  contextActionsDisabled?: boolean;
+  onRevertMessage?: (messageId: number) => void;
+  onBranchMessage?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
+  messages: ChatContextMessage[];
   loading: boolean;
   processDataMap: Record<number, ProcessData>;
   streamingContent: string;
@@ -54,6 +60,7 @@ interface ChatMessagesProps {
 }
 
 const ChatMessages: React.FC<ChatMessagesProps> = ({
+  contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
   messages, loading, processDataMap, streamingContent, streamingPlan, streamingStepIndex,
   streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls,
   pendingApprovals, approvalLoading, planConfirmationStatus, reviewResult, parallelProgress,
@@ -110,7 +117,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           </div>
         ) : (
           <div className="workspace-reading-column">
-            {messages.map(msg => (
+            {messages.map((msg, index) => (
               <article key={msg.id} className={`workspace-message${msg.role === 'user' ? ' workspace-user-message' : ''}`} style={{ background: msg.role === 'user' ? token.colorFillTertiary : undefined }}>
                 <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>
                   {msg.role === 'user' ? t('workspace.you', { defaultValue: '你' }) : 'EasyShell'}
@@ -118,10 +125,13 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 <div className="workspace-message-body">
                   {msg.role === 'user' ? <span style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(msg.content)}</span> : <MarkdownContent content={maskChatSecrets(msg.content)} />}
                 </div>
+                {msg.role === 'user' && (!msg.sessionId || msg.sessionId === currentSessionId) && <MessageAttachments
+                  attachments={msg.attachments} sessionId={msg.sourceSessionId || currentSessionId} />}
+                {msg.role === 'user' && msg.sessionId === currentSessionId && <MessageTargetRefs refs={msg.refs} />}
                 {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
-                {msg.role === 'assistant' && (
-                  <div className="workspace-message-actions">
-                    {processDataMap[msg.id] && (
+                {(msg.role === 'assistant' || msg.role === 'user') && (
+                  <div className="workspace-message-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {msg.role === 'assistant' && processDataMap[msg.id] && (
                       <Tooltip title={t('chat.viewProcess')}>
                         <Button type="text" size="small" aria-label={t('chat.viewProcess')} icon={<EyeOutlined />} onClick={() => onViewProcess(msg.id)} style={{ color: token.colorTextSecondary }} />
                       </Tooltip>
@@ -129,6 +139,16 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                     <Tooltip title={copiedMsgId === msg.id ? t('common.copied') : t('chat.copy')}>
                       <Button type="text" size="small" aria-label={t('chat.copy')} icon={copiedMsgId === msg.id ? <CheckOutlined /> : <CopyOutlined />} onClick={() => handleCopy(msg.id, msg.content)} style={{ color: copiedMsgId === msg.id ? token.colorSuccess : token.colorTextTertiary }} />
                     </Tooltip>
+                    {onBranchMessage && (msg.role === 'user' || (msg.role === 'assistant' && (!messages[index + 1] || messages[index + 1].role === 'user'))) && <Button
+                      type="text" size="small" disabled={contextActionsDisabled || loading || isStreaming}
+                      style={{ minHeight: 36, maxWidth: '100%', whiteSpace: 'normal', height: 'auto' }}
+                      onClick={() => onBranchMessage(msg.id, msg.role === 'user' ? 'BEFORE' : 'THROUGH')}>
+                      {t(`workspace.context.${msg.role === 'user' ? 'branchBefore' : 'branchThrough'}`)}
+                    </Button>}
+                    {msg.role === 'user' && onRevertMessage && <Button type="text" size="small"
+                      disabled={contextActionsDisabled || loading || isStreaming}
+                      style={{ minHeight: 36, maxWidth: '100%', whiteSpace: 'normal', height: 'auto' }}
+                      onClick={() => onRevertMessage(msg.id)}>{t('workspace.context.revert')}</Button>}
                   </div>
                 )}
               </article>
@@ -140,7 +160,6 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   <PlanCard plan={streamingPlan} currentStepIndex={streamingStepIndex} sessionId={currentSessionId} confirmationStatus={planConfirmationStatus} onConfirm={onConfirmPlan} onReject={onRejectPlan} confirmLoading={planConfirmLoading} checkpointSteps={checkpointSteps} onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint} checkpointLoading={checkpointLoading} />
                 ) : <ExecutionPlanView plan={streamingPlan} currentStepIndex={streamingStepIndex} />)}
                 <AgentStatusHeader agent={streamingAgent} stepDescription={maskChatSecrets(streamingStepDescription)} />
-                <ThinkingLog messages={streamingThinkingLog.map(maskChatSecrets)} />
                  {streamingToolCalls.map((tc, i) => {
                    const result = tc.toolCallId && !renderedStreamIds.has(tc.toolCallId) ? streamingResults.get(tc.toolCallId) : undefined;
                    if (result) renderedStreamIds.add(result.callId);

@@ -1,0 +1,316 @@
+package com.easyshell.server.ai.context;
+
+import com.easyshell.server.ai.attachment.AttachmentService;
+import com.easyshell.server.ai.model.entity.AiChatMessage;
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.model.vo.AiChatMessageVO;
+import com.easyshell.server.ai.repository.AiChatMessageRepository;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.service.AuditLogService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.*;
+import java.util.function.Supplier;
+
+import static com.easyshell.server.ai.context.AiMessageContextRequests.*;
+import static com.easyshell.server.ai.context.AiMessageContextRepository.*;
+
+@Service
+public class AiMessageContextService {
+    private final AiChatSessionRepository sessions;
+    private final AiChatMessageRepository messages;
+    private final AiSessionAccess access;
+    private final AiMessageContextRepository store;
+    private final SessionMutationLease leases;
+    private final AuditLogService audit;
+    private final AttachmentService attachments;
+    private final TransactionTemplate transaction;
+
+    public AiMessageContextService(AiChatSessionRepository sessions, AiChatMessageRepository messages,
+            AiSessionAccess access, AiMessageContextRepository store, SessionMutationLease leases,
+            AuditLogService audit, AttachmentService attachments, PlatformTransactionManager manager) {
+        this.sessions = sessions; this.messages = messages; this.access = access; this.store = store;
+        this.leases = leases; this.audit = audit; this.attachments = attachments;
+        this.transaction = new TransactionTemplate(manager);
+        this.transaction.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    public record ContextView(String sessionId, long revision, String branchSourceSessionId,
+            Long branchFromMessageId, String branchBoundary, boolean canRestore,
+            List<ContextMessage> activeMessages, List<ContextMessage> revertedMessages,
+            boolean externalOperationsReverted) { }
+    /** Presentation belongs to this context; provenance and attachments belong to the source. */
+    public static final class ContextMessage extends AiChatMessageVO {
+        private final String sourceSessionId;
+        public ContextMessage(String sourceSessionId) { this.sourceSessionId = sourceSessionId; }
+        public String getSourceSessionId() { return sourceSessionId; }
+    }
+    public record ForkView(String sessionId, long revision, String branchSourceSessionId,
+            Long branchFromMessageId, String branchBoundary, boolean externalOperationsReverted) { }
+
+    /** Original source IDs are intentional: attachment lookups must use the original pair. */
+    @Transactional(readOnly = true)
+    public List<AiChatMessage> activeMessages(String sessionId, Long userId) {
+        access.requireReadable(sessionId, userId);
+        return store.state(sessionId).map(state -> resolve(store.entries(sessionId, state.revision()), userId))
+                .orElseGet(() -> localHistory(sessionId));
+    }
+
+    @Transactional(readOnly = true)
+    public ContextView read(String sessionId, Long userId) {
+        access.requireReadable(sessionId, userId);
+        return store.state(sessionId).map(state -> view(state, userId)).orElseGet(() ->
+                new ContextView(sessionId, 0, null, null, null, false,
+                        localHistory(sessionId).stream().map(message -> display(message, sessionId, userId)).toList(),
+                        List.of(), false));
+    }
+
+    /** Use for default chat history/recovery so UI session filters retain inherited messages. */
+    @Transactional(readOnly = true)
+    public List<ContextMessage> activeMessageViews(String sessionId, Long userId) {
+        return activeMessages(sessionId, userId).stream()
+                .map(message -> display(message, sessionId, userId)).toList();
+    }
+
+    /** Terminal run text without a surviving assistant identity cannot override a managed context. */
+    @Transactional(readOnly = true)
+    public boolean mayRecoverTerminalRun(String sessionId, Long assistantMessageId, Long userId) {
+        access.requireReadable(sessionId, userId);
+        if (store.state(sessionId).isEmpty()) return true;
+        return assistantMessageId != null && activeMessages(sessionId, userId).stream()
+                .anyMatch(message -> assistantMessageId.equals(message.getId()) && "assistant".equals(message.getRole()));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireDeletableLocked(String sessionId) {
+        if (store.hasRetainedHistory(sessionId)) {
+            throw new BusinessException(409, "Session history is retained by a message context; archive it instead");
+        }
+        if (store.hasUnfinishedRun(sessionId)) throw new BusinessException(409, "Session has an unfinished run");
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void deleteContextLocked(String sessionId) {
+        locked(sessionId);
+        requireDeletableLocked(sessionId);
+        store.deleteContext(sessionId);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireBackgroundCompatibleLocked(String sessionId) {
+        if (store.hasUnfinishedRun(sessionId)) throw new BusinessException(409, "Session has an unfinished run");
+        if (store.hasChangedHistory(sessionId)) {
+            throw new BusinessException(409, "Background history must be rebuilt for the active context");
+        }
+    }
+
+    /** Joins the message insert transaction. Caller holds the session row lock and run lease. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void appendLocked(String sessionId, Long localMessageId) {
+        AiChatSession session = locked(sessionId);
+        if (!leases.isHeld(sessionId)) throw new IllegalStateException("Session mutation lease required");
+        AiChatMessage message = messages.findById(localMessageId)
+                .orElseThrow(() -> new BusinessException(404, "Message not found"));
+        if (!sessionId.equals(message.getSessionId())) throw new BusinessException(409, "Message source mismatch");
+        // Ordinary sessions keep their original storage until the first explicit context mutation.
+        Optional<State> existing = store.state(sessionId);
+        if (existing.isEmpty()) return;
+        State state = existing.get();
+        List<Entry> current = store.entries(sessionId, state.revision());
+        if (current.stream().anyMatch(entry -> entry.sourceMessageId() == localMessageId)) return;
+        List<Entry> next = new ArrayList<>(current);
+        next.add(new Entry(sessionId, localMessageId));
+        store.advance(state, next, null, session.getUserId(), "APPEND");
+    }
+
+    public ContextView revert(String sessionId, RevertRequest request, Long userId, String sourceIp) {
+        if (request == null) throw badRequest();
+        validate(request.messageId(), request.expectedRevision());
+        return mutate(sessionId, userId, () -> {
+            State state = prepare(sessionId, request.expectedRevision(), userId);
+            List<AiChatMessage> current = resolve(store.entries(sessionId, state.revision()), userId);
+            int index = boundaryIndex(current, request.messageId());
+            if (!"user".equals(current.get(index).getRole())) throw badRequest();
+            State next = store.advance(state, entries(current.subList(0, index)), state.revision(), userId, "REVERT");
+            log(userId, "AI_CHAT_CONTEXT_REVERT", sessionId, "messageId=" + request.messageId(), sourceIp);
+            return view(next, userId);
+        });
+    }
+
+    public ContextView restore(String sessionId, RevisionRequest request, Long userId, String sourceIp) {
+        if (request == null || request.expectedRevision() < 0) throw badRequest();
+        return mutate(sessionId, userId, () -> {
+            State state = prepare(sessionId, request.expectedRevision(), userId);
+            if (state.restoreRevision() == null) throw new BusinessException(409, "No context to restore");
+            State next = store.advance(state, store.entries(sessionId, state.restoreRevision()), null, userId, "RESTORE");
+            log(userId, "AI_CHAT_CONTEXT_RESTORE", sessionId, "restoredRevision=" + state.restoreRevision(), sourceIp);
+            return view(next, userId);
+        });
+    }
+
+    public ForkView fork(String sessionId, ForkRequest request, String idempotencyKey, Long userId, String sourceIp) {
+        access.requireReadable(sessionId, userId);
+        if (request == null || request.boundary() == null) throw badRequest();
+        validate(request.messageId(), request.expectedRevision());
+        if (idempotencyKey == null || !idempotencyKey.matches("[A-Za-z0-9._:-]{16,128}")) throw badRequest();
+        String key = digest(idempotencyKey);
+        String requestDigest = digest(sessionId + ":" + request.messageId() + ":" + request.boundary() + ":" + request.expectedRevision());
+        try (var ignored = leases.acquire("fork-key:" + userId + ":" + key)) {
+            return mutate(sessionId, userId, () -> {
+                Optional<ForkKey> replay = store.forkKey(userId, key);
+                if (replay.isPresent()) {
+                    if (!replay.get().requestDigest().equals(requestDigest)) {
+                        throw new BusinessException(409, "Fork idempotency request conflict");
+                    }
+                    State result = store.state(replay.get().resultSessionId()).orElseThrow();
+                    access.requireReadable(result.sessionId(), userId);
+                    // Return the original creation receipt even after the branch has progressed.
+                    return new ForkView(result.sessionId(), 0, result.branchSourceSessionId(),
+                            result.branchFromMessageId(), result.branchBoundary(), false);
+                }
+                State state = prepare(sessionId, request.expectedRevision(), userId);
+                AiChatSession source = locked(sessionId);
+                List<AiChatMessage> current = resolve(store.entries(sessionId, state.revision()), userId);
+                int index = boundaryIndex(current, request.messageId());
+                AiChatMessage selected = current.get(index);
+                if (request.boundary() == Boundary.BEFORE) {
+                    if (!"user".equals(selected.getRole())) throw badRequest();
+                } else {
+                    // Only a final aggregated assistant, never a tool-call envelope or mid-turn assistant.
+                    if (!"assistant".equals(selected.getRole()) || selected.getToolCallId() != null
+                            || (index + 1 < current.size() && !"user".equals(current.get(index + 1).getRole()))) {
+                        throw new BusinessException(400, "Fork requires a completed assistant turn");
+                    }
+                    index++;
+                }
+                var child = new AiChatSession();
+                child.setId(UUID.randomUUID().toString());
+                child.setUserId(userId);
+                child.setTitle(source.getTitle());
+                child.setProvider(source.getProvider());
+                child.setWorkspaceClusterId(source.getWorkspaceClusterId());
+                child.setResourceAgentId(source.getResourceAgentId());
+                child.setMessageCount(index);
+                // parentSessionId and agentName intentionally remain null: this is a user root.
+                sessions.saveAndFlush(child);
+                State result = new State(child.getId(), 0, null, sessionId, request.messageId(), request.boundary().name());
+                store.initialize(result, entries(current.subList(0, index)), userId, "FORK");
+                store.saveForkKey(userId, key, requestDigest, child.getId());
+                log(userId, "AI_CHAT_CONTEXT_FORK", child.getId(), "sourceSessionId=" + sessionId
+                        + ",messageId=" + request.messageId() + ",boundary=" + request.boundary(), sourceIp);
+                return forkView(result);
+            });
+        }
+    }
+
+    private <T> T mutate(String sessionId, Long userId, Supplier<T> action) {
+        access.requireReadable(sessionId, userId);
+        try (var ignored = leases.acquire(sessionId)) {
+            return transaction.execute(status -> {
+                AiChatSession session = locked(sessionId);
+                AiSessionAccess.requireUserWritable(session);
+                AiSessionAccess.requireLegacyWritable(session);
+                if (store.hasUnfinishedRun(sessionId)) throw new BusinessException(409, "Session has an unfinished run");
+                return action.get();
+            });
+        }
+    }
+
+    private State prepare(String sessionId, long expected, long actor) {
+        State state = store.state(sessionId).orElseGet(() -> initialize(locked(sessionId), actor));
+        if (state.revision() != expected) throw new BusinessException(409, "Chat context revision conflict");
+        return state;
+    }
+
+    private State initialize(AiChatSession session, long actor) {
+        State state = new State(session.getId(), 0, null, null, null, null);
+        store.initialize(state, entries(localHistory(session.getId())), actor, "INITIAL");
+        return state;
+    }
+
+    private AiChatSession locked(String sessionId) {
+        return sessions.findByIdForUpdate(sessionId).orElseThrow(() -> new BusinessException(404, "Session not found"));
+    }
+
+    private List<AiChatMessage> localHistory(String sessionId) {
+        return messages.findBySessionIdOrderByCreatedAtAsc(sessionId).stream().sorted(
+                Comparator.comparing(AiChatMessage::getCreatedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+                        .thenComparing(AiChatMessage::getId)).toList();
+    }
+
+    private List<AiChatMessage> resolve(List<Entry> entries, Long userId) {
+        Map<Long, AiChatMessage> found = new HashMap<>();
+        messages.findAllById(entries.stream().map(Entry::sourceMessageId).toList()).forEach(message -> found.put(message.getId(), message));
+        Set<String> checked = new HashSet<>();
+        List<AiChatMessage> result = new ArrayList<>();
+        for (Entry entry : entries) {
+            if (checked.add(entry.sourceSessionId())) access.requireReadable(entry.sourceSessionId(), userId);
+            AiChatMessage message = found.get(entry.sourceMessageId());
+            if (message == null || !entry.sourceSessionId().equals(message.getSessionId())) {
+                throw new BusinessException(409, "Chat context source is unavailable");
+            }
+            result.add(message);
+        }
+        return List.copyOf(result);
+    }
+
+    private ContextView view(State state, Long userId) {
+        List<Entry> active = store.entries(state.sessionId(), state.revision());
+        Set<Long> activeIds = new HashSet<>(active.stream().map(Entry::sourceMessageId).toList());
+        List<Entry> excluded = state.restoreRevision() == null ? List.of()
+                : store.entries(state.sessionId(), state.restoreRevision()).stream()
+                .filter(entry -> !activeIds.contains(entry.sourceMessageId())).toList();
+        return new ContextView(state.sessionId(), state.revision(), state.branchSourceSessionId(), state.branchFromMessageId(),
+                state.branchBoundary(), state.restoreRevision() != null,
+                resolve(active, userId).stream().map(message -> display(message, state.sessionId(), userId)).toList(),
+                resolve(excluded, userId).stream().map(message -> display(message, state.sessionId(), userId)).toList(), false);
+    }
+
+    private ContextMessage display(AiChatMessage message, String contextSessionId, Long userId) {
+        var result = new ContextMessage(message.getSessionId());
+        result.setId(message.getId()); result.setSessionId(contextSessionId);
+        result.setRole(message.getRole()); result.setContent(message.getContent());
+        result.setToolName(message.getToolName()); result.setProcessData(message.getProcessData());
+        result.setServerToolResultsJson(message.getServerToolResultsJson());
+        result.setServerTargetRefsJson(message.getServerTargetRefsJson());
+        result.setAttachments(attachments.metadataForMessage(message.getSessionId(), message.getId(), userId));
+        result.setCreatedAt(message.getCreatedAt() == null ? null : message.getCreatedAt().toString());
+        return result;
+    }
+
+    private static List<Entry> entries(List<AiChatMessage> messages) {
+        return messages.stream().map(message -> new Entry(message.getSessionId(), message.getId())).toList();
+    }
+
+    private static int boundaryIndex(List<AiChatMessage> messages, long messageId) {
+        for (int i = 0; i < messages.size(); i++) if (messages.get(i).getId() == messageId) return i;
+        throw new BusinessException(404, "Message is not in the active context");
+    }
+
+    private void log(long actor, String action, String sessionId, String detail, String ip) {
+        audit.logSync(actor, null, action, "ai_chat_session", sessionId,
+                detail + ",externalOperationsReverted=false", ip, "success");
+    }
+
+    private static ForkView forkView(State state) {
+        return new ForkView(state.sessionId(), state.revision(), state.branchSourceSessionId(),
+                state.branchFromMessageId(), state.branchBoundary(), false);
+    }
+    private static void validate(long messageId, long revision) {
+        if (messageId <= 0 || revision < 0) throw badRequest();
+    }
+    private static BusinessException badRequest() { return new BusinessException(400, "Invalid chat context request"); }
+    private static String digest(String input) {
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8))); }
+        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+}

@@ -12,6 +12,8 @@ const Audit = lazy(() => import('../pages/audit'));
 const TerminalPage = lazy(() => import('../pages/terminal'));
 const Users = lazy(() => import('../pages/system/users'));
 const SystemConfig = lazy(() => import('../pages/system/config'));
+const AppearanceSettings = lazy(() => import('../pages/system/AppearanceSettings'));
+const UsageSettings = lazy(() => import('../pages/system/UsageSettings'));
 const AiConfig = lazy(() => import('../pages/system/ai'));
 const BotConfig = lazy(() => import('../pages/system/bot'));
 const RiskConfig = lazy(() => import('../pages/system/risk'));
@@ -19,7 +21,6 @@ const AgentConfig = lazy(() => import('../pages/system/agents'));
 const MemoryManagement = lazy(() => import('../pages/system/memory'));
 const SopManagement = lazy(() => import('../pages/system/sop'));
 const AiChat = lazy(() => import('../pages/ai/chat'));
-const AiTeam = lazy(() => import('../pages/ai/team'));
 const AiScheduled = lazy(() => import('../pages/ai/scheduled'));
 const AiReports = lazy(() => import('../pages/ai/reports'));
 const AiApproval = lazy(() => import('../pages/ai/approval'));
@@ -32,7 +33,6 @@ const WorkflowApprovals = lazy(() => import('../pages/workflow/approvals'));
 const ApprovalCenter = lazy(() => import('../pages/approval'));
 
 export {
-  AiTeam,
   Login,
   Dashboard,
   Host,
@@ -45,6 +45,8 @@ export {
   TerminalPage,
   Users,
   SystemConfig,
+  AppearanceSettings,
+  UsageSettings,
   AiConfig,
   BotConfig,
   RiskConfig,

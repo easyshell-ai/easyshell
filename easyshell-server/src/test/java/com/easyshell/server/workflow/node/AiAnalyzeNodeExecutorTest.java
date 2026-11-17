@@ -1,9 +1,8 @@
 package com.easyshell.server.workflow.node;
+import com.easyshell.server.common.exception.BusinessException;
 
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
-import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.workflow.engine.NodeContext;
@@ -51,7 +50,6 @@ class AiAnalyzeNodeExecutorTest {
 
     private ChatModelFactory chatModelFactory;
     private ChatModel chatModel;
-    private AiQuotaService aiQuotaService;
     private ExecutorService aiPool;
     private AiAnalyzeNodeExecutor executor;
 
@@ -59,7 +57,6 @@ class AiAnalyzeNodeExecutorTest {
     void setUp() {
         chatModelFactory = mock(ChatModelFactory.class);
         chatModel = mock(ChatModel.class);
-        aiQuotaService = mock(AiQuotaService.class);
         aiPool = Executors.newFixedThreadPool(2, runnable -> {
             Thread thread = new Thread(runnable, "workflow-ai-test");
             thread.setDaemon(true);
@@ -67,7 +64,7 @@ class AiAnalyzeNodeExecutorTest {
         });
         ObjectMapper objectMapper = new ObjectMapper();
         executor = new AiAnalyzeNodeExecutor(chatModelFactory, new SensitiveDataFilter(),
-                aiQuotaService, new ExpressionEvaluator(objectMapper), aiPool,
+                new ExpressionEvaluator(objectMapper), aiPool,
                 new WorkflowProperties(), objectMapper);
     }
 
@@ -146,7 +143,6 @@ class AiAnalyzeNodeExecutorTest {
         assertThat((String) output.get("text")).doesNotContain("abc123");
         assertThat((String) output.get("text")).contains("***");
 
-        verify(aiQuotaService).checkAndIncrement(eq(42L), eq("workflow-ai-analyze"));
     }
 
     @Test
@@ -198,7 +194,6 @@ class AiAnalyzeNodeExecutorTest {
         assertThatThrownBy(() -> executor.execute(context(node, new VariableStore())))
                 .isInstanceOfSatisfying(NodeFailedException.class, e ->
                         assertThat(e.getCode()).isEqualTo("AI_UNAVAILABLE"));
-        verify(aiQuotaService, never()).checkAndIncrement(any(), any());
     }
 
     @Test
@@ -236,8 +231,8 @@ class AiAnalyzeNodeExecutorTest {
     }
 
     @Test
-    @DisplayName("线程池准入失败：退回已扣配额（AI_UNAVAILABLE）")
-    void poolAdmissionFailureRefundsQuota() {
+    @DisplayName("线程池准入失败：AI_UNAVAILABLE，且不调用模型")
+    void poolAdmissionFailureDoesNotCallModel() {
         when(chatModelFactory.getChatModel((String) null)).thenReturn(chatModel);
         aiPool.shutdownNow();
 
@@ -245,21 +240,19 @@ class AiAnalyzeNodeExecutorTest {
         assertThatThrownBy(() -> executor.execute(context(node, new VariableStore())))
                 .isInstanceOfSatisfying(NodeFailedException.class, e ->
                         assertThat(e.getCode()).isEqualTo("AI_UNAVAILABLE"));
-        verify(aiQuotaService).checkAndIncrement(42L, "workflow-ai-analyze");
-        verify(aiQuotaService).refund(42L);
+        verify(chatModel, never()).call(any(Prompt.class));
     }
 
     @Test
-    @DisplayName("配额超限：AI_QUOTA_EXCEEDED，且不调用模型")
-    void quotaExceededFailsWithoutModelCall() {
+    @DisplayName("同一用户重复调用不受每日次数准入限制")
+    void repeatedCallsDoNotConsumeDailyAdmission() {
         when(chatModelFactory.getChatModel((String) null)).thenReturn(chatModel);
-        org.mockito.Mockito.doThrow(new BusinessException(429, "quota exceeded"))
-                .when(aiQuotaService).checkAndIncrement(42L, "workflow-ai-analyze");
-
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("分析完成"));
         WorkflowNode node = node("分析", "", 1000, 60);
-        assertThatThrownBy(() -> executor.execute(context(node, new VariableStore())))
-                .isInstanceOfSatisfying(NodeFailedException.class, e ->
-                        assertThat(e.getCode()).isEqualTo("AI_QUOTA_EXCEEDED"));
+        for (int call = 0; call < 101; call++) {
+            assertThat(executor.execute(context(node, new VariableStore()))).isEqualTo(NodeOutcome.SUCCEEDED);
+        }
+        verify(chatModel, times(101)).call(any(Prompt.class));
     }
 
     @Test

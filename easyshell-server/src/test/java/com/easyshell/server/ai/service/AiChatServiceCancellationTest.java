@@ -80,7 +80,7 @@ class AiChatServiceCancellationTest {
             assertThat(stored.getContent()).isEmpty();
             assertThat(stored.getServerToolResultsJson()).contains("provider-call-123", "WORKFLOW_DRAFT_CREATED");
             var history = (com.easyshell.server.ai.model.vo.AiChatMessageVO)
-                    org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "toMessageVO", stored);
+                    org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "toMessageVO", stored, 1L);
             assertThat(history.getToolResults()).hasSize(1);
             assertThat(leases(service)).isEmpty();
         } finally { release.countDown(); worker.shutdownNow(); }
@@ -185,8 +185,11 @@ class AiChatServiceCancellationTest {
             if (cancel) {
                 var subscription = stream.subscribe();
                 assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-                doThrow(new IllegalStateException("disabled actor")).when(users).requireActive(1L);
                 subscription.dispose();
+                // A disconnected observer leaves the server-owned execution running.
+                var runs = (AiChatRuns) org.springframework.test.util.ReflectionTestUtils.getField(service, "chatRuns");
+                assertThat(runs.latest("session").status()).isEqualTo("RUNNING");
+                service.stopRun(runs.latest("session").runId(), 1L);
                 assertLeaseHeld(service);
                 release.countDown();
                 worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
@@ -254,12 +257,31 @@ class AiChatServiceCancellationTest {
 
     private static void assertLeaseHeld(AiChatService service) { assertThat(leases(service)).containsKey("session"); }
     private static void installWriter(AiChatService service, Map<Class<?>, Object> dependencies) {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "chatRuns", new AiChatRuns());
+        var messageIds = new java.util.concurrent.atomic.AtomicLong();
+        when(((AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class)).save(any(AiChatMessage.class)))
+                .thenAnswer(call -> {
+                    AiChatMessage message = call.getArgument(0);
+                    message.setId(messageIds.incrementAndGet());
+                    return message;
+                });
         var sessions = (AiChatSessionRepository) dependencies.get(AiChatSessionRepository.class);
         var session = new com.easyshell.server.ai.model.entity.AiChatSession();
         when(sessions.findByIdForUpdate(anyString())).thenReturn(Optional.of(session));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "legacyWriter",
                 new com.easyshell.server.ai.security.AiLegacySessionWriter(sessions,
                         (AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class)));
+        // Keep user admission and its mode snapshot real in these manually constructed fixtures.
+        var messages = (AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class);
+        when(messages.saveAndFlush(any(AiChatMessage.class))).thenAnswer(call -> {
+            AiChatMessage message = call.getArgument(0);
+            if (message.getId() == null) message.setId(messageIds.incrementAndGet());
+            return message;
+        });
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "executionModeWriter",
+                new com.easyshell.server.ai.context.ChatExecutionModeWriter(
+                        (com.easyshell.server.ai.security.AiLegacySessionWriter)
+                                org.springframework.test.util.ReflectionTestUtils.getField(service, "legacyWriter"), messages));
     }
     @SuppressWarnings("unchecked")
     private static Map<String, Object> leases(AiChatService service) {

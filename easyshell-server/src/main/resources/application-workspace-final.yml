@@ -1,0 +1,8 @@
+# Docker production profile. Source/default profile retains the transitional legacy chain.
+spring:
+  flyway:
+    locations: classpath:db/finalmigration
+  jpa:
+    mapping-resources: db/final-schema/chat-orm.xml
+    hibernate:
+      ddl-auto: none

@@ -8,6 +8,10 @@ test('AI workspace is the default entry and keeps manual resources accessible', 
   await page.goto('/');
   await expect(page).toHaveURL(/\/ai\/chat/);
   await expect(page.getByRole('textbox', { name: '消息输入' })).toBeVisible();
+  const navigationToggle = page.getByRole('button', { name: /^(展开|收起)侧边栏$/ });
+  if (await navigationToggle.getAttribute('aria-expanded') === 'false') {
+    await navigationToggle.click();
+  }
   await page.locator('.ant-menu-submenu-title').filter({ hasText: '基础设施' }).click();
   await page.getByRole('menuitem').filter({ hasText: '主机' }).click();
   await expect(page).toHaveURL(/\/host$/);
@@ -55,6 +59,10 @@ test('mobile navigation, conversations and a reduced viewport remain usable', as
   expect(bounds).not.toBeNull();
   expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(480);
   const textarea = await input.boundingBox();
+  await info.attach('reduced-viewport-bounds', {
+    body: JSON.stringify({ viewport: page.viewportSize(), composer: bounds, textarea }), contentType: 'application/json',
+  });
+  await info.attach('reduced-viewport', { body: await page.screenshot(), contentType: 'image/png' });
   expect(textarea!.height).toBeLessThanOrEqual(480 * 0.28 + 1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

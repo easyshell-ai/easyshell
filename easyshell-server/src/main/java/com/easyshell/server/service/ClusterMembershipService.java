@@ -93,6 +93,19 @@ public class ClusterMembershipService {
     }
 
     public record Snapshot(long revision, List<ClusterAgent> members) {
-        public Snapshot { members = List.copyOf(members); }
+        public Snapshot { members = copyMembers(members); }
+
+        @Override
+        public List<ClusterAgent> members() { return copyMembers(members); }
+
+        private static List<ClusterAgent> copyMembers(List<ClusterAgent> members) {
+            return members.stream().map(member -> {
+                var copy = new ClusterAgent();
+                copy.setClusterId(member.getClusterId());
+                copy.setAgentId(member.getAgentId());
+                copy.setCreatedAt(member.getCreatedAt());
+                return copy;
+            }).toList();
+        }
     }
 }

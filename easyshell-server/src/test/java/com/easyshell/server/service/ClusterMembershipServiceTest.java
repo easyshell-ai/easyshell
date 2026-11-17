@@ -1,5 +1,6 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.model.entity.ClusterAgent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.framework.ProxyFactory;
@@ -53,6 +54,19 @@ class ClusterMembershipServiceTest {
         assertThat(revision()).isEqualTo(4);
         assertThat(jdbc.queryForList("SELECT agent_id FROM cluster_agent ORDER BY agent_id", String.class))
                 .containsExactly("a", "z");
+    }
+
+    @Test void snapshotDefensivelyCopiesMutableMembersOnConstructionAndAccess() {
+        var member = new ClusterAgent();
+        member.setClusterId(7L);
+        member.setAgentId("a");
+        var snapshot = new ClusterMembershipService.Snapshot(2, List.of(member));
+        member.setAgentId("changed-input");
+        var returned = snapshot.members();
+        assertThat(returned.get(0).getAgentId()).isEqualTo("a");
+        returned.get(0).setAgentId("changed-output");
+        assertThat(snapshot.members().get(0).getAgentId()).isEqualTo("a");
+        assertThatThrownBy(() -> returned.add(member)).isInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test void overflowRollsBackMembershipDeletionAndInsertion() {

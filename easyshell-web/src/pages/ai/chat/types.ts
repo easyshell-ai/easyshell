@@ -1,4 +1,4 @@
-import type { ExecutionPlan, AiChatMessage, AiToolCall } from '../../../types';
+import type { ExecutionPlan, AiChatMessage, AiToolCall, AgentEvent } from '../../../types';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 
 export interface ApprovalRequest {
@@ -17,6 +17,8 @@ export interface ProcessData {
 }
 
 export interface ActiveStreamState {
+  runId?: string;
+  assistantMessageId?: number | null;
   sessionId: string;
   controller: AbortController;
   content: string;
@@ -34,6 +36,27 @@ export interface ActiveStreamState {
   planId?: string;
   reviewResult?: string;
   parallelProgress?: Array<{ group: number; completed: number; total: number }>;
+}
+
+/** Recovery facts can persist; interrupted execution is never restarted by a read. */
+export interface ChatRunSnapshot {
+  runId: string;
+  sessionId: string;
+  status: 'RUNNING' | 'STOPPING' | 'COMPLETED' | 'CANCELLED' | 'FAILED' | 'INTERRUPTED' | 'UNKNOWN';
+  assistantMessageId?: number | null;
+  oldestSequence: number;
+  latestSequence: number;
+  content: string;
+  contentTruncated: boolean;
+  events: Array<{ sequence: number; event: AgentEvent }>;
+  recoveryScope: 'PROCESS_LOCAL' | 'PERSISTENT';
+}
+
+export interface ChatRecoverySnapshot {
+  sessionId: string;
+  recoveryScope: 'PROCESS_LOCAL' | 'PERSISTENT';
+  run: ChatRunSnapshot | null;
+  messages: AiChatMessage[];
 }
 
 export interface CompletedStreamResult {

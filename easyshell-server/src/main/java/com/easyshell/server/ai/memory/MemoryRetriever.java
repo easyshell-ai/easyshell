@@ -43,6 +43,10 @@ public class MemoryRetriever {
         }
 
         try {
+            // similaritySearch embeds the query even when there are no memories to retrieve.
+            if (summaryRepository.count() == 0) {
+                return null;
+            }
             int topK = configService.getInt("ai.memory.retrieval-top-k", 5);
             double threshold = configService.getDouble("ai.memory.similarity-threshold", 0.7);
 
@@ -102,7 +106,7 @@ public class MemoryRetriever {
             return memoryContext.toString().trim();
 
         } catch (Exception e) {
-            log.warn("Memory retrieval failed for user {}: {}", userId, e.getMessage());
+            AiBackgroundTasks.logFailure("memory-embedding-search", null, e);
             return null;
         }
     }

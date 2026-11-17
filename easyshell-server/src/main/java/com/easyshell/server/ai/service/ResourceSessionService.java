@@ -53,8 +53,6 @@ public class ResourceSessionService {
         requireBindingId(resourceAgentId);
         resources.read(resourceAgentId, authentication, sourceIp);
         return sessions.findByResourceAgentIdOrderByUpdatedAtDesc(resourceAgentId).stream()
-                .filter(session -> session.getMode() == com.easyshell.server.ai.team.entity.TeamTypes.SessionMode.DIRECT
-                        && session.getTeamSchemaVersion() == null && session.getTeamEnabledAt() == null)
                 .map(AiChatService::toSessionVO).toList();
     }
 

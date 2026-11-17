@@ -1,9 +1,7 @@
 package com.easyshell.server.workflow.node;
 
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
-import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.workflow.engine.NodeCancelledException;
 import com.easyshell.server.workflow.engine.NodeContext;
 import com.easyshell.server.workflow.engine.NodeExecutor;
@@ -42,11 +40,11 @@ import java.util.concurrent.TimeoutException;
  *
  * <p><b>安全边界</b>：本节点只做"读上游输出 → LLM 分析 → 结论文本"，不注入任何
  * 任务派发或执行授权依赖，不产生任何执行能力。系统提示明确禁止输出可执行命令；
- * 输入与输出都过 {@link SensitiveDataFilter}，调用计入 {@link AiQuotaService} 配额。</p>
+ * 输入与输出都过 {@link SensitiveDataFilter}。</p>
  *
  * <p><b>线程隔离</b>：LLM 调用跑在 {@code workflowAiPool}（独立有界池），杜绝慢模型
  * 占死引擎线程。等待上限 {@code min(node.timeoutSec, 180s)}，超时取消 future；
- * 队列满/模型不可用/配额超限都转成带稳定错误码的 {@link NodeFailedException}。</p>
+ * 队列满/模型不可用都转成带稳定错误码的 {@link NodeFailedException}。</p>
  */
 @Component
 public class AiAnalyzeNodeExecutor implements NodeExecutor {
@@ -75,7 +73,6 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
 
     private final ChatModelFactory chatModelFactory;
     private final SensitiveDataFilter sensitiveDataFilter;
-    private final AiQuotaService aiQuotaService;
     private final ExpressionEvaluator expressionEvaluator;
     private final ExecutorService aiPool;
     private final WorkflowProperties properties;
@@ -83,14 +80,12 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
 
     public AiAnalyzeNodeExecutor(ChatModelFactory chatModelFactory,
                                  SensitiveDataFilter sensitiveDataFilter,
-                                 AiQuotaService aiQuotaService,
                                  ExpressionEvaluator expressionEvaluator,
                                  @Qualifier("workflowAiPool") ExecutorService aiPool,
                                  WorkflowProperties properties,
                                  ObjectMapper objectMapper) {
         this.chatModelFactory = chatModelFactory;
         this.sensitiveDataFilter = sensitiveDataFilter;
-        this.aiQuotaService = aiQuotaService;
         this.expressionEvaluator = expressionEvaluator;
         this.aiPool = aiPool;
         this.properties = properties;
@@ -167,7 +162,7 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
             filteredInput = filteredInput.substring(0, maxInputChars);
         }
 
-        // 先解析模型：模型不可用/未配置时不能先扣配额
+        // Resolve the model before submitting work to the AI pool.
         ChatModel chatModel;
         try {
             chatModel = chatModelFactory.getChatModel(null);
@@ -206,8 +201,7 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
                 node.timeoutSecOrDefault(properties.getEngine().getDefaultNodeTimeoutSec()),
                 MAX_WAIT_SECONDS));
 
-        String text = callWithBudget(chatModel, systemPrompt, userText, ctx.run().getStartedBy(),
-                waitSec, "workflow-ai-analyze", "AI 分析");
+        String text = callWithTimeout(chatModel, systemPrompt, userText, waitSec, "AI 分析");
         if (ctx.isCancelled()) {
             throw new NodeCancelledException("运行已取消，丢弃 AI 分析结果");
         }
@@ -245,8 +239,8 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
                         + "\n\n你上一次的输出无法解析为 JSON（错误："
                         + firstError.getClass().getSimpleName() + "）。\n上一次输出：\n[无法安全展示无效 JSON]"
                         + "\n\n请只输出修正后的合法 JSON，不要输出 Markdown 代码块或解释文字。";
-                String repaired = callWithBudget(chatModel, systemPrompt, sensitiveDataFilter.filter(repairPrompt),
-                        ctx.run().getStartedBy(), waitSec, "workflow-ai-analyze-repair", "AI 修复");
+                String repaired = callWithTimeout(chatModel, systemPrompt, sensitiveDataFilter.filter(repairPrompt),
+                        waitSec, "AI 修复");
                 raw = repaired == null ? "" : repaired;
                 try {
                     parsed = AiStructuredOutput.parseJson(raw, objectMapper);
@@ -273,22 +267,13 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
         return NodeOutcome.SUCCEEDED;
     }
 
-    /** 模型调用边界：配额 → workflowAiPool → 超时/取消/错误码映射（repair 复用同一口径）。 */
-    private String callWithBudget(ChatModel chatModel, String systemPrompt, String userText,
-                                  Long userId, int waitSec, String action, String label) {
-        // 配额在模型解析之后、池准入之前；池拒绝时退回，绝不为"没跑起来的调用"计费
-        try {
-            aiQuotaService.checkAndIncrement(userId, action);
-        } catch (BusinessException e) {
-            throw new NodeFailedException("AI_QUOTA_EXCEEDED",
-                    label + "配额检查失败: " + e.getMessage(), e);
-        }
-
+    /** 模型调用边界：workflowAiPool → 超时/取消/错误码映射（repair 复用同一口径）。 */
+    private String callWithTimeout(ChatModel chatModel, String systemPrompt, String userText,
+                                  int waitSec, String label) {
         Future<String> future;
         try {
             future = aiPool.submit(() -> callModel(chatModel, systemPrompt, userText));
         } catch (RejectedExecutionException e) {
-            aiQuotaService.refund(userId);
             throw new NodeFailedException("AI_UNAVAILABLE", label + "线程池繁忙，请稍后重试");
         }
 

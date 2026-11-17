@@ -20,6 +20,8 @@ class AiChatServiceSummarizationTest {
     @Mock private AiChatSessionRepository sessions;
     @Mock private SessionSummarizer summarizer;
     @Mock private com.easyshell.server.security.LiteUserAccess liteUsers;
+    @Mock private AiChatRuns chatRuns;
+    @Mock private com.easyshell.server.ai.context.SessionMutationLease sessionMutationLease;
     @InjectMocks private AiChatService service;
     @org.junit.jupiter.api.BeforeEach void injectLiveIdentityPolicy() {
         org.springframework.test.util.ReflectionTestUtils.setField(service,"liteUsers",liteUsers);
@@ -36,14 +38,14 @@ class AiChatServiceSummarizationTest {
         return session;
     }
 
-    @Test void queuesAndCountsOnlyEligibleOwnedSessions() {
+    @Test void queuesAndCountsEligibleSessionsAcrossActiveAccounts() {
         AiChatSession bound = session("bound", 1L, 5, false);
         bound.setResourceAgentId("resource-1");
+        AiChatSession archived = session("archived", 1L, 5, false);
+        archived.setArchivedAt(java.time.LocalDateTime.now());
         when(sessions.findAll()).thenReturn(List.of(
                 bound,
-                com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("group"),
-                com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("schema"),
-                com.easyshell.server.ai.security.AiLegacySessionWriterTest.fenced("archived"),
+                archived,
                 session("own", 1L, 3, false), session("other", 2L, 5, false),
                 session("missing-owner", null, 5, false), session("short", 1L, 2, false),
                 session("no-count", 1L, null, false), session("done", 1L, 5, true)));
@@ -74,5 +76,38 @@ class AiChatServiceSummarizationTest {
         assertThatThrownBy(() -> service.triggerSessionSummarization("other", 1L))
                 .isInstanceOf(BusinessException.class);
         verifyNoMoreInteractions(summarizer);
+    }
+
+    @Test void automaticSummarySelectsOnlyMostRecentCompletedEligibleRoot() {
+        var child = session("child", 1L, 5, false); child.setParentSessionId("parent");
+        var archived = session("archived", 1L, 5, false); archived.setArchivedAt(java.time.LocalDateTime.now());
+        var bound = session("bound", 1L, 5, false); bound.setResourceAgentId("resource");
+        when(sessions.findByUserIdOrderByUpdatedAtDesc(1L)).thenReturn(List.of(
+                child, archived, bound, session("current", 1L, 5, false),
+                session("leased", 1L, 5, false), session("unknown", 1L, 5, false),
+                session("failed", 1L, 5, false), session("stopping", 1L, 5, false),
+                session("latest-complete", 1L, 5, false), session("older-complete", 1L, 5, false)));
+        when(sessionMutationLease.isHeld(org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(call -> "leased".equals(call.getArgument(0)));
+        var completed = new AiChatRuns.Snapshot("c", "latest-complete", "COMPLETED",
+                1, 0, "", false, List.of(), "PERSISTENT");
+        var failed = new AiChatRuns.Snapshot("f", "failed", "FAILED",
+                1, 0, "", false, List.of(), "PERSISTENT", null, true, List.of(), "failure");
+        var stopping = new AiChatRuns.Snapshot("s", "stopping", "STOPPING",
+                1, 0, "", false, List.of(), "PERSISTENT");
+        // One strict stub covers the candidate scan, including absent/unknown runs.
+        // Separate exact-argument stubs make Mockito treat earlier candidates as mismatches.
+        when(chatRuns.latest(org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> switch (
+                call.getArgument(0, String.class)) {
+            case "failed" -> failed;
+            case "stopping" -> stopping;
+            case "latest-complete" -> completed;
+            default -> null;
+        });
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "triggerPreviousSessionSummarization", 1L, "current");
+        verify(summarizer).summarizeSession("latest-complete", 1L);
+        verifyNoMoreInteractions(summarizer);
+        verify(chatRuns, never()).latest("older-complete");
     }
 }

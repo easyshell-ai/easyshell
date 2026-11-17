@@ -49,6 +49,41 @@ public class ChatModelFactory {
     }
 
     private final Map<String, ChatModel> modelCache = new ConcurrentHashMap<>();
+    private final Map<String, ResolvedModel> resolvedModelCache = new ConcurrentHashMap<>();
+
+    /** Identity captured when the model is constructed, never inferred from a terminal response. */
+    public record ResolvedModel(ChatModel chatModel, String provider, String model) { }
+
+    public ResolvedModel resolveModel(@Nullable String provider, @Nullable String modelOverride) {
+        String effectiveProvider = provider == null || provider.isBlank() || "default".equals(provider)
+                ? getConfigValue("ai.default.provider", "openai") : provider;
+        String effectiveModel = modelOverride == null || modelOverride.isBlank()
+                ? getConfigValue("ai." + effectiveProvider + ".model", defaultModel(effectiveProvider)) : modelOverride;
+        String key = effectiveProvider + ":" + effectiveModel;
+        if ("github-copilot".equals(effectiveProvider)) {
+            return resolvedModel(effectiveProvider, effectiveModel);
+        }
+        return resolvedModelCache.computeIfAbsent(key, ignored -> resolvedModel(effectiveProvider, effectiveModel));
+    }
+
+    private ResolvedModel resolvedModel(String provider, String requestedModel) {
+        ChatModel instance = getChatModel(provider, requestedModel);
+        var defaults = instance.getDefaultOptions();
+        String selectedModel = defaults != null && defaults.getModel() != null && !defaults.getModel().isBlank()
+                ? defaults.getModel() : requestedModel;
+        return new ResolvedModel(instance, provider, selectedModel);
+    }
+
+    private static String defaultModel(String provider) {
+        return switch (provider) {
+            case "openai" -> "gpt-4o";
+            case "anthropic" -> "claude-sonnet-4-20250514";
+            case "ollama" -> "llama3";
+            case "gemini" -> "gemini-2.0-flash";
+            case "github-copilot" -> "gpt-4o";
+            default -> throw new BusinessException(400, "Unsupported AI provider");
+        };
+    }
 
     public int getContextWindowSize(String provider) {
         if (provider == null || provider.isBlank() || "default".equals(provider)) {
@@ -106,6 +141,7 @@ public class ChatModelFactory {
 
     public void invalidateCache() {
         modelCache.clear();
+        resolvedModelCache.clear();
         log.info("AI model cache invalidated");
     }
 
@@ -134,7 +170,7 @@ public class ChatModelFactory {
         var options = resolveOptions("openai", temperature);
         String apiKey = decryptConfig("ai.openai.api-key");
         String baseUrl = getConfigValue("ai.openai.base-url", "https://api.openai.com");
-        String model = modelOverride != null ? modelOverride : getConfigValue("ai.openai.model", "gpt-4o");
+        String model = modelOverride != null ? modelOverride : getConfigValue("ai.openai.model", defaultModel("openai"));
 
         var api = OpenAiApi.builder()
                 .apiKey(apiKey)
@@ -154,7 +190,7 @@ public class ChatModelFactory {
     private AnthropicChatModel createAnthropicModel(@Nullable String modelOverride, @Nullable Double temperature) {
         var options = resolveOptions("anthropic", temperature);
         String apiKey = decryptConfig("ai.anthropic.api-key");
-        String model = modelOverride != null ? modelOverride : getConfigValue("ai.anthropic.model", "claude-sonnet-4-20250514");
+        String model = modelOverride != null ? modelOverride : getConfigValue("ai.anthropic.model", defaultModel("anthropic"));
 
         var api = AnthropicApi.builder()
                 .apiKey(apiKey)
@@ -172,7 +208,7 @@ public class ChatModelFactory {
     private OllamaChatModel createOllamaModel(@Nullable String modelOverride, @Nullable Double temperature) {
         var options = resolveOptions("ollama", temperature);
         String baseUrl = getConfigValue("ai.ollama.base-url", "http://localhost:11434");
-        String model = modelOverride != null ? modelOverride : getConfigValue("ai.ollama.model", "llama3");
+        String model = modelOverride != null ? modelOverride : getConfigValue("ai.ollama.model", defaultModel("ollama"));
 
         var api = OllamaApi.builder()
                 .baseUrl(baseUrl)
@@ -192,7 +228,7 @@ public class ChatModelFactory {
         String apiKey = decryptConfig("ai.gemini.api-key");
         String baseUrl = getConfigValue("ai.gemini.base-url",
                 "https://generativelanguage.googleapis.com/v1beta/openai/");
-        String model = modelOverride != null ? modelOverride : getConfigValue("ai.gemini.model", "gemini-2.0-flash");
+        String model = modelOverride != null ? modelOverride : getConfigValue("ai.gemini.model", defaultModel("gemini"));
 
         var api = OpenAiApi.builder()
                 .apiKey(apiKey)
@@ -214,7 +250,7 @@ public class ChatModelFactory {
         var options = resolveOptions("github-copilot", temperature);
         String bearerToken = copilotAuthService.getCopilotBearerToken();
         String baseUrl = copilotAuthService.getCopilotApiBaseUrl();
-        String model = modelOverride != null ? modelOverride : getConfigValue("ai.github-copilot.model", "gpt-4o");
+        String model = modelOverride != null ? modelOverride : getConfigValue("ai.github-copilot.model", defaultModel("github-copilot"));
 
         if (requiresResponsesApi(model)) {
             log.info("Using Copilot Responses API (/responses) for model: {}", model);

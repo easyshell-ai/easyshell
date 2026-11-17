@@ -1,0 +1,143 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import WorkspaceSidebar from './WorkspaceSidebar';
+import type { ComponentProps } from 'react';
+import type { WorkspaceSessionStatus } from '../../../api/workspaceStatus';
+
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key,
+}) }));
+afterEach(cleanup);
+
+function props(): ComponentProps<typeof WorkspaceSidebar> {
+  return {
+    sessions: [
+      { id: 'global', title: 'Global conversation', provider: 'default', messageCount: 2, createdAt: '', updatedAt: '' },
+      { id: 'direct', title: 'Direct conversation', provider: 'default', messageCount: 1, createdAt: '', updatedAt: '' },
+    ],
+    currentSessionId: 'global', loadingSessions: false,
+    onSelectSession: vi.fn(), onNewChat: vi.fn(), onDeleteSession: vi.fn(), onSelectCluster: vi.fn(),
+    hosts: [{ id: 'h1' }], targetsStatus: 'ready',
+    targetTreeData: [
+      { title: 'Production (1)', key: 'cluster_42', value: 'cluster_42', children: [{ title: 'Host', key: 'h1', value: 'h1' }] },
+      { title: 'Ungrouped hosts', key: 'ungrouped', value: 'ungrouped', children: [{ title: 'Host', key: 'h1', value: 'h1' }] },
+    ],
+  };
+}
+
+it('opens a cluster draft using its real ID and keeps historical sessions independent', () => {
+  const input = props();
+  render(<WorkspaceSidebar {...input} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Production (1)' }));
+  expect(input.onSelectCluster).toHaveBeenCalledWith('42');
+  expect(input.onNewChat).not.toHaveBeenCalled();
+  expect(input.onSelectSession).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Ungrouped hosts' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Global conversation' }));
+  expect(input.onSelectSession).toHaveBeenCalledWith('global');
+  expect(screen.getByRole('button', { name: 'Direct conversation' })).toBeTruthy();
+});
+
+it('preserves session search without hiding cluster entrances', () => {
+  render(<WorkspaceSidebar {...props()} />);
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索会话' }), { target: { value: 'Global' } });
+  expect(screen.getByRole('button', { name: 'Global conversation' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Direct conversation' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Production (1)' })).toBeTruthy();
+});
+
+it('disables a cluster containing targets absent from the authoritative host catalog', () => {
+  const input = props();
+  input.hosts = [];
+  render(<WorkspaceSidebar {...input} />);
+  const cluster = screen.getByRole('button', { name: 'Production (1)' }) as HTMLButtonElement;
+  expect(cluster.disabled).toBe(true);
+  fireEvent.click(cluster);
+  expect(input.onSelectCluster).not.toHaveBeenCalled();
+});
+
+it('shows a catalog failure without offering stale cluster shortcuts', () => {
+  render(<WorkspaceSidebar {...props()} targetsStatus="error" />);
+  expect(screen.getByText('workspace.targetLoadFailed')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Production (1)' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Global conversation' })).toBeTruthy();
+});
+
+it('nests sessions under their server projects while global conversations remain visible', () => {
+  const input = props();
+  input.sessions.push({ ...input.sessions[0], id: 'bound', title: 'Cluster conversation', workspaceClusterId: 42 });
+  const view = render(<WorkspaceSidebar {...input} activeWorkspaceClusterId={42} />);
+  expect(screen.getByRole('button', { name: 'Cluster conversation' })).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'Production (1)' })).getByRole('button', { name: 'Cluster conversation' })).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'workspace.globalSessions' })).getByRole('button', { name: 'Global conversation' })).toBeTruthy();
+  view.rerender(<WorkspaceSidebar {...input} activeWorkspaceClusterId={null} />);
+  expect(screen.getByRole('button', { name: 'Cluster conversation' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Global conversation' })).toBeTruthy();
+});
+
+it('only shows in-progress conversations supplied by real runtime state and removes the legacy entrance', () => {
+  const input = props();
+  const view = render(<WorkspaceSidebar {...input} />);
+  expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /旧版记录|Legacy history/ })).toBeNull();
+  view.rerender(<WorkspaceSidebar {...input} runningSessionIds={['direct', 'unknown']} />);
+  const running = screen.getByRole('region', { name: 'workspace.inProgress' });
+  fireEvent.click(within(running).getByRole('button', { name: 'Direct conversation' }));
+  expect(input.onSelectSession).toHaveBeenCalledWith('direct');
+  expect(within(running).queryByText('Global conversation')).toBeNull();
+});
+
+it('allows an empty cluster to be selected as a workspace', () => {
+  const input = props();
+  input.targetTreeData[0].children = [];
+  render(<WorkspaceSidebar {...input} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Production (1)' }));
+  expect(input.onSelectCluster).toHaveBeenCalledWith('42');
+});
+
+it('keeps project conversations readable when the project catalog is unavailable', () => {
+  const input = props();
+  input.sessions.push({ ...input.sessions[0], id: 'bound', title: 'Unavailable project conversation', workspaceClusterId: 42 });
+  render(<WorkspaceSidebar {...input} targetsStatus="error" />);
+  const retained = screen.getByRole('region', { name: 'workspace.unavailableProjects' });
+  fireEvent.click(within(retained).getByRole('button', { name: 'Unavailable project conversation' }));
+  expect(input.onSelectSession).toHaveBeenCalledWith('bound');
+  expect(input.onSelectCluster).not.toHaveBeenCalled();
+});
+
+function status(sessionId: string, changes: Partial<WorkspaceSessionStatus> = {}): WorkspaceSessionStatus {
+  return { sessionId, parentSessionId: null, workspaceClusterId: null, runId: 'run-1',
+    runStatus: 'COMPLETED', finalized: true, statusVersion: 1, active: false,
+    activeDescendantCount: 0, aggregateRunStatus: 'COMPLETED', ...changes };
+}
+
+it('uses global authoritative activity, deduplicates roots, and hides delegated children from project groups', () => {
+  const input = props();
+  input.sessions.push({ ...input.sessions[0], id: 'child', parentSessionId: 'direct', title: 'Delegated task', workspaceClusterId: 42 });
+  render(<WorkspaceSidebar {...input} runningSessionIds={['global']} workspaceStatusState="ready"
+    workspaceStatus={{ serverTime: 'now', sessions: [status('global'), status('direct', {
+      active: true, activeDescendantCount: 1, aggregateRunStatus: 'RUNNING',
+    }), status('child', { parentSessionId: 'direct', runStatus: 'RUNNING', finalized: false, active: true, aggregateRunStatus: 'RUNNING' })] }} />);
+  const running = screen.getByRole('region', { name: 'workspace.inProgress' });
+  expect(within(running).getByRole('button', { name: /Direct conversation/ })).toBeTruthy();
+  expect(within(running).queryByText('Global conversation')).toBeNull();
+  expect(screen.getAllByText('Direct conversation')).toHaveLength(1);
+  expect(screen.queryByText('Delegated task')).toBeNull();
+});
+
+it('shows unknown status on snapshot failure without continuing stale running claims', () => {
+  render(<WorkspaceSidebar {...props()} runningSessionIds={['direct']} workspaceStatusState="error"
+    workspaceStatus={{ serverTime: 'old', sessions: [status('direct', { active: true })] }} />);
+  expect(screen.getByRole('status').textContent).toContain('workspace.statusUnavailable');
+  expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Direct conversation' })).toBeTruthy();
+});
+
+it('keeps delegated sessions out of ordinary roots even without a loaded status snapshot', () => {
+  const input = props();
+  input.sessions.push({ ...input.sessions[0], id: 'child', parentSessionId: 'direct', title: 'Delegated task' });
+  render(<WorkspaceSidebar {...input} runningSessionIds={['child']} />);
+  expect(screen.queryByText('Delegated task')).toBeNull();
+  expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
+});

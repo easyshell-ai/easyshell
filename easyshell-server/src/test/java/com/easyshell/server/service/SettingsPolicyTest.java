@@ -62,15 +62,15 @@ class SettingsPolicyTest {
     @Test void fullFormReadOnlyEchoIsAcceptedButAttemptedChangeRejectsWholeForm() throws Exception {
         var repository = mock(SystemConfigRepository.class);
         var request = new ObjectMapper().readValue("""
-                {"enabled":true,"quota":{"dailyLimit":20,"maxTokens":4096,"chatTimeout":120},
+                {"enabled":true,
                  "embedding":{"provider":"openai","model":"","baseUrl":""},
                  "orchestrator":{"sopEnabled":true,"systemPromptOverride":""},
                  "channelContext":{"contextMode":"persistent","sessionTimeout":30,"defaultProvider":"","defaultModel":""}}
                 """, AiConfigSaveRequest.class);
         AiSettingsRequestPolicy.validate(request, repository);
-        request.getQuota().setChatTimeout(121);
+        request.getChannelContext().setSessionTimeout(31);
         assertTrue(assertThrows(BusinessException.class,
-                () -> AiSettingsRequestPolicy.validate(request, repository)).getMessage().contains("ai.chat.timeout"));
+                () -> AiSettingsRequestPolicy.validate(request, repository)).getMessage().contains("ai.channel.session-timeout"));
         verify(repository, never()).save(any());
     }
 
@@ -119,7 +119,7 @@ class SettingsPolicyTest {
         assertEquals(definitions.size(), definitions.stream().map(d -> d.key()).distinct().count());
         String json = new ObjectMapper().writeValueAsString(definitions);
         assertFalse(json.contains("configValue"));
-        assertTrue(SettingCatalog.definition("ai.orchestrator.max-iterations").writeSurfaces().contains("AI_CONFIG"));
+        assertFalse(SettingCatalog.known("ai.orchestrator.max-iterations"));
         assertEquals("UNSUPPORTED", SettingCatalog.definition("task.default.timeout").supportStatus());
         assertEquals("SERVER_RESTART", SettingCatalog.definition("ai.dag.max-concurrent-steps").applicationTiming());
         var applicability = SettingCatalog.definition("ai.github-copilot.temperature").applicability();

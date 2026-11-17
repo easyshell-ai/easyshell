@@ -103,6 +103,7 @@ public class ReleasedSchemaBaselineGuard implements Callback {
                 || actual.get("ai_chat_session").stream().anyMatch(TEAM_SESSION_COLUMNS::contains)
                 || actual.get("ai_chat_message").stream().anyMatch(TEAM_MESSAGE_COLUMNS::contains)
                 || actual.get("ai_scheduled_task").contains("execution_user_id")
+                || actual.get("job").stream().anyMatch(Set.of("target_generation", "bound_required")::contains)
                 || actual.get("ai_inspect_report").stream().anyMatch(Set.of(
                 "pending_task_id", "execution_task_id", "postprocess_state", "postprocess_config_json")::contains)) {
             throw new IllegalStateException("Unreleased lite columns already exist; baseline refused before business DDL");

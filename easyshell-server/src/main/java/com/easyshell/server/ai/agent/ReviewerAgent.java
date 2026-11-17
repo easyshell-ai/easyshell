@@ -22,6 +22,12 @@ public class ReviewerAgent {
     private final ChatModelFactory chatModelFactory;
     private final AgenticConfigService agenticConfigService;
     private final MessageSource messageSource;
+    private AgentExecutionResolver agentExecutionResolver;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setAgentExecutionResolver(AgentExecutionResolver resolver) {
+        this.agentExecutionResolver = resolver;
+    }
 
     public ReviewerAgent(
             @Lazy OrchestratorEngine orchestratorEngine,
@@ -37,29 +43,31 @@ public class ReviewerAgent {
     }
 
     public String review(ExecutionPlan plan, String userMsg, Long userId, String sourceIp) {
+        throw new IllegalArgumentException("Trusted parent session/scope required for review");
+    }
+
+    public String review(ExecutionPlan plan, String userMsg, com.easyshell.server.ai.tool.scope.AiToolContext context) {
         boolean reviewEnabled = agenticConfigService.getBoolean("ai.review.enabled", true);
         if (!reviewEnabled) {
             log.debug("Review is disabled via config");
             return null;
         }
 
-        Optional<AgentDefinition> reviewerOpt = agentDefinitionRepository.findByNameAndEnabledTrue("reviewer");
-        if (reviewerOpt.isEmpty()) {
-            log.debug("Reviewer agent not found or disabled, skipping review");
-            return null;
+        AgentDefinition reviewer = agentExecutionResolver == null ? null : agentExecutionResolver.delegation("reviewer", null);
+        if (reviewer == null) {
+            throw new IllegalStateException("Workspace security slot resolver unavailable");
         }
 
-        AgentDefinition reviewer = reviewerOpt.get();
 
         String reviewPrompt = buildReviewPrompt(plan, userMsg);
 
         try {
-            String result = orchestratorEngine.executeAsSubAgent(reviewer, reviewPrompt, chatModelFactory, userId, sourceIp);
+            String result = orchestratorEngine.delegateSubAgent(reviewer, reviewPrompt, "Plan review", context);
             log.info("Review completed for plan with {} steps", plan.getSteps().size());
             return result;
         } catch (Exception e) {
             log.error("Review failed: {}", e.getMessage(), e);
-            return null;
+            throw new IllegalStateException("Delegated review failed", e);
         }
     }
 

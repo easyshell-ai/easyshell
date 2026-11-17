@@ -12,7 +12,38 @@ import java.util.List;
 
 public interface TaskService {
 
+    default Task createAndDispatchSelected(TaskCreateRequest request, Long actor,
+            com.easyshell.server.model.dto.DispatchSource source,
+            List<com.easyshell.server.ai.resource.ResourceScope> expectedProofs) {
+        throw new UnsupportedOperationException("Selected dispatch unavailable");
+    }
+
+    default Task submitForConfirmationSelected(TaskCreateRequest request, Long actor, String source, String ip,
+            com.easyshell.server.model.dto.DispatchSource dispatchSource,
+            List<com.easyshell.server.ai.resource.ResourceScope> expectedProofs) {
+        throw new UnsupportedOperationException("Selected confirmation unavailable");
+    }
+
     Task createAndDispatch(TaskCreateRequest request, Long userId);
+
+    /** Trusted source is resolved again from storage; expectedScope never grants authority. */
+    default Task createAndDispatch(TaskCreateRequest request, Long actor,
+            com.easyshell.server.model.dto.DispatchSource source,
+            com.easyshell.server.ai.resource.ResourceScope expectedScope) {
+        throw new UnsupportedOperationException("Scoped dispatch unavailable");
+    }
+
+    default Task submitForConfirmation(TaskCreateRequest request, Long actor, String source, String ip,
+            com.easyshell.server.model.dto.DispatchSource dispatchSource,
+            com.easyshell.server.ai.resource.ResourceScope expectedScope) {
+        throw new UnsupportedOperationException("Scoped confirmation unavailable");
+    }
+
+    /** Only confirmation recovery supplies frozen provenance, which evidence consumption must match. */
+    default Task createAndDispatch(TaskCreateRequest request, Long actor, DispatchAuthority authority,
+            String evidenceRef, com.easyshell.server.model.dto.DispatchProvenance provenance) {
+        throw new UnsupportedOperationException("Frozen dispatch unavailable");
+    }
 
     /** Persist a frozen, expiring personal confirmation; never dispatches. */
     default Task submitForConfirmation(TaskCreateRequest request, Long userId, String source, String ip) {

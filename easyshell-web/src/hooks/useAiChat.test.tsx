@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
+vi.mock('../api/auth', () => ({ getMe: vi.fn().mockResolvedValue({ code: 200, data: { id: 1 } }) }));
 import { getHostList } from '../api/host';
 import { getClusterList, getClusterDetail } from '../api/cluster';
+import { uploadChatAttachment } from '../api/chatAttachments';
+vi.mock('../api/chatAttachments', async importOriginal => ({
+  ...await importOriginal<typeof import('../api/chatAttachments')>(), uploadChatAttachment: vi.fn(),
+}));
 
 const mocks = vi.hoisted(() => ({
   epoch: 0,
@@ -39,6 +44,7 @@ beforeEach(() => {
   vi.mocked(getClusterList).mockReset().mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getClusterDetail).mockReset();
   mocks.send.mockReset();
+  vi.mocked(uploadChatAttachment).mockReset();
   mocks.warning.mockReset();
   mocks.error.mockReset();
   mocks.success.mockReset();
@@ -48,6 +54,124 @@ beforeEach(() => {
   mocks.messages.mockReset().mockResolvedValue({ code: 200, data: [] });
   mocks.save.mockReset().mockResolvedValue({ code: 200 });
   for (const mock of [mocks.approve, mocks.reject, mocks.confirmPlan, mocks.rejectPlan, mocks.approveCheckpoint, mocks.rejectCheckpoint]) mock.mockReset().mockResolvedValue({ code: 200 });
+});
+
+describe('workspace membership', () => {
+  it('sends the selected workspace on a new root and clears it across accounts', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => hook.result.current.setActiveWorkspaceClusterId(42));
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ workspaceClusterId: 42, message: 'inspect' });
+    act(changeEpoch);
+    expect(hook.result.current.activeWorkspaceClusterId).toBeNull();
+  });
+
+  it('restores true server membership and keeps a new draft in that workspace', async () => {
+    mocks.sessions.mockResolvedValue({ code: 200, data: [
+      { id: 'bound', workspaceClusterId: 42 }, { id: 'legacy', workspaceClusterId: null },
+    ] });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    await act(async () => hook.result.current.handleSelectSession('bound'));
+    expect(hook.result.current.activeWorkspaceClusterId).toBe(42);
+    act(() => hook.result.current.handleNewChat());
+    expect(hook.result.current.activeWorkspaceClusterId).toBe(42);
+    await act(async () => hook.result.current.handleSelectSession('legacy'));
+    expect(hook.result.current.activeWorkspaceClusterId).toBeNull();
+  });
+
+  it('keeps empty clusters in the workspace catalog', async () => {
+    vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 42 }] } as never);
+    vi.mocked(getClusterDetail).mockResolvedValue({ code: 200, data: { id: 42, name: 'Empty', agents: [] } } as never);
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    expect(hook.result.current.targetTreeData).toMatchObject([{ value: 'cluster_42', children: [] }]);
+  });
+});
+
+describe('chat attachments', () => {
+  it('shows stream errors directly without a missing translation key prefix', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => hook.result.current.handleSuggestedPrompt('hello'));
+    act(() => mocks.send.mock.calls[0][2](new Error('Connection interrupted')));
+    expect(mocks.error).toHaveBeenCalledWith('Connection interrupted');
+    expect(mocks.error.mock.calls.flat().join(' ')).not.toContain('chat.streamError');
+  });
+  it('uploads attachments on HTTP without randomUUID using secure distinct local keys', async () => {
+    const getRandomValues = vi.fn(crypto.getRandomValues.bind(crypto));
+    vi.stubGlobal('crypto', { getRandomValues });
+    try {
+      vi.mocked(uploadChatAttachment).mockResolvedValue({ code: 200, data: {
+        id: 'uploaded', parseStatus: 'TEXT_EXTRACTED',
+      } } as never);
+      const hook = renderHook(() => useAiChat());
+      await act(async () => {});
+      await act(async () => hook.result.current.handleAddAttachments([new File(['a'], 'a.txt'), new File(['b'], 'b.txt')]));
+      expect(uploadChatAttachment).toHaveBeenCalledTimes(2);
+      expect(hook.result.current.attachments.every(item => item.status === 'ready')).toBe(true);
+      expect(new Set(hook.result.current.attachments.map(item => item.key)).size).toBe(2);
+      expect(getRandomValues).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllGlobals(); }
+  });
+  const attachment = { id: 'opaque-id', name: 'server.log', mediaType: 'text/plain', sizeBytes: 3,
+    sessionId: null, messageId: null, parseStatus: 'TEXT_EXTRACTED', text: 'log', truncated: false, createdAt: '' };
+  it('blocks sends while uploading, then sends only opaque ids and clears the draft', async () => {
+    let resolve!: (value: unknown) => void;
+    vi.mocked(uploadChatAttachment).mockReturnValue(new Promise(done => { resolve = done; }) as never);
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => hook.result.current.handleAddAttachments([new File(['log'], 'server.log', { type: 'text/plain' })]));
+    act(() => hook.result.current.handleSuggestedPrompt('review logs'));
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(hook.result.current.attachmentsUploading).toBe(true);
+    await act(async () => resolve({ code: 200, data: attachment }));
+    act(() => hook.result.current.handleSuggestedPrompt('review logs'));
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ message: 'review logs', attachmentIds: ['opaque-id'] });
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('attachments');
+    expect(hook.result.current.messages[0].attachments).toEqual([attachment]);
+    expect(hook.result.current.attachments).toEqual([]);
+  });
+
+  it.each(['session', 'epoch', 'remove'] as const)('discards late upload results after %s changes', async change => {
+    let resolve!: (value: unknown) => void;
+    vi.mocked(uploadChatAttachment).mockReturnValue(new Promise(done => { resolve = done; }) as never);
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => hook.result.current.handleAddAttachments([new File(['log'], 'server.log')]));
+    const key = hook.result.current.attachments[0].key;
+    await act(async () => {
+      if (change === 'session') hook.result.current.handleSelectSession('next');
+      if (change === 'epoch') changeEpoch();
+      if (change === 'remove') hook.result.current.handleRemoveAttachment(key);
+    });
+    await act(async () => resolve({ code: 200, data: attachment }));
+    expect(hook.result.current.attachments).toEqual([]);
+    expect(vi.mocked(uploadChatAttachment).mock.calls[0][2]?.aborted).toBe(true);
+  });
+
+  it('rejects images/PDF/oversize locally, limits count and retains upload failures until removed', async () => {
+    vi.mocked(uploadChatAttachment).mockRejectedValue(new Error('offline'));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    await act(async () => hook.result.current.handleAddAttachments([
+      new File(['image'], 'photo.png', { type: 'image/png' }),
+      new File(['pdf'], 'report.pdf', { type: 'application/pdf' }),
+      new File([new Uint8Array(1024 * 1024 + 1)], 'large.txt'),
+      ...Array.from({ length: 5 }, (_, i) => new File(['log'], `${i}.log`)),
+    ]));
+    expect(hook.result.current.attachments).toHaveLength(6);
+    expect(uploadChatAttachment).toHaveBeenCalledTimes(3);
+    expect(hook.result.current.attachments.map(item => item.error)).toEqual(['unsupported', 'unsupported', 'tooLarge', 'uploadFailed', 'uploadFailed', 'uploadFailed']);
+    act(() => hook.result.current.handleSuggestedPrompt('review'));
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.warning).toHaveBeenCalledWith('chat.attachments.tooMany');
+  });
 });
 
 describe('language changes', () => {
@@ -515,6 +639,7 @@ describe('resource session send admission', () => {
     expect(hook.result.current.inputValue).toBe('keep draft');
 
     hook.rerender({ admission: options('bound', true, 'restored') });
+    await act(async () => {});
     act(() => hook.result.current.handleSend());
     expect(mocks.send).toHaveBeenCalledOnce();
     expect(mocks.send.mock.calls[0][0]).toMatchObject({ sessionId: 'restored', message: 'keep draft' });
@@ -1167,7 +1292,10 @@ describe('deletion and completion races', () => {
     const [, event, , complete] = mocks.send.mock.calls[0];
     act(() => { event({ type: 'SESSION', sessionId: 'a' }); event({ type: 'THINKING', content: 'thinking' }); complete(); });
     if (scenario === 'delete') await act(async () => hook.result.current.handleDeleteSession('a'));
-    else act(() => hook.result.current.handleSuggestedPrompt('second'));
+    else {
+      await act(async () => {});
+      act(() => hook.result.current.handleSuggestedPrompt('second'));
+    }
     await act(async () => resolveSave({ code: 200 }));
     expect(mocks.messages).not.toHaveBeenCalled();
   });

@@ -7,6 +7,9 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
+import com.easyshell.server.model.dto.DispatchProvenance;
+import com.easyshell.server.model.dto.DispatchSource;
+import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.model.entity.DispatchConfirmation;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.repository.*;
@@ -46,6 +49,11 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     private final DispatchConfirmationHmac signatures;
     private final jakarta.persistence.EntityManager entityManager;
     private final DispatchConfirmationFailureAudit failureAudit;
+    private final DispatchProvenanceCodec provenanceCodec = new DispatchProvenanceCodec();
+    private DispatchProvenanceService provenanceService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setProvenanceService(DispatchProvenanceService provenanceService) { this.provenanceService = provenanceService; }
 
     public DispatchConfirmationService(DispatchConfirmationRepository confirmations, TaskRepository tasks,
             TaskTargetSnapshotRepository snapshots, ScriptAccess scripts, HostIdentityService identities,
@@ -64,6 +72,31 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
 
     @Transactional
     public Task submit(TaskCreateRequest request, Long actor, String source, String ip) {
+        if (actor == null || actor <= 0) throw new BusinessException(403, "Dispatch identity is required");
+        return submitIntent(request, actor, source, ip, DispatchProvenance.global(actor));
+    }
+
+    @Transactional
+    public Task submit(TaskCreateRequest request, Long actor, String source, String ip,
+                       DispatchSource dispatchSource, ResourceScope expectedScope) {
+        if (dispatchSource == null || !Objects.equals(ip, dispatchSource.sourceIp()))
+            throw new BusinessException(409, "Dispatch source mismatch");
+        users.requireActive(actor);
+        if (provenanceService == null) throw new BusinessException(409, "Dispatch source verifier unavailable");
+        return submitIntent(request, actor, source, ip, provenanceService.capture(dispatchSource, actor, expectedScope));
+    }
+
+    @Transactional
+    public Task submitSelected(TaskCreateRequest request, Long actor, String source, String ip,
+            DispatchSource dispatchSource, List<ResourceScope> expectedProofs) {
+        if (dispatchSource == null || !Objects.equals(ip, dispatchSource.sourceIp()))
+            throw new BusinessException(409, "Dispatch source mismatch");
+        users.requireActive(actor);
+        if (provenanceService == null) throw new BusinessException(409, "Dispatch source verifier unavailable");
+        return submitIntent(request, actor, source, ip, provenanceService.captureSelected(dispatchSource, actor, expectedProofs));
+    }
+
+    private Task submitIntent(TaskCreateRequest request, Long actor, String source, String ip, DispatchProvenance provenance) {
         var user = users.requireActive(actor);
         String script = request.getScriptContent();
         String type = request.getScriptType() == null ? "shell" : request.getScriptType();
@@ -83,19 +116,27 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         if (risk.getOverallRisk() == RiskLevel.LOW) throw new BusinessException(400, "Script does not require confirmation");
         if (risk.getOverallRisk() == RiskLevel.BANNED) throw new BusinessException(449, "Script is blocked");
         var ids = new TreeSet<String>();
+        List<TaskTargetSnapshot.Target> targets;
+        if (provenance.source() != null) {
+            if (provenanceService == null) throw new BusinessException(409, "Dispatch source verifier unavailable");
+            // Source is locked before selectors/cluster parents and sorted host ledgers.
+            targets = provenanceService.lockTargets(request, actor, provenance, clusters, tags, hosts);
+            targets.forEach(t -> ids.add(t.agentId()));
+        } else {
         if (request.getAgentIds() != null) ids.addAll(request.getAgentIds());
         if (request.getClusterIds() != null && !request.getClusterIds().isEmpty())
             ids.addAll(clusters.getAgentIdsByClusterIds(request.getClusterIds()));
         if (request.getTagIds() != null && !request.getTagIds().isEmpty())
             ids.addAll(tags.getAgentIdsByTagIds(request.getTagIds()));
         if (ids.isEmpty()) throw new BusinessException(400, "At least one agent must be specified");
-        List<TaskTargetSnapshot.Target> targets = new ArrayList<>();
+        targets = new ArrayList<>();
         for (String id : ids) {
             var identity = identities.lock(id);
             if (!identity.active() || identity.generation() <= 0
                     || !hosts.allowedForGeneration(actor, id, identity.generation(), HostAclService.Permission.EXECUTE))
                 throw new BusinessException(403, "Host identity unavailable");
             targets.add(new TaskTargetSnapshot.Target(id, identity.generation()));
+        }
         }
         int timeout = request.getTimeoutSeconds() == null ? 3600 : request.getTimeoutSeconds();
         if (timeout <= 0) throw new BusinessException(400, "Invalid timeout");
@@ -106,6 +147,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         pending.setStatus(6); pending.setApprovalStatus("pending"); pending.setRiskLevel(risk.getOverallRisk().name());
         pending.setSuccessCount(0); pending.setFailedCount(0);
         pending.setTotalCount(ids.size()); pending.setTargetAgentIds(json(ids));
+        pending.setProvenanceJson(provenanceCodec.encode(provenance));
         tasks.save(pending);
         snapshots.create(new TaskTargetSnapshot(pending.getId(), targets));
         DispatchConfirmation c = new DispatchConfirmation();
@@ -116,6 +158,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         c.setRiskLevel(risk.getOverallRisk().name()); c.setStatus("pending");
         c.setCreatedAt(LocalDateTime.now().truncatedTo(ChronoUnit.MICROS));
         c.setExpiresAt(c.getCreatedAt().plusMinutes(15));
+        c.setSignatureVersion(2); c.setProvenanceJson(provenanceCodec.encode(provenance));
         c.setIntentHmac(signatures.sign(c));
         confirmations.save(c);
         audit.logSync(actor, user.getUsername(), "DISPATCH_CONFIRMATION_SUBMIT", "task", pending.getId(),
@@ -145,8 +188,12 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         request.setTimeoutSeconds(c.getTimeoutSeconds());
         request.setAgentIds(targets(c).stream().map(TaskTargetSnapshot.Target::agentId).toList());
         // Frozen content: never re-read a script, re-expand selectors, or substitute parameters here.
-        Task executed = dispatcher.createAndDispatch(request, actor, DispatchAuthority.HUMAN_APPROVED,
-                "dispatch_confirmation:" + c.getId());
+        DispatchProvenance provenance = provenance(c);
+        // Legacy GLOBAL confirmations keep their original dispatch overload for compatibility.
+        Task executed = provenance.source() == null
+                ? dispatcher.createAndDispatch(request, actor, DispatchAuthority.HUMAN_APPROVED, "dispatch_confirmation:" + c.getId())
+                : dispatcher.createAndDispatch(request, actor, DispatchAuthority.HUMAN_APPROVED,
+                    "dispatch_confirmation:" + c.getId(), provenance);
         // Counter updates may use bulk SQL; return the persisted status, including all-offline failure.
         entityManager.flush();
         // save() merges assigned-ID tasks; the dispatcher may return its original detached
@@ -258,6 +305,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         if (!validApproved(c, context.userId()) || !Objects.equals(c.getFinalScript(), context.scriptContent())
                 || !Objects.equals(c.getScriptType(), context.scriptType())
                 || !Objects.equals(c.getTimeoutSeconds(), context.timeoutSeconds())
+                || !Objects.equals(provenance(c), context.provenance())
                 || !new HashSet<>(targets(c)).equals(new HashSet<>(context.targets()))
                 || context.taskId() == null || context.taskId().isBlank() || context.taskId().length() > 64) return null;
         c.setConsumedAt(LocalDateTime.now()); c.setDispatchedTaskId(context.taskId());
@@ -278,6 +326,14 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         try {
             return mapper.readValue(c.getTargetsJson(), new TypeReference<List<TaskTargetSnapshot.Target>>() { });
         } catch (Exception e) { throw invalid("Confirmation targets invalid"); }
+    }
+
+    private DispatchProvenance provenance(DispatchConfirmation c) {
+        if (Integer.valueOf(1).equals(c.getSignatureVersion()) && c.getProvenanceJson() == null)
+            return DispatchProvenance.global(c.getSubmittedBy());
+        if (!Integer.valueOf(2).equals(c.getSignatureVersion())) throw invalid("Confirmation provenance invalid");
+        try { return provenanceCodec.decode(c.getProvenanceJson()); }
+        catch (RuntimeException invalid) { throw invalid("Confirmation provenance invalid"); }
     }
     private String json(Object value) {
         try { return mapper.writeValueAsString(value); }

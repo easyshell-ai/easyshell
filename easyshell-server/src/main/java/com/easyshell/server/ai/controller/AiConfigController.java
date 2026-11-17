@@ -7,7 +7,6 @@ import com.easyshell.server.ai.model.dto.AiConfigSaveRequest;
 import com.easyshell.server.ai.model.dto.AiTestRequest;
 import com.easyshell.server.ai.model.vo.AiConfigVO;
 import com.easyshell.server.ai.model.vo.AiTestResult;
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.service.CopilotAuthService;
 import com.easyshell.server.common.exception.BusinessException;
@@ -52,28 +51,25 @@ public class AiConfigController {
     private final CryptoUtils cryptoUtils;
     private final ChatModelFactory chatModelFactory;
     private final AuditLogService auditLogService;
-    private final AiQuotaService quotaService;
     private final AiConfigRefreshService aiConfigRefreshService;
     private final ObjectMapper objectMapper;
     private final ChannelMessageRouter channelMessageRouter;
     private final CopilotAuthService copilotAuthService;
-    private final com.easyshell.server.ai.team.credential.AiTeamCredentialWriter credentialWriter;
+    private final com.easyshell.server.ai.config.AiCredentialWriter credentialWriter;
 
     public AiConfigController(SystemConfigRepository systemConfigRepository,
                                CryptoUtils cryptoUtils,
                                ChatModelFactory chatModelFactory,
                                AuditLogService auditLogService,
-                               AiQuotaService quotaService,
                                AiConfigRefreshService aiConfigRefreshService,
                                ObjectMapper objectMapper,
                                ChannelMessageRouter channelMessageRouter,
                                 @Lazy CopilotAuthService copilotAuthService,
-                                com.easyshell.server.ai.team.credential.AiTeamCredentialWriter credentialWriter) {
+                              com.easyshell.server.ai.config.AiCredentialWriter credentialWriter) {
         this.systemConfigRepository = systemConfigRepository;
         this.cryptoUtils = cryptoUtils;
         this.chatModelFactory = chatModelFactory;
         this.auditLogService = auditLogService;
-        this.quotaService = quotaService;
         this.aiConfigRefreshService = aiConfigRefreshService;
         this.objectMapper = objectMapper;
         this.channelMessageRouter = channelMessageRouter;
@@ -110,11 +106,6 @@ public class AiConfigController {
                 .providers(providers)
                 .embedding(buildEmbeddingConfig())
                 .orchestrator(buildOrchestratorConfig())
-                .quota(AiConfigVO.QuotaVO.builder()
-                        .dailyLimit(getIntConfigValue("ai.quota.daily-limit", 100))
-                        .maxTokens(getIntConfigValue("ai.quota.max-tokens", 4096))
-                        .chatTimeout(getIntConfigValue("ai.chat.timeout", 120))
-                        .build())
                 .channelContext(buildChannelContextConfig())
                 .channels(buildChannelConfigs())
                 .build();
@@ -185,12 +176,6 @@ public class AiConfigController {
 
         if (request.getOrchestrator() != null) {
             var orch = request.getOrchestrator();
-            if (orch.getMaxIterations() != null) {
-                saveConfigValue("ai.orchestrator.max-iterations", String.valueOf(orch.getMaxIterations()));
-            }
-            if (orch.getMaxToolCalls() != null) {
-                saveConfigValue("ai.orchestrator.max-tool-calls", String.valueOf(orch.getMaxToolCalls()));
-            }
             if (orch.getMaxConsecutiveErrors() != null) {
                 saveConfigValue("ai.orchestrator.max-consecutive-errors", String.valueOf(orch.getMaxConsecutiveErrors()));
             }
@@ -202,18 +187,6 @@ public class AiConfigController {
             }
             if (orch.getSystemPromptOverride() != null) {
                 saveConfigValue("ai.orchestrator.system-prompt-override", orch.getSystemPromptOverride());
-            }
-        }
-
-        if (request.getQuota() != null) {
-            if (request.getQuota().getDailyLimit() != null) {
-                saveConfigValue("ai.quota.daily-limit", String.valueOf(request.getQuota().getDailyLimit()));
-            }
-            if (request.getQuota().getMaxTokens() != null) {
-                saveConfigValue("ai.quota.max-tokens", String.valueOf(request.getQuota().getMaxTokens()));
-            }
-            if (request.getQuota().getChatTimeout() != null) {
-                saveConfigValue("ai.chat.timeout", String.valueOf(request.getQuota().getChatTimeout()));
             }
         }
 
@@ -424,15 +397,6 @@ public class AiConfigController {
         );
     }
 
-    @GetMapping("/quota")
-    public R<Map<String, Object>> getQuotaUsage(Authentication auth) {
-        Long userId = (Long) auth.getPrincipal();
-        Map<String, Object> quota = new LinkedHashMap<>();
-        quota.put("used", quotaService.getUsage(userId));
-        quota.put("limit", quotaService.getDailyLimit());
-        return R.ok(quota);
-    }
-
     private AiConfigVO.ProviderConfigVO buildProviderConfig(String provider, boolean hasApiKey) {
         String prefix = "ai." + provider;
         return AiConfigVO.ProviderConfigVO.builder()
@@ -459,8 +423,6 @@ public class AiConfigController {
 
     private AiConfigVO.OrchestratorConfigVO buildOrchestratorConfig() {
         return AiConfigVO.OrchestratorConfigVO.builder()
-                .maxIterations(getIntConfigValue("ai.orchestrator.max-iterations", 10))
-                .maxToolCalls(getIntConfigValue("ai.orchestrator.max-tool-calls", 15))
                 .maxConsecutiveErrors(getIntConfigValue("ai.orchestrator.max-consecutive-errors", 3))
                 .sopEnabled(getBooleanConfigValue("ai.memory.sop-enabled", true))
                 .memoryEnabled(getBooleanConfigValue("ai.memory.enabled", true))

@@ -1,0 +1,145 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.agent.AgentDefinition;
+import com.easyshell.server.ai.orchestrator.AgentEvent;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import org.springframework.beans.BeanUtils;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
+import reactor.core.scheduler.Schedulers;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Shared admission/execution for synchronous and background delegation. No dispatch authority. */
+@Service
+public class AiDelegatedSessionService {
+    private final AiDelegatedSessionWriter writer;
+    private final AiChatRuns runs;
+    private final OrchestratorEngine engine;
+    private final ChatModelFactory models;
+    private com.easyshell.server.ai.repository.AiChatSessionRepository sessions;
+    private com.easyshell.server.security.LiteUserAccess users;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setResultAccess(com.easyshell.server.ai.repository.AiChatSessionRepository sessions,
+                                com.easyshell.server.security.LiteUserAccess users) {
+        this.sessions = sessions;
+        this.users = users;
+    }
+
+    public AiDelegatedSessionService(AiDelegatedSessionWriter writer, AiChatRuns runs,
+                                    @Lazy OrchestratorEngine engine, ChatModelFactory models) {
+        this.writer = writer;
+        this.runs = runs;
+        this.engine = engine;
+        this.models = models;
+    }
+
+    public record Result(String childSessionId, String runId, String status, String content) { }
+
+    /** Historical read only: never revalidate current host generations or admit execution. */
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public Result result(AiToolContext parent, String runId) {
+        if (parent == null || runId == null || runId.isBlank() || sessions == null || users == null) {
+            throw new IllegalStateException("Trusted parent context and result access required");
+        }
+        users.requireActive(parent.userId());
+        var source = sessions.findById(parent.sessionId()).orElseThrow(() ->
+                new com.easyshell.server.common.exception.BusinessException(404, "Parent session not found"));
+        String childId = runs.sessionId(runId);
+        var child = sessions.findById(childId).orElseThrow(() ->
+                new com.easyshell.server.common.exception.BusinessException(404, "Child session not found"));
+        // Lite users share business access; this is invocation lineage, not a creator ACL.
+        if (childId.equals(source.getId()) || !source.getId().equals(child.getParentSessionId())) {
+            throw new com.easyshell.server.common.exception.BusinessException(403, "Direct child run required");
+        }
+        var snapshot = runs.snapshot(runId);
+        if (!childId.equals(snapshot.sessionId())) {
+            throw new IllegalStateException("Delegated run session changed");
+        }
+        return new Result(childId, snapshot.runId(), snapshot.status(), snapshot.content());
+    }
+
+    public Result delegate(AiToolContext parent, AgentDefinition definition, String description,
+                           String prompt, boolean async) {
+        var frozen = new AgentDefinition();
+        BeanUtils.copyProperties(definition, frozen);
+        var child = writer.create(parent, frozen, description, prompt);
+        var lifetime = new OrchestrationRun();
+        var finalized = new CompletableFuture<Void>();
+        var registered = new AtomicReference<String>();
+        OrchestrationRun parentRun = OrchestrationRun.current();
+        var cancellation = new AtomicReference<AutoCloseable>();
+        var eventSink = new AtomicReference<reactor.core.publisher.FluxSink<AgentEvent>>();
+        // No total task deadline: provider requests and tool executions own their technical timeouts.
+        Flux<AgentEvent> source = Flux.create(sink -> {
+            eventSink.set(sink);
+            sink.onCancel(lifetime::cancel);
+            lifetime.start(work -> Schedulers.boundedElastic().schedule(work), () -> {
+                try {
+                    writer.requireExecution(child);
+                    String text = engine.executeAsSubAgent(frozen, prompt, models, child, sink::next);
+                    lifetime.response(text);
+                    sink.next(AgentEvent.done(child.sessionId()));
+                    sink.complete();
+                } catch (Exception error) {
+                    lifetime.fail();
+                    sink.next(AgentEvent.error("Delegated execution failed"));
+                    sink.complete();
+                }
+            });
+        });
+        AiChatRuns.Snapshot started;
+        try {
+            started = runs.start(child.sessionId(), source, finalized, () -> lifetime, runId -> {
+                registered.set(runId);
+                // Install before source admission. A queued stop must persist the child terminal message too.
+                lifetime.quiescence().whenComplete((ignored, failure) -> {
+                    try {
+                        String status = lifetime.isFailed() ? "failed" : lifetime.isCancelled() ? "cancelled" : "success";
+                        Long messageId = writer.complete(child, lifetime.response(), status);
+                        runs.bindAssistantMessage(runId, messageId);
+                        finalized.complete(null);
+                    } catch (Exception error) {
+                        lifetime.fail();
+                        finalized.completeExceptionally(error);
+                    } finally {
+                        var sink = eventSink.get();
+                        if (sink != null && !sink.isCancelled()) sink.complete();
+                    }
+                });
+                lifetime.onCancel(lifetime::finishScheduling);
+                cancellation.set(parentRun == null ? () -> {} : parentRun.onCancel(lifetime::cancel));
+            });
+        } catch (RuntimeException error) {
+            lifetime.fail();
+            lifetime.cancel();
+            // If recovery admission itself failed, no registry callback owns terminal persistence.
+            if (registered.get() == null) {
+                try { writer.complete(child, "", "failed"); }
+                catch (RuntimeException terminalError) { error.addSuppressed(terminalError); }
+            }
+            try { closeCancellation(cancellation.get()); }
+            catch (RuntimeException closeError) { error.addSuppressed(closeError); }
+            throw error;
+        }
+        finalized.whenComplete((ignored, error) -> {
+            closeCancellation(cancellation.get());
+        });
+        if (!async) finalized.join();
+        var snapshot = async ? started : runs.snapshot(started.runId());
+        String status = async ? snapshot.status() : lifetime.isFailed() ? "FAILED"
+                : lifetime.isCancelled() ? "CANCELLED" : "COMPLETED";
+        return new Result(child.sessionId(), snapshot.runId(), status, snapshot.content());
+    }
+
+    private static void closeCancellation(AutoCloseable cancellation) {
+        if (cancellation == null) return;
+        try { cancellation.close(); }
+        catch (Exception error) { throw new IllegalStateException("Cannot detach parent cancellation", error); }
+    }
+}

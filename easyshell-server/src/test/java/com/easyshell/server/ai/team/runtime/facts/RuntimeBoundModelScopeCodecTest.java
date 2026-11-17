@@ -21,7 +21,7 @@ class RuntimeBoundModelScopeCodecTest {
         var ref = new BoundReadCaptureRef(1, "capture", scope.profile(), scope.capabilityDigest(), "a".repeat(64));
         var expected = new ModelScopeCodec.Expected(scope.snapshotId(), 2, scope.capabilityDigest(), scope.capturedAt(), "s", new Initiator("7", "ip"), "r");
         String text = codec.encodeBound(scope, ref);
-        assertInstanceOf(BoundReadScope.class, VerifiedScopeDocument.verify(text, expected, codec).scope());
+        assertInstanceOf(BoundReadScope.class, codec.decodeAndVerify(text, expected));
         assertThrows(IllegalArgumentException.class, () -> codec.decodeAndVerify(text.replace("\"documentVersion\":1", "\"documentVersion\":1,\"extra\":1"), expected));
         assertThrows(IllegalArgumentException.class, () -> codec.decodeAndVerify(text.replace("\"documentVersion\":1", "\"documentVersion\":1,\"documentVersion\":1"), expected));
         assertThrows(IllegalArgumentException.class, () -> codec.decodeAndVerify(text.replace("\"generation\":2", "\"generation\":3"), expected));
@@ -56,7 +56,7 @@ class RuntimeBoundModelScopeCodecTest {
         String rootJson = codec.encodeBound(snapshot, capture);
         String childJson = codec.inheritBound(rootJson, expected, new WorkRef("s", "t", "child"), "child-snapshot");
         var childExpected = new ModelScopeCodec.Expected("child-snapshot", 2, snapshot.capabilityDigest(), snapshot.capturedAt(), "s", expected.initiator(), "r");
-        var child = (BoundReadScope) VerifiedScopeDocument.verify(childJson, childExpected, codec).scope();
+        var child = (BoundReadScope) codec.decodeAndVerify(childJson, childExpected);
         assertEquals(snapshot.capabilityDigest(), child.digest());
         assertEquals(snapshot.capturedAt(), child.capturedAt());
         assertEquals(snapshot.authorizationScope().hosts(), child.hosts());

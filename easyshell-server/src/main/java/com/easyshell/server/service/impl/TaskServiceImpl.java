@@ -8,6 +8,11 @@ import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
+import com.easyshell.server.model.dto.DispatchSource;
+import com.easyshell.server.model.dto.DispatchProvenance;
+import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.service.DispatchProvenanceService;
+import com.easyshell.server.service.DispatchProvenanceCodec;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Script;
@@ -80,6 +85,58 @@ public class TaskServiceImpl implements TaskService {
 
     private DispatchConfirmationService confirmations;
     private LiteUserAccess liteUsers;
+    private DispatchProvenanceService provenanceService;
+    private final DispatchProvenanceCodec provenanceCodec = new DispatchProvenanceCodec();
+    private com.easyshell.server.service.JobSendLedger sendLedger;
+
+    @Autowired
+    void setSendLedger(com.easyshell.server.service.JobSendLedger sendLedger) { this.sendLedger = sendLedger; }
+
+    @Autowired(required = false)
+    void setProvenanceService(DispatchProvenanceService provenanceService) { this.provenanceService = provenanceService; }
+
+    @Override
+    @Transactional
+    public Task createAndDispatchSelected(TaskCreateRequest request, Long actor, DispatchSource source,
+            List<ResourceScope> expectedProofs) {
+        liteUsers.requireActive(actor);
+        return dispatch(request, actor, null, null, sourceVerifier().captureSelected(source, actor, expectedProofs));
+    }
+
+    @Override
+    public Task submitForConfirmationSelected(TaskCreateRequest request, Long actor, String source, String ip,
+            DispatchSource dispatchSource, List<ResourceScope> expectedProofs) {
+        return confirmations.submitSelected(request, actor, source, ip, dispatchSource, expectedProofs);
+    }
+
+    private DispatchProvenanceService sourceVerifier() {
+        if (provenanceService == null) throw new BusinessException(409, "Dispatch source verifier unavailable");
+        return provenanceService;
+    }
+
+    @Override
+    @Transactional
+    public Task createAndDispatch(TaskCreateRequest request, Long actor, DispatchSource source, ResourceScope expectedScope) {
+        liteUsers.requireActive(actor);
+        var provenance = sourceVerifier().capture(source, actor, expectedScope);
+        return dispatch(request, actor, null, null, provenance);
+    }
+
+    @Override
+    public Task submitForConfirmation(TaskCreateRequest request, Long actor, String source, String ip,
+            DispatchSource dispatchSource, ResourceScope expectedScope) {
+        return confirmations.submit(request, actor, source, ip, dispatchSource, expectedScope);
+    }
+
+    @Override
+    @Transactional
+    public Task createAndDispatch(TaskCreateRequest request, Long actor, DispatchAuthority authority,
+            String evidenceRef, DispatchProvenance provenance) {
+        if (authority != DispatchAuthority.HUMAN_APPROVED || evidenceRef == null
+                || !evidenceRef.startsWith("dispatch_confirmation:") || provenance == null)
+            throw new BusinessException(449, "Invalid frozen dispatch evidence");
+        return dispatch(request, actor, authority, evidenceRef, provenance);
+    }
 
     @Autowired
     void setConfirmationDependencies(@Lazy DispatchConfirmationService confirmations, LiteUserAccess liteUsers) {
@@ -142,13 +199,19 @@ public class TaskServiceImpl implements TaskService {
     @Transactional
     public Task createAndDispatch(TaskCreateRequest request, Long userId) {
         // 无授权调用方（Controller / AI 工具 / AI 自动执行）：门禁默认最严，非 LOW 一律拒绝
-        return createAndDispatch(request, userId, null, null);
+        return createAndDispatch(request, userId, (DispatchAuthority) null, null);
     }
 
     @Override
     @Transactional
     public Task createAndDispatch(TaskCreateRequest request, Long userId,
                                   DispatchAuthority authority, String evidenceRef) {
+        if (userId == null || userId <= 0) throw new BusinessException(403, "Dispatch identity is required");
+        return dispatch(request, userId, authority, evidenceRef, DispatchProvenance.global(userId));
+    }
+
+    private Task dispatch(TaskCreateRequest request, Long userId, DispatchAuthority authority, String evidenceRef,
+                          DispatchProvenance provenance) {
         if (userId == null) {
             throw new BusinessException(403, "Dispatch identity is required");
         }
@@ -177,7 +240,27 @@ public class TaskServiceImpl implements TaskService {
             scriptContent = ScriptParameterUtils.substituteParameters(scriptContent, request.getParameters());
         }
 
+        // Evidence/source locks must precede cluster and ledger locks, including LOW intents.
+        DispatchEvidenceVerifier workflowVerifier = null;
+        DispatchEvidenceVerifier.PreparedEvidence preparedEvidence = null;
+        if (authority == DispatchAuthority.HUMAN_APPROVED) {
+            for (DispatchEvidenceVerifier verifier : evidenceVerifiers) {
+                if (verifier.supports() == authority && verifier.acceptsEvidence(evidenceRef)) {
+                    if (workflowVerifier != null) throw new BusinessException(449, "Invalid dispatch evidence");
+                    workflowVerifier = verifier;
+                }
+            }
+            if (workflowVerifier == null || (preparedEvidence = workflowVerifier.prepare(evidenceRef, userId)) == null)
+                throw new BusinessException(449, "Invalid dispatch evidence");
+        }
+        if (provenance.source() != null) sourceVerifier().revalidateSource(provenance, userId);
+
         Set<String> resolvedAgentIds = new LinkedHashSet<>();
+        List<TaskTargetSnapshot.Target> targets;
+        if (provenance.source() != null) {
+            targets = sourceVerifier().lockTargets(request, userId, provenance, clusterService, tagService, hostAclService);
+            targets.forEach(t -> resolvedAgentIds.add(t.agentId()));
+        } else {
         if (request.getAgentIds() != null) {
             resolvedAgentIds.addAll(request.getAgentIds());
         }
@@ -192,26 +275,7 @@ public class TaskServiceImpl implements TaskService {
             throw new BusinessException(400, "At least one agent must be specified (via agentIds, clusterIds, or tagIds)");
         }
 
-        DispatchEvidenceVerifier workflowVerifier = null;
-        DispatchEvidenceVerifier.PreparedEvidence preparedEvidence = null;
-        if (authority == DispatchAuthority.HUMAN_APPROVED) {
-            for (DispatchEvidenceVerifier verifier : evidenceVerifiers) {
-                if (verifier.supports() == authority && verifier.acceptsEvidence(evidenceRef)) {
-                    if (workflowVerifier != null) {
-                        throw new BusinessException(449, "派发授权证据不成立，已拒绝派发");
-                    }
-                    workflowVerifier = verifier;
-                }
-            }
-            if (workflowVerifier == null
-                    || (preparedEvidence = workflowVerifier.prepare(evidenceRef, userId)) == null) {
-                throw new BusinessException(449, "派发授权证据不成立，已拒绝派发");
-            }
-        }
-
-        String taskId = "task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-        int effectiveTimeout = request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : 3600;
-        List<TaskTargetSnapshot.Target> targets = new ArrayList<>();
+        targets = new ArrayList<>();
         for (String agentId : resolvedAgentIds.stream().sorted().toList()) {
             var identity = hostIdentityService.lock(agentId);
             if (!identity.active() || identity.generation() <= 0 || !agentRepository.existsById(agentId)
@@ -220,10 +284,15 @@ public class TaskServiceImpl implements TaskService {
             }
             targets.add(new TaskTargetSnapshot.Target(agentId, identity.generation()));
         }
+        }
+        String taskId = "task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        int effectiveTimeout = request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : 3600;
+        if (effectiveTimeout <= 0 || scriptType == null || scriptType.isBlank() || scriptType.length() > 32)
+            throw new BusinessException(400, "Invalid dispatch interpreter or timeout");
 
         // 唯一风险门禁在全部目标 generation 锁定及授权后执行，且在任何任务写入前执行。
         DispatchEvidenceVerifier.DispatchContext context = new DispatchEvidenceVerifier.DispatchContext(
-                scriptContent, userId, targets, effectiveTimeout, taskId, scriptType);
+                scriptContent, userId, targets, effectiveTimeout, taskId, scriptType, provenance);
         enforceRiskGate(scriptContent, userId, authority, evidenceRef,
                 workflowVerifier, preparedEvidence, context);
 
@@ -239,6 +308,7 @@ public class TaskServiceImpl implements TaskService {
         task.setSuccessCount(0);
         task.setFailedCount(0);
         task.setCreatedBy(userId);
+        task.setProvenanceJson(provenanceCodec.encode(provenance));
         task.setStartedAt(LocalDateTime.now());
         taskRepository.save(task);
         targetSnapshots.create(new TaskTargetSnapshot(task.getId(), targets));
@@ -258,6 +328,8 @@ public class TaskServiceImpl implements TaskService {
                 failedJob.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
                 failedJob.setTaskId(task.getId());
                 failedJob.setAgentId(agentId);
+                failedJob.setTargetGeneration(target.generation());
+                failedJob.setBoundRequired(provenance.resourceBound());
                 failedJob.setStatus(3); // failed
                 failedJob.setOutput("Agent not found");
                 failedJob.setFinishedAt(LocalDateTime.now());
@@ -273,6 +345,8 @@ public class TaskServiceImpl implements TaskService {
                 failedJob.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
                 failedJob.setTaskId(task.getId());
                 failedJob.setAgentId(agentId);
+                failedJob.setTargetGeneration(target.generation());
+                failedJob.setBoundRequired(provenance.resourceBound());
                 failedJob.setStatus(3); // failed
                 failedJob.setOutput("Agent is offline or not found");
                 failedJob.setFinishedAt(LocalDateTime.now());
@@ -285,6 +359,8 @@ public class TaskServiceImpl implements TaskService {
             job.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
             job.setTaskId(task.getId());
             job.setAgentId(agentId);
+            job.setTargetGeneration(target.generation());
+            job.setBoundRequired(provenance.resourceBound());
             job.setStatus(0);
             jobRepository.save(job);
 
@@ -309,9 +385,14 @@ public class TaskServiceImpl implements TaskService {
                     taskCounterService.applyJobResultInNewTransaction(capturedJob, 3);
                     return;
                 }
-                boolean dispatched = agentWebSocketHandler.dispatchJob(
-                        capturedAgentId, capturedJob, capturedScript, capturedTimeout);
-                if (!dispatched) {
+                var outcome = agentWebSocketHandler.dispatchJob(capturedAgentId, capturedJob, capturedScript,
+                        capturedTimeout, target.generation(), provenance.resourceBound());
+                if (outcome == null || outcome == AgentWebSocketHandler.DispatchOutcome.UNKNOWN) {
+                    // Unresolved transport or lost commit acknowledgement cannot be counted as failure.
+                    if (sendLedger != null) sendLedger.unknown(capturedJob.getId());
+                    return;
+                }
+                if (outcome == AgentWebSocketHandler.DispatchOutcome.NOT_SENT) {
                     log.warn("Agent {} not connected via WebSocket, marking job {} as failed",
                             capturedAgentId, capturedJob.getId());
                     capturedJob.setStatus(3); // failed
@@ -457,47 +538,11 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
-    @Transactional
     public void reportJobResult(JobResultRequest request, String agentId) {
-        Job job = jobRepository.findById(request.getJobId()).orElse(null);
-        if (job == null) {
-            log.warn("Ignoring result for unknown job {}: status={}, this may be a stale result from a reconnected agent",
-                    request.getJobId(), request.getStatus());
-            return;
-        }
-
-        if (agentId != null && !agentId.equals(job.getAgentId())) {
-            log.warn("Ignoring result for job {} submitted by agent {} (job belongs to {})",
-                    job.getId(), agentId, job.getAgentId());
-            return;
-        }
-
-        // Skip updating if job is already in a terminal state (timeout/failed/success)
-        if (job.getStatus() >= 2) {
-            log.info("Ignoring result for job {} which is already in terminal state {}",
-                    job.getId(), job.getStatus());
-            return;
-        }
-
-        // 没有状态的结果没有意义：原子 UPDATE 需要明确的终态，否则无法决定计数归属，
-        // 直接忽略，让 job 保持非终态交给超时看门狗收尾。
-        if (request.getStatus() == null) {
-            log.warn("Ignoring result for job {} without status", job.getId());
-            return;
-        }
-
-        // 原子终态化 job：status < 2 是竞争条件，同一 job 被并发回传两次时只有第一个线程
-        // 能改写该行（返回 1），后到的线程按返回值放弃，避免同一 job 被重复计数。
-        int finalized = jobRepository.finalizeJobAtomically(
-                job.getId(), request.getStatus(), request.getExitCode(), request.getOutput(),
-                LocalDateTime.now());
-        if (finalized == 0) {
-            log.info("Ignoring result for job {} which was already finalized by a concurrent report",
-                    job.getId());
-            return;
-        }
-
-        taskCounterService.applyJobResult(job.getTaskId(), request.getStatus());
+        // The HTTP protocol authenticates and locks identity before independent job/task mutation.
+        // Rejected evidence must never fall through to the historical unbound writer.
+        if (sendLedger == null) throw new BusinessException(503, "Job result protocol unavailable");
+        sendLedger.resultHttp(request, agentId);
     }
 
     @Override
@@ -530,12 +575,10 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
-    @Transactional
     public void timeoutStaleJobs() {
         // Find all running jobs (status=1)
         List<Job> runningJobs = jobRepository.findByStatus(1);
         LocalDateTime now = LocalDateTime.now();
-        int timedOutCount = 0;
 
         for (Job job : runningJobs) {
             if (job.getStartedAt() == null) continue;
@@ -548,59 +591,20 @@ public class TaskServiceImpl implements TaskService {
             LocalDateTime deadline = job.getStartedAt().plusSeconds(timeoutSeconds);
 
             if (now.isAfter(deadline)) {
-                job.setStatus(4); // timeout
-                job.setOutput((job.getOutput() != null ? job.getOutput() + "\n" : "") +
-                        "[SYSTEM] Job timed out after " + timeoutSeconds + " seconds");
-                job.setFinishedAt(now);
-                jobRepository.save(job);
-                timedOutCount++;
-                log.warn("Job {} on agent {} timed out (started={}, timeout={}s)",
-                        job.getId(), job.getAgentId(), job.getStartedAt(), timeoutSeconds);
-
-                taskCounterService.applyJobResult(job.getTaskId(), 4);
+                // Missing historical send identity is uncertainty too, never a local failure.
+                if (sendLedger == null) throw new BusinessException(503, "Job send protocol unavailable");
+                sendLedger.unknown(job.getId());
             }
-        }
-
-        if (timedOutCount > 0) {
-            log.info("Timeout watchdog: marked {} stale jobs as timed out", timedOutCount);
         }
     }
 
     @Override
-    @Transactional
     public void failRunningJobsForAgent(String agentId, String reason) {
         List<Job> runningJobs = jobRepository.findByAgentIdAndStatus(agentId, 1);
         List<Job> pendingJobs = jobRepository.findByAgentIdAndStatus(agentId, 0);
 
-        LocalDateTime now = LocalDateTime.now();
-        Set<String> affectedTaskIds = new java.util.HashSet<>();
-
-        for (Job job : runningJobs) {
-            job.setStatus(3); // failed
-            job.setOutput((job.getOutput() != null ? job.getOutput() + "\n" : "") +
-                    "[SYSTEM] " + reason);
-            job.setFinishedAt(now);
-            jobRepository.save(job);
-            taskCounterService.applyJobResult(job.getTaskId(), 3);
-            affectedTaskIds.add(job.getTaskId());
-            log.warn("Job {} failed due to agent {} disconnect", job.getId(), agentId);
-        }
-
-        for (Job job : pendingJobs) {
-            job.setStatus(3); // failed
-            job.setOutput("[SYSTEM] " + reason);
-            job.setFinishedAt(now);
-            jobRepository.save(job);
-            taskCounterService.applyJobResult(job.getTaskId(), 3);
-            affectedTaskIds.add(job.getTaskId());
-            log.warn("Pending job {} failed due to agent {} disconnect", job.getId(), agentId);
-        }
-
-        // 上面每个失败 job 都已原子累加计数，最后一个会把任务推到终态，无需再统一 recalibrate
-
-        if (!affectedTaskIds.isEmpty()) {
-            log.info("Agent {} disconnected: failed {} running + {} pending jobs across {} tasks",
-                    agentId, runningJobs.size(), pendingJobs.size(), affectedTaskIds.size());
-        }
+        if (sendLedger == null) throw new BusinessException(503, "Job send protocol unavailable");
+        for (Job job : runningJobs) sendLedger.unknown(job.getId());
+        for (Job job : pendingJobs) sendLedger.unknown(job.getId());
     }
 }

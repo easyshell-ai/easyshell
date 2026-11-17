@@ -1,0 +1,39 @@
+-- Unified root/child sessions. No participant/topic/consultation/budget placeholders.
+CREATE TABLE resource_ai_agent (id VARCHAR(64) NOT NULL PRIMARY KEY,resource_type VARCHAR(16) NOT NULL,resource_id VARCHAR(64) NOT NULL,resource_generation BIGINT NOT NULL,display_name VARCHAR(128) NOT NULL,template_key VARCHAR(50) NOT NULL,archived BOOLEAN NOT NULL DEFAULT FALSE,created_at DATETIME(6) NOT NULL,CONSTRAINT uk_resource_ai_identity UNIQUE(resource_type,resource_id,resource_generation),CONSTRAINT ck_resource_ai_generation CHECK((resource_type='HOST' AND resource_generation>0) OR (resource_type='CLUSTER' AND resource_generation=0))) ENGINE=InnoDB;
+ALTER TABLE ai_chat_session ADD COLUMN resource_agent_id VARCHAR(64) NULL;
+ALTER TABLE ai_chat_session ADD CONSTRAINT fk_ai_chat_session_resource FOREIGN KEY(resource_agent_id) REFERENCES resource_ai_agent(id) ON DELETE RESTRICT ON UPDATE RESTRICT;
+CREATE INDEX idx_ai_chat_session_resource ON ai_chat_session(resource_agent_id);
+ALTER TABLE ai_chat_session ADD COLUMN workspace_cluster_id BIGINT NULL;
+CREATE INDEX idx_chat_session_workspace ON ai_chat_session(workspace_cluster_id,updated_at);
+ALTER TABLE ai_chat_session ADD COLUMN archived_at DATETIME(6) NULL;
+ALTER TABLE ai_chat_message ADD COLUMN server_tool_results_json MEDIUMTEXT NULL;
+ALTER TABLE ai_chat_message ADD COLUMN server_target_refs_json MEDIUMTEXT NULL;
+-- No parent FK: released history may already reference a missing parent. Do not invent it.
+CREATE INDEX idx_chat_session_parent ON ai_chat_session(parent_session_id);
+ALTER TABLE agent_definitions DROP COLUMN max_iterations;
+CREATE TABLE ai_chat_run_snapshot (run_order BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,run_id VARCHAR(64) NOT NULL,session_id VARCHAR(64) NOT NULL,status VARCHAR(32) NOT NULL,oldest_sequence BIGINT NOT NULL,latest_sequence BIGINT NOT NULL,content LONGTEXT NOT NULL,content_truncated BOOLEAN NOT NULL,events_json LONGTEXT NOT NULL,finished BOOLEAN NOT NULL,assistant_message_id BIGINT NULL,created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),CONSTRAINT uk_chat_run_recovery_id UNIQUE(run_id),CONSTRAINT ck_chat_run_recovery_watermark CHECK(latest_sequence>=0 AND oldest_sequence>=1 AND oldest_sequence<=latest_sequence+1));
+CREATE INDEX idx_chat_run_recovery_session ON ai_chat_run_snapshot(session_id,created_at,run_order);
+CREATE TABLE ai_chat_attachment (id VARCHAR(36) NOT NULL PRIMARY KEY,original_name VARCHAR(255) NOT NULL,media_type VARCHAR(100) NOT NULL,size_bytes BIGINT NOT NULL,uploader_user_id BIGINT NOT NULL,session_id VARCHAR(64) NULL,message_id BIGINT NULL,extracted_text MEDIUMTEXT NOT NULL,created_at TIMESTAMP(6) NOT NULL,CONSTRAINT ck_chat_attachment_size CHECK(size_bytes>0),CONSTRAINT ck_chat_attachment_binding CHECK(message_id IS NULL OR session_id IS NOT NULL));
+CREATE INDEX idx_chat_attachment_session ON ai_chat_attachment(session_id,created_at);
+CREATE INDEX idx_chat_attachment_message ON ai_chat_attachment(message_id,created_at);
+CREATE TABLE ai_chat_actual_usage (invocation_id VARCHAR(128) NOT NULL PRIMARY KEY,session_id VARCHAR(64) NOT NULL,agent_identity_id VARCHAR(64) NULL,provider VARCHAR(256) NULL,model VARCHAR(256) NULL,started_at DATETIME(6) NOT NULL,outcome VARCHAR(16) NOT NULL,input_tokens BIGINT NULL,output_tokens BIGINT NULL,CONSTRAINT ck_chat_actual_usage_outcome CHECK(outcome IN ('RUNNING','REPORTED','UNKNOWN','NOT_SENT')),CONSTRAINT ck_chat_actual_usage_tokens CHECK((outcome='REPORTED' AND input_tokens IS NOT NULL AND output_tokens IS NOT NULL AND input_tokens>=0 AND output_tokens>=0 AND input_tokens<=9223372036854775807-output_tokens) OR (outcome<>'REPORTED' AND input_tokens IS NULL AND output_tokens IS NULL)));
+CREATE INDEX idx_chat_actual_usage_time ON ai_chat_actual_usage(started_at,invocation_id);
+CREATE INDEX idx_chat_actual_usage_session ON ai_chat_actual_usage(session_id,started_at);
+CREATE INDEX idx_chat_actual_usage_agent ON ai_chat_actual_usage(agent_identity_id,started_at);
+-- STARTED includes interruption/uncertainty: it is never made sendable by recovery.
+CREATE TABLE ai_resource_tool_call (invocation_id VARCHAR(128) NOT NULL PRIMARY KEY,intent_digest VARCHAR(64) NOT NULL,state VARCHAR(16) NOT NULL,result_text MEDIUMTEXT NULL,created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),CONSTRAINT ck_resource_tool_call_state CHECK(state IN ('STARTED','SUCCEEDED')),CONSTRAINT ck_resource_tool_call_result CHECK(state<>'STARTED' OR result_text IS NULL));
+-- Reservations survive process loss; UNKNOWN never permits redispatch. Only digests are stored.
+CREATE TABLE ai_chat_submission (
+    user_id BIGINT NOT NULL,
+    key_digest VARCHAR(64) NOT NULL,
+    request_digest VARCHAR(64) NOT NULL,
+    state VARCHAR(16) NOT NULL,
+    run_id VARCHAR(64) NULL,
+    session_id VARCHAR(64) NULL,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    CONSTRAINT pk_chat_submission PRIMARY KEY (user_id, key_digest),
+    CONSTRAINT ck_chat_submission_state CHECK (
+        (state = 'UNKNOWN' AND run_id IS NULL AND session_id IS NULL)
+        OR (state = 'ASSOCIATED' AND run_id IS NOT NULL AND session_id IS NOT NULL)
+    )
+);

@@ -70,3 +70,41 @@ export function getAvailableTools(): Promise<ApiResponse<AvailableTool[]>> {
 export function getAvailableProviders(): Promise<ApiResponse<AvailableProvider[]>> {
   return request.get('/agents/available-providers');
 }
+
+export type WorkspaceAgentKey = 'expert' | 'operations' | 'security';
+
+export interface WorkspaceAgentEdit {
+  displayName: string;
+  systemPrompt: string;
+  modelProvider: string | null;
+  modelName: string | null;
+}
+
+export interface WorkspaceAgentSlot extends WorkspaceAgentEdit {
+  key: WorkspaceAgentKey;
+  canBePrimary: boolean;
+  canBeSubagent: boolean;
+}
+
+export interface WorkspaceAgentSettings {
+  slots: WorkspaceAgentSlot[];
+  defaultAgentKey: WorkspaceAgentKey;
+  legacyRoleMapping: Record<string, WorkspaceAgentKey>;
+  legacyExecutionIntegrated: boolean;
+}
+
+export function getAgentDefaults(): Promise<ApiResponse<WorkspaceAgentSettings>> {
+  return request.get('/agents/defaults');
+}
+
+export function saveAgentDefault(key: WorkspaceAgentKey, data: WorkspaceAgentEdit): Promise<ApiResponse<WorkspaceAgentSlot>> {
+  return request.put(`/agents/defaults/${key}`, data);
+}
+
+export function resetAgentDefault(key: WorkspaceAgentKey): Promise<ApiResponse<WorkspaceAgentSlot>> {
+  return request.post(`/agents/defaults/${key}/reset`);
+}
+
+export function selectDefaultAgent(key: WorkspaceAgentKey): Promise<ApiResponse<null>> {
+  return request.put('/agents/default-selection', { key });
+}

@@ -29,6 +29,8 @@ public class DispatchConfirmation {
     @Lob @Column(name = "script_preview", nullable = false, columnDefinition = "MEDIUMTEXT") private String scriptPreview;
     @Column(name = "timeout_seconds", nullable = false) private Integer timeoutSeconds;
     @Column(name = "intent_hmac", nullable = false, length = 64) private String intentHmac;
+    @Column(name = "signature_version", nullable = false, updatable = false) private Integer signatureVersion = 1;
+    @Lob @Column(name = "provenance_json", columnDefinition = "MEDIUMTEXT", updatable = false) private String provenanceJson;
     @Column(name = "risk_level", nullable = false, length = 16) private String riskLevel;
     @Column(nullable = false, length = 16) private String status;
     @Column(name = "created_at", nullable = false) private LocalDateTime createdAt;

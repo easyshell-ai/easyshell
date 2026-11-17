@@ -24,6 +24,29 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AiChatControllerHeartbeatTest {
+    @Test void initialAndMidstreamCursorGapsUseResetWithoutAnEventId() {
+        AiChatService service = mock(AiChatService.class);
+        AiChatController controller = new AiChatController(service, mock(AiExecutionService.class),
+                mock(PlanConfirmationManager.class), mock(AiIterationMessageRepository.class),
+                mock(com.easyshell.server.ai.service.AiChatSubmissionService.class));
+        Authentication auth = mock(Authentication.class);
+        when(auth.getPrincipal()).thenReturn(1L);
+        for (boolean synchronous : new boolean[] {true, false}) {
+            reset(service);
+            if (synchronous) when(service.runEvents("run", 1L, 1L))
+                    .thenThrow(new com.easyshell.server.common.exception.BusinessException(409, "gap"));
+            else when(service.runEvents("run", 1L, 1L))
+                    .thenReturn(Flux.error(new com.easyshell.server.common.exception.BusinessException(409, "gap")));
+            var result = controller.runEvents("run", 1, null, auth).getBody()
+                    .collectList().block(Duration.ofSeconds(2));
+            assertThat(result).singleElement().satisfies(event -> {
+                assertThat(event.event()).isEqualTo("reset");
+                assertThat(event.id()).isNull();
+                assertThat(event.data().path("code").asText()).isEqualTo("EVENT_GAP");
+            });
+            verify(service, times(1)).runEvents("run", 1L, 1L);
+        }
+    }
     @Test
     void slowStreamEmitsCommentsAndPreservesEventsAndCompletion() {
         AgentEvent content = AgentEvent.builder().type(AgentEvent.Type.CONTENT).content("hello").build();
@@ -86,7 +109,8 @@ class AiChatControllerHeartbeatTest {
     void globalAndResourceRequestsUseTheSameTransport() {
         AiChatService service = mock(AiChatService.class);
         AiChatController controller = new AiChatController(service, mock(AiExecutionService.class),
-                mock(PlanConfirmationManager.class), mock(AiIterationMessageRepository.class));
+                mock(PlanConfirmationManager.class), mock(AiIterationMessageRepository.class),
+                mock(com.easyshell.server.ai.service.AiChatSubmissionService.class));
         Authentication auth = mock(Authentication.class);
         HttpServletRequest http = mock(HttpServletRequest.class);
         when(auth.getPrincipal()).thenReturn(1L);
@@ -101,7 +125,10 @@ class AiChatControllerHeartbeatTest {
             assertThat(response.getHeaders().getFirst("X-Accel-Buffering")).isEqualTo("no");
             source.tryEmitNext(done);
             source.tryEmitComplete();
-            assertThat(response.getBody().collectList().block(Duration.ofSeconds(2)))
+            assertThat(response.getBody()).isInstanceOf(Flux.class);
+            @SuppressWarnings("unchecked")
+            Flux<ServerSentEvent<AgentEvent>> body = (Flux<ServerSentEvent<AgentEvent>>) response.getBody();
+            assertThat(body.collectList().block(Duration.ofSeconds(2)))
                     .singleElement().satisfies(event -> assertThat(event.data()).isSameAs(done));
         }
     }

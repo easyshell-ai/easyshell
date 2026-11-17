@@ -5,14 +5,14 @@ import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
 @Configuration
+@org.springframework.context.annotation.Profile("!workspace-final")
 @EnableJpaAuditing
 @EnableJpaRepositories(basePackages = {
         "com.easyshell.server.repository",
         "com.easyshell.server.ai.repository",
+        "com.easyshell.server.ai.attachment.repository",
         "com.easyshell.server.ai.agent",
-        "com.easyshell.server.ai.resource",
-        "com.easyshell.server.ai.team.repository",
-        "com.easyshell.server.ai.team.credential"
+        "com.easyshell.server.ai.resource"
 })
 public class JpaConfig {
 }

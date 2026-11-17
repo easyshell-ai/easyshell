@@ -31,19 +31,19 @@ public final class ScopedResourceReader {
     }
 
     public List<HostView> listHosts(AiToolContext context) {
-        return access.read(context, this::loadHosts);
+        return access.readBound(context, () -> loadHosts(context));
     }
 
     public List<HostView> listHostsByStatus(AiToolContext context, int status) {
-        return access.read(context, scope -> {
+        return access.readBound(context, () -> {
             if (status < 0 || status > 2) throw new BusinessException(400, "Invalid host status");
-            return loadHosts(scope).stream().filter(host -> Integer.valueOf(status).equals(host.status())).toList();
+            return loadHosts(context).stream().filter(host -> Integer.valueOf(status).equals(host.status())).toList();
         });
     }
 
     public HostTagsView getHostTags(AiToolContext context, String agentId) {
-        return access.read(context, scope -> {
-            access.requireHost(scope, agentId);
+        return access.readBound(context, () -> {
+            ResourceScopes.requireHost(context.scope(), agentId);
             loadHost(agentId);
             List<String> names = hostTags.findByAgentId(agentId).stream().map(relation -> {
                 if (!agentId.equals(relation.getAgentId()) || relation.getTagId() == null) {
@@ -57,8 +57,8 @@ public final class ScopedResourceReader {
     }
 
     public StatsView getDashboardStats(AiToolContext context) {
-        return access.read(context, scope -> {
-            List<HostView> inventory = loadHosts(scope);
+        return access.readBound(context, () -> {
+            List<HostView> inventory = loadHosts(context);
             return new StatsView(inventory.size(), count(inventory, 1), count(inventory, 0),
                     count(inventory, 2), average(inventory.stream().map(HostView::cpuUsage).toList()),
                     average(inventory.stream().map(HostView::memUsage).toList()),
@@ -67,16 +67,16 @@ public final class ScopedResourceReader {
     }
 
     public List<ClusterView> listClusters(AiToolContext context) {
-        return access.read(context, scope -> List.of(loadCluster(scope, Long.valueOf(scope.resourceId()))));
+        return access.read(context, scope -> List.of(loadCluster(context, scope, Long.valueOf(scope.resourceId()))));
     }
 
     public ClusterView getClusterDetail(AiToolContext context, Long id) {
-        return access.read(context, scope -> loadCluster(scope, id));
+        return access.read(context, scope -> loadCluster(context, scope, id));
     }
 
-    private List<HostView> loadHosts(ResourceScope scope) {
+    private List<HostView> loadHosts(AiToolContext context) {
         // Exact lookups preserve completeness; an empty scope performs no host query.
-        return scope.hosts().stream().map(target -> {
+        return ResourceScopes.selectedHosts(context.scope()).stream().map(target -> {
             Agent host = loadHost(target.hostId());
             return new HostView(host.getId(), target.generation(), host.getHostname(), host.getIp(),
                     host.getOs(), host.getArch(), host.getStatus(), finite(host.getCpuUsage()),
@@ -90,12 +90,13 @@ public final class ScopedResourceReader {
         return host;
     }
 
-    private ClusterView loadCluster(ResourceScope scope, Long id) {
+    private ClusterView loadCluster(AiToolContext context, ResourceScope scope, Long id) {
         access.requireCluster(scope, id);
         var cluster = clusters.findById(id).orElseThrow(() -> new BusinessException(409, "Scoped cluster unavailable"));
         if (!id.equals(cluster.getId())) throw new BusinessException(409, "Scoped cluster identity mismatch");
-        return new ClusterView(cluster.getId(), cluster.getName(), cluster.getDescription(), scope.hosts().size(),
-                scope.hosts().stream().map(host -> new MemberView(host.hostId(), host.generation())).toList());
+        var selected = ResourceScopes.selectedHosts(context.scope());
+        return new ClusterView(cluster.getId(), cluster.getName(), cluster.getDescription(), selected.size(),
+                selected.stream().map(host -> new MemberView(host.hostId(), host.generation())).toList());
     }
 
     private long count(List<HostView> inventory, int status) {

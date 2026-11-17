@@ -3,7 +3,6 @@ package com.easyshell.server.ai.security;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
-import com.easyshell.server.ai.team.entity.TeamTypes.SessionMode;
 import com.easyshell.server.common.exception.BusinessException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -71,17 +70,13 @@ public class AiLegacySessionWriterTest {
     public static AiChatSession fenced(String kind) {
         AiChatSession session = new AiChatSession(); session.setId("s"); session.setUserId(1L);
         switch (kind) {
-            case "group" -> session.setMode(SessionMode.GROUP);
-            case "schema" -> session.setTeamSchemaVersion(1);
-            case "enabled" -> session.setTeamEnabledAt(LocalDateTime.now());
             case "archived" -> session.setArchivedAt(LocalDateTime.now());
-            case "unknown" -> session.setMode(null);
             default -> throw new IllegalArgumentException(kind);
         }
         return session;
     }
 
-    @ParameterizedTest @ValueSource(strings = {"group", "schema", "enabled", "archived", "unknown"})
+    @ParameterizedTest @ValueSource(strings = {"archived"})
     void messageAndBackgroundWritersRejectFencedSessionAfterLock(String kind) {
         when(sessions.findByIdForUpdate("s")).thenReturn(Optional.of(fenced(kind)));
         assertThatThrownBy(() -> writer.saveMessage("s", "assistant", "late", null, null))
@@ -94,6 +89,19 @@ public class AiLegacySessionWriterTest {
                 .isInstanceOf(BusinessException.class);
         verifyNoInteractions(messages);
         verify(sessions, never()).save(any());
+    }
+
+    @Test void trustedDelegationCanStillPersistChildPromptAndAssistantResponse() {
+        AiChatSession child = new AiChatSession(); child.setId("s"); child.setParentSessionId("parent");
+        when(sessions.findByIdForUpdate("s")).thenReturn(Optional.of(child));
+        when(messages.countBySessionId("s")).thenReturn(2L);
+        writer.saveMessage("s", "user", "delegated task", null, null);
+        writer.saveMessage("s", "assistant", "delegated result", null, null);
+        verify(messages).save(argThat(message -> "user".equals(message.getRole())
+                && "delegated task".equals(message.getContent())));
+        verify(messages).save(argThat(message -> "assistant".equals(message.getRole())
+                && "delegated result".equals(message.getContent())));
+        assertThat(child.getMessageCount()).isEqualTo(2);
     }
 
     @Test void directAssistantUpdatesCountUnderSameLockedSession() {

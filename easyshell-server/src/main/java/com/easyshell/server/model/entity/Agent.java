@@ -1,11 +1,14 @@
 package com.easyshell.server.model.entity;
 
 import jakarta.persistence.*;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
+import java.time.Duration;
 
 @Getter
 @Setter
@@ -64,6 +67,13 @@ public class Agent extends BaseEntity {
 
     @Column(name = "last_heartbeat")
     private LocalDateTime lastHeartbeat;
+
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public Long getLastHeartbeatAgeSeconds() {
+        return lastHeartbeat == null ? null : Duration.between(lastHeartbeat, LocalDateTime.now()).getSeconds();
+    }
 
     @Column(name = "cpu_usage")
     private Double cpuUsage;

@@ -33,7 +33,10 @@ public class GlobalExceptionHandler {
         log.warn("Business exception: {}", e.getMessage());
         R<Void> body = R.fail(e.getCode(), e.getMessage());
         HttpStatus status = resolveStatus(e.getCode());
-        return ResponseEntity.status(status).body(body);
+        // Pre-stream failures are JSON errors even when the caller accepts SSE only.
+        // Without an explicit type, MVC tries to negotiate the error envelope as SSE.
+        return ResponseEntity.status(status)
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).body(body);
     }
 
     @ExceptionHandler(AuthorizationDeniedException.class)

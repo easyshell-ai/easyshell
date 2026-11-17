@@ -12,6 +12,12 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
@@ -59,19 +65,27 @@ public class CopilotResponsesChatModel implements ChatModel {
     @Override
     public ChatResponse call(Prompt prompt) {
         StringBuilder fullText = new StringBuilder();
-        stream(prompt).doOnNext(chunk -> {
-            if (chunk.getResult() != null && chunk.getResult().getOutput() != null
-                    && chunk.getResult().getOutput().getText() != null) {
-                fullText.append(chunk.getResult().getOutput().getText());
+        Map<String, ToolOutput> calls = new LinkedHashMap<>();
+        ChatResponse last = stream(prompt).doOnNext(chunk -> {
+            AssistantMessage output = chunk.getResult().getOutput();
+            if (output.getText() != null) fullText.append(output.getText());
+            for (var call : output.getToolCalls()) {
+                ToolOutput tool = calls.computeIfAbsent(call.id(), id -> new ToolOutput(id, call.name()));
+                if (!call.name().isEmpty()) tool.name = call.name();
+                tool.arguments.append(call.arguments());
             }
         }).blockLast();
-
-        AssistantMessage msg = new AssistantMessage(fullText.toString());
-        return new ChatResponse(List.of(new Generation(msg)));
+        AssistantMessage msg = AssistantMessage.builder().content(fullText.toString())
+                .toolCalls(calls.values().stream().map(tool -> tool.chunk(tool.arguments.toString())).toList()).build();
+        return new ChatResponse(List.of(new Generation(msg, last.getResult().getMetadata())), last.getMetadata());
     }
 
     @Override
     public Flux<ChatResponse> stream(Prompt prompt) {
+        return Flux.defer(() -> streamRequest(prompt));
+    }
+
+    private Flux<ChatResponse> streamRequest(Prompt prompt) {
         ObjectNode requestBody = buildRequestBody(prompt);
         String requestJson;
         try {
@@ -82,6 +96,7 @@ public class CopilotResponsesChatModel implements ChatModel {
 
         log.debug("Copilot Responses API request to {}/responses: model={}", baseUrl, model);
 
+        ResponseState state = new ResponseState();
         return webClient.post()
                 .uri("/responses")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -89,77 +104,141 @@ public class CopilotResponsesChatModel implements ChatModel {
                 .retrieve()
                 .onStatus(status -> status.isError(), response -> response.releaseBody()
                         .thenReturn(new ResponsesApiException("Copilot Responses API HTTP request failed")))
-                .bodyToFlux(String.class)
-                .flatMap(this::parseSSELine)
+                .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
+                .concatMap(event -> parseEvent(event.data(), state))
+                .concatWith(Flux.defer(() -> state.completed ? Flux.empty()
+                        : Flux.error(new ResponsesApiException("Copilot Responses API stream ended before completion"))))
                 // Neither exception messages nor causes may retain upstream response bodies.
                 .onErrorMap(e -> e instanceof ResponsesApiException ? e
                         : new ResponsesApiException("Copilot Responses API stream failed"));
     }
 
-    private Flux<ChatResponse> parseSSELine(String line) {
-        if (line == null || line.isBlank()) return Flux.empty();
-
-        String trimmed = line.trim();
-
-        if (trimmed.startsWith("event:")) return Flux.empty();
-
-        String data;
-        if (trimmed.startsWith("data:")) {
-            data = trimmed.substring(5).trim();
-        } else {
-            data = trimmed;
-        }
-
-        if (data.isEmpty() || "[DONE]".equals(data)) return Flux.empty();
-
+    private Flux<ChatResponse> parseEvent(String data, ResponseState state) {
+        if (data == null || data.isBlank() || "[DONE]".equals(data.trim())) return Flux.empty();
         try {
             JsonNode event = objectMapper.readTree(data);
             String eventType = event.path("type").asText("");
-
-            return switch (eventType) {
-                case "response.output_text.delta" -> {
-                    String delta = event.path("delta").asText("");
-                    if (!delta.isEmpty()) {
-                        AssistantMessage msg = new AssistantMessage(delta);
-                        yield Flux.just(new ChatResponse(List.of(new Generation(msg))));
-                    }
-                    yield Flux.empty();
+            List<ChatResponse> chunks = new ArrayList<>();
+            if (state.completed) throw new ResponsesApiException("Copilot Responses API event after completion");
+            switch (eventType) {
+                case "response.output_text.delta" -> state.text(event, event.path("delta").asText(""), false, chunks);
+                case "response.output_text.done" -> state.text(event, event.path("text").asText(""), true, chunks);
+                case "response.output_item.added", "response.output_item.done" -> state.item(event.path("item"),
+                        event.path("output_index").asInt(0), chunks);
+                case "response.function_call_arguments.delta", "response.function_call_arguments.done" -> {
+                    ToolOutput tool = state.items.get(event.path("item_id").asText());
+                    if (tool == null) throw new ResponsesApiException("Copilot Responses API unknown tool item");
+                    state.arguments(tool, event.path(eventType.endsWith(".done") ? "arguments" : "delta").asText(""),
+                            eventType.endsWith(".done"), chunks);
                 }
-                case "response.output_item.added" -> {
-                    JsonNode item = event.path("item");
-                    String itemType = item.path("type").asText("");
-                    if ("function_call".equals(itemType)) {
-                        String callId = item.path("call_id").asText("");
-                        String name = item.path("name").asText("");
-                        var toolCall = new AssistantMessage.ToolCall(callId, "function", name, "");
-                        AssistantMessage msg = AssistantMessage.builder()
-                                .content("")
-                                .toolCalls(List.of(toolCall))
-                                .build();
-                        yield Flux.just(new ChatResponse(List.of(new Generation(msg))));
+                case "response.failed", "response.incomplete", "response.cancelled", "error" ->
+                        throw new ResponsesApiException("Copilot Responses API response failed");
+                case "response.completed" -> {
+                    JsonNode response = event.path("response");
+                    if (response.hasNonNull("error") || (response.has("status")
+                            && !"completed".equals(response.path("status").asText()))) {
+                        throw new ResponsesApiException("Copilot Responses API response failed");
                     }
-                    yield Flux.empty();
+                    int index = 0;
+                    for (JsonNode item : response.path("output")) state.item(item, index++, chunks);
+                    var metadata = ChatResponseMetadata.builder().id(response.path("id").asText(""))
+                            .model(response.path("model").asText(model));
+                    JsonNode usage = response.path("usage");
+                    if (usage.isObject()) metadata.usage(new DefaultUsage(usage.path("input_tokens").asInt(0),
+                            usage.path("output_tokens").asInt(0), usage.path("total_tokens").asInt(
+                                    usage.path("input_tokens").asInt(0) + usage.path("output_tokens").asInt(0)),
+                            objectMapper.convertValue(usage, Map.class)));
+                    chunks.add(new ChatResponse(List.of(new Generation(new AssistantMessage(""),
+                            ChatGenerationMetadata.builder().finishReason(state.calls.isEmpty() ? "stop" : "tool_calls").build())),
+                            metadata.build()));
+                    state.completed = true;
                 }
-                case "response.function_call_arguments.delta" -> {
-                    String argsDelta = event.path("delta").asText("");
-                    if (!argsDelta.isEmpty()) {
-                        String itemId = event.path("item_id").asText("");
-                        var toolCall = new AssistantMessage.ToolCall(itemId, "function", "", argsDelta);
-                        AssistantMessage msg = AssistantMessage.builder()
-                                .content("")
-                                .toolCalls(List.of(toolCall))
-                                .build();
-                        yield Flux.just(new ChatResponse(List.of(new Generation(msg))));
-                    }
-                    yield Flux.empty();
-                }
-                case "response.failed", "error" -> Flux.error(
-                        new ResponsesApiException("Copilot Responses API response failed"));
-                case "response.completed" -> Flux.empty();
-                default -> Flux.empty();
-            };
+                default -> { }
+            }
+            return Flux.fromIterable(chunks);
         } catch (Exception e) {
             return Flux.error(new ResponsesApiException("Copilot Responses API event is invalid"));
+        }
+    }
+
+    private static ChatResponse chunk(String text, List<AssistantMessage.ToolCall> calls) {
+        return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content(text).toolCalls(calls).build())));
+    }
+
+    private static String remainder(StringBuilder emitted, String value) {
+        if (!value.startsWith(emitted.toString())) {
+            throw new ResponsesApiException("Copilot Responses API inconsistent final output");
+        }
+        return value.substring(emitted.length());
+    }
+
+    private static final class ToolOutput {
+        final String id;
+        String name;
+        final StringBuilder arguments = new StringBuilder();
+
+        ToolOutput(String id, String name) { this.id = id; this.name = name; }
+
+        AssistantMessage.ToolCall chunk(String args) {
+            return new AssistantMessage.ToolCall(id, "function", name, args);
+        }
+    }
+
+    /** Created inside defer: neither concurrent requests nor repeat subscriptions share item IDs. */
+    private static final class ResponseState {
+        final Map<String, ToolOutput> items = new HashMap<>();
+        final Map<String, ToolOutput> calls = new LinkedHashMap<>();
+        final Map<String, StringBuilder> texts = new HashMap<>();
+        final Map<String, Integer> outputIndexes = new HashMap<>();
+        boolean completed;
+
+        void text(JsonNode event, String value, boolean full, List<ChatResponse> chunks) {
+            String itemId = event.path("item_id").asText("");
+            int index = event.path("output_index").asInt(outputIndexes.getOrDefault(itemId, 0));
+            String key = index + ":" + event.path("content_index").asInt(0);
+            StringBuilder emitted = texts.computeIfAbsent(key, ignored -> new StringBuilder());
+            String delta = full ? remainder(emitted, value) : value;
+            emitted.append(delta);
+            if (!delta.isEmpty()) chunks.add(chunk(delta, List.of()));
+        }
+
+        void arguments(ToolOutput tool, String value, boolean full, List<ChatResponse> chunks) {
+            String delta = full ? remainder(tool.arguments, value) : value;
+            tool.arguments.append(delta);
+            if (!delta.isEmpty()) chunks.add(chunk("", List.of(tool.chunk(delta))));
+        }
+
+        void item(JsonNode item, int index, List<ChatResponse> chunks) {
+            String itemId = item.path("id").asText("");
+            outputIndexes.put(itemId, index);
+            if ("function_call".equals(item.path("type").asText())) {
+                String callId = item.path("call_id").asText("");
+                String name = item.path("name").asText("");
+                if (callId.isEmpty() || name.isEmpty()) {
+                    throw new ResponsesApiException("Copilot Responses API invalid tool item");
+                }
+                ToolOutput tool = calls.get(callId);
+                if (tool == null) {
+                    tool = new ToolOutput(callId, name);
+                    calls.put(callId, tool);
+                    chunks.add(chunk("", List.of(tool.chunk(""))));
+                }
+                items.put(itemId, tool);
+                if (!item.path("arguments").asText("").isEmpty()) {
+                    arguments(tool, item.path("arguments").asText(), true, chunks);
+                }
+            } else if ("message".equals(item.path("type").asText())) {
+                int contentIndex = 0;
+                for (JsonNode part : item.path("content")) {
+                    if ("output_text".equals(part.path("type").asText())) {
+                        StringBuilder emitted = texts.computeIfAbsent(index + ":" + contentIndex, ignored -> new StringBuilder());
+                        String delta = remainder(emitted, part.path("text").asText(""));
+                        emitted.append(delta);
+                        if (!delta.isEmpty()) chunks.add(chunk(delta, List.of()));
+                    }
+                    contentIndex++;
+                }
+            }
         }
     }
 
@@ -176,6 +255,26 @@ public class CopilotResponsesChatModel implements ChatModel {
         body.put("stream", true);
         body.put("store", false);
         if (maxOutputTokens != null) body.put("max_output_tokens", maxOutputTokens);
+        if (prompt.getOptions() instanceof ToolCallingChatOptions options
+                && options.getToolCallbacks() != null && !options.getToolCallbacks().isEmpty()) {
+            ArrayNode tools = body.putArray("tools");
+            for (var callback : options.getToolCallbacks()) {
+                var definition = callback.getToolDefinition();
+                ObjectNode tool = tools.addObject();
+                tool.put("type", "function");
+                tool.put("name", definition.name());
+                tool.put("description", definition.description());
+                // Spring tool schemas can contain optional fields; preserve their declared semantics.
+                tool.put("strict", false);
+                try {
+                    JsonNode schema = objectMapper.readTree(definition.inputSchema());
+                    if (schema == null || !schema.isObject()) throw new IllegalArgumentException();
+                    tool.set("parameters", schema);
+                } catch (Exception e) {
+                    throw new ResponsesApiException("Copilot Responses API invalid tool schema");
+                }
+            }
+        }
 
         ArrayNode input = objectMapper.createArrayNode();
         List<Message> messages = prompt.getInstructions();

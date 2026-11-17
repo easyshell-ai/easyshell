@@ -46,7 +46,7 @@ class DagExecutorCancellationTest {
     @Test
     void singleThreadPoolExecutesStepWithoutSubmittingItsChildToSamePool() throws Exception {
         Fixture f = new Fixture();
-        when(f.engine.executeAsSubAgent(any(), anyString(), any(), anyLong(), any())).thenReturn("result");
+        when(f.engine.delegateSubAgent(any(), anyString(), anyString(), any(OrchestratorRequest.class))).thenReturn("result");
         ExecutorService root = Executors.newSingleThreadExecutor();
         try {
             f.run.start(root, () -> f.dag.executeDag(f.plan, f.request, f.sink, f.cancelled));
@@ -63,7 +63,7 @@ class DagExecutorCancellationTest {
         CountDownLatch release = new CountDownLatch(1);
         f.step.setTimeoutSec(1);
         f.step.setOnFailure("goto:0");
-        when(f.engine.executeAsSubAgent(any(), anyString(), any(), anyLong(), any())).thenAnswer(invocation -> {
+        when(f.engine.delegateSubAgent(any(), anyString(), anyString(), any(OrchestratorRequest.class))).thenAnswer(invocation -> {
             entered.countDown();
             if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("release timeout");
             return "late";
@@ -80,7 +80,7 @@ class DagExecutorCancellationTest {
             f.run.quiescence().get(3, TimeUnit.SECONDS);
             assertThat(f.step.getResult()).isNull();
             assertThat(f.step.getStatus()).isEqualTo("timed_out");
-            verify(f.engine, times(1)).executeAsSubAgent(any(), anyString(), any(), anyLong(), any());
+            verify(f.engine, times(1)).delegateSubAgent(any(), anyString(), anyString(), any(OrchestratorRequest.class));
         } finally { release.countDown(); root.shutdownNow(); f.shutdown(); }
     }
 
@@ -105,6 +105,9 @@ class DagExecutorCancellationTest {
             run.onCancel(() -> cancelled.set(true));
             dag = new DagExecutor(engine, mock(ChatModelFactory.class), agents,
                     mock(ConditionEvaluator.class), new PlanConfirmationManager(), config, null);
+            var settings = mock(com.easyshell.server.ai.agent.AgentDefinitionSettingsService.class);
+            when(settings.resolve("operations")).thenReturn(com.easyshell.server.ai.agent.AgentDefinitionCatalog.defaults("operations"));
+            dag.setAgentExecutionResolver(new com.easyshell.server.ai.agent.AgentExecutionResolver(settings));
         }
         void shutdown() {
             ((ExecutorService) org.springframework.test.util.ReflectionTestUtils.getField(dag, "dagExecutor")).shutdownNow();

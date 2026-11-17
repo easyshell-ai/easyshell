@@ -59,7 +59,7 @@ class OrchestratorEngineConfirmationTest {
         engine = (OrchestratorEngine) constructor.newInstance(args);
         ChatModel model = mock(ChatModel.class);
         dependencies.put(ChatModel.class, model);
-        when(((ChatModelFactory) dependencies.get(ChatModelFactory.class)).getChatModel(any(), any())).thenReturn(model);
+        when(((ChatModelFactory) dependencies.get(ChatModelFactory.class)).resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "openai", "test-model"));
         executor = (PlanExecutor) dependencies.get(PlanExecutor.class);
         AgenticConfigService config = (AgenticConfigService) dependencies.get(AgenticConfigService.class);
         when(config.getBoolean(eq("ai.sop.enabled"), anyBoolean())).thenReturn(true);

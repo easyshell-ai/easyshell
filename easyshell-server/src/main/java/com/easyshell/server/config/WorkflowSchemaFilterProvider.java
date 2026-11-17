@@ -27,14 +27,18 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
     private static final String WORKFLOW_TABLE_PREFIX = "workflow";
     // The session FK belongs to Flyway too. Retaining only its referenced table would
     // let Hibernate recreate the session table and silently discard that FK/index.
-    private static final Set<String> RESOURCE_TABLES = Set.of("resource_ai_agent", "ai_chat_session", "ai_chat_message");
+    private static final Set<String> RESOURCE_TABLES = Set.of("resource_ai_agent", "ai_chat_session", "ai_chat_message", "ai_chat_attachment");
     private static final Set<String> TEAM_TABLES = Set.of("ai_team_identity", "ai_team_participant",
             "ai_team_topic", "ai_team_reception_operation", "ai_team_event", "ai_team_message_mention",
-            "ai_team_work_item", "ai_team_run", "ai_team_call", "ai_team_model_input", "ai_team_credential_metadata");
+            "ai_team_work_item", "ai_team_run", "ai_team_call", "ai_team_model_input", "ai_team_credential_metadata",
+            "ai_team_routing_plan", "ai_team_routing_target", "ai_team_tool_policy", "ai_team_tool_call", "ai_team_tool_budget",
+            "ai_team_tool_work_usage", "ai_team_tool_model_usage", "ai_team_model_budget", "ai_team_delegation", "ai_team_model_slot", "ai_team_model_charge",
+            "ai_team_tool_provision_ref", "ai_team_tool_reconciliation");
     private static final Set<String> FLYWAY_JDBC_TABLES = Set.of(
             "host_identity", "agent_enrollment_token",
             "agent_bound_key", "agent_key_challenge", "user_refresh_generation", "lite_setup_state",
-            "dispatch_confirmation");
+            "dispatch_confirmation", "job_send_attempt", "agent_identity_rate_limit", "ai_chat_run_snapshot", "ai_chat_actual_usage", "ai_resource_tool_call", "ai_chat_submission",
+            "ai_chat_context_state", "ai_chat_context_revision", "ai_chat_context_entry", "ai_chat_context_fork_key");
     private static final String TASK_TARGET_SNAPSHOT_PREFIX = "task_target_snapshot";
 
     private static boolean isWorkflowTable(String name) {

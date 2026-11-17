@@ -1,0 +1,44 @@
+package com.easyshell.server.ai.context;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class PlanToolPolicyTest {
+    private ToolCallback callback(String name) {
+        ToolCallback callback = mock(ToolCallback.class);
+        when(callback.getToolDefinition()).thenReturn(ToolDefinition.builder().name(name)
+                .description("test").inputSchema("{\"type\":\"object\"}").build());
+        return callback;
+    }
+
+    @Test void unknownMethodsAndForgedOriginCannotGrantPlanCapabilities() {
+        var read = callback("listRecentTasks");
+        var write = callback("createTask");
+        var future = callback("futureReadTool");
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.TASKS,
+                new ToolCallback[]{read, write, future})).containsExactly(read);
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.WEB_FETCH,
+                new ToolCallback[]{read})).isEmpty();
+        verify(read, never()).call(anyString());
+        verify(write, never()).call(anyString());
+    }
+
+    @Test void onlyTrustedContextDelegationOriginGrantsDelegation() {
+        var delegate = callback("delegateTask");
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.TRUSTED_DELEGATION,
+                new ToolCallback[]{delegate})).containsExactly(delegate);
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.SCOPED_READ,
+                new ToolCallback[]{delegate})).isEmpty();
+    }
+
+    @Test void buildRetainsExistingGateCallbacks() {
+        var write = callback("executeScript");
+        var callbacks = new ToolCallback[]{write};
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.BUILD, PlanToolPolicy.Origin.SCOPED_OPERATIONS,
+                callbacks)).isSameAs(callbacks);
+    }
+}

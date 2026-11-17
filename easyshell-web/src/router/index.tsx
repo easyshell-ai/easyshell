@@ -16,6 +16,8 @@ import {
   TerminalPage,
   Users,
   SystemConfig,
+  AppearanceSettings,
+  UsageSettings,
   AiConfig,
   BotConfig,
   RiskConfig,
@@ -23,7 +25,6 @@ import {
   MemoryManagement,
   SopManagement,
   AiChat,
-  AiTeam,
   AiScheduled,
   AiReports,
   AiApproval,
@@ -53,6 +54,8 @@ const router = createBrowserRouter([
         element: <Navigate to="/ai/chat" replace />,
       },
       { path: 'overview', element: <LazyLoad><Dashboard /></LazyLoad> },
+      { path: 'system/appearance', element: <LazyLoad><AppearanceSettings /></LazyLoad> },
+      { path: 'system/usage', element: <LazyLoad><UsageSettings /></LazyLoad> },
       {
         path: 'host',
         element: <LazyLoad><Host /></LazyLoad>,
@@ -113,7 +116,6 @@ const router = createBrowserRouter([
         path: 'ai/chat',
         element: <LazyLoad><AiChat /></LazyLoad>,
       },
-      { path: 'ai/team', element: <LazyLoad><AiTeam /></LazyLoad> },
       {
         path: 'ai/scheduled',
         element: <LazyLoad><AiScheduled /></LazyLoad>,

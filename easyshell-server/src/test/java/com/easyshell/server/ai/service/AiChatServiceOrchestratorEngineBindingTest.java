@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class AiChatServiceOrchestratorEngineBindingTest {
 
     @ParameterizedTest
-    @ValueSource(classes = {AiChatService.class, OrchestratorEngine.class})
+    @ValueSource(classes = {OrchestratorEngine.class})
     void toolsAreBoundForEachRequest(Class<?> type) throws Exception {
         Constructor<?> constructor = type.getDeclaredConstructors()[0];
         Map<Class<?>, Object> dependencies = new HashMap<>();
@@ -42,15 +42,14 @@ class AiChatServiceOrchestratorEngineBindingTest {
                     dependency -> mock(dependency, Answers.RETURNS_SELF));
         }
         Object instance = constructor.newInstance(arguments);
-        Method getAllTools = type.getDeclaredMethod("getAllTools", Long.class, String.class);
-        getAllTools.setAccessible(true);
-
-        Object[] first = (Object[]) getAllTools.invoke(instance, 11L, "192.0.2.11");
-        Object[] second = (Object[]) getAllTools.invoke(instance, 22L, "192.0.2.22");
-
-        assertThat(first).contains(dependencies.get(HostListTool.class), dependencies.get(HostTagTool.class),
-                dependencies.get(MonitoringTool.class), dependencies.get(ScheduledTaskTool.class),
-                dependencies.get(GetTaskResultTool.class), dependencies.get(DelegateTaskTool.class));
+        var engine = (OrchestratorEngine) instance;
+        var firstContext = new com.easyshell.server.ai.tool.scope.AiToolContext(11L, "192.0.2.11", "first",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+        var secondContext = new com.easyshell.server.ai.tool.scope.AiToolContext(22L, "192.0.2.22", "second",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+        var first = engine.executionCallbacks(firstContext, false);
+        var second = engine.executionCallbacks(secondContext, false);
+        assertThat(first).isNotEmpty();
         assertThat(second).hasSameSizeAs(first);
         for (long userId : new long[]{11L, 22L}) {
             String ip = userId == 11L ? "192.0.2.11" : "192.0.2.22";
@@ -58,8 +57,9 @@ class AiChatServiceOrchestratorEngineBindingTest {
             verify((HostTagTool) dependencies.get(HostTagTool.class)).forUser(userId, ip);
             verify((MonitoringTool) dependencies.get(MonitoringTool.class)).forUser(userId, ip);
             verify((ScheduledTaskTool) dependencies.get(ScheduledTaskTool.class)).forUser(userId, ip);
-            verify((GetTaskResultTool) dependencies.get(GetTaskResultTool.class)).forUser(userId, ip);
-            verify((DelegateTaskTool) dependencies.get(DelegateTaskTool.class)).forUser(userId, ip);
+            var context = userId == 11L ? firstContext : secondContext;
+            verify((GetTaskResultTool) dependencies.get(GetTaskResultTool.class)).forContext(context);
+            verify((DelegateTaskTool) dependencies.get(DelegateTaskTool.class)).forContext(context);
             verify((ClusterManageTool) dependencies.get(ClusterManageTool.class)).forUser(userId, ip);
             verify((AuditQueryTool) dependencies.get(AuditQueryTool.class)).forUser(userId, ip);
         }

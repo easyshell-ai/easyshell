@@ -53,6 +53,7 @@ import java.util.Map;
  */
 @Slf4j
 @Component
+@org.springframework.context.annotation.Profile("!workspace-final")
 public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
 
     /** Flyway 纳管的 JPA 实体（顺序即校验顺序）。历史字段名保留，供清单哨兵检查。 */
@@ -62,18 +63,7 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
             com.easyshell.server.model.entity.DispatchConfirmation.class,
             com.easyshell.server.ai.resource.ResourceAgent.class,
             com.easyshell.server.ai.model.entity.AiChatSession.class,
-            com.easyshell.server.ai.model.entity.AiChatMessage.class,
-            com.easyshell.server.ai.team.entity.AiTeamIdentity.class,
-            com.easyshell.server.ai.team.entity.AiTeamParticipant.class,
-            com.easyshell.server.ai.team.entity.AiTeamTopic.class,
-            com.easyshell.server.ai.team.entity.AiTeamReceptionOperation.class,
-            com.easyshell.server.ai.team.entity.AiTeamEvent.class,
-            com.easyshell.server.ai.team.entity.AiTeamMessageMention.class,
-            com.easyshell.server.ai.team.entity.AiTeamWorkItem.class,
-            com.easyshell.server.ai.team.entity.AiTeamRun.class,
-            com.easyshell.server.ai.team.entity.AiTeamCall.class,
-            com.easyshell.server.ai.team.entity.AiTeamModelInput.class,
-            com.easyshell.server.ai.team.credential.AiTeamCredentialMetadata.class);
+            com.easyshell.server.ai.model.entity.AiChatMessage.class);
 
     private final DataSource dataSource;
 

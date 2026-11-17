@@ -543,10 +543,8 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
 
     @Override
     public boolean retryable(Throwable t) {
-        if (t instanceof NodeFailedException e) {
-            return "NODE_TIMEOUT".equals(e.getCode()) || "TASK_FAILED".equals(e.getCode())
-                    || "AGENT_OFFLINE".equals(e.getCode()) || "AGENT_DISPATCH_FAILED".equals(e.getCode());
-        }
+        // A bound task is the durable operation. Never create a replacement task automatically,
+        // even if transport/timeout exceptions are wrapped by another consumer.
         return false;
     }
 
@@ -650,6 +648,10 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         while (true) {
             if (ctx.isCancelled()) {
                 throw new NodeCancelledException("运行已取消，停止等待 task " + taskId);
+            }
+            if (jobRepository.findByTaskId(taskId).stream().anyMatch(job -> Integer.valueOf(6).equals(job.getStatus()))) {
+                throw new NodeFailedException("TASK_OUTCOME_UNKNOWN",
+                        "关联 task " + taskId + " 存在结果未知的 job；仅查证既有任务，禁止自动重派");
             }
             Optional<TaskRepository.TaskCountProjection> counts = taskRepository.findCountsById(taskId);
             if (counts.isPresent()) {

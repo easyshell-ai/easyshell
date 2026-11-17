@@ -30,16 +30,11 @@ export interface ResourceAgentVO {
   qualification: ResourceQualification;
 }
 
-/** Mirrors the existing chat session VO, independently of future team DTOs. */
+/** Resource-bound workspace session projection. */
 export interface ResourceChatSessionVO {
   id: string;
   resourceAgentId: string | null;
-  mode: 'DIRECT' | 'GROUP' | null;
-  teamManaged: boolean;
-  teamSchemaVersion: number | null;
-  teamEnabledAt: string | null;
   archivedAt: string | null;
-  revision: number | null;
   title: string | null;
   provider: string | null;
   messageCount: number | null;

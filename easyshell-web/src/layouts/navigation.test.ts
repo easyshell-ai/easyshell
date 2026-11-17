@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { getNavigationBreadcrumbs, getNavigationOpenKeys, navigationDestinations, resolveNavigation } from './navigation';
+import { getNavigationBreadcrumbs, getNavigationOpenKeys, navigationDestinations, navigationSections, primaryNavigationDestinations, resolveNavigation } from './navigation';
 import en from '../i18n/locales/en-US.json';
 import zh from '../i18n/locales/zh-CN.json';
 import routerSource from '../router/index.tsx?raw';
+import lazyPagesSource from '../router/lazyPages.ts?raw';
 
 describe('authenticated navigation metadata', () => {
+  it('does not expose retired group routes, navigation or lazy pages', () => {
+    expect(resolveNavigation('/ai/team').selected).toBeUndefined();
+    expect(navigationDestinations.some(item => item.path.startsWith('/ai/team'))).toBe(false);
+    expect(routerSource).not.toContain("path: 'ai/team'");
+    expect(lazyPagesSource).not.toContain('pages/ai/team');
+  });
+  it('keeps chat and dashboard as independent primary destinations', () => {
+    expect(primaryNavigationDestinations.map(item => item.path)).toEqual(['/ai/chat', '/overview']);
+    expect(navigationSections.some(section => section.key === 'overview')).toBe(false);
+    expect(getNavigationBreadcrumbs('/overview')).toEqual([{ label: 'nav.dashboard', path: undefined }]);
+    expect(getNavigationBreadcrumbs('/ai/chat')).toEqual([{ label: 'nav.dashboard', path: '/overview' }, { label: 'nav.ai_chat', path: undefined }]);
+  });
   it('covers every declared authenticated router path without changing the router', () => {
     const paths = [...routerSource.matchAll(/path: '([^']+)'/g)].map(match => match[1]).filter(path => !path.startsWith('/'));
     expect(paths.length).toBeGreaterThan(20);

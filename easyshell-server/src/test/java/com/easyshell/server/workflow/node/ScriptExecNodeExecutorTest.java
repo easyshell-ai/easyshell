@@ -11,7 +11,6 @@ import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.JobRepository;
-import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.repository.WorkflowApprovalRepository;
@@ -26,6 +25,9 @@ import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostIdentityService;
 import com.easyshell.server.service.TagService;
 import com.easyshell.server.service.TaskService;
+import com.easyshell.server.service.JobSendLedger;
+import com.easyshell.server.service.AgentConnectionFence;
+import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.easyshell.server.websocket.TaskLogWebSocketHandler;
 import com.easyshell.server.workflow.approval.WorkflowApprovalStore;
@@ -43,15 +45,20 @@ import com.easyshell.server.workflow.properties.WorkflowProperties;
 import com.easyshell.server.workflow.service.WorkflowRunProvenanceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.TextMessage;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -73,6 +80,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -92,12 +101,22 @@ import static org.mockito.Mockito.verify;
  * ⑤ MEDIUM 脚本在派发审批绑定不可用时失败。</p>
  */
 @DataJpaTest
+@org.springframework.context.annotation.Import(com.easyshell.server.service.impl.TaskCounterService.class)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
 @TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn"})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @DisplayName("script-exec 节点 — 风险门禁与派发授权（真实门禁 + 真实 TaskService）")
 class ScriptExecNodeExecutorTest {
+
+    @DynamicPropertySource
+    static void isolatedDatabase(DynamicPropertyRegistry registry) {
+        // A new context gets a fresh database: immutable completed evidence is never deleted.
+        String url = "jdbc:h2:mem:script_exec_" + UUID.randomUUID()
+                + ";DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL";
+        registry.add("spring.datasource.url", () -> url);
+    }
 
     @Autowired
     private AgentRepository agentRepository;
@@ -117,6 +136,8 @@ class ScriptExecNodeExecutorTest {
     private jakarta.persistence.EntityManager entityManager;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private com.easyshell.server.service.impl.TaskCounterService counterService;
 
     @MockitoBean
     private AuditLogService auditLogService;
@@ -132,27 +153,27 @@ class ScriptExecNodeExecutorTest {
     private HostAclService acl;
     private WorkflowRunProvenanceRepository provenanceRepository;
     private WorkflowRunProvenanceService provenanceService;
+    private JobSendLedger sendLedger;
+    private WebSocketSession socket;
+    private final java.util.concurrent.atomic.AtomicInteger socketWrites = new java.util.concurrent.atomic.AtomicInteger();
+    private final AtomicBoolean loseSendAcknowledgement = new AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicReference<Throwable> reporterFailure = new java.util.concurrent.atomic.AtomicReference<>();
+    private final java.util.concurrent.ExecutorService reporter = Executors.newSingleThreadExecutor();
+
+    @AfterEach
+    void stopReporter() throws Exception {
+        reporter.shutdown();
+        assertThat(reporter.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        if (agentHandler != null) agentHandler.stopSocketWriters();
+        assertThat(reporterFailure.get()).isNull();
+    }
 
     @BeforeEach
-    void setUp() {
-        jdbc.execute("CREATE TABLE IF NOT EXISTS host_identity (agent_id VARCHAR(64) PRIMARY KEY, generation BIGINT NOT NULL, active TINYINT NOT NULL)");
-        jdbc.execute("CREATE TABLE IF NOT EXISTS task_target_snapshot (task_id VARCHAR(64) PRIMARY KEY, target_count INT NOT NULL, completed TINYINT NOT NULL)");
-        jdbc.execute("CREATE TABLE IF NOT EXISTS task_target_snapshot_item (task_id VARCHAR(64) NOT NULL, agent_id VARCHAR(64) NOT NULL, generation BIGINT NOT NULL, PRIMARY KEY (task_id, agent_id), FOREIGN KEY (task_id) REFERENCES task_target_snapshot(task_id))");
-        jdbc.execute("CREATE TABLE IF NOT EXISTS workflow_run_provenance (run_id VARCHAR(64) PRIMARY KEY, version_id BIGINT NOT NULL, definition_sha256 CHAR(64) NOT NULL, source_kind VARCHAR(16) NOT NULL, task_count INT NOT NULL, completed TINYINT NOT NULL)");
-        jdbc.execute("CREATE TABLE IF NOT EXISTS workflow_run_provenance_task (run_id VARCHAR(64) NOT NULL, task_id VARCHAR(64) NOT NULL UNIQUE, PRIMARY KEY (run_id, task_id), FOREIGN KEY (run_id) REFERENCES workflow_run_provenance(run_id))");
-        jdbc.update("DELETE FROM workflow_run_provenance_task");
-        jdbc.update("DELETE FROM workflow_run_provenance");
-        jdbc.update("DELETE FROM task_target_snapshot_item");
-        jdbc.update("DELETE FROM task_target_snapshot");
-        jdbc.update("DELETE FROM host_identity WHERE agent_id = ?", "ag-gate");
+    void setUp() throws Exception {
+        // Schema and immutable-evidence guards come exclusively from the real migrations.
         jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES (?, ?, ?)", "ag-gate", 1L, 1);
         targetSnapshots = new TaskTargetSnapshotRepository(jdbc);
-        provenanceRepository = new WorkflowRunProvenanceRepository(jdbc);
-        jobRepository.deleteAll();
-        taskRepository.deleteAll();
-        agentRepository.deleteAll();
-        approvalRepository.deleteAll();
-        nodeRunRepository.deleteAll();
+        provenanceRepository = org.mockito.Mockito.spy(new WorkflowRunProvenanceRepository(jdbc));
 
         objectMapper = new ObjectMapper();
         expressionEvaluator = new ExpressionEvaluator(objectMapper);
@@ -168,33 +189,12 @@ class ScriptExecNodeExecutorTest {
         CommandRiskEngine riskEngine = new CommandRiskEngine(config);
 
         TaskLogWebSocketHandler logHandler = mock(TaskLogWebSocketHandler.class);
-        agentHandler = mock(AgentWebSocketHandler.class);
-        lenient().when(agentHandler.isAgentConnected(anyString())).thenReturn(true);
-        // 模拟 agent 立即回传成功结果（派发回调跑在 afterCommit 里，行已可见）
-        lenient().when(agentHandler.dispatchJob(any(), any(), any(), anyInt())).thenAnswer(invocation -> {
-            String dispatchedAgent = invocation.getArgument(0);
-            com.easyshell.server.model.entity.Job dispatched = invocation.getArgument(1);
-            // 异步回传结果（不在 afterCommit 里开事务，避免与提交回调纠缠）
-            Thread reporter = new Thread(() -> {
-                try {
-                    Thread.sleep(100);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-                new TransactionTemplate(transactionManager).execute(tx -> {
-                    taskService.reportJobResult(
-                            new com.easyshell.server.model.dto.JobResultRequest(dispatched.getId(),
-                                    dispatchedAgent, 2, 0, "ok"), dispatchedAgent);
-                    return null;
-                });
-            }, "agent-result-reporter");
-            reporter.setDaemon(true);
-            reporter.start();
-            return true;
-        });
-        com.easyshell.server.service.impl.TaskCounterService counterService =
-                new com.easyshell.server.service.impl.TaskCounterService(taskRepository, jobRepository);
+        sendLedger = new JobSendLedger(jdbc, jobRepository, counterService, transactionManager);
+        AgentConnectionFence fence = new AgentConnectionFence(new HostIdentityService(jdbc, agentRepository), transactionManager);
+        // Only the network socket is mocked. Six-argument dispatch, durable claims and
+        // authenticated connection result reconciliation all execute production code.
+        agentHandler = org.mockito.Mockito.spy(new AgentWebSocketHandler(null, jobRepository, jdbc));
+        agentHandler.setSendProtocol(fence, sendLedger);
         acl = mock(HostAclService.class);
         provenanceService = org.mockito.Mockito.spy(new WorkflowRunProvenanceService(provenanceRepository,
                 mock(WorkflowRunRepository.class), mock(WorkflowVersionRepository.class), targetSnapshots, acl, objectMapper));
@@ -207,6 +207,8 @@ class ScriptExecNodeExecutorTest {
                         approvalRepository), mock(DispatchEvidenceVerifier.class)), acl,
                 new HostIdentityService(jdbc, agentRepository), targetSnapshots);
         com.easyshell.server.workflow.WorkflowTestUsers.active(taskService);
+        org.springframework.test.util.ReflectionTestUtils.setField(taskService, "sendLedger", sendLedger);
+        org.springframework.test.util.ReflectionTestUtils.setField(agentHandler, "taskService", taskService);
 
         executor = new ScriptExecNodeExecutor(taskService, mock(ClusterService.class),
                 mock(TagService.class), agentRepository, jobRepository, taskRepository,
@@ -221,6 +223,47 @@ class ScriptExecNodeExecutorTest {
         agent.setIp("127.0.0.1");
         agent.setStatus(1);
         agentRepository.save(agent);
+        var springSocket = mock(org.springframework.web.socket.adapter.standard.StandardWebSocketSession.class);
+        var tomcatSocket = mock(org.apache.tomcat.websocket.WsSession.class);
+        Map<String, Object> transportProperties = new java.util.HashMap<>();
+        org.mockito.Mockito.when(tomcatSocket.getUserProperties()).thenReturn(transportProperties);
+        org.mockito.Mockito.when(springSocket.getNativeSession()).thenReturn(tomcatSocket);
+        socket = springSocket;
+        java.time.Instant expiry = java.time.Instant.now().plusSeconds(3600);
+        Map<String, Object> attributes = new java.util.HashMap<>();
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_ID, "ag-gate");
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_GENERATION, 1L);
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_EXPIRES_AT, expiry);
+        attributes.put(WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND, WebSocketAuthInterceptor.AgentAuthKind.BOUND);
+        attributes.put(WebSocketAuthInterceptor.ATTR_BOUND_AGENT,
+                new WebSocketAuthInterceptor.BoundAgent("ag-gate", 1L, expiry));
+        org.mockito.Mockito.when(socket.getAttributes()).thenReturn(attributes);
+        org.mockito.Mockito.when(socket.isOpen()).thenReturn(true);
+        org.mockito.Mockito.when(socket.getId()).thenReturn("script-exec-test-socket");
+        org.mockito.Mockito.doAnswer(invocation -> {
+            TextMessage message = invocation.getArgument(0);
+            String jobId = objectMapper.readTree(message.getPayload()).get("jobId").asText();
+            // Observe the committed irreversible claim from a separate transaction before replying.
+            assertThat(sendLedger.hasAttempt(jobId)).isTrue();
+            assertThat(jdbc.queryForObject("SELECT auth_kind FROM job_send_attempt WHERE job_id = ?", String.class, jobId)).isEqualTo("BOUND");
+            assertThat(jdbc.queryForObject("SELECT generation FROM job_send_attempt WHERE job_id = ?", Long.class, jobId)).isEqualTo(1L);
+            socketWrites.incrementAndGet();
+            if (loseSendAcknowledgement.get()) throw new java.io.IOException("simulated ambiguous socket write");
+            reporter.submit(() -> {
+                try {
+                    agentHandler.handleMessage(socket, new TextMessage(objectMapper.writeValueAsString(Map.of(
+                            "type", "result", "jobId", jobId, "status", 2, "exitCode", 0, "output", "ok"))));
+                    assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id = ?", String.class, jobId)).isEqualTo("RESULT");
+                } catch (Throwable failure) { reporterFailure.set(failure); }
+            });
+            return null;
+        }).when(socket).sendMessage(any());
+        agentHandler.afterConnectionEstablished(socket);
+        assertThat(transportProperties)
+                .containsEntry("org.apache.tomcat.websocket.BLOCKING_SEND_TIMEOUT", 4000L)
+                .containsEntry("org.apache.tomcat.websocket.SESSION_CLOSE_TIMEOUT", 1000L)
+                .containsEntry("org.apache.tomcat.websocket.ABNORMAL_SESSION_CLOSE_SEND_TIMEOUT", 100L);
+        assertThat(agentHandler.isAgentConnected("ag-gate")).isTrue();
     }
 
     private WorkflowNode node(String script, Map<String, Object> extraConfig) {
@@ -296,7 +339,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
         assertThat(nodeRunRepository.findById(attempt.getId()).orElseThrow().getTaskId()).isNull();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt());
+        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test
@@ -333,7 +376,7 @@ class ScriptExecNodeExecutorTest {
             assertThat(taskRepository.count()).isZero();
             assertThat(jobRepository.count()).isZero();
             assertThat(nodeRunRepository.findById(attempt.getId()).orElseThrow().getTaskId()).isNull();
-            verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt());
+            verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
         } finally {
             release.countDown();
             pool.shutdownNow();
@@ -448,6 +491,10 @@ class ScriptExecNodeExecutorTest {
         assertThat(variables.resolve("nodes.clean.output")).isPresent();
         assertThat(nodeRunRepository.findById(nodeRun.getId()).orElseThrow().getTaskId()).isEqualTo(task.getId());
         assertThat(provenanceRepository.findComplete(run.getId()).orElseThrow().taskIds()).containsExactly(task.getId());
+        assertThat(socketWrites.get()).isEqualTo(1);
+        assertThat(task.getSuccessCount()).isEqualTo(1);
+        assertThat(jobRepository.findByTaskId(task.getId()).get(0).getStatus()).isEqualTo(2);
+        verify(agentHandler).dispatchJob(eq("ag-gate"), any(), eq("df -h"), eq(60), eq(1L), eq(false));
     }
 
     @Test
@@ -467,7 +514,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM task_target_snapshot_item", Integer.class)).isZero();
         assertThat(nodeRunRepository.findById(nodeRun.getId()).orElseThrow().getTaskId()).isNull();
         assertThat(provenanceRepository.findComplete(run.getId()).orElseThrow().taskIds()).isEmpty();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt());
+        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test
@@ -475,8 +522,8 @@ class ScriptExecNodeExecutorTest {
         WorkflowRun run = newRun();
         WorkflowNodeRun nodeRun = newNodeRun(run, "wnr-missing-provenance");
         executor.execute(context(run, nodeRun, node("df -h", null), new VariableStore()));
-        jdbc.update("DELETE FROM workflow_run_provenance_task WHERE run_id = ?", run.getId());
-        jdbc.update("DELETE FROM workflow_run_provenance WHERE run_id = ?", run.getId());
+        // Model unavailable historical evidence at the read boundary; never delete protected rows.
+        org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(provenanceRepository).findComplete(run.getId());
         assertThatThrownBy(() -> executor.execute(context(run, newNodeRunReference(run, nodeRun.getId()),
                 node("df -h", null), new VariableStore()))).isInstanceOf(IllegalStateException.class);
         assertThat(provenanceRepository.findComplete(run.getId())).isEmpty();
@@ -494,7 +541,7 @@ class ScriptExecNodeExecutorTest {
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(403));
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt());
+        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test
@@ -510,6 +557,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(stale.getTaskId()).isEqualTo(taskId);
         assertThat(taskRepository.count()).isEqualTo(1);
         assertThat(approvalRepository.count()).isEqualTo(approvals);
+        assertThat(socketWrites.get()).isEqualTo(1);
     }
 
     @Test
@@ -533,6 +581,7 @@ class ScriptExecNodeExecutorTest {
             assertThat(two.get(20, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(NodeOutcome.SUCCEEDED);
             assertThat(taskRepository.count()).isEqualTo(1);
             assertThat(jobRepository.count()).isEqualTo(1);
+            assertThat(socketWrites.get()).isEqualTo(1);
             assertThat(nodeRunRepository.findById(original.getId()).orElseThrow().getTaskId()).isNotNull();
         } finally {
             pool.shutdownNow();
@@ -549,11 +598,35 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    void unknownSendIsRetainedAndRecoveryNeverRedispatches() {
+        loseSendAcknowledgement.set(true);
+        WorkflowRun run = newRun();
+        WorkflowNodeRun attempt = newNodeRun(run, "wnr-unknown");
+        assertThatThrownBy(() -> executor.execute(context(run, attempt, node("df -h", null), new VariableStore())))
+                .isInstanceOf(NodeFailedException.class)
+                .satisfies(e -> assertThat(((NodeFailedException) e).getCode()).isEqualTo("TASK_OUTCOME_UNKNOWN"));
+        String taskId = nodeRunRepository.findById(attempt.getId()).orElseThrow().getTaskId();
+        assertThatThrownBy(() -> executor.execute(context(run, newNodeRunReference(run, attempt.getId()),
+                node("df -h", null), new VariableStore())))
+                .isInstanceOf(NodeFailedException.class)
+                .satisfies(e -> assertThat(((NodeFailedException) e).getCode()).isEqualTo("TASK_OUTCOME_UNKNOWN"));
+        assertThat(taskRepository.count()).isEqualTo(1);
+        assertThat(jobRepository.count()).isEqualTo(1);
+        assertThat(socketWrites.get()).isEqualTo(1);
+        Task task = taskRepository.findById(taskId).orElseThrow();
+        assertThat(task.getSuccessCount()).isZero();
+        assertThat(task.getFailedCount()).isZero();
+        assertThat(jobRepository.findByTaskId(taskId).get(0).getStatus()).isEqualTo(JobSendLedger.UNKNOWN);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job_send_attempt WHERE state = 'UNKNOWN'", Integer.class)).isEqualTo(1);
+        verify(agentHandler).dispatchJob(eq("ag-gate"), any(), eq("df -h"), eq(60), eq(1L), eq(false));
+    }
+
+    @Test
     void sourceUpdateDoesNotOverwriteOfflineTaskTerminalCounters() {
         Agent agent = agentRepository.findById("ag-gate").orElseThrow();
         agent.setStatus(0);
         agentRepository.saveAndFlush(agent);
-        org.mockito.Mockito.when(agentHandler.isAgentConnected("ag-gate")).thenReturn(false);
+        org.mockito.Mockito.when(socket.isOpen()).thenReturn(false);
         WorkflowRun run = newRun();
         WorkflowNodeRun nodeRun = newNodeRun(run, "wnr-offline");
         assertThatThrownBy(() -> executor.execute(context(run, nodeRun, node("df -h", null), new VariableStore())))
@@ -616,7 +689,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(nodeRun.getTaskId()).isNull();
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt());
+        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test
@@ -636,7 +709,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(nodeRun.getApprovalId()).isNull();
         assertThat(approvalRepository.count()).isEqualTo(existingApprovals);
         assertThat(taskRepository.count()).isZero();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt());
+        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test

@@ -142,25 +142,38 @@ public class ChannelMessageRouter {
      * @return 推送结果；{@link PushOutcome#DELIVERED} = 至少一个目标确认接收
      */
     public PushOutcome pushMessage(String channelKey, String content) {
+        return pushMessageDetailed(channelKey,content).outcome();
+    }
+
+    public record PushReceipt(PushOutcome outcome, java.util.Map<String,PushOutcome> targets) { }
+
+    public PushReceipt pushMessageDetailed(String channelKey,String content) {
         BotChannelService svc = serviceMap.get(channelKey);
         if (svc == null) {
             log.warn("Cannot push message: channel '{}' is not registered", channelKey);
-            return PushOutcome.CHANNEL_UNKNOWN;
+            return new PushReceipt(PushOutcome.CHANNEL_UNKNOWN,java.util.Map.of());
         }
         if (!svc.isRunning()) {
             log.warn("Cannot push message: channel '{}' not running (enabled=false or failed to start)",
                     channelKey);
-            return PushOutcome.CHANNEL_NOT_RUNNING;
+            return new PushReceipt(PushOutcome.CHANNEL_NOT_RUNNING,java.util.Map.of());
         }
         List<String> targets = resolvePushTargets(channelKey);
         if (targets.isEmpty()) {
             log.warn("No push targets resolved for channel '{}'", channelKey);
-            return PushOutcome.NO_TARGETS;
+            return new PushReceipt(PushOutcome.NO_TARGETS,java.util.Map.of());
         }
         int sent = 0;
+        var outcomes=new java.util.LinkedHashMap<String,PushOutcome>();
+        int ordinal=0;
         for (String target : targets) {
+            // Public receipts use ordinals, never webhook URLs or destination secrets.
+            String key="target-"+(++ordinal);
             try {
                 boolean delivered = svc.pushMessage(target, content);
+                // Legacy boolean false includes caught transport exceptions in channel services.
+                // It is not evidence of rejection; retain uncertainty rather than invent FAILED.
+                outcomes.put(key,delivered?PushOutcome.DELIVERED:PushOutcome.UNKNOWN);
                 if (delivered) {
                     sent++;
                     log.info("Pushed message to {} target '{}'", channelKey, target);
@@ -168,10 +181,11 @@ public class ChannelMessageRouter {
                     log.warn("Failed to push message to {} target '{}'", channelKey, target);
                 }
             } catch (Exception e) {
+                outcomes.put(key,PushOutcome.UNKNOWN);
                 log.error("Error pushing message to {} target '{}': {}", channelKey, target, e.getMessage());
             }
         }
-        return sent > 0 ? PushOutcome.DELIVERED : PushOutcome.PUSH_FAILED;
+        return new PushReceipt(sent>0?PushOutcome.DELIVERED:PushOutcome.UNKNOWN,java.util.Map.copyOf(outcomes));
     }
 
     /**

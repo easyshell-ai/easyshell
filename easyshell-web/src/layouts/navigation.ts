@@ -11,14 +11,16 @@ export interface NavigationSection {
   destinations: NavigationDestination[];
 }
 const destination = (path: string, label: string): NavigationDestination => ({ path, label });
+export const primaryNavigationDestinations: NavigationDestination[] = [
+  destination('/ai/chat', 'nav.ai_chat'), destination('/overview', 'nav.dashboard'),
+];
 export const navigationSections: NavigationSection[] = [
-  { key: 'overview', label: 'nav.group.overview', destinations: [destination('/overview', 'nav.dashboard')] },
   { key: 'infrastructure', label: 'nav.group.infrastructure', destinations: [destination('/host', 'nav.host'), destination('/cluster', 'nav.cluster')] },
   { key: 'automation', label: 'nav.group.automation', destinations: [
     destination('/script', 'nav.script_library'), destination('/workflow', 'nav.workflow'), { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true }, destination('/ai/scheduled', 'nav.ai_schedules'),
   ] },
   { key: 'intelligence', label: 'nav.group.ai_workspace', collapsible: true, destinations: [
-    destination('/ai/chat', 'nav.ai_chat'), { ...destination('/ai/team', 'teamPage.title'), hidden: true }, destination('/ai/reports', 'nav.ai_reports'),
+    destination('/ai/reports', 'nav.ai_reports'),
     destination('/system/agents', 'nav.system_agents'), destination('/system/memory', 'nav.system_memory'),
     destination('/system/sop', 'nav.system_sop'),
   ] },
@@ -27,11 +29,13 @@ export const navigationSections: NavigationSection[] = [
     { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true }, { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true }, destination('/audit', 'nav.audit'),
   ] },
   { key: 'settings', label: 'nav.system', collapsible: true, destinations: [
+    destination('/system/appearance', 'nav.system_appearance'),
+    destination('/system/usage', 'nav.system_usage'),
     destination('/system/config', 'nav.system_config'), destination('/system/ai', 'nav.system_ai'), destination('/system/users', 'nav.system_users'),
     destination('/system/bot', 'nav.system_bot'), destination('/system/risk', 'nav.system_risk'),
   ] },
 ];
-export const navigationDestinations = navigationSections.flatMap(section => section.destinations);
+export const navigationDestinations = [...primaryNavigationDestinations, ...navigationSections.flatMap(section => section.destinations)];
 interface DetailRoute { pattern: string; destination: string; label: string }
 const detailRoutes: DetailRoute[] = [
   { pattern: '/host/:agentId', destination: '/host', label: 'nav.host_detail' },

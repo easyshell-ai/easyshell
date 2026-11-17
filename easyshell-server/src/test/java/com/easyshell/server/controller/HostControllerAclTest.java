@@ -20,6 +20,7 @@ import org.springframework.security.core.Authentication;
 
 import java.util.List;
 import java.util.Optional;
+import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -108,6 +109,34 @@ class HostControllerAclTest {
         assertEquals(401, assertThrows(BusinessException.class, () -> controller.list(forged)).getCode());
         assertEquals(401, assertThrows(BusinessException.class, () -> controller.dashboardStats(null)).getCode());
         verifyNoInteractions(agents, acl);
+    }
+
+    @Test
+    void listSerializesHeartbeatAgeWithoutChangingHeartbeat() throws Exception {
+        Agent recent = agent("recent", 1, 0.0);
+        LocalDateTime heartbeat = LocalDateTime.now().minusSeconds(30);
+        recent.setLastHeartbeat(heartbeat);
+        Agent missing = agent("missing", 0, 0.0);
+        Agent future = agent("future", 1, 0.0);
+        future.setLastHeartbeat(LocalDateTime.now().plusMinutes(5));
+        when(agents.findAll()).thenReturn(List.of(recent, missing, future));
+        when(acl.allowed(eq(7L), anyString(), eq(HostAclService.Permission.VIEW))).thenReturn(true);
+
+        var json = new ObjectMapper().findAndRegisterModules()
+                .setSerializationInclusion(JsonInclude.Include.NON_NULL)
+                .valueToTree(controller.list(auth));
+        var hosts = json.get("data");
+        assertEquals("recent", hosts.get(0).get("id").asText());
+        assertTrue(hosts.get(0).get("lastHeartbeatAgeSeconds").asLong() >= 30);
+        assertTrue(hosts.get(0).get("lastHeartbeatAgeSeconds").asLong() < 40);
+        assertTrue(hosts.get(1).has("lastHeartbeatAgeSeconds"));
+        assertTrue(hosts.get(1).get("lastHeartbeatAgeSeconds").isNull());
+        assertTrue(hosts.get(2).get("lastHeartbeatAgeSeconds").asLong() < 0);
+        assertEquals(heartbeat, recent.getLastHeartbeat());
+
+        Agent input = new ObjectMapper().readValue("{\"lastHeartbeatAgeSeconds\":123}", Agent.class);
+        assertNull(input.getLastHeartbeat());
+        assertNull(input.getLastHeartbeatAgeSeconds());
     }
 
     private static Agent agent(String id, int status, double cpu) {

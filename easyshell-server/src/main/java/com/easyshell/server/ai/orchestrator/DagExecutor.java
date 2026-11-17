@@ -18,6 +18,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Slf4j
 @Component
 public class DagExecutor {
+    private com.easyshell.server.ai.agent.AgentExecutionResolver agentExecutionResolver;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setAgentExecutionResolver(com.easyshell.server.ai.agent.AgentExecutionResolver resolver) {
+        this.agentExecutionResolver = resolver;
+    }
 
     private final OrchestratorEngine orchestratorEngine;
     private final ChatModelFactory chatModelFactory;
@@ -167,14 +173,18 @@ public class DagExecutor {
                 step.getAgent() != null ? step.getAgent() : "execute"));
 
         Optional<AgentDefinition> agentOpt = Optional.empty();
-        if (step.getAgent() != null) {
-            agentOpt = agentDefinitionRepository.findByNameAndEnabledTrue(step.getAgent());
+        if (agentExecutionResolver != null) {
+            agentOpt = Optional.ofNullable(agentExecutionResolver.delegation(
+                    step.getAgent() == null ? "execute" : step.getAgent(), null));
+            if (agentOpt.isEmpty() && !agentExecutionResolver.allowsLegacyDefinitions()) {
+                acceptStatus(request, step, "failed", stepStatusMap, stateMap);
+                sink.next(AgentEvent.error("Plan step uses an unsupported agent type"));
+                return;
+            }
         }
         if (agentOpt.isEmpty()) {
-            agentOpt = agentDefinitionRepository.findByNameAndEnabledTrue("execute");
-        }
-        if (agentOpt.isEmpty()) {
-            acceptStatus(request, step, "skipped", stepStatusMap, stateMap);
+            acceptStatus(request, step, "failed", stepStatusMap, stateMap);
+            sink.next(AgentEvent.error("Workspace agent slot resolver unavailable"));
             return;
         }
 
@@ -197,8 +207,8 @@ public class DagExecutor {
             return null;
         });
         try {
-            String result = request.getRun().call(() -> orchestratorEngine.executeAsSubAgent(
-                    agentDef, taskDescription, chatModelFactory, request.getUserId(), request.getSourceIp()));
+            String result = request.getRun().call(() -> orchestratorEngine.delegateSubAgent(
+                    agentDef, taskDescription, step.getDescription(), request));
             if (!finished.compareAndSet(false, true) || request.getRun().isCancelled()) return;
             deadline.complete(null);
 

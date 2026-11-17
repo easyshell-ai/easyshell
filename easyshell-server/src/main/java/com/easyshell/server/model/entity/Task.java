@@ -55,6 +55,11 @@ public class Task extends BaseEntity {
     @Column(name = "source", length = 32)
     private String source = "user";
 
+    @Lob
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "provenance_json", columnDefinition = "MEDIUMTEXT", updatable = false)
+    private String provenanceJson;
+
     @Column(name = "risk_level", length = 16)
     private String riskLevel;
 

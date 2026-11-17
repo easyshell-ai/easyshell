@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ type HTTPClient struct {
 	agentToken     string
 	tokenMu        sync.Mutex
 	httpClient     *http.Client
+	bound          *boundAuth
 }
 
 func NewHTTPClient(serverURL string, registerSecret string) *HTTPClient {
@@ -49,10 +51,14 @@ func (c *HTTPClient) AgentToken() string {
 	return c.agentToken
 }
 
-func (c *HTTPClient) authHeader(req *http.Request) {
+func (c *HTTPClient) authHeader(req *http.Request) error {
+	if err := c.RefreshToken(req.Context(), false); err != nil {
+		return err
+	}
 	if token := c.AgentToken(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	return nil
 }
 
 // APIResponse is the generic server response wrapper: {"code":200,"message":"success","data":...}
@@ -105,18 +111,24 @@ type PendingJob struct {
 }
 
 func (c *HTTPClient) postJSON(path string, body interface{}) (*APIResponse, error) {
+	return c.postJSONContext(context.Background(), path, body)
+}
+
+func (c *HTTPClient) postJSONContext(ctx context.Context, path string, body interface{}) (*APIResponse, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
 	url := c.ServerURL + path
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("build POST %s: %w", path, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	c.authHeader(req)
+	if err := c.authHeader(req); err != nil {
+		return nil, err
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("POST %s: %w", path, err)
@@ -129,6 +141,9 @@ func (c *HTTPClient) postJSON(path string, body interface{}) (*APIResponse, erro
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if c.bound != nil {
+			return nil, fmt.Errorf("POST %s returned %d", path, resp.StatusCode)
+		}
 		return nil, fmt.Errorf("POST %s returned %d: %s", path, resp.StatusCode, string(respBody))
 	}
 
@@ -138,6 +153,9 @@ func (c *HTTPClient) postJSON(path string, body interface{}) (*APIResponse, erro
 	}
 
 	if apiResp.Code != 200 {
+		if c.bound != nil {
+			return nil, fmt.Errorf("API error %d", apiResp.Code)
+		}
 		return nil, fmt.Errorf("API error %d: %s", apiResp.Code, apiResp.Message)
 	}
 
@@ -145,6 +163,9 @@ func (c *HTTPClient) postJSON(path string, body interface{}) (*APIResponse, erro
 }
 
 func (c *HTTPClient) Register(req *RegisterRequest) error {
+	if c.bound != nil {
+		return fmt.Errorf("bound identity cannot use legacy registration")
+	}
 	slog.Info("registering agent", "agent_id", req.AgentID, "hostname", req.Hostname, "url", c.ServerURL+"/api/v1/agent/register")
 
 	data, err := json.Marshal(req)
@@ -157,7 +178,9 @@ func (c *HTTPClient) Register(req *RegisterRequest) error {
 		return fmt.Errorf("build register request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	c.authHeader(httpReq)
+	if err := c.authHeader(httpReq); err != nil {
+		return err
+	}
 	if c.registerSecret != "" {
 		// Only used to bootstrap the very first token; afterwards the token itself is sent.
 		httpReq.Header.Set("X-Agent-Register-Secret", c.registerSecret)
@@ -213,8 +236,13 @@ func (c *HTTPClient) SendHeartbeat(req *HeartbeatRequest) error {
 }
 
 func (c *HTTPClient) ReportJobResult(req *JobResultRequest) error {
+	return c.ReportJobResultContext(context.Background(), req)
+}
+
+// ReportJobResultContext only reports evidence for an existing job; it never claims execution.
+func (c *HTTPClient) ReportJobResultContext(ctx context.Context, req *JobResultRequest) error {
 	slog.Info("reporting job result", "job_id", req.JobID, "status", req.Status, "exit_code", req.ExitCode)
-	_, err := c.postJSON("/api/v1/agent/jobs/result", req)
+	_, err := c.postJSONContext(ctx, "/api/v1/agent/jobs/result", req)
 	if err != nil {
 		return fmt.Errorf("report job result: %w", err)
 	}
@@ -239,7 +267,9 @@ func (c *HTTPClient) GetPendingJobs(agentID string) ([]PendingJob, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build pending jobs request: %w", err)
 	}
-	c.authHeader(req)
+	if err := c.authHeader(req); err != nil {
+		return nil, err
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET pending jobs: %w", err)
@@ -257,6 +287,9 @@ func (c *HTTPClient) GetPendingJobs(agentID string) ([]PendingJob, error) {
 	}
 
 	if apiResp.Code != 200 {
+		if c.bound != nil {
+			return nil, fmt.Errorf("API error %d", apiResp.Code)
+		}
 		return nil, fmt.Errorf("API error %d: %s", apiResp.Code, apiResp.Message)
 	}
 
@@ -276,7 +309,9 @@ func (c *HTTPClient) GetConfig(agentID string) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build config request: %w", err)
 	}
-	c.authHeader(req)
+	if err := c.authHeader(req); err != nil {
+		return nil, err
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET config: %w", err)
@@ -294,6 +329,9 @@ func (c *HTTPClient) GetConfig(agentID string) (map[string]string, error) {
 	}
 
 	if apiResp.Code != 200 {
+		if c.bound != nil {
+			return nil, fmt.Errorf("API error %d", apiResp.Code)
+		}
 		return nil, fmt.Errorf("API error %d: %s", apiResp.Code, apiResp.Message)
 	}
 

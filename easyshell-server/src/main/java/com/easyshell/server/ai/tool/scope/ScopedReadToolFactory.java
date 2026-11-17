@@ -49,9 +49,12 @@ public final class ScopedReadToolFactory {
     }
 
     public ToolCallback[] createBound(AiToolContext context) {
-        var scope = access.requireReadable(context);
+        access.requireBoundReadable(context);
+        // Even direct factory callers cannot turn an empty selection into any tool capability.
+        if (ResourceScopes.selectedHosts(context.scope()).isEmpty()) return new ToolCallback[0];
         var hostTool = new ScopedHostReadTool(context, reader, output);
-        boolean cluster = scope.resourceType() == ResourceType.CLUSTER;
+        boolean cluster = !(context.scope() instanceof AiToolContext.Hosts)
+                && ResourceScopes.parentProof(context.scope()).resourceType() == ResourceType.CLUSTER;
         ToolCallback[] callbacks = cluster
                 ? ToolCallbacks.from(hostTool, new ScopedClusterReadTool(context, reader, output))
                 : ToolCallbacks.from(hostTool);

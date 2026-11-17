@@ -1,14 +1,28 @@
-import React from 'react';
-import { Input, Select, Switch, TreeSelect, Button, Tooltip, theme } from 'antd';
-import { ArrowUpOutlined, StopOutlined, ToolOutlined, ApartmentOutlined } from '@ant-design/icons';
+import React, { useId, useRef, useState } from 'react';
+import { Input, Select, TreeSelect, Button, Tooltip, Modal, theme } from 'antd';
+import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, InfoCircleOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined } from '@ant-design/icons';
+import { CHAT_ATTACHMENT_ACCEPT } from '../../../api/chatAttachments';
+import type { PendingChatAttachment } from '../../../api/chatAttachments';
+import type { AiChatAttachment } from '../../../types';
+import AttachmentPreview from '../../../components/conversation/AttachmentPreview';
 import { useTranslation } from 'react-i18next';
-import { PROVIDER_OPTIONS, MODEL_OPTIONS } from './constants';
+import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
+import WorkspaceModelSelect from './WorkspaceModelSelect';
 import type { TreeNode } from './types';
 import './chat-workspace.css';
 
 const { TextArea } = Input;
 
 interface ChatInputProps {
+  attachments?: PendingChatAttachment[];
+  attachmentsUploading?: boolean;
+  onAddAttachments?: (files: File[]) => void;
+  onRemoveAttachment?: (key: string) => void;
+  agentKey?: string;
+  agentOptions?: { value: string; label: string }[];
+  onAgentChange?: (key: string) => void;
+  executionMode?: 'PLAN' | 'BUILD';
+  onExecutionModeChange?: (mode: 'PLAN' | 'BUILD') => void;
   resourceScopeLocked?: boolean;
   provider: string;
   model: string;
@@ -18,6 +32,9 @@ interface ChatInputProps {
   isStreaming: boolean;
   targetTreeData: TreeNode[];
   selectedTargetIds: string[];
+  targetSelectionMode?: 'default' | 'explicit-empty' | 'selected';
+  defaultTargetScope?: 'global' | 'cluster';
+  onResetTargetSelection?: () => void;
   loadingTargets: boolean;
   inputRef: React.RefObject<React.ComponentRef<typeof TextArea> | null>;
   onProviderChange: (val: string) => void;
@@ -31,23 +48,62 @@ interface ChatInputProps {
 }
 
 const ChatInput: React.FC<ChatInputProps> = ({
+  attachments = [], attachmentsUploading = false, onAddAttachments, onRemoveAttachment,
+  agentKey, agentOptions, onAgentChange,
+  executionMode = 'BUILD', onExecutionModeChange,
   resourceScopeLocked = false,
-  provider, model, enableTools, inputValue, loading, isStreaming,
+  provider, model, inputValue, loading, isStreaming,
   targetTreeData, selectedTargetIds, loadingTargets, inputRef,
-  onProviderChange, onModelChange, onEnableToolsChange,
+  targetSelectionMode = selectedTargetIds.length ? 'selected' : 'default', defaultTargetScope = 'global',
+  onResetTargetSelection,
+  onProviderChange, onModelChange,
   onInputChange, onSelectedTargetIdsChange, onSend, onStop, onKeyDown,
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
+  const modeHintId = useId();
+  const [targetsOpen, setTargetsOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [preview, setPreview] = useState<AiChatAttachment | null>(null);
+  const previewAttachment = preview && attachments.some(item => item.attachment?.id === preview.id) ? preview : null;
+  const sendDisabled = !inputValue.trim() || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
+  const workspaceModels = useWorkspaceModels();
 
   return (
     <div className="ai-chat-input-wrapper workspace-input" style={{ color: token.colorText }}>
-      <div className="workspace-composer" style={{ background: token.colorBgContainer, border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadiusLG * 2 }}>
+      <div className="workspace-composer" style={{ background: token.colorBgContainer, border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadiusLG }}
+        onDragOver={event => { if (onAddAttachments && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+        onDrop={event => {
+          if (!onAddAttachments || !event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          if (!loading && !isStreaming) onAddAttachments(Array.from(event.dataTransfer.files));
+        }}>
+        {onAddAttachments && <input ref={fileInputRef} type="file" multiple accept={CHAT_ATTACHMENT_ACCEPT} hidden
+          aria-label={t('chat.attachments.add')} onChange={event => {
+            onAddAttachments(Array.from(event.target.files || []));
+            event.target.value = '';
+          }} />}
+        {attachments.length > 0 && <div aria-live="polite" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: 8 }}>
+          {attachments.map(item => <div key={item.key} style={{ border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius, padding: 4, maxWidth: '100%' }}>
+            <Button type="text" size="small" disabled={item.status !== 'ready'}
+              icon={item.status === 'uploading' ? <LoadingOutlined /> : <PaperClipOutlined />}
+              onClick={() => setPreview(item.attachment || null)}>{item.name}</Button>
+            <span style={{ color: item.status === 'failed' ? token.colorError : token.colorTextSecondary }}>
+              {t(`chat.attachments.${item.error || item.status}`)}
+            </span>
+            <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t('chat.attachments.remove', { name: item.name })}
+              onClick={() => onRemoveAttachment?.(item.key)} />
+          </div>)}
+          <div style={{ width: '100%', color: token.colorTextSecondary }}>{t('chat.attachments.taskRequired')}</div>
+        </div>}
         <TextArea
           ref={inputRef}
           value={inputValue}
           onChange={(e) => onInputChange(e.target.value)}
-          onKeyDown={onKeyDown}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && sendDisabled) { event.preventDefault(); return; }
+            onKeyDown(event);
+          }}
           placeholder={t('workspace.inputPlaceholder', { defaultValue: '描述你的目标，或从一个问题开始…' })}
           aria-label={t('workspace.messageInput', { defaultValue: '消息输入' })}
           autoSize={{ minRows: 2, maxRows: 8 }}
@@ -56,33 +112,44 @@ const ChatInput: React.FC<ChatInputProps> = ({
         />
         <div className="workspace-composer-toolbar">
           <div className="workspace-composer-options">
-            <Select
-              aria-label={t('workspace.provider', { defaultValue: '模型提供商' })}
-              value={provider}
-              onChange={onProviderChange}
-              options={PROVIDER_OPTIONS.map(opt => ({ ...opt, label: opt.label.startsWith('chat.') ? t(opt.label) : opt.label }))}
-              className="workspace-provider" size="small" variant="borderless"
-            />
-            <Select
-              aria-label={t('workspace.model', { defaultValue: '模型' })}
-              value={model} onChange={onModelChange}
-              options={(MODEL_OPTIONS[provider] || MODEL_OPTIONS.default).map(opt => ({ ...opt, label: opt.label.startsWith('chat.') ? t(opt.label) : opt.label }))}
-              className="workspace-model" size="small" variant="borderless"
-            />
-            {!resourceScopeLocked && <TreeSelect
-              aria-label={t('chat.selectTargets')}
-              treeData={targetTreeData} value={selectedTargetIds} onChange={onSelectedTargetIdsChange}
-              treeCheckable showCheckedStrategy={TreeSelect.SHOW_CHILD}
-              placeholder={t('chat.selectTargets')} className="workspace-targets"
-              size="small" variant="borderless" maxTagCount={1} maxTagTextLength={8}
-              allowClear loading={loadingTargets} treeDefaultExpandAll suffix={<ApartmentOutlined />}
-            />}
-            {!resourceScopeLocked && <Tooltip title={t('chat.toolsTooltip')}>
-              <label className="workspace-tools" style={{ color: token.colorTextSecondary }}>
-                <ToolOutlined /><span>{t('chat.tools')}</span>
-                <Switch size="small" aria-label={t('chat.tools')} checked={enableTools} onChange={onEnableToolsChange} />
-              </label>
+            <div role="group" aria-label={t('workspace.executionMode.label')} aria-describedby={modeHintId}
+              style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxWidth: '100%' }}>
+              {(['PLAN', 'BUILD'] as const).map(mode => <Button key={mode} size="small"
+                type={executionMode === mode ? 'primary' : 'text'} aria-pressed={executionMode === mode}
+                disabled={!onExecutionModeChange || loading || isStreaming}
+                style={{ minHeight: 36, minWidth: 60 }}
+                onClick={() => { if (mode !== executionMode) onExecutionModeChange?.(mode); }}>
+                {t(`workspace.executionMode.${mode}`)}
+              </Button>)}
+            </div>
+            {onAddAttachments && <Tooltip title={t('chat.attachments.help')}>
+              <Button type="text" size="small" icon={<PaperClipOutlined />} aria-label={t('chat.attachments.add')}
+                disabled={loading || isStreaming || attachments.length >= 6} onClick={() => fileInputRef.current?.click()} />
             </Tooltip>}
+            {!!agentOptions?.length && onAgentChange && <Select
+              aria-label={t('workspace.agent', { defaultValue: 'Agent' })}
+              value={agentKey} options={agentOptions} onChange={onAgentChange}
+              size="small" variant="borderless" style={{ minWidth: 100, maxWidth: 160 }}
+            />}
+            {!resourceScopeLocked && <Tooltip title={t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}>
+              <Button type="text" size="small" icon={<ApartmentOutlined />} className="workspace-scope-summary"
+                aria-label={t('workspace.chooseTargets')} onClick={() => setTargetsOpen(true)}>
+                {targetSelectionMode === 'default' ? `${t('workspace.chooseTargets')} · ${t(`workspace.targetScope.${defaultTargetScope}`)}`
+                  : t(`workspace.targetScope.${targetSelectionMode}`, { count: selectedTargetIds.length })}
+              </Button>
+            </Tooltip>}
+            <WorkspaceModelSelect {...workspaceModels}
+              provider={provider === 'default' ? '' : provider} model={model}
+              onChange={(nextProvider, nextModel) => {
+                // The chat hook uses "default" as its inheritance sentinel and clears
+                // the model when changing provider. Set the exact model afterwards.
+                onProviderChange(nextProvider || 'default');
+                onModelChange(nextModel);
+              }}
+            />
+            <Tooltip title={t('workspace.displayMaskHint', { defaultValue: '常见凭据仅在消息展示中遮罩；输入与发送内容保持原样。' })}>
+              <Button type="text" size="small" icon={<InfoCircleOutlined />} aria-label={t('workspace.displayMaskHint', { defaultValue: '常见凭据仅在消息展示中遮罩；输入与发送内容保持原样。' })} />
+            </Tooltip>
           </div>
           {isStreaming ? (
             <Button aria-label={t('ai.chat.stop')} title={t('ai.chat.stop')} icon={<StopOutlined />} onClick={onStop} shape="circle" />
@@ -90,15 +157,37 @@ const ChatInput: React.FC<ChatInputProps> = ({
             <Button
               aria-label={t('workspace.sendMessage', { defaultValue: '发送消息' })}
               title={t('workspace.sendMessage', { defaultValue: '发送消息' })}
-              icon={<ArrowUpOutlined />} onClick={onSend} disabled={!inputValue.trim() || loading} shape="circle"
-              style={!inputValue.trim() || loading ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}
+              icon={<ArrowUpOutlined />} onClick={onSend} disabled={sendDisabled} shape="circle"
+              style={sendDisabled ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}
             />
           )}
         </div>
+        <div id={modeHintId} aria-live="polite" style={{ color: token.colorTextSecondary, fontSize: 12, padding: '8px 4px 0', overflowWrap: 'anywhere' }}>
+          {t(`workspace.executionMode.${executionMode === 'PLAN' ? 'planHint' : 'buildHint'}`)}
+          {' '}{t('workspace.executionMode.switchHint')}
+        </div>
       </div>
-      <div className="workspace-input-note" style={{ color: token.colorTextTertiary }}>
-        {t('workspace.displayMaskHint', { defaultValue: '常见凭据仅在消息展示中遮罩；输入与发送内容保持原样。' })}
-      </div>
+      <AttachmentPreview attachment={previewAttachment} onClose={() => setPreview(null)} />
+      {!resourceScopeLocked && <Modal
+        title={t('workspace.chooseTargets')}
+        open={targetsOpen} onCancel={() => setTargetsOpen(false)}
+        onOk={() => setTargetsOpen(false)}
+        cancelButtonProps={{ style: { display: 'none' } }}
+      >
+        <TreeSelect
+          aria-label={t('chat.selectTargets')}
+          treeData={targetTreeData} value={selectedTargetIds} onChange={onSelectedTargetIdsChange}
+          treeCheckable showCheckedStrategy={TreeSelect.SHOW_CHILD}
+          placeholder={t('chat.selectTargets')} style={{ width: '100%' }}
+          allowClear loading={loadingTargets} treeDefaultExpandAll
+          showSearch treeNodeFilterProp="title"
+        />
+        <p>{t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}</p>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Button onClick={() => onSelectedTargetIdsChange([])}>{t('workspace.targetScope.clear')}</Button>
+          <Button onClick={onResetTargetSelection}>{t('workspace.targetScope.reset')}</Button>
+        </div>
+      </Modal>}
     </div>
   );
 };

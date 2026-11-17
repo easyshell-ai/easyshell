@@ -1,0 +1,37 @@
+package com.easyshell.server.ai.service;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.prompt.ChatOptions;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class ChatModelFactoryResolvedModelTest {
+    @Test void inheritedIdentityIsFrozenAtConstructionAndCacheInvalidationRefreshesIt() {
+        var factory = spy(new ChatModelFactory(null, null, null, null));
+        doReturn("openai").when(factory).getConfigValue("ai.default.provider", "openai");
+        doReturn("step-5-preview").when(factory).getConfigValue("ai.openai.model", "gpt-4o");
+        var model = mock(ChatModel.class);
+        doReturn(model).when(factory).getChatModel("openai", "step-5-preview");
+        var resolved = factory.resolveModel(null, null);
+        assertThat(resolved.provider()).isEqualTo("openai");
+        assertThat(resolved.model()).isEqualTo("step-5-preview");
+        assertThat(resolved.chatModel()).isSameAs(model);
+        assertThat(factory.resolveModel(null, null)).isSameAs(resolved);
+        factory.invalidateCache();
+        assertThat(factory.resolveModel(null, null)).isNotSameAs(resolved);
+        assertThat(resolved.model()).isEqualTo("step-5-preview");
+    }
+
+    @Test void constructedDefaultOptionsTakePrecedenceAndMissingOptionsKeepExplicitRequest() {
+        var factory = spy(new ChatModelFactory(null, null, null, null));
+        var model = mock(ChatModel.class);
+        when(model.getDefaultOptions()).thenReturn(ChatOptions.builder().model("constructed-model").build());
+        doReturn(model).when(factory).getChatModel("openai", "requested-model");
+        assertThat(factory.resolveModel("openai", "requested-model").model()).isEqualTo("constructed-model");
+        when(model.getDefaultOptions()).thenReturn(null);
+        factory.invalidateCache();
+        assertThat(factory.resolveModel("openai", "requested-model").model()).isEqualTo("requested-model");
+    }
+}

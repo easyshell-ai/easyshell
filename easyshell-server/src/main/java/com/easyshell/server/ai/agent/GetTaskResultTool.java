@@ -14,6 +14,19 @@ public class GetTaskResultTool {
 
     private final BackgroundTaskManager backgroundTaskManager;
     private final Long currentUserId;
+    private com.easyshell.server.ai.service.AiDelegatedSessionService delegatedSessions;
+    private com.easyshell.server.ai.tool.scope.AiToolContext context;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setDelegatedSessions(com.easyshell.server.ai.service.AiDelegatedSessionService service) {
+        delegatedSessions = service;
+    }
+
+    public GetTaskResultTool forContext(com.easyshell.server.ai.tool.scope.AiToolContext context) {
+        var scoped = forUser(context.userId(), context.sourceIp());
+        scoped.context = context;
+        return scoped;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public GetTaskResultTool(BackgroundTaskManager backgroundTaskManager) {
@@ -26,7 +39,9 @@ public class GetTaskResultTool {
     }
 
     public GetTaskResultTool forUser(Long userId, String sourceIp) {
-        return new GetTaskResultTool(backgroundTaskManager, userId);
+        var scoped = new GetTaskResultTool(backgroundTaskManager, userId);
+        scoped.delegatedSessions = delegatedSessions;
+        return scoped;
     }
 
 
@@ -36,11 +51,21 @@ public class GetTaskResultTool {
     private static final long BASE_DELAY_MS = 5_000L;
     private static final long MAX_DELAY_MS = 60_000L;
 
-    @Tool(description = "查询异步子任务的执行结果。使用 delegate_task 工具返回的 taskId 来查询。当任务仍在运行时可稍后重试。")
+    @Tool(description = "读取 delegateTask 返回的 runId 对应的持久子任务状态与结果，仅允许当前父会话的直接子任务；不会重新执行。运行中可稍后查询，UNKNOWN/中断不能自动重派。")
     public String getTaskResult(
-            @ToolParam(description = "delegate_task 返回的任务ID") String taskId) {
+            @ToolParam(description = "delegateTask 返回的 runId（旧内存任务兼容 taskId）") String taskId) {
 
         if (currentUserId == null || currentUserId <= 0 || taskId == null) return "错误：无法确定当前用户身份或任务。";
+        if (delegatedSessions != null) {
+            if (context == null) return "错误：缺少父会话上下文，已拒绝读取委派结果。";
+            try {
+                return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
+                        delegatedSessions.result(context, taskId));
+            } catch (Exception error) {
+                // Do not disclose another parent's result, identifiers or provider diagnostics.
+                return "错误：无法读取当前父会话的子任务结果，请核对 runId 或查看子会话状态。";
+            }
+        }
         log.info("GetTaskResult invoked: taskId={}", taskId);
 
         BackgroundTask task = backgroundTaskManager.getTask(taskId, currentUserId);

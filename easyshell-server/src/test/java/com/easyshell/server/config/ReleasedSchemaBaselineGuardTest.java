@@ -45,21 +45,28 @@ class ReleasedSchemaBaselineGuardTest {
         var legacy = source();
         new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(legacy);
         var legacyFlyway = flyway(legacy);
-        assertEquals(19, legacyFlyway.migrate().migrationsExecuted);
+        assertTrue(legacyFlyway.migrate().migrationsExecuted > 0, "Released database must run upgrade migrations");
         assertCurrentMigrationVersions(legacyFlyway);
         assertEquals(1, new JdbcTemplate(legacy).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
         var fresh = source();
         var freshFlyway = flyway(fresh);
-        assertEquals(20, freshFlyway.migrate().migrationsExecuted);
+        assertTrue(freshFlyway.migrate().migrationsExecuted > 0, "Empty database must run baseline and upgrade migrations");
         assertCurrentMigrationVersions(freshFlyway);
+        assertEquals(appliedVersions(legacyFlyway), appliedVersions(freshFlyway),
+                "Adopted and empty databases must reach the same migration versions");
         assertEquals(0, new JdbcTemplate(fresh).queryForObject("SELECT initialized FROM lite_setup_state", Integer.class));
     }
 
     private void assertCurrentMigrationVersions(Flyway flyway) {
-        assertEquals(List.of("1.1.2", "1.2.0", "1.2.1", "1.2.2", "1.2.3", "1.2.4", "1.2.4.1",
-                        "1.2.5", "1.2.5.1", "1.2.6", "1.2.6.1", "1.2.7", "1.2.7.1", "1.2.8",
-                        "1.2.8.1", "1.2.9", "1.2.10", "1.2.11", "1.2.11.1", "1.2.12"),
-                Arrays.stream(flyway.info().all()).map(info -> info.getVersion().toString()).distinct().toList());
+        flyway.validate();
+        assertEquals(0, flyway.info().pending().length, "Every available migration must be applied");
+        assertTrue(appliedVersions(flyway).containsAll(List.of("1.1.2", "1.2.30")),
+                "Migration history must retain the released baseline and include legacy-team retirement");
+        assertEquals(0, flyway.migrate().migrationsExecuted, "Repeated migration must be a no-op");
+    }
+
+    private List<String> appliedVersions(Flyway flyway) {
+        return Arrays.stream(flyway.info().applied()).map(info -> info.getVersion().toString()).distinct().toList();
     }
 
     @Test void proofGuardIsNotAllowedByProductionConstructor() {
@@ -152,5 +159,17 @@ class ReleasedSchemaBaselineGuardTest {
         assertThrows(RuntimeException.class, () -> flyway(source).migrate());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() "
                 + "AND LOWER(table_name)='workflow'", Integer.class));
+    }
+
+    @Test void sendIdentityColumnsCannotBeAdoptedAsReleasedBaseline() {
+        for (String column : List.of("target_generation", "bound_required")) {
+            var source = source();
+            var jdbc = new JdbcTemplate(source);
+            new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(source);
+            jdbc.execute("ALTER TABLE job ADD COLUMN " + column + " BIGINT");
+            assertThrows(RuntimeException.class, () -> flyway(source).migrate(), column);
+            assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() "
+                    + "AND LOWER(table_name)='workflow'", Integer.class));
+        }
     }
 }

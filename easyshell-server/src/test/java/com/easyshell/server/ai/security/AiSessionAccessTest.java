@@ -25,6 +25,38 @@ class AiSessionAccessTest {
         return session;
     }
 
+    @Test void childHistoryRemainsSharedButUserWritesAreDeniedWithoutChangingTrustedEligibility() {
+        AiChatSession child = stored(null);
+        child.setParentSessionId("parent");
+        assertThat(access.requireReadable("s", 2L)).isSameAs(child);
+        assertThatThrownBy(() -> access.requireChat("s", null, 2L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
+        assertThatThrownBy(() -> access.requireRunnable("s", 2L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
+        assertThat(access.requireBackgroundRunnable("s")).isSameAs(child);
+        assertThat(AiSessionAccess.isLegacyWritable(child)).isTrue();
+        verify(sessions, never()).save(any());
+    }
+
+    @Test void cancellationChecksRealAccountAndStoredChildWithoutRequiringCurrentExecutionEligibility() {
+        var accounts = mock(com.easyshell.server.repository.UserRepository.class);
+        var policy = new AiSessionAccess(sessions, new LiteUserAccess(accounts));
+        var child = stored("retired-resource"); child.setParentSessionId("parent");
+        child.setArchivedAt(java.time.LocalDateTime.now());
+        var actor = new com.easyshell.server.model.entity.User(); actor.setId(2L); actor.setStatus(1);
+        when(accounts.findById(2L)).thenReturn(Optional.of(actor));
+        assertThat(policy.requireCancellation("s", 2L)).isSameAs(child);
+        assertThatThrownBy(() -> policy.requireRunnable("s", 2L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> policy.requireCancellation("missing", 2L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(404));
+        actor.setStatus(0);
+        clearInvocations(sessions);
+        assertThatThrownBy(() -> policy.requireCancellation("s", 2L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> policy.requireCancellation("s", 3L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> policy.requireCancellation("s", null)).isInstanceOf(BusinessException.class);
+        verifyNoInteractions(sessions);
+    }
+
     @Test void omittedBindingStillLoadsDatabaseAndDeniesAllRunning() {
         AiChatSession bound = stored("resource-1");
         assertThat(access.requireReadable("s", 2L)).isSameAs(bound);

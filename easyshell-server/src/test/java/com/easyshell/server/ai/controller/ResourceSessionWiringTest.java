@@ -169,7 +169,7 @@ class ResourceSessionWiringTest {
         assertThat(sessions.existsById(sessionId)).isFalse();
     }
 
-    @Test void legacyWriterCommitsDirectMessageAndRejectsTeamHistoryWithoutWriting() {
+    @Test void legacyWriterCommitsDirectMessageAndRejectsArchivedHistoryWithoutWriting() {
         User user = account();
         String id = committed(() -> {
             AiChatSession session = new AiChatSession();
@@ -182,7 +182,7 @@ class ResourceSessionWiringTest {
         assertThat(sessions.findById(id).orElseThrow().getMessageCount()).isEqualTo(1);
         committed(() -> {
             var session = sessions.findByIdForUpdate(id).orElseThrow();
-            session.setTeamSchemaVersion(1);
+            session.setArchivedAt(java.time.LocalDateTime.now());
             sessions.saveAndFlush(session);
             return null;
         });

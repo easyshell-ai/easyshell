@@ -62,6 +62,8 @@ public class SecurityConfig {
                 // agent token for the same id, an administrator token, or the registration
                 // secret, so it cannot be used to register an arbitrary ghost host.
                 .requestMatchers("/api/v1/agent/register").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/v1/agent/identity/bind",
+                    "/api/v1/agent/identity/challenge", "/api/v1/agent/identity/authenticate").permitAll()
                 // Agent credentials: token subject must match the agentId used by the endpoint.
                 .requestMatchers("/api/v1/agent/**").hasRole("AGENT")
                 // Health probes stay reachable; other actuator endpoints require a user account.

@@ -36,30 +36,34 @@ public class WebFetchTool {
     @Tool(description = "获取指定 URL 的网页内容并提取纯文本。适用于用户提供了一个网址需要 AI 分析其内容的场景。支持 HTTP/HTTPS 网页。注意：返回的是提取后的纯文本，不包含 HTML 标签、脚本、样式等。")
     public String fetchUrl(
             @ToolParam(description = "要获取的完整 URL 地址，必须以 http:// 或 https:// 开头") String url) {
+        return fetch(url).text();
+    }
+
+    public WebToolOutcome fetch(String url) {
         try {
             // Check if web access is enabled
             if (!configService.getBoolean("ai.web.enabled", true)) {
-                return "网络访问功能已关闭，请联系管理员启用 ai.web.enabled 配置";
+                return WebToolOutcome.failure("网络访问功能已关闭，请联系管理员启用 ai.web.enabled 配置");
             }
 
             if (url == null || url.isBlank()) {
-                return "URL 不能为空";
+                return WebToolOutcome.failure("URL 不能为空");
             }
 
             url = url.trim();
             if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                return "URL 格式无效，必须以 http:// 或 https:// 开头";
+                return WebToolOutcome.failure("URL 格式无效，必须以 http:// 或 https:// 开头");
             }
 
             // SSRF protection: block internal network addresses
             URI uri = new URI(url);
             String host = uri.getHost();
             if (host == null || host.isBlank()) {
-                return "URL 格式无效，无法解析主机名";
+                return WebToolOutcome.failure("URL 格式无效，无法解析主机名");
             }
 
             if (isBlockedHost(host)) {
-                return "安全限制：禁止访问内网地址 " + host;
+                return WebToolOutcome.failure("安全限制：禁止访问内网地址 " + host);
             }
 
             // Resolve DNS and check if IP is internal
@@ -67,10 +71,10 @@ public class WebFetchTool {
                 InetAddress addr = InetAddress.getByName(host);
                 if (addr.isLoopbackAddress() || addr.isLinkLocalAddress()
                         || addr.isSiteLocalAddress() || addr.isAnyLocalAddress()) {
-                    return "安全限制：禁止访问内网地址（DNS 解析到内网 IP）";
+                    return WebToolOutcome.failure("安全限制：禁止访问内网地址（DNS 解析到内网 IP）");
                 }
             } catch (Exception e) {
-                return "无法解析域名：" + host;
+                return WebToolOutcome.failure("无法解析域名：" + host);
             }
 
             // Fetch page. Redirects are followed manually so that every hop is re-validated
@@ -98,44 +102,44 @@ public class WebFetchTool {
                     try {
                         next = URI.create(currentUrl).resolve(location.trim());
                     } catch (Exception e) {
-                        return "安全限制：重定向目标无效";
+                        return WebToolOutcome.failure("安全限制：重定向目标无效");
                     }
                     if (next == null || hop == maxRedirects) {
-                        return "安全限制：重定向次数过多或重定向目标无效";
+                        return WebToolOutcome.failure("安全限制：重定向次数过多或重定向目标无效");
                     }
                     String nextUrl = next.toString();
                     if (!nextUrl.startsWith("http://") && !nextUrl.startsWith("https://")) {
-                        return "安全限制：重定向到非 HTTP(S) 地址";
+                        return WebToolOutcome.failure("安全限制：重定向到非 HTTP(S) 地址");
                     }
                     String nextHost = URI.create(nextUrl).getHost();
                     if (nextHost == null || nextHost.isBlank()) {
-                        return "安全限制：重定向目标缺少主机名";
+                        return WebToolOutcome.failure("安全限制：重定向目标缺少主机名");
                     }
                     if (isBlockedHost(nextHost)) {
-                        return "安全限制：禁止访问内网地址 " + nextHost;
+                        return WebToolOutcome.failure("安全限制：禁止访问内网地址 " + nextHost);
                     }
                     try {
                         InetAddress nextAddr = InetAddress.getByName(nextHost);
                         if (nextAddr.isLoopbackAddress() || nextAddr.isLinkLocalAddress()
                                 || nextAddr.isSiteLocalAddress() || nextAddr.isAnyLocalAddress()) {
-                            return "安全限制：禁止访问内网地址（DNS 解析到内网 IP）";
+                            return WebToolOutcome.failure("安全限制：禁止访问内网地址（DNS 解析到内网 IP）");
                         }
                     } catch (Exception e) {
-                        return "无法解析域名：" + nextHost;
+                        return WebToolOutcome.failure("无法解析域名：" + nextHost);
                     }
                     currentUrl = nextUrl;
                     continue;
                 }
 
                 if (status >= 400) {
-                    return "网页请求失败：HTTP " + status;
+                    return WebToolOutcome.failure("网页请求失败：HTTP " + status);
                 }
                 doc = response.parse();
                 break;
             }
 
             if (doc == null) {
-                return "安全限制：重定向次数过多";
+                return WebToolOutcome.failure("安全限制：重定向次数过多");
             }
 
             // Remove non-content elements
@@ -146,7 +150,7 @@ public class WebFetchTool {
             String bodyText = doc.body() != null ? doc.body().text() : "";
 
             if (bodyText.isBlank()) {
-                return String.format("【网页标题】%s\n【来源 URL】%s\n【正文内容】（页面无文本内容）", title, url);
+                return WebToolOutcome.success(String.format("【网页标题】%s\n【来源 URL】%s\n【正文内容】（页面无文本内容）", title, url));
             }
 
             // Truncate
@@ -155,11 +159,11 @@ public class WebFetchTool {
                 bodyText = bodyText.substring(0, maxChars) + "\n... [内容已截断，共 " + bodyText.length() + " 字符]";
             }
 
-            return String.format("【网页标题】%s\n【来源 URL】%s\n【正文内容】\n%s", title, url, bodyText);
+            return WebToolOutcome.success(String.format("【网页标题】%s\n【来源 URL】%s\n【正文内容】\n%s", title, url, bodyText));
 
         } catch (Exception e) {
             log.warn("Failed to fetch URL {}: {}", url, e.getMessage());
-            return "获取网页内容失败：" + e.getMessage();
+            return WebToolOutcome.failure("获取网页内容失败：" + e.getMessage());
         }
     }
 

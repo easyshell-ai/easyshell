@@ -82,6 +82,21 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    void asyncRedispatchReauthenticatesAndRejectsRevokedGeneration() throws Exception {
+        var request=new MockHttpServletRequest();
+        request.setDispatcherType(jakarta.servlet.DispatcherType.ASYNC);
+        request.addHeader("Authorization","Bearer "+jwtUtils.generateAccessToken(7L,"alice",3L));
+        try {
+            filter.doFilter(request,new MockHttpServletResponse(),(req,res)->
+                    assertThat(SecurityContextHolder.getContext().getAuthentication().getPrincipal()).isEqualTo(7L));
+            SecurityContextHolder.clearContext();
+            when(generations.read(7L)).thenReturn(4L);
+            filter.doFilter(request,new MockHttpServletResponse(),(req,res)->
+                    assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull());
+        } finally { SecurityContextHolder.clearContext(); }
+    }
+
+    @Test
     void refreshToken_isRejectedAsAccessToken() throws Exception {
         String token = jwtUtils.generateRefreshToken(7L);
 
@@ -101,6 +116,10 @@ class JwtAuthenticationFilterTest {
         var auth = SecurityContextHolder.getContext().getAuthentication();
         assertThat(auth).isNotNull();
         assertThat(auth.getPrincipal()).isEqualTo("ag_demo_host_01");
+        var credential = AgentCredentialContext.require(auth);
+        assertThat(credential.kind()).isEqualTo(AgentCredentialContext.Kind.LEGACY);
+        assertThat(credential.expectedGeneration()).isNull();
+        assertThat(credential.expiresAt()).isEqualTo(jwtUtils.parseToken(token).getExpiration().toInstant());
         assertThat(auth.getAuthorities())
                 .extracting(a -> a.getAuthority())
                 .containsExactly("ROLE_AGENT");

@@ -1,0 +1,194 @@
+package com.easyshell.server.ai.context;
+
+import com.easyshell.server.ai.attachment.AttachmentService;
+import com.easyshell.server.ai.model.entity.AiChatMessage;
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.repository.AiChatMessageRepository;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.service.AuditLogService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import java.util.*;
+import static com.easyshell.server.ai.context.AiMessageContextRepository.*;
+import static com.easyshell.server.ai.context.AiMessageContextRequests.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class AiMessageContextServiceTest {
+    final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
+    final AiChatMessageRepository messages = mock(AiChatMessageRepository.class);
+    final AiSessionAccess access = mock(AiSessionAccess.class);
+    final AiMessageContextRepository store = mock(AiMessageContextRepository.class);
+    final SessionMutationLease leases = new SessionMutationLease();
+    final AuditLogService audit = mock(AuditLogService.class);
+    final AttachmentService attachments = mock(AttachmentService.class);
+    final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
+    final AiMessageContextService service = new AiMessageContextService(sessions, messages, access,
+            store, leases, audit, attachments, transactions);
+    final AiChatSession source = new AiChatSession();
+    final State state = new State("source", 0, null, null, null, null);
+
+    @BeforeEach void setup() {
+        source.setId("source"); source.setUserId(1L); source.setTitle("History");
+        source.setWorkspaceClusterId(91L); source.setResourceAgentId("retired-resource");
+        when(sessions.findByIdForUpdate("source")).thenReturn(Optional.of(source));
+        when(access.requireReadable("source", 2L)).thenReturn(source);
+        when(transactions.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
+        when(store.state("source")).thenReturn(Optional.of(state));
+        when(attachments.metadataForMessage(anyString(), anyLong(), anyLong())).thenReturn(List.of());
+    }
+
+    @Test void activeMessagesKeepAttachmentSourceInsteadOfPretendingTheyBelongToFork() {
+        var original = message(7, "user");
+        when(store.state("fork")).thenReturn(Optional.of(new State("fork", 0, null, "source", 7L, "THROUGH")));
+        when(store.entries("fork", 0)).thenReturn(List.of(new Entry("source", 7)));
+        when(messages.findAllById(List.of(7L))).thenReturn(List.of(original));
+        assertSame(original, service.activeMessages("fork", 2L).get(0));
+        assertEquals("source", service.activeMessages("fork", 2L).get(0).getSessionId());
+        var presentation = service.read("fork", 2L).activeMessages().get(0);
+        assertEquals("fork", presentation.getSessionId());
+        assertEquals("source", presentation.getSourceSessionId());
+        verify(attachments).metadataForMessage("source", 7L, 2L);
+        verify(access, atLeastOnce()).requireReadable("source", 2L);
+        verifyNoInteractions(audit);
+    }
+
+    @Test void managedContextNeverRecoversExcludedOrUnidentifiedTerminalRun() {
+        when(store.entries("source", 0)).thenReturn(List.of(new Entry("source", 1)));
+        when(messages.findAllById(List.of(1L))).thenReturn(List.of(message(1, "user")));
+        assertFalse(service.mayRecoverTerminalRun("source", 9L, 2L));
+        assertFalse(service.mayRecoverTerminalRun("source", null, 2L));
+    }
+
+    @Test void deleteClearsOnlyOwnContextAndRejectsExternalReferences() {
+        service.deleteContextLocked("source");
+        verify(store).deleteContext("source");
+        when(store.hasRetainedHistory("source")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.deleteContextLocked("source"));
+        verify(store, times(1)).deleteContext("source");
+    }
+
+    @Test void revertPreservesSourceRowsAndRecordsSynchronousAudit() {
+        var u = message(1, "user"); var a = message(2, "assistant"); var next = message(3, "user");
+        var all = List.of(new Entry("source", 1), new Entry("source", 2), new Entry("source", 3));
+        when(store.entries("source", 0)).thenReturn(all);
+        when(messages.findAllById(List.of(1L, 2L, 3L))).thenReturn(List.of(u, a, next));
+        var changed = new State("source", 1, 0L, null, null, null);
+        when(store.advance(state, all.subList(0, 2), 0L, 2, "REVERT")).thenReturn(changed);
+        when(store.entries("source", 1)).thenReturn(all.subList(0, 2));
+        when(messages.findAllById(List.of(1L, 2L))).thenReturn(List.of(u, a));
+        when(messages.findAllById(List.of(3L))).thenReturn(List.of(next));
+        var result = service.revert("source", new RevertRequest(3, 0), 2L, "ip");
+        assertEquals(2, result.activeMessages().size());
+        assertEquals(3L, result.revertedMessages().get(0).getId());
+        assertFalse(result.externalOperationsReverted());
+        verify(audit).logSync(eq(2L), isNull(), eq("AI_CHAT_CONTEXT_REVERT"), anyString(), eq("source"),
+                contains("externalOperationsReverted=false"), eq("ip"), eq("success"));
+        verify(messages, never()).deleteBySessionId(anyString());
+        verify(transactions).commit(any());
+    }
+
+    @Test void restoreUsesSavedRevisionAndClearsRestorePointer() {
+        var reverted = new State("source", 4, 2L, null, null, null);
+        when(store.state("source")).thenReturn(Optional.of(reverted));
+        when(store.entries("source", 2)).thenReturn(List.of());
+        when(store.advance(reverted, List.of(), null, 2, "RESTORE"))
+                .thenReturn(new State("source", 5, null, null, null, null));
+        assertFalse(service.restore("source", new RevisionRequest(4), 2L, "ip").canRestore());
+        verify(store).advance(reverted, List.of(), null, 2, "RESTORE");
+    }
+
+    @Test void forkCreatesUserRootAndCopiesHistoryReferencesWithOriginalResourceConstraint() {
+        var u = message(1, "user"); var a = message(2, "assistant");
+        var refs = List.of(new Entry("source", 1), new Entry("source", 2));
+        when(store.entries("source", 0)).thenReturn(refs);
+        when(messages.findAllById(List.of(1L, 2L))).thenReturn(List.of(u, a));
+        var result = service.fork("source", new ForkRequest(2, Boundary.THROUGH, 0),
+                "fork-idempotency-123", 2L, "ip");
+        var captor = org.mockito.ArgumentCaptor.forClass(AiChatSession.class);
+        verify(sessions).saveAndFlush(captor.capture());
+        var branch = captor.getValue();
+        assertNull(branch.getParentSessionId()); assertNull(branch.getAgentName());
+        assertEquals(2L, branch.getUserId());
+        assertEquals(91L, branch.getWorkspaceClusterId());
+        assertEquals("retired-resource", branch.getResourceAgentId());
+        assertEquals("source", result.branchSourceSessionId());
+        verify(store).initialize(any(State.class), eq(refs), eq(2L), eq("FORK"));
+        verifyNoInteractions(attachments);
+        verify(messages, never()).save(any());
+    }
+
+    @Test void runningChildAndStaleRevisionAreRejectedBeforeMutation() {
+        try (var run = leases.acquire("source")) {
+            assertThrows(BusinessException.class, () -> service.restore("source", new RevisionRequest(0), 2L, "ip"));
+        }
+        when(store.hasUnfinishedRun("source")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.restore("source", new RevisionRequest(0), 2L, "ip"));
+        when(store.hasUnfinishedRun("source")).thenReturn(false);
+        source.setParentSessionId("real-agent-parent");
+        assertThrows(BusinessException.class, () -> service.restore("source", new RevisionRequest(0), 2L, "ip"));
+        source.setParentSessionId(null);
+        assertThrows(BusinessException.class, () -> service.restore("source", new RevisionRequest(77), 2L, "ip"));
+        verify(store, never()).advance(any(), anyList(), any(), anyLong(), anyString());
+        verifyNoInteractions(audit);
+    }
+
+    @Test void auditFailureRollsBackTransactionAndReleasesLease() {
+        var saved = new State("source", 1, 0L, null, null, null);
+        when(store.state("source")).thenReturn(Optional.of(saved));
+        when(store.advance(saved, List.of(), null, 2, "RESTORE"))
+                .thenReturn(new State("source", 2, null, null, null, null));
+        doThrow(new IllegalStateException("audit failed")).when(audit).logSync(anyLong(), isNull(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyString());
+        assertThrows(IllegalStateException.class, () -> service.restore("source", new RevisionRequest(1), 2L, "ip"));
+        verify(transactions).rollback(any());
+        assertFalse(leases.isHeld("source"));
+    }
+
+    @Test void appendUsesActiveProjectionAndInvalidatesRestoreWithoutResurrectingSuffix() {
+        var saved = new State("source", 1, 0L, null, null, null);
+        var newMessage = message(5, "user");
+        when(store.state("source")).thenReturn(Optional.of(saved));
+        when(store.entries("source", 1)).thenReturn(List.of(new Entry("source", 1)));
+        when(messages.findById(5L)).thenReturn(Optional.of(newMessage));
+        try (var run = leases.acquire("source")) { service.appendLocked("source", 5L); }
+        verify(store).advance(saved, List.of(new Entry("source", 1), new Entry("source", 5)), null, 1, "APPEND");
+        verify(store, never()).entries("source", 0);
+    }
+
+    @Test void ordinarySessionAppendDoesNotInitializeOrCopyContextHistory() {
+        when(store.state("source")).thenReturn(Optional.empty());
+        when(messages.findById(5L)).thenReturn(Optional.of(message(5, "user")));
+        try (var run = leases.acquire("source")) { service.appendLocked("source", 5L); }
+        verify(store, never()).initialize(any(), anyList(), anyLong(), anyString());
+        verify(store, never()).advance(any(), anyList(), any(), anyLong(), anyString());
+        verify(messages, never()).findBySessionIdOrderByCreatedAtAsc(anyString());
+    }
+
+    @Test void forkReplayReturnsOriginalReceiptAndConflictingPayloadCannotCreateSecondBranch() {
+        String key = "fork-idempotency-123";
+        String requestDigest;
+        try {
+            requestDigest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest("source:2:THROUGH:0".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+        when(store.forkKey(eq(2L), anyString())).thenReturn(Optional.of(new ForkKey(requestDigest, "fork")));
+        when(store.state("fork")).thenReturn(Optional.of(new State("fork", 8, null, "source", 2L, "THROUGH")));
+        var receipt = service.fork("source", new ForkRequest(2, Boundary.THROUGH, 0), key, 2L, "ip");
+        assertEquals("fork", receipt.sessionId()); assertEquals(0, receipt.revision());
+        assertThrows(BusinessException.class, () -> service.fork("source",
+                new ForkRequest(1, Boundary.BEFORE, 0), key, 2L, "ip"));
+        verify(sessions, never()).saveAndFlush(any());
+        verifyNoInteractions(audit);
+    }
+
+    private AiChatMessage message(long id, String role) {
+        var message = new AiChatMessage(); message.setId(id); message.setSessionId("source");
+        message.setRole(role); message.setContent("Historical content"); return message;
+    }
+}

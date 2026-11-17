@@ -8,6 +8,7 @@ import java.util.List;
 
 @Data
 public class OrchestratorRequest {
+    private com.easyshell.server.ai.context.ChatExecutionMode executionMode = com.easyshell.server.ai.context.ChatExecutionMode.BUILD;
     public OrchestratorRequest subscriptionCopy() {
         OrchestratorRequest copy = new OrchestratorRequest();
         org.springframework.beans.BeanUtils.copyProperties(this, copy, "run", "responseContent", "executionPlan", "targetAgentIds", "history");
@@ -17,20 +18,26 @@ public class OrchestratorRequest {
         return copy;
     }
     private String sessionId;
+    /** Server-owned inherited scope. Never populated from user/model request fields. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private com.easyshell.server.ai.tool.scope.AiToolContext toolContext;
     private String userMessage;
     private Long userId;
     private String sourceIp;
+    private String agentKey;
     private String provider;
     private String model;
     private boolean enableTools = true;
     private List<String> targetAgentIds;
     private List<Message> history = new ArrayList<>();
 
-    /** 最大迭代次数，由调用方从 AgenticConfigService 读取并设置 */
+    /** Legacy transport field, ignored by OrchestratorEngine. Remaining callers/config DTOs need cleanup. */
+    @Deprecated
     private int maxIterations;
     /** 最大连续错误次数，由调用方从 AgenticConfigService 读取并设置 */
     private int maxConsecutiveErrors;
-    /** 单次迭代最大工具调用次数 */
+    /** Legacy transport field, ignored by OrchestratorEngine. Remaining callers/config DTOs need cleanup. */
+    @Deprecated
     private int maxToolCalls;
 
     private String responseContent;

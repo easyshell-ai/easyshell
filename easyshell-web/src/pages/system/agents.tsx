@@ -1,465 +1,143 @@
-import { useState, useEffect, useCallback } from 'react';
-import {
-  Card,
-  Table,
-  Button,
-  Space,
-  Tag,
-  Modal,
-  Form,
-  Input,
-  Select,
-  Switch,
-  InputNumber,
-  message,
-  Popconfirm,
-  Typography,
-  Tooltip,
-  theme,
-  AutoComplete,
-  Checkbox,
-  Divider,
-} from 'antd';
-import type { ColumnsType } from 'antd/es/table';
-import {
-  PlusOutlined,
-  EditOutlined,
-  DeleteOutlined,
-  RobotOutlined,
-} from '@ant-design/icons';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Card, Drawer, Form, Input, Popconfirm, Select, Space, Spin, Tag, Typography, message, theme } from 'antd';
+import { EditOutlined, RobotOutlined, SafetyOutlined, ToolOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import {
-  listAgents,
-  createAgent,
-  updateAgent,
-  toggleAgent,
-  deleteAgent,
-  getAvailableTools,
-  getAvailableProviders,
-} from '../../api/agent';
-import type { AgentDefinitionVO, AgentDefinitionRequest, AvailableTool, AvailableProvider } from '../../api/agent';
+import { getAgentDefaults, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
+import type { WorkspaceAgentEdit, WorkspaceAgentKey, WorkspaceAgentSettings, WorkspaceAgentSlot } from '../../api/agent';
 
-const { Title, Paragraph } = Typography;
-const { TextArea } = Input;
-
-const BUILT_IN_AGENTS = new Set([
-  'orchestrator', 'explore', 'execute', 'analyze', 'planner', 'reviewer',
-]);
-
-const modeColorMap: Record<string, string> = {
-  primary: 'blue',
-  subagent: 'green',
-};
-
-const BUILTIN_PROVIDERS: Record<string, { label: string; models: string[] }> = {
-  openai: { label: 'OpenAI', models: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo', 'o1', 'o1-mini', 'o3-mini'] },
-  anthropic: { label: 'Anthropic', models: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-3-5-haiku-20241022'] },
-  gemini: { label: 'Gemini', models: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-pro'] },
-  ollama: { label: 'Ollama', models: [] },
-};
+const IDENTITIES = [
+  { key: 'expert', zh: '专家', en: 'Expert', icon: <RobotOutlined /> },
+  { key: 'operations', zh: '资源管理员', en: 'Resource administrator', icon: <ToolOutlined /> },
+  { key: 'security', zh: '安全员', en: 'Security officer', icon: <SafetyOutlined /> },
+] as const;
+const PROVIDERS = ['openai', 'anthropic', 'gemini', 'ollama', 'github-copilot'];
 
 const AgentConfig: React.FC = () => {
+  const { t, i18n } = useTranslation();
   const { token } = theme.useToken();
-  const { t } = useTranslation();
-  const [agents, setAgents] = useState<AgentDefinitionVO[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editingAgent, setEditingAgent] = useState<AgentDefinitionVO | null>(null);
-  const [form] = Form.useForm();
-  const [availableTools, setAvailableTools] = useState<AvailableTool[]>([]);
-  const [availableProviders, setAvailableProviders] = useState<AvailableProvider[]>([]);
-  const [selectedProvider, setSelectedProvider] = useState<string>('');
-  const [permAllowAll, setPermAllowAll] = useState(true);
-  const [permSelectedTools, setPermSelectedTools] = useState<string[]>([]);
+  const text = useCallback((key: string, zh: string, en: string) =>
+    t(`agent.workspace.${key}`, { defaultValue: (i18n.resolvedLanguage || i18n.language || 'zh').startsWith('zh') ? zh : en }), [t, i18n.resolvedLanguage, i18n.language]);
+  const [settings, setSettings] = useState<WorkspaceAgentSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [editing, setEditing] = useState<WorkspaceAgentSlot | null>(null);
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const [form] = Form.useForm<WorkspaceAgentEdit>();
 
-  const fetchAgents = useCallback(() => {
-    setLoading(true);
-    listAgents()
-      .then((res) => {
-        if (res.code === 200) {
-          setAgents(res.data || []);
-        }
-      })
-      .catch(() => message.error(t('agent.fetchError')))
-      .finally(() => setLoading(false));
-  }, [t]);
-
-  useEffect(() => {
-    fetchAgents();
-  }, [fetchAgents]);
-
-  useEffect(() => {
-    getAvailableTools().then(res => { if (res.code === 200) setAvailableTools(res.data || []); });
-    getAvailableProviders().then(res => { if (res.code === 200) setAvailableProviders(res.data || []); });
+  const load = useCallback(async () => {
+    try {
+      const res = await getAgentDefaults();
+      if (res.code !== 200 || !res.data || IDENTITIES.some(({ key }) => !res.data.slots.some(slot => slot.key === key))) throw new Error('Invalid agent settings');
+      setSettings(res.data);
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const getModelOptions = (provider: string) => {
-    const builtin = BUILTIN_PROVIDERS[provider];
-    if (!builtin) return [];
-    return builtin.models.map(m => ({ value: m, label: m }));
+  // Loading only updates state after the settings request settles.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { void load(); }, [load]);
+
+  const updateSlot = (slot: WorkspaceAgentSlot) => {
+    setSettings(current => current && ({ ...current, slots: current.slots.map(value => value.key === slot.key ? slot : value) }));
   };
 
-  const openCreate = () => {
-    setEditingAgent(null);
-    form.resetFields();
-    form.setFieldsValue({
-      mode: 'subagent',
-      maxIterations: 5,
-      enabled: true,
-      permissions: '[{"tool":"*","action":"allow"}]',
+  const mutate = async (action: () => Promise<void>) => {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    try {
+      await action();
+      message.success(text('saved', '配置已保存', 'Configuration saved'));
+    } catch {
+      message.error(text('saveError', '保存失败，草稿已保留，请重试', 'Save failed. Your draft is preserved; please retry.'));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
+
+  const save = (values: WorkspaceAgentEdit) => {
+    if (!editing) return;
+    void mutate(async () => {
+      const res = await saveAgentDefault(editing.key, {
+        displayName: values.displayName.trim(), systemPrompt: values.systemPrompt,
+        modelProvider: values.modelProvider?.trim() || null, modelName: values.modelName?.trim() || null,
+      });
+      if (res.code !== 200 || !res.data) throw new Error('Save failed');
+      updateSlot(res.data);
+      setEditing(null);
     });
-    setSelectedProvider('');
-    setPermAllowAll(true);
-    setPermSelectedTools([]);
-    setModalOpen(true);
   };
 
-  const openEdit = (agent: AgentDefinitionVO) => {
-    setEditingAgent(agent);
-    form.setFieldsValue({
-      name: agent.name,
-      displayName: agent.displayName,
-      mode: agent.mode,
-      permissions: agent.permissions,
-      modelProvider: agent.modelProvider,
-      modelName: agent.modelName,
-      systemPrompt: agent.systemPrompt,
-      maxIterations: agent.maxIterations,
-      enabled: agent.enabled,
-      description: agent.description,
+  const reset = () => {
+    if (!editing) return;
+    void mutate(async () => {
+      const res = await resetAgentDefault(editing.key);
+      if (res.code !== 200 || !res.data) throw new Error('Reset failed');
+      updateSlot(res.data);
+      setEditing(res.data);
+      form.setFieldsValue(res.data);
     });
-    setSelectedProvider(agent.modelProvider || '');
-    try {
-      const perms = JSON.parse(agent.permissions || '[]');
-      const hasWildcard = perms.some((p: { tool: string; action: string }) => p.tool === '*' && p.action === 'allow');
-      setPermAllowAll(hasWildcard);
-      if (!hasWildcard) {
-        setPermSelectedTools(perms.filter((p: { tool: string; action: string }) => p.action === 'allow').map((p: { tool: string }) => p.tool));
-      } else {
-        setPermSelectedTools([]);
-      }
-    } catch {
-      setPermAllowAll(true);
-      setPermSelectedTools([]);
-    }
-    setModalOpen(true);
   };
 
-  const handleSubmit = async (values: AgentDefinitionRequest) => {
-    if (permAllowAll) {
-      values.permissions = JSON.stringify([{ tool: '*', action: 'allow' }]);
-    } else {
-      values.permissions = JSON.stringify(
-        permSelectedTools.map(name => ({ tool: name, action: 'allow' }))
-      );
-    }
-    try {
-      if (editingAgent) {
-        const res = await updateAgent(editingAgent.id, values);
-        if (res.code === 200) {
-          message.success(t('agent.updateSuccess'));
-          setModalOpen(false);
-          fetchAgents();
-        } else {
-          message.error(res.message || t('agent.updateError'));
-        }
-      } else {
-        const res = await createAgent(values);
-        if (res.code === 200) {
-          message.success(t('agent.createSuccess'));
-          setModalOpen(false);
-          fetchAgents();
-        } else {
-          message.error(res.message || t('agent.createError'));
-        }
-      }
-    } catch {
-      message.error(editingAgent ? t('agent.updateError') : t('agent.createError'));
-    }
+  const select = (key: WorkspaceAgentKey) => {
+    void mutate(async () => {
+      const res = await selectDefaultAgent(key);
+      if (res.code !== 200) throw new Error('Selection failed');
+      setSettings(current => current && ({ ...current, defaultAgentKey: key }));
+    });
   };
 
-  const handleToggle = async (id: number) => {
-    try {
-      const res = await toggleAgent(id);
-      if (res.code === 200) {
-        message.success(t('agent.toggleSuccess'));
-        fetchAgents();
-      } else {
-        message.error(res.message || t('agent.toggleError'));
-      }
-    } catch {
-      message.error(t('agent.toggleError'));
-    }
-  };
-
-  const handleDelete = async (id: number) => {
-    try {
-      const res = await deleteAgent(id);
-      if (res.code === 200) {
-        message.success(t('agent.deleteSuccess'));
-        fetchAgents();
-      } else {
-        message.error(res.message || t('agent.deleteError'));
-      }
-    } catch {
-      message.error(t('agent.deleteError'));
-    }
-  };
-
-  const columns: ColumnsType<AgentDefinitionVO> = [
-    {
-      title: t('agent.col.name'),
-      dataIndex: 'name',
-      key: 'name',
-      width: 140,
-      render: (text: string, record: AgentDefinitionVO) => (
-        <Space>
-          <RobotOutlined style={{ color: token.colorPrimary }} />
-          <span style={{ fontWeight: 500 }}>{record.displayName || text}</span>
-          {BUILT_IN_AGENTS.has(text) && (
-            <Tag color="purple" style={{ fontSize: 10 }}>{t('agent.builtIn')}</Tag>
-          )}
-        </Space>
-      ),
-    },
-    {
-      title: t('agent.col.mode'),
-      dataIndex: 'mode',
-      key: 'mode',
-      width: 100,
-      render: (mode: string) => (
-        <Tag color={modeColorMap[mode] || 'default'}>{mode}</Tag>
-      ),
-    },
-    {
-      title: t('agent.col.model'),
-      key: 'model',
-      width: 200,
-      render: (_: unknown, record: AgentDefinitionVO) => {
-        if (record.modelProvider || record.modelName) {
-          return (
-            <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
-              {record.modelProvider ? `${record.modelProvider} / ` : ''}{record.modelName || '-'}
-            </span>
-          );
-        }
-        return <Tag>{t('agent.inheritModel')}</Tag>;
-      },
-    },
-    {
-      title: t('agent.col.maxIterations'),
-      dataIndex: 'maxIterations',
-      key: 'maxIterations',
-      width: 80,
-      align: 'center',
-    },
-    {
-      title: t('agent.col.enabled'),
-      dataIndex: 'enabled',
-      key: 'enabled',
-      width: 80,
-      render: (enabled: boolean, record: AgentDefinitionVO) => (
-        <Switch
-          checked={enabled}
-          size="small"
-          onChange={() => handleToggle(record.id)}
-        />
-      ),
-    },
-    {
-      title: t('agent.col.description'),
-      dataIndex: 'description',
-      key: 'description',
-      ellipsis: true,
-      render: (text: string) => text || '-',
-    },
-    {
-      title: t('agent.col.actions'),
-      key: 'actions',
-      width: 160,
-      render: (_: unknown, record: AgentDefinitionVO) => (
-        <Space size="small">
-          <Tooltip title={t('common.edit')}>
-            <Button
-              type="link"
-              size="small"
-              icon={<EditOutlined />}
-              onClick={() => openEdit(record)}
-            />
-          </Tooltip>
-          {!BUILT_IN_AGENTS.has(record.name) && (
-            <Popconfirm
-              title={t('agent.confirmDelete')}
-              onConfirm={() => handleDelete(record.id)}
-              okText={t('common.confirm')}
-              cancelText={t('common.cancel')}
-            >
-              <Tooltip title={t('common.delete')}>
-                <Button type="link" size="small" danger icon={<DeleteOutlined />} />
-              </Tooltip>
-            </Popconfirm>
-          )}
-        </Space>
-      ),
-    },
-  ];
+  const pairRule = { validator: async () => {
+    const provider = form.getFieldValue('modelProvider')?.trim();
+    const model = form.getFieldValue('modelName')?.trim();
+    if (!!provider !== !!model) throw new Error(text('modelPairRequired', '供应商和模型需同时填写，或同时留空以继承默认模型', 'Provide both provider and model, or clear both to inherit the default model.'));
+  } };
 
   return (
     <div>
-      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Title level={4} style={{ margin: 0, color: token.colorText }}>
-          {t('agent.title')}
-        </Title>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          {t('agent.create')}
-        </Button>
-      </div>
-
-      <Card styles={{ body: { padding: 0 } }}>
-        <Table<AgentDefinitionVO>
-          columns={columns}
-          dataSource={agents}
-          rowKey="id"
-          loading={loading}
-          pagination={{
-            pageSize: 20,
-            showTotal: (total) => t('agent.total', { count: total }),
-          }}
-        />
-      </Card>
-
-      <Modal
-        title={editingAgent ? t('agent.editTitle') : t('agent.createTitle')}
-        open={modalOpen}
-        onCancel={() => {
-          setModalOpen(false);
-          setEditingAgent(null);
-        }}
-        footer={null}
-        destroyOnClose
-        width={640}
-      >
-        <Form form={form} layout="vertical" onFinish={handleSubmit}>
-          <Form.Item
-            name="name"
-            label={t('agent.field.name')}
-            rules={[
-              { required: true, message: t('agent.field.nameRequired') },
-              { max: 50, message: t('agent.field.nameMax') },
-            ]}
-          >
-            <Input placeholder={t('agent.field.namePlaceholder')} disabled={!!editingAgent} />
-          </Form.Item>
-
-          <Form.Item name="displayName" label={t('agent.field.displayName')}>
-            <Input placeholder={t('agent.field.displayNamePlaceholder')} />
-          </Form.Item>
-
-          <Form.Item name="description" label={t('agent.field.description')}>
-            <TextArea rows={2} placeholder={t('agent.field.descriptionPlaceholder')} />
-          </Form.Item>
-
-          <Space style={{ width: '100%' }} size={16}>
-            <Form.Item
-              name="mode"
-              label={t('agent.field.mode')}
-              rules={[{ required: true }]}
-              style={{ flex: 1 }}
-            >
-              <Select>
-                <Select.Option value="primary">{t('agent.mode.primary')}</Select.Option>
-                <Select.Option value="subagent">{t('agent.mode.subagent')}</Select.Option>
-              </Select>
-            </Form.Item>
-            <Form.Item name="maxIterations" label={t('agent.field.maxIterations')}>
-              <InputNumber min={1} max={50} style={{ width: 120 }} />
-            </Form.Item>
-            <Form.Item name="enabled" label={t('agent.field.enabled')} valuePropName="checked">
-              <Switch />
-            </Form.Item>
+      <Typography.Title level={4}>{text('title', 'Agent 设置', 'Agent settings')}</Typography.Title>
+      <Typography.Paragraph type="secondary">
+        {text('intro', '三个固定身份均可担任主 Agent 或子 Agent，按任务需要协作。', 'All three identities can act as a primary agent or subagent and collaborate as needed.')}
+      </Typography.Paragraph>
+      {loadError ? <Alert type="error" showIcon title={text('loadError', '无法加载 Agent 设置', 'Unable to load agent settings')} action={<Button onClick={() => { setLoading(true); setLoadError(false); void load(); }} disabled={loading}>{text('retry', '重试', 'Retry')}</Button>} /> : loading ? <Spin /> : settings && <>
+        {!settings.legacyExecutionIntegrated && <Alert style={{ marginBottom: 20 }} type="info" showIcon title={text('pendingIntegration', '当前仅保存配置，执行链路尚未接入这些设置。', 'Configuration is saved only; execution does not yet use these settings.')} />}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 16 }}>
+          {IDENTITIES.map(identity => {
+            const slot = settings.slots.find(value => value.key === identity.key)!;
+            const isDefault = settings.defaultAgentKey === slot.key;
+            return <Card key={slot.key} title={<Space><span style={{ color: token.colorPrimary }}>{identity.icon}</span>{text(`identity.${slot.key}`, identity.zh, identity.en)}</Space>} extra={isDefault && <Tag color="blue">{text('default', '默认角色', 'Default role')}</Tag>}>
+              <Typography.Title level={5} style={{ marginTop: 0, overflowWrap: 'anywhere' }}>{slot.displayName}</Typography.Title>
+              <Typography.Paragraph type="secondary" ellipsis={{ rows: 3 }} style={{ minHeight: 66, whiteSpace: 'pre-wrap' }}>{slot.systemPrompt}</Typography.Paragraph>
+              <Typography.Paragraph style={{ overflowWrap: 'anywhere' }}>{slot.modelProvider && slot.modelName ? `${slot.modelProvider} / ${slot.modelName}` : text('inheritModel', '继承默认模型', 'Inherit default model')}</Typography.Paragraph>
+              <Space wrap>
+                <Button aria-label={`${text('edit', '编辑', 'Edit')} ${slot.displayName}`} icon={<EditOutlined />} disabled={busy} onClick={() => { form.resetFields(); form.setFieldsValue(slot); setEditing(slot); }}>{text('edit', '编辑', 'Edit')} {slot.displayName}</Button>
+                <Button disabled={busy || isDefault || !slot.canBePrimary} onClick={() => select(slot.key)}>{text('setDefault', '设为默认角色', 'Set as default role')}</Button>
+              </Space>
+            </Card>;
+          })}
+        </div>
+      </>}
+      <Drawer title={text('editTitle', '编辑 Agent', 'Edit agent')} open={!!editing} size={560} styles={{ wrapper: { maxWidth: '100vw' } }} closable={!busy} maskClosable={!busy} keyboard={!busy} onClose={() => { if (!lock.current) setEditing(null); }}>
+        <Form form={form} layout="vertical" onFinish={save} disabled={busy}>
+          <Form.Item name="displayName" label={text('displayName', '名称', 'Name')} rules={[{ required: true, whitespace: true, message: text('nameRequired', '请输入名称', 'Enter a name') }, { max: 100 }]}><Input maxLength={100} /></Form.Item>
+          <Form.Item name="systemPrompt" label={text('systemPrompt', '职责提示词', 'Responsibility prompt')} rules={[{ required: true, whitespace: true, message: text('promptRequired', '请输入职责提示词', 'Enter a responsibility prompt') }, { max: 100000 }]}><Input.TextArea rows={10} maxLength={100000} /></Form.Item>
+          <Typography.Paragraph type="secondary">{text('modelHint', '供应商和模型同时留空时，继承系统默认模型。', 'Leave both provider and model empty to inherit the system default model.')}</Typography.Paragraph>
+          <Form.Item name="modelProvider" label={text('provider', '模型供应商', 'Model provider')} dependencies={['modelName']} rules={[pairRule]}><Select allowClear options={PROVIDERS.map(value => ({ value, label: value }))} /></Form.Item>
+          <Form.Item name="modelName" label={text('model', '模型', 'Model')} dependencies={['modelProvider']} rules={[pairRule, { max: 100 }]}><Input maxLength={100} allowClear /></Form.Item>
+          <Space wrap>
+            <Button type="primary" htmlType="submit" loading={busy}>{text('save', '保存', 'Save')}</Button>
+            <Button onClick={() => setEditing(null)}>{text('cancel', '取消', 'Cancel')}</Button>
+            <Popconfirm title={text('resetConfirm', '恢复该身份的默认名称、职责提示词和模型？当前草稿将被替换。', 'Restore this identity’s default name, prompt and model? This replaces the current draft.')} onConfirm={reset} okText={text('reset', '恢复默认', 'Restore defaults')} cancelText={text('cancel', '取消', 'Cancel')} disabled={busy}>
+              <Button disabled={busy}>{text('reset', '恢复默认', 'Restore defaults')}</Button>
+            </Popconfirm>
           </Space>
-
-          <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
-            {t('agent.field.modelHint')}
-          </Paragraph>
-          <Space style={{ width: '100%' }} size={16}>
-            <Form.Item name="modelProvider" label={t('agent.field.modelProvider')} style={{ flex: 1 }}>
-              <Select
-                allowClear
-                placeholder={t('agent.field.modelProviderInherit')}
-                onChange={(val) => {
-                  setSelectedProvider(val || '');
-                  form.setFieldValue('modelName', undefined);
-                }}
-              >
-                {availableProviders.map(p => (
-                  <Select.Option key={p.key} value={p.key} disabled={!p.configured}>
-                    {BUILTIN_PROVIDERS[p.key]?.label || p.key}
-                    {!p.configured && ` (${t('agent.field.providerNotConfigured')})`}
-                  </Select.Option>
-                ))}
-              </Select>
-            </Form.Item>
-            <Form.Item name="modelName" label={t('agent.field.modelName')} style={{ flex: 1 }}>
-              <AutoComplete
-                options={getModelOptions(selectedProvider)}
-                placeholder={t('agent.field.modelNamePlaceholder')}
-                allowClear
-              />
-            </Form.Item>
-          </Space>
-
-          <Form.Item label={t('agent.field.permissions')}>
-            <div style={{ border: `1px solid ${token.colorBorderSecondary}`, borderRadius: 8, padding: '12px 16px' }}>
-              <div style={{ marginBottom: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontWeight: 500 }}>{t('agent.field.permAllowAll')}</span>
-                <Switch
-                  checked={permAllowAll}
-                  onChange={(checked) => {
-                    setPermAllowAll(checked);
-                    if (checked) setPermSelectedTools([]);
-                  }}
-                />
-              </div>
-              {!permAllowAll && (
-                <>
-                  <Divider style={{ margin: '8px 0' }} />
-                  <Checkbox.Group
-                    value={permSelectedTools}
-                    onChange={(vals) => setPermSelectedTools(vals as string[])}
-                    style={{ width: '100%' }}
-                  >
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                      {availableTools.map(tool => (
-                        <Tooltip key={tool.name} title={tool.description}>
-                          <Checkbox value={tool.name}>{tool.name}</Checkbox>
-                        </Tooltip>
-                      ))}
-                    </div>
-                  </Checkbox.Group>
-                </>
-              )}
-            </div>
-          </Form.Item>
-
-          <Form.Item
-            name="systemPrompt"
-            label={t('agent.field.systemPrompt')}
-            rules={[{ required: true, message: t('agent.field.systemPromptRequired') }]}
-          >
-            <TextArea rows={6} placeholder={t('agent.field.systemPromptPlaceholder')} />
-          </Form.Item>
-
-          <Form.Item>
-            <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-              <Button onClick={() => setModalOpen(false)}>{t('common.cancel')}</Button>
-              <Button type="primary" htmlType="submit">
-                {editingAgent ? t('common.save') : t('agent.create')}
-              </Button>
-            </Space>
-          </Form.Item>
         </Form>
-      </Modal>
+      </Drawer>
     </div>
   );
 };

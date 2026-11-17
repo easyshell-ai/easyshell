@@ -123,8 +123,6 @@ interface EmbeddingForm {
 }
 
 interface OrchestratorForm {
-  maxIterations: number;
-  maxToolCalls: number;
   maxConsecutiveErrors: number;
   sopEnabled: boolean;
   memoryEnabled: boolean;
@@ -159,9 +157,7 @@ const AiConfig: React.FC = () => {
   const [enabled, setEnabled] = useState(false);
   const [defaultProvider, setDefaultProvider] = useState('openai');
   const [providerForms, setProviderForms] = useState<Record<string, ProviderForm>>({});
-  const [dailyLimit, setDailyLimit] = useState(100);
-  const [maxTokens, setMaxTokens] = useState(4096);
-  const [chatTimeout, setChatTimeout] = useState(120);
+  const [selectedProvider, setSelectedProvider] = useState('openai');
   const [testStates, setTestStates] = useState<Record<string, TestState>>({});
   const [customProviders, setCustomProviders] = useState<Record<string, string>>({});
   const [addProviderModalVisible, setAddProviderModalVisible] = useState(false);
@@ -187,8 +183,6 @@ const AiConfig: React.FC = () => {
 
   // Orchestrator config state
   const [orchestratorForm, setOrchestratorForm] = useState<OrchestratorForm>({
-    maxIterations: 10,
-    maxToolCalls: 50,
     maxConsecutiveErrors: 3,
     sopEnabled: true,
     memoryEnabled: true,
@@ -222,9 +216,6 @@ const AiConfig: React.FC = () => {
           setConfigReady(true);
           setEnabled(data.enabled);
           setDefaultProvider(data.defaultProvider || 'openai');
-          setDailyLimit(data.quota?.dailyLimit ?? 100);
-          setMaxTokens(data.quota?.maxTokens ?? 4096);
-          setChatTimeout(data.quota?.chatTimeout ?? 120);
 
           const forms: Record<string, ProviderForm> = {};
           const customs: Record<string, string> = {};
@@ -256,8 +247,6 @@ const AiConfig: React.FC = () => {
 
           if (data.orchestrator) {
             setOrchestratorForm({
-              maxIterations: data.orchestrator.maxIterations ?? 10,
-              maxToolCalls: data.orchestrator.maxToolCalls ?? 50,
               maxConsecutiveErrors: data.orchestrator.maxConsecutiveErrors ?? 3,
               sopEnabled: data.orchestrator.sopEnabled ?? true,
               memoryEnabled: data.orchestrator.memoryEnabled ?? true,
@@ -339,7 +328,6 @@ const AiConfig: React.FC = () => {
         enabled,
         defaultProvider,
         providers,
-        quota: { dailyLimit, maxTokens: editable('ai.quota.max-tokens') ? maxTokens : originalConfig.current?.quota.maxTokens ?? maxTokens, chatTimeout: editable('ai.chat.timeout') ? chatTimeout : originalConfig.current?.quota.chatTimeout ?? chatTimeout },
         embedding: {
           provider: embeddingForm.provider,
           model: embeddingForm.model,
@@ -347,8 +335,6 @@ const AiConfig: React.FC = () => {
           baseUrl: editable('ai.memory.embedding-base-url') ? embeddingForm.baseUrl : originalConfig.current?.embedding?.baseUrl,
         },
         orchestrator: {
-          maxIterations: orchestratorForm.maxIterations,
-          maxToolCalls: orchestratorForm.maxToolCalls,
           maxConsecutiveErrors: orchestratorForm.maxConsecutiveErrors,
           sopEnabled: editable('ai.memory.sop-enabled') ? orchestratorForm.sopEnabled : originalConfig.current?.orchestrator?.sopEnabled,
           memoryEnabled: orchestratorForm.memoryEnabled,
@@ -431,6 +417,7 @@ const AiConfig: React.FC = () => {
     setCustomProviders((prev) => { const next = { ...prev }; delete next[key]; return next; });
     setProviderForms((prev) => { const next = { ...prev }; delete next[key]; return next; });
     if (defaultProvider === key) setDefaultProvider('openai');
+    if (selectedProvider === key) setSelectedProvider('openai');
     message.success(t('aiConfig.providerRemoved'));
   };
 
@@ -512,7 +499,7 @@ const AiConfig: React.FC = () => {
             </Popconfirm>
           </div>
         )}
-        <Form disabled={saving || catalogLoading || catalogError} layout="vertical" style={{ maxWidth: 600 }}>
+        <Form disabled={saving || catalogLoading || catalogError} layout="vertical" style={{ maxWidth: 720 }}>
           {hasApiKey && (
             <Form.Item label={t('aiConfig.provider.apiKey')} extra={form.apiKey === '***' ? t('config.secretConfigured') : undefined}>
               <Space.Compact style={{ width: '100%' }}>
@@ -845,29 +832,7 @@ const AiConfig: React.FC = () => {
         </Text>
         <Form disabled={saving || catalogLoading || catalogError} layout="vertical" style={{ maxWidth: isMobile ? '100%' : 600 }}>
           <Row gutter={[16, 0]}>
-            <Col xs={24} sm={8}>
-              <Form.Item label={t('aiConfig.orchestrator.maxIterations')} extra={!isMobile && t('aiConfig.orchestrator.maxIterationsHint')}>
-                <InputNumber
-                  value={orchestratorForm.maxIterations}
-                  onChange={(v) => setOrchestratorForm((prev) => ({ ...prev, maxIterations: v ?? 10 }))}
-                  min={1}
-                  max={100}
-                  style={{ width: '100%' }}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={8}>
-              <Form.Item label={t('aiConfig.orchestrator.maxToolCalls')} extra={!isMobile && t('aiConfig.orchestrator.maxToolCallsHint')}>
-                <InputNumber
-                  value={orchestratorForm.maxToolCalls}
-                  onChange={(v) => setOrchestratorForm((prev) => ({ ...prev, maxToolCalls: v ?? 50 }))}
-                  min={1}
-                  max={500}
-                  style={{ width: '100%' }}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={8}>
+            <Col xs={24} sm={12}>
               <Form.Item label={t('aiConfig.orchestrator.maxConsecutiveErrors')} extra={!isMobile && t('aiConfig.orchestrator.maxConsecutiveErrorsHint')}>
                 <InputNumber
                   value={orchestratorForm.maxConsecutiveErrors}
@@ -1005,9 +970,23 @@ const AiConfig: React.FC = () => {
 
       <Card style={{ borderRadius: 8, marginBottom: 16 }}>
         <Tabs
+          activeKey={selectedProvider}
+          onChange={setSelectedProvider}
+          tabPlacement={isMobile ? 'top' : 'start'}
+          size="small"
           items={allProviders().map(({ key, label }) => ({
             key,
-            label,
+            label: (
+              <div style={{ textAlign: 'start', width: isMobile ? undefined : 180, paddingBlock: 4 }}>
+                <Space size={4} wrap>
+                  <Text strong>{label}</Text>
+                  {defaultProvider === key && <Tag color="blue" style={{ marginInlineEnd: 0 }}>{t('aiConfig.defaultProvider')}</Tag>}
+                </Space>
+                <Text type="secondary" ellipsis style={{ display: 'block', maxWidth: 180, fontSize: 12 }}>
+                  {providerForms[key]?.model || t('aiConfig.provider.model')}
+                </Text>
+              </div>
+            ),
             children: renderProviderTab(key),
           }))}
           tabBarExtraContent={
@@ -1027,46 +1006,6 @@ const AiConfig: React.FC = () => {
       {renderEmbeddingConfig()}
 
       {renderOrchestratorConfig()}
-
-      <Card
-        style={{ borderRadius: 8, marginBottom: 16, opacity: enabled ? 1 : 0.5, pointerEvents: enabled ? 'auto' : 'none' }}
-      >
-        <Title level={5} style={{ marginTop: 0, color: token.colorText }}>{t('aiConfig.quota.title')}</Title>
-        <Form disabled={saving || catalogLoading || catalogError} layout="vertical" style={{ maxWidth: 400 }}>
-          <Form.Item label={t('aiConfig.quota.dailyLimit')}>
-            <InputNumber
-              value={dailyLimit}
-              onChange={(v) => setDailyLimit(v ?? 100)}
-              min={1}
-              max={10000}
-              addonAfter={t('common.times')}
-              style={{ width: '100%' }}
-            />
-          </Form.Item>
-          <Form.Item label={t('aiConfig.quota.maxTokens')}>
-            <InputNumber
-              disabled={!editable('ai.quota.max-tokens')}
-              value={maxTokens}
-              onChange={(v) => setMaxTokens(v ?? 4096)}
-              min={256}
-              max={128000}
-              style={{ width: '100%' }}
-            />
-          </Form.Item>
-          <Form.Item label={t('aiConfig.quota.chatTimeout')} extra={t('aiConfig.quota.chatTimeoutHint')}>
-            <InputNumber
-              disabled={!editable('ai.chat.timeout')}
-              value={chatTimeout}
-              onChange={(v) => setChatTimeout(v ?? 120)}
-              min={10}
-              max={600}
-              addonAfter={t('common.seconds')}
-              style={{ width: '100%' }}
-            />
-          </Form.Item>
-        </Form>
-      </Card>
-
 
       <Modal
         title={t('aiConfig.addProviderModal.title')}

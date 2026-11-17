@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useSyncExternalStore, useRef } from 'react';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
-import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button } from 'antd';
+import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button, Dropdown } from 'antd';
+import { SettingOutlined } from '@ant-design/icons';
 import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, ThunderboltFilled, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { useTheme } from '../contexts/themeContext';
@@ -10,13 +11,13 @@ import { getMe } from '../api/auth';
 import { useResponsive } from '../hooks/useResponsive';
 import { useVersion } from '../hooks/useVersion';
 import { HEADER_HEIGHT, MOBILE_DRAWER_WIDTH } from './layoutConstants';
-import { navigationSections, resolveNavigation, getNavigationBreadcrumbs } from './navigation';
+import { navigationSections, primaryNavigationDestinations, resolveNavigation, getNavigationBreadcrumbs } from './navigation';
 import HeaderActions from './HeaderActions';
 import './MainLayout.css';
 
 const { Header, Sider, Content } = Layout;
 const icons: Record<string, React.ReactNode> = {
-  '/overview': <DashboardOutlined />, '/host': <DesktopOutlined />, '/cluster': <ClusterOutlined />,
+  '/system/usage': <FileTextOutlined />, '/system/appearance': <BulbOutlined />, '/overview': <DashboardOutlined />, '/host': <DesktopOutlined />, '/cluster': <ClusterOutlined />,
   '/script': <CodeOutlined />, '/task': <PlayCircleOutlined />, '/workflow': <PartitionOutlined />,
   '/workflow/run': <FieldTimeOutlined />, '/ai/scheduled': <ClockCircleOutlined />,
   '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/system/agents': <RobotOutlined />,
@@ -26,7 +27,7 @@ const icons: Record<string, React.ReactNode> = {
 };
 
 const MainLayout: React.FC = () => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => window.location.pathname === '/ai/chat');
   const [drawerVisible, setDrawerVisible] = useState(false);
   const [openSections, setOpenSections] = useState<string[]>([]);
   const sidebarButtonRef = useRef<HTMLButtonElement>(null);
@@ -43,15 +44,15 @@ const MainLayout: React.FC = () => {
   const resolvedPath = resolveNavigation(location.pathname).selected?.path;
   const selectedPath = resolvedPath === '/ai/approval' || resolvedPath === '/workflow/approvals' ? '/approvals' : resolvedPath === '/workflow/run' ? '/workflow' : resolvedPath;
   const menuItems: MenuProps['items'] = useMemo(() => [
-    { key: '/ai/chat', icon: <MessageOutlined />, label: t('nav.ai_chat') },
-    ...navigationSections.map(section => ({
+    ...primaryNavigationDestinations.map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
+    ...navigationSections.filter(section => section.key !== 'settings').map(section => ({
       key: section.key,
       label: <span style={{ fontSize: 13, fontWeight: 500 }}>{t(section.label)}</span>,
       children: section.destinations
-        .filter(item => item.path !== '/ai/chat' && (!item.hidden || item.path === '/task' || item.path === '/workflow/run'))
+        .filter(item => !item.hidden || item.path === '/task' || item.path === '/workflow/run')
         .map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
     })),
-  ], [t, token.colorTextTertiary]);
+  ], [t]);
   const breadcrumbItems = getNavigationBreadcrumbs(location.pathname).map((crumb, index) => ({
     key: `${index}-${crumb.label}`,
     title: crumb.path ? <Link to={crumb.path}>{t(crumb.label)}</Link> : t(crumb.label),
@@ -85,9 +86,15 @@ const MainLayout: React.FC = () => {
       <Menu theme={isDark ? 'dark' : 'light'} mode="inline" selectedKeys={selectedPath ? [selectedPath] : []} openKeys={openSections} onOpenChange={setOpenSections} items={menuItems}
         onClick={({ key }) => { navigate(key); setDrawerVisible(false); }} style={{ background: 'transparent', border: 'none' }} />
     </nav>
-    {(isMobile || !collapsed) && <div className="sidebar-footer"><div style={{ padding: '8px 12px', borderRadius: 6, background: token.colorFillQuaternary, border: `1px solid ${token.colorBorderSecondary}`, fontSize: 11, color: token.colorTextTertiary, textAlign: 'center' }}>
-      EasyShell {versionInfo ? `v${versionInfo.agentVersion}` : ''}
-    </div></div>}
+    {(isMobile || !collapsed) && <div className="sidebar-footer workspace-sidebar-footer" style={{ color: token.colorTextTertiary }}>
+      <span>EasyShell {versionInfo ? `v${versionInfo.agentVersion}` : ''}</span>
+      <Dropdown trigger={['click']} placement="topRight" menu={{
+        items: navigationSections.find(section => section.key === 'settings')?.destinations.map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
+        onClick: ({ key }) => { navigate(key); setDrawerVisible(false); },
+      }}>
+        <Button type="text" className="workspace-settings-button" icon={<SettingOutlined />} aria-label={t('nav.system')} />
+      </Dropdown>
+    </div>}
   </>;
   if (!verified || verified.epoch !== sessionEpoch || !getToken()) return null;
   const sidebarLabel = t(isMobile ? 'header.open_menu' : collapsed ? 'header.expand_sidebar' : 'header.collapse_sidebar');
@@ -105,7 +112,7 @@ const MainLayout: React.FC = () => {
           <Button ref={sidebarButtonRef} className="es-header-control" type="text" icon={isMobile ? <MenuOutlined /> : collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             aria-label={sidebarLabel} aria-expanded={isMobile ? drawerVisible : !collapsed}
             onClick={() => isMobile ? setDrawerVisible(true) : setCollapsed(value => !value)} />
-          {!isMobile && (isChat ? <span className="workspace-header-title">{t('workspace.title')}</span> : <><Divider type="vertical" style={{ height: 20, margin: 0 }} /><Breadcrumb items={breadcrumbItems} style={{ margin: 0 }} /></>)}
+          {!isMobile && !isChat && <><Divider type="vertical" style={{ height: 20, margin: 0 }} /><Breadcrumb items={breadcrumbItems} style={{ margin: 0 }} /></>}
         </Space>
         <HeaderActions username={verified.username} isMobile={isMobile} isDark={isDark} onToggleTheme={toggleTheme} onResetTheme={resetTheme}
           onLogout={() => { clearSession(); navigate('/login'); }} />

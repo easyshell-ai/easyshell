@@ -25,13 +25,17 @@ public class WebSearchTool {
     public String webSearch(
             @ToolParam(description = "搜索关键词") String query,
             @ToolParam(description = "返回结果数量，默认 5，最大 10") int maxResults) {
+        return search(query,maxResults).text();
+    }
+
+    public WebToolOutcome search(String query,int maxResults) {
         try {
             if (!configService.getBoolean("ai.web.enabled", true)) {
-                return "网络访问功能已关闭，请联系管理员启用 ai.web.enabled 配置";
+                return WebToolOutcome.failure("网络访问功能已关闭，请联系管理员启用 ai.web.enabled 配置");
             }
 
             if (query == null || query.isBlank()) {
-                return "搜索关键词不能为空";
+                return WebToolOutcome.failure("搜索关键词不能为空");
             }
 
             int limit = Math.max(1, Math.min(maxResults <= 0 ? 5 : maxResults, 10));
@@ -40,18 +44,18 @@ public class WebSearchTool {
             return switch (provider) {
                 case "tavily" -> searchViaTavily(query, limit);
                 case "searxng" -> searchViaSearXNG(query, limit);
-                default -> "未配置搜索引擎，请在系统设置中配置 ai.web.search-provider（支持：tavily、searxng）";
+                default -> WebToolOutcome.failure("未配置搜索引擎，请在系统设置中配置 ai.web.search-provider（支持：tavily、searxng）");
             };
         } catch (Exception e) {
             log.warn("Web search failed for query '{}': {}", query, e.getMessage());
-            return "搜索失败：" + e.getMessage();
+            return WebToolOutcome.failure("搜索失败：" + e.getMessage());
         }
     }
 
-    private String searchViaTavily(String query, int maxResults) {
+    private WebToolOutcome searchViaTavily(String query, int maxResults) {
         String apiKey = configService.get("ai.web.tavily-api-key", "");
         if (apiKey == null || apiKey.isBlank()) {
-            return "Tavily API Key 未配置，请在系统设置中配置 ai.web.tavily-api-key";
+            return WebToolOutcome.failure("Tavily API Key 未配置，请在系统设置中配置 ai.web.tavily-api-key");
         }
 
         try {
@@ -73,17 +77,18 @@ public class WebSearchTool {
             return formatTavilyResults(responseBody, query);
         } catch (Exception e) {
             log.warn("Tavily search failed: {}", e.getMessage());
-            return "Tavily 搜索失败：" + e.getMessage();
+            return WebToolOutcome.failure("Tavily 搜索失败：" + e.getMessage());
         }
     }
 
-    private String formatTavilyResults(String responseBody, String query) {
+    private WebToolOutcome formatTavilyResults(String responseBody, String query) {
         try {
             JsonNode root = objectMapper.readTree(responseBody);
             JsonNode results = root.get("results");
 
-            if (results == null || !results.isArray() || results.isEmpty()) {
-                return "搜索 \"" + query + "\" 未找到相关结果";
+            if (results == null || !results.isArray()) return WebToolOutcome.failure("SEARCH_RESPONSE_INVALID");
+            if (results.isEmpty()) {
+                return WebToolOutcome.success("搜索 \"" + query + "\" 未找到相关结果");
             }
 
             StringBuilder sb = new StringBuilder();
@@ -109,13 +114,13 @@ public class WebSearchTool {
                 sb.append("\n");
             }
 
-            return sb.toString();
+            return WebToolOutcome.success(sb.toString());
         } catch (Exception e) {
-            return "解析搜索结果失败：" + e.getMessage();
+            return WebToolOutcome.failure("解析搜索结果失败：" + e.getMessage());
         }
     }
 
-    private String searchViaSearXNG(String query, int maxResults) {
+    private WebToolOutcome searchViaSearXNG(String query, int maxResults) {
         String baseUrl = configService.get("ai.web.searxng-url", "http://localhost:8888");
 
         try {
@@ -128,17 +133,18 @@ public class WebSearchTool {
             return formatSearXNGResults(responseBody, query, maxResults);
         } catch (Exception e) {
             log.warn("SearXNG search failed: {}", e.getMessage());
-            return "SearXNG 搜索失败：" + e.getMessage() + "\n请确认 SearXNG 实例地址 (" + baseUrl + ") 是否正确且可访问";
+            return WebToolOutcome.failure("SearXNG 搜索失败：" + e.getMessage() + "\n请确认 SearXNG 实例地址 (" + baseUrl + ") 是否正确且可访问");
         }
     }
 
-    private String formatSearXNGResults(String responseBody, String query, int maxResults) {
+    private WebToolOutcome formatSearXNGResults(String responseBody, String query, int maxResults) {
         try {
             JsonNode root = objectMapper.readTree(responseBody);
             JsonNode results = root.get("results");
 
-            if (results == null || !results.isArray() || results.isEmpty()) {
-                return "搜索 \"" + query + "\" 未找到相关结果";
+            if (results == null || !results.isArray()) return WebToolOutcome.failure("SEARCH_RESPONSE_INVALID");
+            if (results.isEmpty()) {
+                return WebToolOutcome.success("搜索 \"" + query + "\" 未找到相关结果");
             }
 
             StringBuilder sb = new StringBuilder();
@@ -165,9 +171,9 @@ public class WebSearchTool {
                 sb.append("\n");
             }
 
-            return sb.toString();
+            return WebToolOutcome.success(sb.toString());
         } catch (Exception e) {
-            return "解析搜索结果失败：" + e.getMessage();
+            return WebToolOutcome.failure("解析搜索结果失败：" + e.getMessage());
         }
     }
 }

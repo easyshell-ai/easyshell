@@ -56,56 +56,62 @@ public class AiChatMessage extends BaseEntity {
     @com.fasterxml.jackson.annotation.JsonIgnore
     private String serverToolResultsJson;
 
+    /** Immutable server capture for historical display, never a scope or dispatch proof. */
+    @Lob
+    @Column(name = "server_target_refs_json", columnDefinition = "MEDIUMTEXT", updatable = false)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String serverTargetRefsJson;
+
+    @com.fasterxml.jackson.annotation.JsonProperty(value = "refs", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public java.util.List<com.easyshell.server.ai.model.vo.ChatTargetRef> getRefs() {
+        return com.easyshell.server.ai.model.vo.ChatTargetRef.readServerColumn(serverTargetRefsJson);
+    }
+
     @com.fasterxml.jackson.annotation.JsonProperty(value = "toolResults", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
     public java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> getToolResults() {
         return com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult.readServerColumn(serverToolResultsJson);
     }
 
-    @Column(name = "message_seq", updatable = false)
+    @Transient
     private Long messageSeq;
-    @Column(name = "topic_id", length = 64, updatable = false)
+    @Transient
     private String topicId;
-    @Enumerated(EnumType.STRING)
-    @Column(length = 32, updatable = false)
+    @Transient
     private MessageKind kind;
-    @Column(name = "reply_to_message_id", updatable = false)
+    @Transient
     private Long replyToMessageId;
-    @Column(name = "initiator_user_id", updatable = false)
+    @Transient
     private Long initiatorUserId;
-    @Column(name = "payload_schema_version", updatable = false)
+    @Transient
     private Integer payloadSchemaVersion;
-    @Lob
-    @Column(name = "payload_json", columnDefinition = "MEDIUMTEXT", updatable = false)
+    @Transient
     private String payloadJson;
-    @Enumerated(EnumType.STRING)
-    @Column(name = "sender_kind", length = 16, updatable = false)
+    @Transient
     private ActorKind senderKind;
-    @Column(name = "sender_user_id", updatable = false)
+    @Transient
     private Long senderUserId;
-    @Column(name = "sender_participant_id", length = 64, updatable = false)
+    @Transient
     private String senderParticipantId;
-    @Column(name = "sender_agent_identity_id", length = 64, updatable = false)
+    @Transient
     private String senderAgentIdentityId;
-    @Enumerated(EnumType.STRING)
-    @Column(name = "sender_producer", length = 32, updatable = false)
+    @Transient
     private Producer senderProducer;
-    @Column(name = "sender_display_name_snapshot", length = 128, updatable = false)
+    @Transient
     private String senderDisplayNameSnapshot;
-    @Enumerated(EnumType.STRING)
-    @Column(name = "provenance_type", length = 32, updatable = false)
+    @Transient
     private ProvenanceType provenanceType;
-    @Column(name = "reception_operation_id", length = 64, updatable = false)
+    @Transient
     private String receptionOperationId;
-    @Column(name = "source_event_id", length = 64, updatable = false)
+    @Transient
     private String sourceEventId;
-    @Column(name = "legacy_message_id", updatable = false)
+    @Transient
     private Long legacyMessageId;
-    @Column(name="work_item_id",length=64,updatable=false)
+    @Transient
     private String workItemId;
-    @Column(name="run_id",length=64,updatable=false)
+    @Transient
     private String runId;
-    @Column(name="call_id",length=64,updatable=false)
+    @Transient
     private String callId;
-    @Column(name="consultation_call_id",length=64,updatable=false)
+    @Transient
     private String consultationCallId;
 }

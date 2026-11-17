@@ -15,7 +15,7 @@ class AiChatPlanDecisionTest {
     private final AiChatService chat = mock(AiChatService.class);
     private final PlanConfirmationManager manager = new PlanConfirmationManager();
     private final AiChatController controller = new AiChatController(chat, mock(AiExecutionService.class), manager,
-            mock(AiIterationMessageRepository.class));
+            mock(AiIterationMessageRepository.class), mock(com.easyshell.server.ai.service.AiChatSubmissionService.class));
     private final Authentication auth = mock(Authentication.class);
 
     @Test

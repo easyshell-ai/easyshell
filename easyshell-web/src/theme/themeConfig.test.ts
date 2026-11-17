@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { theme } from 'antd';
 import { darkTheme, lightTheme, themeByMode } from './themeConfig';
 import { SEMANTIC } from './semantics';
+import { ACCENT_PRESETS, normalizeAccent } from './appearance';
 
 function rgb(color: string): number[] {
   if (color.startsWith('#')) return [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
@@ -62,5 +63,23 @@ describe.each([['light', lightTheme], ['dark', darkTheme]] as const)('%s Claude 
         expect(contrast(token.colorPrimaryText, bg, surface), 'selected/hover').toBeGreaterThanOrEqual(4.5);
       }
     }
+  });
+});
+
+describe('custom accents', () => {
+  it.each([...ACCENT_PRESETS.map(preset => preset.color), '#ffffff', '#000000', '#ffff00', '#00ffff'])('derives readable tokens for %s in both modes', color => {
+    for (const dark of [false, true]) {
+      const config = themeByMode(dark, color);
+      const token = theme.getDesignToken(config);
+      expect(contrast('#ffffff', token.colorPrimary, token.colorBgContainer)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(token.colorLink, token.colorBgContainer, token.colorBgContainer)).toBeGreaterThanOrEqual(4.5);
+      expect(config.components!.Tabs!.inkBarColor).toBe(token.colorPrimaryText);
+      expect(config.components!.Menu!.itemSelectedColor).toBe(token.colorPrimaryText);
+      expect(token.colorErrorText).toBe(theme.getDesignToken(themeByMode(dark)).colorErrorText);
+    }
+  });
+  it.each(['red', 'var(--accent)', '#12345678', 'url(https://example.com)', '#123; color:red', ''])('rejects unsafe or unsupported color %s', color => {
+    expect(normalizeAccent(color)).toBeNull();
+    expect(themeByMode(false, color)).toBe(lightTheme);
   });
 });

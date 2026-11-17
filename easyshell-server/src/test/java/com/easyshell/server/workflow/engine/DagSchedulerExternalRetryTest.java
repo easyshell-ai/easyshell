@@ -12,6 +12,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class DagSchedulerExternalRetryTest {
     @Test
+    void unknownTaskNeverCreatesReplacementAttemptEvenWithRetryBudget() {
+        WorkflowNode node = new WorkflowNode();
+        node.setKey("script"); node.setType("script-exec"); node.setRetryMax(10);
+        WorkflowNodeRun attempt = new WorkflowNodeRun();
+        attempt.setNodeKey("script"); attempt.setAttempt(1); attempt.setTaskId("original-task");
+        attempt.setStatus("failed"); attempt.setErrorMessage("TASK_OUTCOME_UNKNOWN: 查证原任务");
+        WorkflowDefinition definition = new WorkflowDefinition();
+        definition.setNodes(List.of(node)); definition.setEdges(List.of());
+        var latest = Map.of("script", attempt);
+        assertThat(DagScheduler.hasPendingRetry(definition, latest)).isFalse();
+        assertThat(DagScheduler.findReady(definition, latest, ignored -> true)).isEmpty();
+        assertThat(attempt.getTaskId()).isEqualTo("original-task");
+    }
+
+    @Test
     void timedOutExternalEffectsAreNeverAutomaticallyRetried() {
         for (String type : List.of("script-exec", "notify", "code")) {
             WorkflowNode node = new WorkflowNode();

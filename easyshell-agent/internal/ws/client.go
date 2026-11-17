@@ -15,19 +15,21 @@ import (
 
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/client"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/executor"
-	"github.com/easyshell-org/easyshell/easyshell-agent/internal/terminal"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/fileserver"
+	"github.com/easyshell-org/easyshell/easyshell-agent/internal/terminal"
 )
 
 const (
 	// Reconnect backoff: fixed 5s forever hammered a struggling server and never gave up.
-	minReconnectDelay = 2 * time.Second
-	maxReconnectDelay = 60 * time.Second
-	readDeadline      = 90 * time.Second
-	maxMessageBytes   = 4 * 1024 * 1024
-	maxConcurrentJobs = 8
-	pingInterval      = 30 * time.Second
-	pingWriteTimeout  = 10 * time.Second
+	minReconnectDelay    = 2 * time.Second
+	maxReconnectDelay    = 60 * time.Second
+	readDeadline         = 90 * time.Second
+	maxMessageBytes      = 4 * 1024 * 1024
+	maxConcurrentJobs    = 8
+	pingInterval         = 30 * time.Second
+	pingWriteTimeout     = 10 * time.Second
+	resultReportAttempts = 3
+	resultReportDeadline = 32 * time.Second
 )
 
 type Client struct {
@@ -106,6 +108,9 @@ func (c *Client) Start(ctx context.Context) {
 }
 
 func (c *Client) connectAndListen(ctx context.Context) error {
+	if err := c.httpClient.RefreshToken(ctx, true); err != nil {
+		return err
+	}
 	wsURL := c.buildWSURL()
 	slog.Info("connecting websocket", "url", wsURL)
 
@@ -213,9 +218,9 @@ func (c *Client) handleMessage(ctx context.Context, data []byte) {
 				ExitCode: -1,
 				Output:   "agent is busy: too many concurrent jobs",
 			}
-			if err := c.sendJSON(result); err != nil {
-				slog.Debug("failed to report busy state", "error", err)
-			}
+			// Report synchronously with a fixed deadline rather than spawning an
+			// unbounded goroutine for every rejected execute frame.
+			c.reportResult(ctx, result)
 		}
 	case "terminal_open", "terminal_input", "terminal_resize", "terminal_close":
 		c.handleTerminalMessage(data, msg)
@@ -238,16 +243,7 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 				ExitCode: -1,
 				Output:   fmt.Sprintf("agent panic: %v", r),
 			}
-			if err := c.sendJSON(result); err != nil {
-				slog.Error("failed to send panic result via WS", "error", err)
-				_ = c.httpClient.ReportJobResult(&client.JobResultRequest{
-					JobID:    msg.JobID,
-					AgentID:  c.AgentID,
-					Status:   3,
-					ExitCode: -1,
-					Output:   fmt.Sprintf("agent panic: %v", r),
-				})
-			}
+			c.reportResult(ctx, result)
 		}
 	}()
 
@@ -319,18 +315,54 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	}
 
 	slog.Info("sending job result", "job_id", msg.JobID, "status", status, "output_length", len(output))
+	c.reportResult(ctx, result)
+}
+
+// A successful WS write is not a server acknowledgement. After reconnect an old job's
+// result may reach a different connection and be rejected there. Always also submit the
+// same evidence over authenticated HTTP, whose server validator checks the frozen
+// generation and original attempt auth kind. Never change the job ID or execute again.
+func (c *Client) reportResult(ctx context.Context, result ResultMessage) {
 	if err := c.sendJSON(result); err != nil {
-		slog.Warn("ws result send failed, falling back to HTTP", "job_id", msg.JobID, "error", err)
-		_ = c.httpClient.ReportJobResult(&client.JobResultRequest{
-			JobID:    msg.JobID,
-			AgentID:  c.AgentID,
-			Status:   status,
-			ExitCode: exitCode,
-			Output:   output,
-		})
-	} else {
-		slog.Info("job result sent successfully via WS", "job_id", msg.JobID)
+		slog.Debug("ws result write failed; reporting original job via HTTP", "job_id", result.JobID)
 	}
+	// Execution cancellation must not discard already-produced terminal evidence, while
+	// the separate report deadline prevents a shutdown or failed server waiting forever.
+	reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resultReportDeadline)
+	defer cancel()
+	err := reportResultHTTP(reportCtx, result, c.AgentID, c.httpClient.ReportJobResultContext, 250*time.Millisecond)
+	if err != nil {
+		slog.Warn("job result remains unconfirmed; inspect original job, do not execute again", "job_id", result.JobID)
+	}
+}
+
+func reportResultHTTP(ctx context.Context, result ResultMessage, agentID string,
+	submit func(context.Context, *client.JobResultRequest) error, retryDelay time.Duration) error {
+	request := client.JobResultRequest{JobID: result.JobID, AgentID: agentID,
+		Status: result.Status, ExitCode: result.ExitCode, Output: result.Output}
+	var err error
+	for attempt := 0; attempt < resultReportAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Each submission carries the identical terminal evidence, even after a lost HTTP
+		// response. HTTP 200 is receipt only: current server may silently reject evidence.
+		copy := request
+		err = submit(ctx, &copy)
+		if err == nil {
+			return nil
+		}
+		if attempt+1 < resultReportAttempts {
+			timer := time.NewTimer(retryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return err
 }
 
 func (c *Client) sendJSON(v interface{}) error {
@@ -338,6 +370,9 @@ func (c *Client) sendJSON(v interface{}) error {
 	defer c.mu.Unlock()
 	if c.conn == nil {
 		return fmt.Errorf("no connection")
+	}
+	if err := c.conn.SetWriteDeadline(time.Now().Add(pingWriteTimeout)); err != nil {
+		return err
 	}
 	data, err := json.Marshal(v)
 	if err != nil {

@@ -1,8 +1,6 @@
 package com.easyshell.server.workflow.node;
 
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.service.ChatModelFactory;
-import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.workflow.engine.NodeCancelledException;
 import com.easyshell.server.workflow.engine.NodeFailedException;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -21,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * llm / classifier 共用的模型调用边界：解析模型、配额、工作流专用 AI 池、超时与错误码。
+ * llm / classifier 共用的模型调用边界：解析模型、工作流专用 AI 池、超时与错误码。
  *
  * <p>只做模型调用，不注入任务派发或执行授权依赖，不产生任何执行能力。
  * ai-analyze 保持既有实现不动，避免影响 2.0 的回归面。</p>
@@ -32,14 +30,11 @@ final class WorkflowAiCaller {
     static final int MAX_WAIT_SECONDS = 180;
 
     private final ChatModelFactory chatModelFactory;
-    private final AiQuotaService aiQuotaService;
     private final ExecutorService aiPool;
 
     WorkflowAiCaller(ChatModelFactory chatModelFactory,
-                     AiQuotaService aiQuotaService,
                      ExecutorService aiPool) {
         this.chatModelFactory = chatModelFactory;
-        this.aiQuotaService = aiQuotaService;
         this.aiPool = aiPool;
     }
 
@@ -63,23 +58,14 @@ final class WorkflowAiCaller {
     /**
      * 在 workflowAiPool 中调用模型并等待结果。
      *
-     * <p>配额在模型解析之后、池准入之前；池拒绝时退回，绝不为"没跑起来的调用"计费。</p>
      */
-    String call(Long userId, String action, ChatModel chatModel,
+    String call(ChatModel chatModel,
                 String systemPrompt, String userPrompt, int waitSec, int maxWaitSeconds) {
         int boundedWait = Math.max(1, Math.min(waitSec, maxWaitSeconds));
-        try {
-            aiQuotaService.checkAndIncrement(userId, action);
-        } catch (BusinessException e) {
-            throw new NodeFailedException("AI_QUOTA_EXCEEDED",
-                    "AI 调用配额检查失败: " + e.getMessage(), e);
-        }
-
         Future<String> future;
         try {
             future = aiPool.submit(() -> callModel(chatModel, systemPrompt, userPrompt));
         } catch (RejectedExecutionException e) {
-            aiQuotaService.refund(userId);
             throw new NodeFailedException("AI_UNAVAILABLE", "AI 线程池繁忙，请稍后重试");
         }
 

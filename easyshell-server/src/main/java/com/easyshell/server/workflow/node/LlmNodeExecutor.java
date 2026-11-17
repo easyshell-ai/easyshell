@@ -1,6 +1,5 @@
 package com.easyshell.server.workflow.node;
 
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.workflow.engine.NodeCancelledException;
@@ -28,7 +27,7 @@ import java.util.concurrent.ExecutorService;
  * llm 节点执行器（工作流 2.1 §2.1）。
  *
  * <p>通用 LLM 节点：模板提示词 → 模型文本 / 结构化 JSON。复用
- * {@link ChatModelFactory}/{@link AiQuotaService}/{@code workflowAiPool}，输入输出都过
+ * {@link ChatModelFactory}/{@code workflowAiPool}，输入输出都过
  * {@link SensitiveDataFilter}，不注入任务派发或执行授权依赖，不产生执行能力。</p>
  *
  * <p>json 模式：提示模型只输出 JSON，去 Markdown 围栏后用 Jackson 解析；失败允许
@@ -57,12 +56,11 @@ public class LlmNodeExecutor implements NodeExecutor {
 
     public LlmNodeExecutor(ChatModelFactory chatModelFactory,
                            SensitiveDataFilter sensitiveDataFilter,
-                           AiQuotaService aiQuotaService,
                            ExpressionEvaluator expressionEvaluator,
                            @Qualifier("workflowAiPool") ExecutorService aiPool,
                            WorkflowProperties properties,
                            ObjectMapper objectMapper) {
-        this.aiCaller = new WorkflowAiCaller(chatModelFactory, aiQuotaService, aiPool);
+        this.aiCaller = new WorkflowAiCaller(chatModelFactory, aiPool);
         this.sensitiveDataFilter = sensitiveDataFilter;
         this.expressionEvaluator = expressionEvaluator;
         this.properties = properties;
@@ -203,7 +201,7 @@ public class LlmNodeExecutor implements NodeExecutor {
                 node.timeoutSecOrDefault(properties.getEngine().getDefaultNodeTimeoutSec()),
                 WorkflowAiCaller.MAX_WAIT_SECONDS));
 
-        String rawText = aiCaller.call(ctx.run().getStartedBy(), "workflow-llm", chatModel,
+        String rawText = aiCaller.call(chatModel,
                 systemPrompt, filteredInput, waitSec, WorkflowAiCaller.MAX_WAIT_SECONDS);
         if (ctx.isCancelled()) {
             throw new NodeCancelledException("运行已取消，丢弃 LLM 结果");
@@ -270,7 +268,7 @@ public class LlmNodeExecutor implements NodeExecutor {
                 + "\n\n你上一次的输出无法解析为 JSON（错误：" + error + "）。"
                 + "\n上一次输出：\n" + previousOutput
                 + "\n\n请只输出修正后的合法 JSON，不要输出 Markdown 代码块或解释文字。";
-        String repaired = aiCaller.call(ctx.run().getStartedBy(), "workflow-llm-repair", chatModel,
+        String repaired = aiCaller.call(chatModel,
                 systemPrompt, sensitiveDataFilter.filter(repairPrompt), waitSec, WorkflowAiCaller.MAX_WAIT_SECONDS);
         return repaired == null ? "" : repaired;
     }

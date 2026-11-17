@@ -13,10 +13,67 @@ import java.util.function.Function;
 
 /** Local DB writes only: no model, dispatch or vector calls inside the session lock. */
 @Service
-@RequiredArgsConstructor
 public class AiLegacySessionWriter {
     private final AiChatSessionRepository sessions;
     private final AiChatMessageRepository messages;
+    private final com.easyshell.server.ai.attachment.AttachmentService attachments;
+    private final com.easyshell.server.ai.context.AiMessageContextService contexts;
+    private final com.easyshell.server.ai.context.SessionMutationLease leases;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AiLegacySessionWriter(AiChatSessionRepository sessions, AiChatMessageRepository messages,
+            com.easyshell.server.ai.attachment.AttachmentService attachments,
+            com.easyshell.server.ai.context.AiMessageContextService contexts,
+            com.easyshell.server.ai.context.SessionMutationLease leases) {
+        this.sessions = sessions;
+        this.messages = messages;
+        this.attachments = attachments;
+        this.contexts = contexts;
+        this.leases = leases;
+    }
+
+    public AiLegacySessionWriter(AiChatSessionRepository sessions, AiChatMessageRepository messages,
+            com.easyshell.server.ai.attachment.AttachmentService attachments) {
+        this(sessions, messages, attachments, null, null);
+    }
+
+    /** Compatibility for callers which only write assistant/background messages. */
+    public AiLegacySessionWriter(AiChatSessionRepository sessions, AiChatMessageRepository messages) {
+        this(sessions, messages, null);
+    }
+
+    /** Binding failure rolls back the inserted user message; no model call belongs in this transaction. */
+    @Transactional
+    public AiChatMessage saveUserMessage(String sessionId, String originalContent,
+            java.util.List<String> attachmentIds, Long userId) {
+        return saveUserMessage(sessionId, originalContent, attachmentIds, userId, null);
+    }
+
+    /** Server capture only: null means uncaptured; an empty list means explicitly accepted no targets. */
+    @Transactional
+    public AiChatMessage saveUserMessage(String sessionId, String originalContent,
+            java.util.List<String> attachmentIds, Long userId,
+            java.util.List<com.easyshell.server.ai.model.vo.ChatTargetRef> trustedRefs) {
+        String refsJson = com.easyshell.server.ai.model.vo.ChatTargetRef.writeServerColumn(trustedRefs);
+        AiChatSession session = locked(sessionId, false);
+        AiSessionAccess.requireUserWritable(session);
+        if (attachments == null) {
+            if (attachmentIds != null && !attachmentIds.isEmpty()) {
+                throw new IllegalStateException("Attachment service unavailable");
+            }
+        } else {
+            attachments.resolveForChat(attachmentIds, sessionId, userId);
+        }
+        AiChatMessage message = new AiChatMessage();
+        message.setSessionId(sessionId);
+        message.setRole("user");
+        message.setContent(originalContent);
+        message.setServerTargetRefsJson(refsJson);
+        messages.saveAndFlush(message);
+        if (attachments != null) attachments.bindToMessage(attachmentIds, sessionId, message.getId(), userId);
+        if (contexts != null) contexts.appendLocked(sessionId, message.getId());
+        return message;
+    }
 
     @Transactional
     public void saveMessage(String sessionId, String role, String content, String toolCallId, String toolName) {
@@ -24,9 +81,24 @@ public class AiLegacySessionWriter {
     }
 
     @Transactional
-    public void saveMessageWithTrustedResults(String sessionId, String role, String content,
+    public AiChatMessage saveMessageWithTrustedResults(String sessionId, String role, String content,
             String toolCallId, String toolName,
             java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> trustedResults) {
+        reserveTransaction(sessionId);
+        return insertMessage(sessionId, role, content, toolCallId, toolName, trustedResults);
+    }
+
+    /** Trusted run finalizer only: caller already owns the prepare-to-finalized lease. */
+    @Transactional
+    public AiChatMessage saveRunMessageWithTrustedResults(String sessionId, String role, String content,
+            String toolCallId, String toolName,
+            java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> trustedResults) {
+        if (leases != null && !leases.isHeld(sessionId)) throw new IllegalStateException("Run lease required");
+        return insertMessage(sessionId, role, content, toolCallId, toolName, trustedResults);
+    }
+
+    private AiChatMessage insertMessage(String sessionId, String role, String content, String toolCallId,
+            String toolName, java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> trustedResults) {
         AiChatSession session = locked(sessionId, false);
         if (trustedResults == null || (!trustedResults.isEmpty() && (!"assistant".equals(role)
                 || session.getResourceAgentId() != null))) {
@@ -41,19 +113,28 @@ public class AiLegacySessionWriter {
         message.setServerToolResultsJson(com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult
                 .writeServerColumn(trustedResults));
         messages.save(message);
+        if (contexts != null) {
+            messages.flush();
+            contexts.appendLocked(sessionId, message.getId());
+        }
         if ("assistant".equals(role)) {
             session.setMessageCount(Math.toIntExact(messages.countBySessionId(sessionId)));
             sessions.save(session);
         }
+        return message;
     }
 
     @Transactional
     public <T> T commitBackground(String sessionId, Function<AiChatSession, T> write) {
-        return write.apply(locked(sessionId, true));
+        reserveTransaction(sessionId);
+        AiChatSession session = locked(sessionId, true);
+        if (contexts != null) contexts.requireBackgroundCompatibleLocked(sessionId);
+        return write.apply(session);
     }
 
     @Transactional
     public void saveProcessData(String sessionId, Long messageId, String processData) {
+        reserveTransaction(sessionId);
         locked(sessionId, true);
         AiChatMessage message = messages.findById(messageId)
                 .orElseThrow(() -> new BusinessException(404, "Assistant message not found"));
@@ -68,8 +149,23 @@ public class AiLegacySessionWriter {
     public void deleteSession(String sessionId, Runnable requireInactive) {
         AiChatSession session = locked(sessionId, true);
         requireInactive.run();
+        if (contexts != null) contexts.deleteContextLocked(sessionId);
         messages.deleteBySessionId(sessionId);
         sessions.delete(session);
+        if (contexts != null) sessions.flush();
+    }
+
+    /** Register release after commit/rollback, never before the proxy commits this transaction. */
+    private void reserveTransaction(String sessionId) {
+        if (leases == null) return; // Compatibility constructors for isolated legacy tests only.
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("Writer transaction synchronization required");
+        }
+        var lease = leases.acquire(sessionId);
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCompletion(int status) { lease.close(); }
+                });
     }
 
     private AiChatSession locked(String id, boolean background) {

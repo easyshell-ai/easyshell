@@ -78,6 +78,8 @@ export interface Agent {
   agentVersion: string;
   status: number;
   lastHeartbeat: string;
+  lastHeartbeatAgeSeconds?: number | null;
+  heartbeatObservedAt?: number;
   cpuUsage: number;
   memUsage: number;
   diskUsage: number;
@@ -374,12 +376,9 @@ export interface AiEmbeddingConfig {
 }
 
 export interface AiOrchestratorConfig {
-  maxIterations: number;
-  maxToolCalls: number;
   maxConsecutiveErrors: number;
   sopEnabled: boolean;
   memoryEnabled: boolean;
-  dangerousCommands: string[];
   systemPromptOverride: string;
 }
 
@@ -401,11 +400,6 @@ export interface AiConfigVO {
   enabled: boolean;
   defaultProvider: string;
   providers: Record<string, AiProviderConfig>;
-  quota: {
-    dailyLimit: number;
-    maxTokens: number;
-    chatTimeout: number;
-  };
   channels: Record<string, AiChannelConfig>;
   channelContext?: AiChannelContextConfig;
   embedding?: AiEmbeddingConfig;
@@ -416,11 +410,10 @@ export interface AiConfigSaveRequest {
   enabled: boolean;
   defaultProvider?: string;
   providers?: Record<string, { apiKey?: string; baseUrl?: string; model?: string; temperature?: number; topP?: number; maxTokens?: number }>;
-  quota?: { dailyLimit?: number; maxTokens?: number; chatTimeout?: number };
   channels?: Record<string, { enabled?: boolean; settings?: Record<string, string> }>;
   channelContext?: { contextMode?: string; sessionTimeout?: number; defaultProvider?: string; defaultModel?: string };
   embedding?: { provider?: string; model?: string; apiKey?: string; baseUrl?: string };
-  orchestrator?: { maxIterations?: number; maxToolCalls?: number; maxConsecutiveErrors?: number; sopEnabled?: boolean; memoryEnabled?: boolean; systemPromptOverride?: string };
+  orchestrator?: { maxConsecutiveErrors?: number; sopEnabled?: boolean; memoryEnabled?: boolean; systemPromptOverride?: string };
 }
 
 export interface AiTestRequest {
@@ -471,6 +464,9 @@ export interface AiRiskAssessRequest {
 
 export interface AiChatSession {
   id: string;
+  workspaceClusterId?: number | null;
+  parentSessionId?: string | null;
+  agentName?: string | null;
   title: string;
   provider: string;
   messageCount: number;
@@ -486,20 +482,53 @@ export interface AiToolCall {
   workflowDraftResult?: WorkflowDraftResultEnvelope;
 }
 
+export interface AiChatAttachment {
+  id: string;
+  name: string;
+  mediaType: string;
+  sizeBytes: number;
+  sessionId: string | null;
+  messageId: number | null;
+  parseStatus: string;
+  createdAt: string;
+  /** Preview is returned by upload/read, but omitted from history metadata. */
+  text?: string;
+  truncated?: boolean;
+}
+
+/** Snapshot supplied by the server; display metadata, never execution authorization. */
+export interface ChatTargetRef {
+  type: 'HOST' | 'CLUSTER';
+  id: string;
+  name: string | null;
+  generation: number | null;
+  sourceClusterId: string | null;
+  sourceClusterName: string | null;
+  membershipRevision: number | null;
+}
+
 export interface AiChatMessage {
   id: number;
   sessionId: string;
+  /** Original attachment/message provenance when displayed in a user branch. */
+  readonly sourceSessionId?: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
   toolName?: string;
   processData?: string;
   /** Server-owned history column; never derived from processData. */
   toolResults?: WorkflowDraftResultEnvelope[];
+  attachments?: AiChatAttachment[];
+  readonly refs?: ChatTargetRef[] | null;
   createdAt: string;
 }
 
 export interface AiChatRequest {
+  executionMode?: 'PLAN' | 'BUILD';
+  workspaceClusterId?: number | null;
+  attachmentIds?: string[];
   sessionId?: string;
+  agentKey?: 'expert' | 'operations' | 'security';
   message: string;
   provider?: string;
   model?: string;

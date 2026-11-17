@@ -11,6 +11,7 @@ import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.repository.TaskRepository;
+import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.TagService;
@@ -24,6 +25,7 @@ import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabas
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
@@ -60,8 +62,10 @@ import static org.mockito.Mockito.when;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn"})
-@Import({TaskServiceImpl.class, TaskCounterService.class})
+@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn",
+        "spring.datasource.url=jdbc:h2:mem:task_concurrency;DB_CLOSE_DELAY=0;MODE=MySQL"})
+@Import({TaskServiceImpl.class, TaskCounterService.class, TaskTargetSnapshotRepository.class})
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("TaskServiceImpl — 并发回传结果 / 并发写日志的原子性")
 class TaskServiceImplConcurrencyTest {
@@ -69,6 +73,11 @@ class TaskServiceImplConcurrencyTest {
     private com.easyshell.server.service.DispatchConfirmationService confirmations;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     private com.easyshell.server.security.LiteUserAccess liteUsers;
+    @MockitoBean private com.easyshell.server.service.JobSendLedger sendLedger;
+    @MockitoBean private com.easyshell.server.service.AgentConnectionFence connectionFence;
+    @MockitoBean private com.easyshell.server.security.JwtUtils jwt;
+    @MockitoBean private com.easyshell.server.security.AgentCredentialGenerationValidator credentials;
+    @Autowired private TaskCounterService counters;
 
     private static final int CONCURRENCY = 8;
 
@@ -97,7 +106,6 @@ class TaskServiceImplConcurrencyTest {
     private HostAclService hostAclService;
 
     @MockitoBean private com.easyshell.server.service.HostIdentityService hostIdentityService;
-    @MockitoBean private com.easyshell.server.repository.TaskTargetSnapshotRepository targetSnapshots;
     @MockitoBean private com.easyshell.server.security.ScriptAccess scriptAccess;
 
     /**
@@ -117,9 +125,8 @@ class TaskServiceImplConcurrencyTest {
 
     @BeforeEach
     void setUp() {
-        jobRepository.deleteAll();
-        taskRepository.deleteAll();
-        agentRepository.deleteAll();
+        // Generation-bound jobs and completed target snapshots are retained by DB guards.
+        // Each method gets a fresh database when the previous context closes its pool.
         lenient().when(riskEngine.assessScript(anyString()))
                 .thenReturn(RiskAssessment.of(RiskLevel.LOW, List.of()));
         lenient().when(hostAclService.allowed(any(), anyString(), eq(HostAclService.Permission.EXECUTE))).thenReturn(true);
@@ -138,7 +145,7 @@ class TaskServiceImplConcurrencyTest {
         }
         jobRepository.saveAll(jobs);
 
-        runConcurrently(CONCURRENCY, i -> taskService.reportJobResult(
+        runConcurrently(CONCURRENCY, i -> acceptedResult(
                 JobResultRequest.builder()
                         .jobId(jobs.get(i).getId())
                         .status(2)
@@ -172,7 +179,7 @@ class TaskServiceImplConcurrencyTest {
         }
         jobRepository.saveAll(jobs);
 
-        runConcurrently(total, i -> taskService.reportJobResult(
+        runConcurrently(total, i -> acceptedResult(
                 JobResultRequest.builder()
                         .jobId(jobs.get(i).getId())
                         .status(statuses.get(i))
@@ -203,7 +210,7 @@ class TaskServiceImplConcurrencyTest {
         List<Integer> jobIndexes = List.of(0, 0, 1, 2);
         runConcurrently(jobIndexes.size(), i -> {
             int jobIndex = jobIndexes.get(i);
-            taskService.reportJobResult(
+            acceptedResult(
                     JobResultRequest.builder()
                             .jobId(jobs.get(jobIndex).getId())
                             .status(2)
@@ -309,7 +316,8 @@ class TaskServiceImplConcurrencyTest {
         agentRepository.save(online);
         // 循环里看起来在线（放行），真正派发时 agent 已经掉线
         when(agentWebSocketHandler.isAgentConnected("agent-dispatch-drop")).thenReturn(true);
-        when(agentWebSocketHandler.dispatchJob(any(), any(), any(), anyInt())).thenReturn(false);
+        when(agentWebSocketHandler.dispatchJob(any(), any(), any(), anyInt(),org.mockito.ArgumentMatchers.anyLong(),eq(false)))
+                .thenReturn(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
 
         TaskCreateRequest request = new TaskCreateRequest();
         request.setName("dispatch-agent-drops");
@@ -336,11 +344,11 @@ class TaskServiceImplConcurrencyTest {
         Agent agentDrop = newAgent("agent-dispatch-drop2");
         agentRepository.saveAll(List.of(agentOk, agentDrop));
         when(agentWebSocketHandler.isAgentConnected(anyString())).thenReturn(true);
-        when(agentWebSocketHandler.dispatchJob(eq("agent-dispatch-ok"), any(), any(), anyInt()))
-                .thenReturn(true);
+        when(agentWebSocketHandler.dispatchJob(eq("agent-dispatch-ok"), any(), any(), anyInt(),eq(1L),eq(false)))
+                .thenReturn(AgentWebSocketHandler.DispatchOutcome.SENT);
         // 只有这一个 agent 在派发瞬间掉线
-        when(agentWebSocketHandler.dispatchJob(eq("agent-dispatch-drop2"), any(), any(), anyInt()))
-                .thenReturn(false);
+        when(agentWebSocketHandler.dispatchJob(eq("agent-dispatch-drop2"), any(), any(), anyInt(),eq(1L),eq(false)))
+                .thenReturn(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
 
         TaskCreateRequest request = new TaskCreateRequest();
         request.setName("dispatch-partial-failure");
@@ -368,7 +376,7 @@ class TaskServiceImplConcurrencyTest {
         assertThat(afterDispatch.getFinishedAt()).isNull();
 
         // 剩下的 job 正常回传成功后，任务必须能收敛（post-commit 的累加没有把任务写坏）
-        taskService.reportJobResult(
+        acceptedResult(
                 JobResultRequest.builder()
                         .jobId(pendingJob.getId())
                         .status(2)
@@ -391,6 +399,15 @@ class TaskServiceImplConcurrencyTest {
         agent.setIp("127.0.0.1");
         agent.setStatus(1);
         return agent;
+    }
+
+    /** Counter atomicity after transport evidence admission. HTTP/WS authentication is tested
+     * by JobSendLedger tests; this never mocks a successful public result writer. */
+    private void acceptedResult(JobResultRequest request,String agentId) {
+        var job=jobRepository.findById(request.getJobId()).orElseThrow();
+        assertThat(job.getAgentId()).isEqualTo(agentId);
+        job.setExitCode(request.getExitCode()); job.setOutput(request.getOutput()); job.setFinishedAt(LocalDateTime.now());
+        counters.applyJobResultInNewTransaction(job,request.getStatus());
     }
 
     private Task newTask(String name, int totalCount) {

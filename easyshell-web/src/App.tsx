@@ -12,10 +12,10 @@ import { themeByMode } from './theme/themeConfig';
 import './i18n';
 
 const ThemedApp: React.FC = () => {
-  const { isDark } = useTheme();
+  const { isDark, accentColor } = useTheme();
   const { i18n } = useTranslation();
   const antdLocale = i18n.language === 'en-US' ? antdEnUS : antdZhCN;
-  const themeConfig = useMemo(() => themeByMode(isDark), [isDark]);
+  const themeConfig = useMemo(() => themeByMode(isDark, accentColor), [isDark, accentColor]);
 
   return (
     <ConfigProvider locale={antdLocale} theme={themeConfig}>

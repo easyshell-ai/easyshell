@@ -9,6 +9,7 @@ import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.PlanConfirmationManager;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.AiChatService;
+import com.easyshell.server.ai.service.AiChatSubmissionService;
 import com.easyshell.server.ai.service.AiExecutionService;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.common.exception.BusinessException;
@@ -38,23 +39,39 @@ public class AiChatController {
     private final AiExecutionService aiExecutionService;
     private final PlanConfirmationManager planConfirmationManager;
     private final AiIterationMessageRepository aiIterationMessageRepository;
+    private final AiChatSubmissionService aiChatSubmissionService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.core.env.Environment environment = new org.springframework.core.env.StandardEnvironment();
+
+    private void requireLegacyHttpSubmission() {
+        if(environment.acceptsProfiles(org.springframework.core.env.Profiles.of("workspace-final")))
+            throw new BusinessException(409,"USE_RUN_SUBMISSION");
+    }
 
     @PostMapping
     public R<AiChatResponseVO> chat(@RequestBody AiChatRequest request,
                                      Authentication auth,
                                      HttpServletRequest httpRequest) {
+        requireLegacyHttpSubmission();
         Long userId = (Long) auth.getPrincipal();
         return R.ok(aiChatService.chat(request, userId, httpRequest.getRemoteAddr()));
     }
 
-    @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<Flux<ServerSentEvent<AgentEvent>>> chatStream(@RequestBody AiChatRequest request,
+    @PostMapping(value = "/stream", produces = {MediaType.TEXT_EVENT_STREAM_VALUE, MediaType.APPLICATION_JSON_VALUE})
+    public ResponseEntity<?> chatStream(@RequestBody AiChatRequest request,
                                         Authentication auth,
                                         HttpServletRequest httpRequest) {
+        // The mapping produces SSE; do not send this rejection through the generic
+        // exception handler, which would try to serialize R with that preset type.
+        if(environment.acceptsProfiles(org.springframework.core.env.Profiles.of("workspace-final"))) {
+            return ResponseEntity.status(409).contentType(MediaType.APPLICATION_JSON)
+                    .header(HttpHeaders.CACHE_CONTROL,"no-store")
+                    .body(R.of(409,"USE_RUN_SUBMISSION",null));
+        }
         Long userId = (Long) auth.getPrincipal();
         Flux<ServerSentEvent<AgentEvent>> flux = withHeartbeats(
                 aiChatService.chatStream(request, userId, httpRequest.getRemoteAddr()), HEARTBEAT_INTERVAL);
-        return ResponseEntity.ok()
+        return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
                 .header("X-Accel-Buffering", "no")
                 .header(HttpHeaders.CACHE_CONTROL, "no-cache")
                 .header(HttpHeaders.CONNECTION, "keep-alive")
@@ -68,6 +85,70 @@ public class AiChatController {
                                 .onBackpressureDrop()
                                 .map(tick -> ServerSentEvent.<AgentEvent>builder().comment("heartbeat").build())
                                 .takeUntilOther(shared.ignoreElements())));
+    }
+
+    @PostMapping("/runs")
+    public R<AiChatSubmissionService.Result> startRun(
+            @RequestBody AiChatRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            Authentication auth, HttpServletRequest httpRequest) {
+        return R.ok(aiChatSubmissionService.submit(request, (Long) auth.getPrincipal(), idempotencyKey,
+                httpRequest.getRemoteAddr()));
+    }
+
+    @GetMapping("/runs/submission")
+    public R<AiChatSubmissionService.Result> submission(
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey, Authentication auth) {
+        return R.ok(aiChatSubmissionService.lookup((Long) auth.getPrincipal(), idempotencyKey));
+    }
+
+    @GetMapping("/runs/{runId}")
+    public R<com.easyshell.server.ai.service.AiChatRuns.Snapshot> runSnapshot(
+            @PathVariable String runId, Authentication auth) {
+        return R.ok(aiChatService.runSnapshot(runId, (Long) auth.getPrincipal()));
+    }
+
+    @GetMapping("/sessions/{sessionId}/recovery")
+    public R<AiChatService.RecoverySnapshot> recoverySnapshot(@PathVariable String sessionId, Authentication auth) {
+        return R.ok(aiChatService.recoverySnapshot(sessionId, (Long) auth.getPrincipal()));
+    }
+
+    @GetMapping(value = "/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public ResponseEntity<Flux<ServerSentEvent<com.fasterxml.jackson.databind.JsonNode>>> runEvents(
+            @PathVariable String runId, @RequestParam(defaultValue = "0") long after,
+            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId, Authentication auth) {
+        long cursor = after;
+        if (lastEventId != null && !lastEventId.isBlank()) {
+            try { cursor = Long.parseLong(lastEventId); }
+            catch (NumberFormatException invalid) { throw new BusinessException(400, "Invalid Last-Event-ID"); }
+        }
+        final long requestedCursor = cursor;
+        // Defer cursor validation so an already-evicted cursor uses the same reset
+        // contract as eviction that happens while the reader is connected.
+        var events = Flux.defer(() -> aiChatService.runEvents(runId, (Long) auth.getPrincipal(), requestedCursor))
+                .map(event -> ServerSentEvent.<com.fasterxml.jackson.databind.JsonNode>builder()
+                        .id(Long.toString(event.sequence())).data(event.event()).build())
+                .onErrorResume(BusinessException.class, error -> {
+                    if (error.getCode() != 409) return Flux.error(error);
+                    var reset = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+                    reset.put("code", "EVENT_GAP");
+                    reset.put("snapshotUrl", "/api/v1/ai/chat/runs/" + runId);
+                    return Flux.just(ServerSentEvent.<com.fasterxml.jackson.databind.JsonNode>builder()
+                            .event("reset").data(reset).build());
+                });
+        var heartbeat = events.publish(shared -> Flux.merge(shared,
+                Flux.interval(HEARTBEAT_INTERVAL).onBackpressureDrop()
+                        .map(tick -> ServerSentEvent.<com.fasterxml.jackson.databind.JsonNode>builder()
+                                .comment("heartbeat").build())
+                        .takeUntilOther(shared.ignoreElements())));
+        return ResponseEntity.ok().header("X-Accel-Buffering", "no")
+                .header(HttpHeaders.CACHE_CONTROL, "no-cache").body(heartbeat);
+    }
+
+    @PostMapping("/runs/{runId}/stop")
+    public R<Void> stopRun(@PathVariable String runId, Authentication auth) {
+        aiChatService.stopRun(runId, (Long) auth.getPrincipal());
+        return R.ok();
     }
 
     @GetMapping("/sessions")

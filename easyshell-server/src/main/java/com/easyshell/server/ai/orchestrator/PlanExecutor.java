@@ -32,6 +32,12 @@ public class PlanExecutor {
     private final ReviewerAgent reviewerAgent;
     private final DagExecutor dagExecutor;
     private final ExecutorService parallelExecutor;
+    private com.easyshell.server.ai.agent.AgentExecutionResolver agentExecutionResolver;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setAgentExecutionResolver(com.easyshell.server.ai.agent.AgentExecutionResolver resolver) {
+        this.agentExecutionResolver = resolver;
+    }
 
     public PlanExecutor(
             @Lazy OrchestratorEngine orchestratorEngine,
@@ -100,7 +106,7 @@ public class PlanExecutor {
             String lastUserMsg = request.getHistory() != null && !request.getHistory().isEmpty()
                     ? request.getHistory().get(request.getHistory().size() - 1).getText()
                     : null;
-            String reviewResult = request.getRun().call(() -> reviewerAgent.review(plan, lastUserMsg, request.getUserId(), request.getSourceIp()));
+            String reviewResult = request.getRun().call(() -> reviewerAgent.review(plan, lastUserMsg, request.getToolContext()));
             if (request.getRun().isCancelled()) return;
             sink.next(AgentEvent.reviewComplete(reviewResult != null ? reviewResult : i18n("ai.review.complete")));
         }
@@ -227,23 +233,28 @@ public class PlanExecutor {
                 step.getAgent() != null ? step.getAgent() : "execute"));
 
         Optional<AgentDefinition> agentOpt = Optional.empty();
-        if (step.getAgent() != null) {
-            agentOpt = agentDefinitionRepository.findByNameAndEnabledTrue(step.getAgent());
+        if (agentExecutionResolver != null) {
+            agentOpt = Optional.ofNullable(agentExecutionResolver.delegation(
+                    step.getAgent() == null ? "execute" : step.getAgent(), null));
+            if (agentOpt.isEmpty() && !agentExecutionResolver.allowsLegacyDefinitions()) {
+                step.setStatus("failed");
+                step.setError("Unsupported agent type; choose expert, operations, security");
+                sink.next(AgentEvent.error("Plan step uses an unsupported agent type"));
+                return false;
+            }
         }
         if (agentOpt.isEmpty()) {
-            agentOpt = agentDefinitionRepository.findByNameAndEnabledTrue("execute");
-        }
-        if (agentOpt.isEmpty()) {
-            if (!request.getRun().accept(() -> step.setStatus("skipped"))) return false;
-            sink.next(AgentEvent.thinking(i18n("ai.step.skipped", step.getIndex()), "system"));
-            return true;
+            if (!request.getRun().accept(() -> step.setStatus("failed"))) return false;
+            step.setError("Workspace agent slot resolver unavailable");
+            sink.next(AgentEvent.error("Workspace agent slot resolver unavailable"));
+            return false;
         }
 
         AgentDefinition agentDef = agentOpt.get();
         try {
             // Build enriched prompt with host context and step tools
             String enrichedPrompt = SubAgentPromptBuilder.buildSubAgentPrompt(step, request);
-            String result = request.getRun().call(() -> orchestratorEngine.executeAsSubAgent(agentDef, enrichedPrompt, chatModelFactory, request.getUserId(), request.getSourceIp()));
+            String result = request.getRun().call(() -> orchestratorEngine.delegateSubAgent(agentDef, enrichedPrompt, step.getDescription(), request));
             if (!request.getRun().accept(() -> {
                 step.setResult(result);
                 step.setStatus("completed");

@@ -1,6 +1,5 @@
 package com.easyshell.server.workflow;
 
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.model.entity.*;
@@ -82,7 +81,7 @@ class WorkflowStructuredBranchH2Test {
             }
         };
         var registry = new NodeExecutorRegistry(List.of(new StartNodeExecutor(),
-                new LlmNodeExecutor(factory, new SensitiveDataFilter(), mock(AiQuotaService.class), evaluator, aiPool, properties, mapper),
+                new LlmNodeExecutor(factory, new SensitiveDataFilter(), evaluator, aiPool, properties, mapper),
                 new ConditionNodeExecutor(evaluator), probe, new EndNodeExecutor(evaluator)));
         engine = new WorkflowEngine(runs, nodeRuns, approvals, versions, workflows, jobs, registry, validator,
                 evaluator, new AttemptAllocator(nodeRuns, runs, tx), mock(AuditLogService.class), new SensitiveDataFilter(),

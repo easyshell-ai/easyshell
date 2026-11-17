@@ -58,6 +58,34 @@ class ScopedResourceReaderTest {
         verify(revalidator, times(6)).revalidateReadScope(scope);
     }
 
+    @Test void selectionFiltersInventoryAggregatesTagsAndClusterMembersButRevalidatesFullProof() {
+        var proof = scope(List.of(new ResourceScope.HostTarget("h1", 3),
+                new ResourceScope.HostTarget("h2", 5), new ResourceScope.HostTarget("outside", 8)));
+        var base = context(proof);
+        var selected = new AiToolContext(base.userId(), base.sourceIp(), base.sessionId(),
+                new AiToolContext.Selected(ResourceSelection.select(proof, List.of("h1", "h2"))));
+        when(hosts.findById("h1")).thenReturn(Optional.of(host("h1", 1, 20.0)));
+        when(hosts.findById("h2")).thenReturn(Optional.of(host("h2", 0, 40.0)));
+        var cluster = new Cluster(); cluster.setId(12L); cluster.setName("cluster");
+        when(clusters.findById(12L)).thenReturn(Optional.of(cluster));
+        assertEquals(List.of("h1", "h2"), reader.listHosts(selected).stream().map(ScopedResourceReader.HostView::id).toList());
+        var stats = reader.getDashboardStats(selected);
+        assertEquals(2, stats.total()); assertEquals(30.0, stats.averageCpu());
+        var detail = reader.getClusterDetail(selected, 12L);
+        assertEquals(2, detail.hostCount());
+        assertEquals(List.of("h1", "h2"), detail.hosts().stream().map(ScopedResourceReader.MemberView::hostId).toList());
+        assertThrows(BusinessException.class, () -> reader.getHostTags(selected, "outside"));
+        verify(hosts, never()).findById("outside");
+        verifyNoInteractions(hostTags, tags);
+        verify(revalidator, atLeast(6)).revalidateReadScope(proof);
+        var factory = new ScopedReadToolFactory(new ScopedToolAccess(users, revalidator), hosts, hostTags, tags,
+                clusters, new com.fasterxml.jackson.databind.ObjectMapper(),
+                new com.easyshell.server.ai.security.SensitiveDataFilter());
+        var empty = new AiToolContext(base.userId(), base.sourceIp(), base.sessionId(),
+                new AiToolContext.Selected(ResourceSelection.select(proof, List.of())));
+        assertEquals(0, factory.createBound(empty).length);
+    }
+
     @Test
     void emptyClusterReturnsEmptyInventoryAndZeroCountsWithoutHostQueries() {
         var context = context(scope(List.of()));

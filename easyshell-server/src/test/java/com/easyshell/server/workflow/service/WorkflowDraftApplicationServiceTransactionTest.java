@@ -183,13 +183,13 @@ class WorkflowDraftApplicationServiceTransactionTest {
     }
 
     @Test
-    void realSessionBindingTeamStateAndDisabledAccountAreRecheckedAfterBindingTool() throws Exception {
+    void realSessionBindingArchivedStateAndDisabledAccountAreRecheckedAfterBindingTool() throws Exception {
         var tool = new WorkflowDraftTool(application).forContext(context);
         var session = sessions.findById(context.sessionId()).orElseThrow();
-        session.setTeamSchemaVersion(1);
+        session.setArchivedAt(java.time.LocalDateTime.now());
         sessions.saveAndFlush(session);
-        assertThat(tool.createWorkflowDraft(metadata(), definition("team-denied"), null).resourceRef()).isNull();
-        session.setTeamSchemaVersion(null);
+        assertThat(tool.createWorkflowDraft(metadata(), definition("archived-denied"), null).resourceRef()).isNull();
+        session.setArchivedAt(null);
         sessions.saveAndFlush(session);
         session.setResourceAgentId("bound-resource");
         sessions.saveAndFlush(session);

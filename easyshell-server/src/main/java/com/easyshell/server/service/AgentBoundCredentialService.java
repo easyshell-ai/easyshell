@@ -23,10 +23,16 @@ public class AgentBoundCredentialService {
 
     /** Invalid or replayed proofs fail closed. Signing and consumption commit together. */
     public String issue(String agentId, long generation, String challenge, byte[] signature) {
+        return issue(agentId, generation, challenge, signature, () -> { });
+    }
+
+    /** Trusted metadata callback runs only after proof, under the same identity lock/commit. */
+    public String issue(String agentId, long generation, String challenge, byte[] signature, Runnable afterProof) {
         return transaction.execute(status -> {
             if (!keys.verify(agentId, generation, challenge, signature)) {
                 throw new IllegalArgumentException("Invalid agent proof");
             }
+            afterProof.run();
             String token = jwt.generateBoundAgentToken(agentId, generation);
             if (token == null || token.isBlank()) throw new IllegalStateException("Agent token signing failed");
             return token;

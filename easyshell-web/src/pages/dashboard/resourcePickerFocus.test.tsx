@@ -23,18 +23,16 @@ vi.mock('../../api/resourceAgent', () => ({
 }));
 afterEach(cleanup);
 
-describe('office real resource picker keyboard focus', () => {
+describe('office resource details keyboard focus', () => {
   it.each(['host', 'cluster'])('restores focus to the office %s trigger after Escape and close completion', async kind => {
     render(<MemoryRouter><ConfigProvider theme={{ token: { motion: false } }}><Dashboard /></ConfigProvider></MemoryRouter>);
     await screen.findByTestId('office-host-h1');
-    const trigger = kind === 'host' ? screen.getByTestId('office-host-h1') : screen.getByRole('button', { name: 'Cluster one · office.supervisor' });
+    const trigger = kind === 'host' ? screen.getByTestId('office-host-h1') : screen.getByRole('button', { name: 'Cluster one · office.zoneDetails' });
     trigger.focus();
     fireEvent.click(trigger);
-    const chat = await screen.findByRole('button', { name: kind === 'host' ? /office.chatHost/ : /office.chatCluster/ });
+    const chat = await screen.findByRole('button', { name: /office.analyzeResource/ });
     chat.focus();
-    fireEvent.click(chat);
-    await screen.findByText('resourceChat.empty');
-    const dialog = screen.getByRole('dialog', { name: 'resourceChat.title' });
+    const dialog = screen.getByRole('dialog');
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
     fireEvent.keyDown(document.activeElement!, { key: 'Escape', keyCode: 27 });

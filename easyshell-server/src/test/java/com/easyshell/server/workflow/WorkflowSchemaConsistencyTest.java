@@ -80,10 +80,10 @@ class WorkflowSchemaConsistencyTest {
     private WorkflowApprovalRepository workflowApprovalRepository;
 
     @Test
-    void explicitRepositoryScanIncludesTeamRepositoryPackage() {
+    void explicitRepositoryScanExcludesRetiredTeamRepositoryPackages() {
         var repositories = com.easyshell.server.config.JpaConfig.class.getAnnotation(
                 org.springframework.data.jpa.repository.config.EnableJpaRepositories.class);
-        assertThat(repositories.basePackages()).contains("com.easyshell.server.ai.team.repository",
+        assertThat(repositories.basePackages()).doesNotContain("com.easyshell.server.ai.team.repository",
                 "com.easyshell.server.ai.team.credential");
     }
 
@@ -103,7 +103,7 @@ class WorkflowSchemaConsistencyTest {
                                  .contains(type.getAnnotation(Table.class).name())))
                 .collect(Collectors.toSet());
         assertThat(checked).isEqualTo(mapped);
-        assertThat(mapped).hasSize(21);
+        assertThat(mapped).hasSize(10);
     }
 
     @Test
@@ -263,16 +263,15 @@ class WorkflowSchemaConsistencyTest {
     }
 
     @Test
-    void teamParticipantAndEventColumnDriftIsDetected() throws Exception {
+    void retiredTeamTablesAreAbsent() throws Exception {
         String url = freshMigratedSchema("drift-team-generated");
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
              Statement statement = connection.createStatement()) {
-            statement.execute("alter table ai_team_participant alter column display_name_snapshot varchar(64)");
-            statement.execute("alter table ai_team_event alter column type varchar(32)");
+            try (var rows = statement.executeQuery("SELECT table_name FROM information_schema.tables WHERE LOWER(table_name) LIKE 'ai\\_team\\_%' ESCAPE '\\'")) {
+                assertThat(rows.next()).isFalse();
+            }
         }
-        assertThat(verifyOn(url))
-                .anyMatch(v -> v.contains("ai_team_participant.display_name_snapshot") && v.contains("长度不一致"))
-                .anyMatch(v -> v.contains("ai_team_event.type") && v.contains("长度不一致"));
+        assertThat(verifyOn(url)).isEmpty();
     }
 
 

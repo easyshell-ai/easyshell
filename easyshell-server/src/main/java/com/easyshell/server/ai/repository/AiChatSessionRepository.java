@@ -20,5 +20,6 @@ public interface AiChatSessionRepository extends JpaRepository<AiChatSession, St
     Optional<AiChatSession> findByIdForUpdate(@Param("id") String id);
 
     List<AiChatSession> findByUserIdOrderByUpdatedAtDesc(Long userId);
+    List<AiChatSession> findByWorkspaceClusterIdOrderByUpdatedAtDesc(Long workspaceClusterId);
     List<AiChatSession> findByResourceAgentIdOrderByUpdatedAtDesc(String resourceAgentId);
 }

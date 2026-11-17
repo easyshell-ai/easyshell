@@ -2,7 +2,6 @@ package com.easyshell.server.workflow;
 
 import com.easyshell.server.ai.channel.ChannelMessageRouter;
 import com.easyshell.server.ai.channel.PushOutcome;
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.common.exception.BusinessException;
@@ -140,10 +139,12 @@ import static org.mockito.Mockito.when;
  * 取消（含"取消后不再接受 job 回传"）、超时看门狗、attempt 抢占冲突。</p>
  */
 @DataJpaTest
-@Import({WorkflowApprovalStore.class, WorkflowApprovalAttemptBinding.class})
+@Import({WorkflowApprovalStore.class, WorkflowApprovalAttemptBinding.class,
+        com.easyshell.server.service.impl.TaskCounterService.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn"})
+@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn",
+        "spring.datasource.url=jdbc:h2:mem:workflow-engine-send-protocol;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("工作流执行引擎 — 并发/幂等/失败策略/审批/取消/看门狗（真实 H2）")
 class WorkflowEngineH2Test {
@@ -172,6 +173,8 @@ class WorkflowEngineH2Test {
     private WorkflowApprovalAttemptBinding approvalAttemptBinding;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private com.easyshell.server.service.impl.TaskCounterService counterService;
 
     @MockitoBean
     private AuditLogService auditLogService;
@@ -197,7 +200,6 @@ class WorkflowEngineH2Test {
     private ChannelMessageRouter channelMessageRouter;
     private ChatModelFactory chatModelFactory;
     private ChatModel chatModel;
-    private AiQuotaService aiQuotaService;
     private ExecutorService workflowAiPool;
     private CodeNodeExecutor codeExecutor;
 
@@ -248,9 +250,8 @@ class WorkflowEngineH2Test {
         runRepository.deleteAll();
         versionRepository.deleteAll();
         workflowRepository.deleteAll();
-        jobRepository.deleteAll();
-        taskRepository.deleteAll();
-        agentRepository.deleteAll();
+        // Send protocol records are retained by database guards. Each scenario uses
+        // distinct task/job identities; leave those records intact between cases.
 
         objectMapper = new ObjectMapper();
         expressionEvaluator = new ExpressionEvaluator(objectMapper);
@@ -278,7 +279,6 @@ class WorkflowEngineH2Test {
 
         chatModelFactory = mock(ChatModelFactory.class);
         chatModel = mock(ChatModel.class);
-        aiQuotaService = mock(AiQuotaService.class);
         lenient().when(chatModelFactory.getChatModel(nullable(String.class), nullable(String.class),
                 nullable(Double.class))).thenReturn(chatModel);
         workflowAiPool = Executors.newFixedThreadPool(2, runnable -> {
@@ -345,9 +345,9 @@ class WorkflowEngineH2Test {
                 new NotifyNodeExecutor(channelMessageRouter, expressionEvaluator, new SensitiveDataFilter()),
                 new ApprovalNodeExecutor(approvalStore, new com.easyshell.server.workflow.approval.WorkflowApprovalSuspensionService(
                         approvalAttemptBinding, transactionManager), expressionEvaluator, properties, provenanceService),
-                new LlmNodeExecutor(chatModelFactory, new SensitiveDataFilter(), aiQuotaService,
+                new LlmNodeExecutor(chatModelFactory, new SensitiveDataFilter(),
                         expressionEvaluator, workflowAiPool, properties, objectMapper),
-                new ClassifierNodeExecutor(chatModelFactory, new SensitiveDataFilter(), aiQuotaService,
+                new ClassifierNodeExecutor(chatModelFactory, new SensitiveDataFilter(),
                         expressionEvaluator, workflowAiPool, properties, objectMapper),
                 codeExecutor,
                 wait));
@@ -2867,7 +2867,7 @@ class WorkflowEngineH2Test {
         properties.getEngine().setPollIntervalMs(100);
         TaskService dispatch = mock(TaskService.class);
         AtomicInteger dispatches = new AtomicInteger();
-        when(dispatch.createAndDispatch(any(), any(), any(), any())).thenAnswer(invocation -> {
+        when(dispatch.createAndDispatch(any(), any(), nullable(com.easyshell.server.service.DispatchAuthority.class), nullable(String.class))).thenAnswer(invocation -> {
             int count = dispatches.incrementAndGet();
             Task task = new Task();
             task.setId("script-timeout-" + count);
@@ -2978,8 +2978,11 @@ class WorkflowEngineH2Test {
         AgentWebSocketHandler agentHandler = mock(AgentWebSocketHandler.class);
         lenient().when(agentHandler.isAgentConnected(anyString())).thenReturn(true);
         lenient().when(agentHandler.dispatchJob(any(), any(), any(), anyInt())).thenReturn(true);
-        com.easyshell.server.service.impl.TaskCounterService counterService =
-                new com.easyshell.server.service.impl.TaskCounterService(taskRepository, jobRepository);
+        var sendLedger = new com.easyshell.server.service.JobSendLedger(jdbc, jobRepository, counterService, transactionManager);
+        when(agentHandler.dispatchJob(anyString(), any(Job.class), anyString(), anyInt(), org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenAnswer(inv -> sendLedger.start(((Job) inv.getArgument(1)).getId(), inv.getArgument(0), inv.getArgument(4),
+                        "cancel-test-connection", "BOUND", inv.getArgument(5), inv.getArgument(3)) != null
+                        ? AgentWebSocketHandler.DispatchOutcome.SENT : AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
         jdbc.execute("CREATE TABLE IF NOT EXISTS host_identity (agent_id VARCHAR(64) PRIMARY KEY, generation BIGINT NOT NULL, active TINYINT NOT NULL)");
         jdbc.execute("CREATE TABLE IF NOT EXISTS task_target_snapshot (task_id VARCHAR(64) PRIMARY KEY, target_count INT NOT NULL, completed TINYINT NOT NULL)");
         jdbc.execute("CREATE TABLE IF NOT EXISTS task_target_snapshot_item (task_id VARCHAR(64) NOT NULL, agent_id VARCHAR(64) NOT NULL, generation BIGINT NOT NULL, PRIMARY KEY (task_id, agent_id), FOREIGN KEY (task_id) REFERENCES task_target_snapshot(task_id))");
@@ -2994,6 +2997,7 @@ class WorkflowEngineH2Test {
                 auditLogService, List.of(mock(DispatchEvidenceVerifier.class)), acl,
                 new HostIdentityService(jdbc, agentRepository), targetSnapshots);
         WorkflowTestUsers.active(taskService);
+        ReflectionTestUtils.setField(taskService, "sendLedger", sendLedger);
 
         Agent agent = new Agent();
         agent.setId("ag-cancel");
@@ -3039,8 +3043,8 @@ class WorkflowEngineH2Test {
         assertThat(runRepository.findById(run.getId()).orElseThrow().getStatus()).isEqualTo("cancelled");
 
         // agent 跑完后回传结果：被 job 终态检查丢弃，任务计数不变
-        taskService.reportJobResult(new JobResultRequest(job.getId(), "ag-cancel", 2, 0, "late output"),
-                "ag-cancel");
+        assertThat(sendLedger.result(new JobResultRequest(job.getId(), "ag-cancel", 2, 0, "late output"),
+                "ag-cancel", 1L, "cancel-test-connection")).isTrue();
         Job afterReport = jobRepository.findById(job.getId()).orElseThrow();
         assertThat(afterReport.getStatus()).isEqualTo(5);
         assertThat(afterReport.getOutput()).doesNotContain("late output");

@@ -30,8 +30,6 @@ import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.HashSet;
 
 /**
  * Agent-facing API.
@@ -60,6 +58,10 @@ public class AgentController {
     private com.easyshell.server.security.LiteUserAccess liteUsers;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.provision.RegistrationDetectionService registrationDetection;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.JobSendLedger jobSendLedger;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.AgentCredentialGate agentCredentialGate;
 
     @Value("${easyshell.agent.register-secret:}")
     private String registerSecret;
@@ -108,49 +110,17 @@ public class AgentController {
         if (!agentId.equals(request.getAgentId())) {
             throw new BusinessException(403, "Agent token does not match agentId");
         }
-        agentService.heartbeat(request, extractClientIp(httpRequest));
+        var credential = com.easyshell.server.security.AgentCredentialContext.require(auth);
+        agentService.heartbeat(request, extractClientIp(httpRequest), credential);
         return R.ok();
     }
 
     @GetMapping("/jobs/pending/{agentId}")
     public R<List<Job>> getPendingJobs(@PathVariable String agentId, Authentication auth) {
         requireMatchingAgent(auth, agentId);
-        return R.ok(jobRepository.findByAgentIdAndStatus(agentId, 0).stream().filter(job -> {
-            try {
-                var task = taskRepository.findById(job.getTaskId()).orElse(null);
-                if (task == null || task.getCreatedBy() == null || task.getTotalCount() == null
-                        || task.getTotalCount() <= 0) return false;
-                var snapshot = taskTargetSnapshotRepository.findComplete(job.getTaskId()).orElse(null);
-                if (snapshot == null || !job.getTaskId().equals(snapshot.taskId())
-                        || snapshot.targets().size() != task.getTotalCount()) return false;
-                var taskJobs = jobRepository.findByTaskId(job.getTaskId());
-                if (taskJobs == null || taskJobs.size() != task.getTotalCount()) return false;
-                Set<String> targetIds = new HashSet<>();
-                for (var target : snapshot.targets()) {
-                    if (!targetIds.add(target.agentId())) return false;
-                }
-                Set<String> jobIds = new HashSet<>();
-                Set<String> jobAgentIds = new HashSet<>();
-                boolean currentJobFound = false;
-                for (var taskJob : taskJobs) {
-                    if (taskJob == null || taskJob.getId() == null || taskJob.getId().isBlank()
-                            || !job.getTaskId().equals(taskJob.getTaskId())
-                            || !targetIds.contains(taskJob.getAgentId())
-                            || !jobIds.add(taskJob.getId()) || !jobAgentIds.add(taskJob.getAgentId())) return false;
-                    if (taskJob.getId().equals(job.getId()) && agentId.equals(taskJob.getAgentId())) {
-                        currentJobFound = true;
-                    }
-                }
-                if (!currentJobFound || !targetIds.equals(jobAgentIds) || !agentId.equals(job.getAgentId())) return false;
-                var targets = snapshot.targets().stream()
-                        .filter(target -> agentId.equals(target.agentId())).toList();
-                return targets.size() == 1 && hostAclService.allowedForGeneration(
-                        task.getCreatedBy(), agentId, targets.get(0).generation(), HostAclService.Permission.EXECUTE);
-            } catch (Exception e) {
-                log.warn("Pending job validation failed");
-                return false;
-            }
-        }).toList());
+        // Polling has no connection-bound durable claim and cannot prove safe redelivery.
+        // Old clients must use the generation-fenced WebSocket send protocol.
+        throw new BusinessException(403, "Polling execution claims are disabled; use the authenticated WebSocket send protocol");
     }
 
     @PostMapping("/jobs/result")
@@ -167,17 +137,19 @@ public class AgentController {
         if (jobId == null || log == null) {
             throw new BusinessException(400, "jobId and log are required");
         }
-        Job job = jobRepository.findById(jobId)
-                .orElseThrow(() -> new BusinessException(404, "Job not found"));
-        requireMatchingAgent(auth, job.getAgentId());
-        taskService.appendJobLog(jobId, log, job.getAgentId());
+        String agentId = requireAgent(auth);
+        if (!jobSendLedger.logHttp(jobId, agentId, log,
+                safeLog -> taskService.appendJobLog(jobId, safeLog, agentId))) {
+            throw new BusinessException(403, "Job send evidence does not match authenticated installation");
+        }
         return R.ok();
     }
 
     @GetMapping("/config")
     public R<Map<String, String>> getAgentConfig(Authentication auth) {
         requireAgent(auth);
-        return R.ok(systemConfigService.getAgentConfig());
+        var credential = com.easyshell.server.security.AgentCredentialContext.require(auth);
+        return R.ok(agentCredentialGate.configSnapshot(credential));
     }
 
     // ---------- helpers ----------

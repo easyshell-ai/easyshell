@@ -101,20 +101,14 @@ class ResourceSessionServiceTest {
         verifyNoInteractions(resources);
     }
 
-    @Test void singleChatListExcludesGroupsAndBothTeamMarkersButKeepsArchivedOtherUserHistory() {
+    @Test void singleChatListKeepsArchivedOtherUserHistory() {
         AiChatSession direct = new AiChatSession(); direct.setId("direct"); direct.setUserId(1L);
         direct.setResourceAgentId("ra"); direct.setArchivedAt(java.time.LocalDateTime.now());
-        AiChatSession group = new AiChatSession(); group.setId("group"); group.setResourceAgentId("ra");
-        group.setMode(com.easyshell.server.ai.team.entity.TeamTypes.SessionMode.GROUP);
-        AiChatSession schema = new AiChatSession(); schema.setId("schema"); schema.setResourceAgentId("ra");
-        schema.setTeamSchemaVersion(1);
-        AiChatSession enabled = new AiChatSession(); enabled.setId("enabled"); enabled.setResourceAgentId("ra");
-        enabled.setTeamEnabledAt(java.time.LocalDateTime.now());
-        when(sessions.findByResourceAgentIdOrderByUpdatedAtDesc("ra")).thenReturn(List.of(group, direct, schema, enabled));
+        when(sessions.findByResourceAgentIdOrderByUpdatedAtDesc("ra")).thenReturn(List.of(direct));
         when(resources.read("ra", auth, "ip")).thenReturn(identity(ResourceQualification.ResourceState.ARCHIVED, false));
         assertThat(service.list("ra", auth, "ip")).extracting(view -> view.getId()).containsExactly("direct");
         // Listing is a presentation boundary; explicit historical reads retain Lite cross-user access.
-        for (AiChatSession session : List.of(group, direct, schema, enabled)) {
+        for (AiChatSession session : List.of(direct)) {
             session.setUserId(1L);
             when(sessions.findById(session.getId())).thenReturn(Optional.of(session));
             assertThat(service.detail(session.getId(), auth, "ip").session().getId()).isEqualTo(session.getId());

@@ -6,6 +6,8 @@ import AiChat from './index';
 import type { TreeNode } from './types';
 import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
 
+vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null }));
+
 const state = vi.hoisted(() => ({
   epoch: 0, listeners: new Set<() => void>(), mobile: false,
   select: vi.fn(), newChat: vi.fn(), restored: null as string | null,
@@ -16,9 +18,21 @@ const state = vi.hoisted(() => ({
   refresh: undefined as undefined | (() => void),
   detail: vi.fn(), tools: vi.fn(), admission: undefined as unknown,
   rejectSelect: false,
+  child: false,
   confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(),
   approve: vi.fn(), reject: vi.fn(),
+  contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextFork: vi.fn(),
+  reloadContext: vi.fn(),
 }));
+vi.mock('../../../api/chatContext', () => ({
+  getChatContext: (...args: unknown[]) => state.contextRead(...args),
+  revertChatContext: (...args: unknown[]) => state.contextRevert(...args),
+  restoreChatContext: (...args: unknown[]) => state.contextRestore(...args),
+  forkChatContext: (...args: unknown[]) => state.contextFork(...args),
+}));
+vi.mock('../../../api/workspaceStatus', () => ({ getWorkspaceStatus: () => Promise.resolve({
+  code: 200, data: { serverTime: '', sessions: [] },
+}) }));
 vi.mock('../../../api/resourceAgent', () => ({ getResourceChatSessionDetail: (id: string) => state.detail(id) }));
 vi.mock('../../../api/request', () => ({
   getSessionEpoch: () => state.epoch,
@@ -38,11 +52,12 @@ vi.mock('../../../hooks/useAiChat', () => ({
     state.refresh = () => refresh(value => value + 1);
     state.setSession = setSession;
     return {
-      currentSessionId, sessions: [], token: {}, processDataMap: {},
+      currentSessionId, sessions: state.child ? [{ id: 'child', title: 'Child task', parentSessionId: 'alpha' }] : [], token: {}, processDataMap: {},
       hosts: state.hosts, targetTreeData: state.tree, targetsStatus: state.status,
       selectedTargetIds, loadingTargets: state.status === 'loading', inputValue: 'Investigate',
       setSelectedTargetIds: (ids: string[]) => { state.selected(ids); setSelectedTargetIds(ids); },
       handleSend: state.send, handleKeyDown: state.keyDown,
+      reloadCurrentSessionHistory: state.reloadContext,
       handleSuggestedPrompt: state.suggested, handleRetry: state.retry,
       setEnableTools: state.tools,
       handleConfirmPlan: state.confirmPlan, handleRejectPlan: state.rejectPlan,
@@ -65,6 +80,8 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
   onConfirmPlan: () => void; onRejectPlan: () => void;
   onApproveCheckpoint: (index: number) => void; onRejectCheckpoint: (index: number) => void;
   onApprove: (taskId: string) => void; onReject: (taskId: string) => void;
+  contextActionsDisabled: boolean; onRevertMessage: (id: number) => void;
+  onBranchMessage: (id: number, boundary: 'BEFORE' | 'THROUGH') => void;
 }) => <>
   <output data-testid="session">{props.currentSessionId}</output>
   <button onClick={() => props.onSuggestedPrompt('Investigate')}>Suggested</button>
@@ -75,6 +92,9 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
   <button onClick={() => props.onRejectCheckpoint(2)}>Reject checkpoint</button>
   <button onClick={() => props.onApprove('pending-task')}>Approve pending task</button>
   <button onClick={() => props.onReject('pending-task')}>Reject pending task</button>
+  <button disabled={props.contextActionsDisabled} onClick={() => props.onRevertMessage(21)}>Revert message</button>
+  <button disabled={props.contextActionsDisabled} onClick={() => props.onBranchMessage(21, 'BEFORE')}>Branch before</button>
+  <button disabled={props.contextActionsDisabled} onClick={() => props.onBranchMessage(22, 'THROUGH')}>Branch through</button>
 </> }));
 vi.mock('./ChatInput', () => ({ default: (props: {
   loading: boolean; selectedTargetIds: string[]; onSend: () => void; resourceScopeLocked: boolean;
@@ -111,16 +131,92 @@ function changeEpoch() {
   state.epoch++;
   state.listeners.forEach(listener => listener());
 }
+it('confirms a server revert, shows restore and never confirms an external task', async () => {
+  state.contextRevert.mockResolvedValue({ code: 200, data: {
+    sessionId: 'alpha', revision: 8, canRestore: true, activeMessages: [], revertedMessages: [], externalOperationsReverted: false,
+  } });
+  state.contextRestore.mockResolvedValue({ code: 200, data: {
+    sessionId: 'alpha', revision: 9, canRestore: false, activeMessages: [], revertedMessages: [], externalOperationsReverted: false,
+  } });
+  mount('/ai/chat?session=alpha');
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Revert message' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Revert message' }));
+  expect(screen.getByRole('dialog').textContent).toContain('workspace.context.externalNotice');
+  expect(state.contextRevert).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.confirm' }));
+  await waitFor(() => expect(state.contextRevert).toHaveBeenCalledWith('alpha', 21, 7));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'workspace.context.restore' })).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.restore' }));
+  await waitFor(() => expect((screen.getByRole('button', { name: /workspace.context.confirm/ }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: /workspace.context.confirm/ }));
+  await waitFor(() => expect(state.contextRestore).toHaveBeenCalledWith('alpha', 8));
+  expect(state.confirmPlan).not.toHaveBeenCalled();
+  expect(state.approve).not.toHaveBeenCalled();
+});
+it('retries a failed branch with its original idempotency key and opens the returned user session', async () => {
+  state.contextFork.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ code: 200, data: {
+    sessionId: 'forked', revision: 0, externalOperationsReverted: false,
+  } });
+  mount('/ai/chat?session=alpha');
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Branch through' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Branch through' }));
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.confirm' }));
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('workspace.context.failed'));
+  await waitFor(() => expect((screen.getByRole('button', { name: /workspace.context.confirm/ }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: /workspace.context.confirm/ }));
+  await waitFor(() => expect(state.contextFork).toHaveBeenCalledTimes(2));
+  expect(state.contextFork.mock.calls[0]).toEqual(['alpha', 22, 'THROUGH', 7, expect.any(String)]);
+  expect(state.contextFork.mock.calls[1]).toEqual(state.contextFork.mock.calls[0]);
+  await waitFor(() => expect(screen.getByTestId('url').textContent).toContain('session=forked'));
+});
+it('refreshes a stale revision conflict without applying a local mutation', async () => {
+  state.contextRevert.mockResolvedValue({ code: 409 });
+  mount('/ai/chat?session=alpha');
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Revert message' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Revert message' }));
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.confirm' }));
+  await waitFor(() => expect(screen.getByText('workspace.context.conflict')).toBeTruthy());
+  expect(state.contextRead.mock.calls.length).toBeGreaterThan(1);
+  expect(screen.getByTestId('session').textContent).toBe('alpha');
+});
+it('shows context unavailable when the committed mutation cannot refresh hook history', async () => {
+  state.reloadContext.mockResolvedValue(false);
+  state.contextRevert.mockResolvedValue({ code: 200, data: {
+    sessionId: 'alpha', revision: 8, canRestore: true, activeMessages: [], revertedMessages: [], externalOperationsReverted: false,
+  } });
+  mount('/ai/chat?session=alpha');
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Revert message' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Revert message' }));
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.confirm' }));
+  await waitFor(() => expect(state.reloadContext).toHaveBeenCalledOnce());
+  expect(await screen.findByText('workspace.context.unavailable')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Revert message' }) as HTMLButtonElement).disabled).toBe(true);
+});
+it('makes a server-identified child conversation read-only and returns to its parent', async () => {
+  state.child = true;
+  mount('/ai/chat?session=child');
+  await waitFor(() => expect(screen.getByTestId('session').textContent).toBe('child'));
+  expect(screen.queryByRole('textbox', { name: 'Composer' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Suggested' }));
+  expect(state.suggested).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.returnToParent' }));
+  await waitFor(() => expect(state.select).toHaveBeenCalledWith('alpha'));
+});
 beforeEach(() => {
   vi.clearAllMocks();
+  state.child = false;
   state.epoch = 0;
   state.mobile = false;
   state.restored = null;
   state.rejectSelect = false;
   state.listeners.clear();
   state.status = 'ready';
+  state.reloadContext.mockResolvedValue(true);
+  state.contextRead.mockImplementation((sessionId: string) => Promise.resolve({ code: 200, data: {
+    sessionId, revision: 7, canRestore: false, activeMessages: [], revertedMessages: [], externalOperationsReverted: false,
+  } }));
   state.detail.mockImplementation((id: string) => Promise.resolve({ code: 200, data: {
-    session: { id, resourceAgentId: null, mode: null, teamManaged: false }, resourceAgent: null,
+    session: { id, resourceAgentId: null }, resourceAgent: null,
   } }));
   state.tree = [{ title: 'Production (2)', key: 'cluster_c1', value: 'cluster_c1', selectable: false, children: [
     { title: 'Web one (10.0.0.1)', key: 'h1', value: 'h1' },
@@ -129,6 +225,13 @@ beforeEach(() => {
 });
 
 describe('dashboard target URL navigation', () => {
+  it('removes a persisted workspace across account epochs', () => {
+    mount('/ai/chat?workspace=42&keep=1');
+    act(changeEpoch);
+    act(() => { state.setSession?.(null); state.refresh?.(); });
+    expect(screen.getByTestId('url').textContent).toBe('/ai/chat?keep=1');
+    expect(state.send).not.toHaveBeenCalled();
+  });
   it.each([false, true])('starts a new targeted conversation and consumes only target/session locators (strict=%s)', strict => {
     state.restored = 'live';
     mount('/ai/chat?session=alpha&targetHost=h1&keep=1#messages', strict);
@@ -168,7 +271,7 @@ describe('dashboard target URL navigation', () => {
     fireEvent.click(screen.getByText('Send'));
     expect(state.send).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText('Clear targets'));
-    expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('rejects cluster children that do not exist in the host catalog', () => {
@@ -262,8 +365,7 @@ afterEach(cleanup);
 
 function resourceDetail(id: string, available = true): ResourceChatSessionDetailVO {
   return {
-    session: { id, resourceAgentId: 'resource-1', mode: 'DIRECT', teamManaged: false,
-      teamSchemaVersion: null, teamEnabledAt: null, archivedAt: null, revision: 1,
+    session: { id, resourceAgentId: 'resource-1', archivedAt: null,
       title: 'Resource history', provider: null, messageCount: 1, createdAt: null, updatedAt: null },
     resourceAgent: { id: 'resource-1', resourceType: 'HOST', resourceId: 'h1', resourceGeneration: 7,
       displayName: 'Frozen host', templateKey: 'host', qualification: {
@@ -289,7 +391,7 @@ describe('resource session admission', () => {
     state.restored = 'alpha';
     mount('/ai/chat?session=alpha');
     if (status === 'blocked') await screen.findByText('workspace.resourceSessionUnavailable');
-    else if (status !== 'loading') await screen.findByText('workspace.resourceSessionIdentity');
+    else if (status !== 'loading') await screen.findByText('Frozen host');
     fireEvent.click(screen.getByText('Approve pending task'));
     fireEvent.click(screen.getByText('Reject pending task'));
     expect(state.approve).not.toHaveBeenCalled();
@@ -322,7 +424,7 @@ describe('resource session admission', () => {
     else state.detail.mockResolvedValue({ code: 200, data: resourceDetail('alpha', status === 'bound-available') });
     mount('/ai/chat?session=alpha');
     if (status === 'blocked') await screen.findByText('workspace.resourceSessionUnavailable');
-    else if (status !== 'loading') await screen.findByText('workspace.resourceSessionIdentity');
+    else if (status !== 'loading') await screen.findByText('Frozen host');
     const actOnHistory = () => {
       fireEvent.click(screen.getByText('Confirm plan'));
       fireEvent.click(screen.getByText('Reject plan'));
@@ -367,7 +469,7 @@ describe('resource session admission', () => {
     expect(state.retry).not.toHaveBeenCalled();
     expect(state.keyDown).not.toHaveBeenCalled();
     await act(async () => resolve({ code: 200, data: resourceDetail('alpha') }));
-    expect(screen.getByText('workspace.resourceSessionIdentity')).toBeTruthy();
+    expect(screen.getByText('Frozen host')).toBeTruthy();
     expect(screen.getByTestId('scope-locked').textContent).toBe('true');
     fireEvent.click(screen.getByText('Choose host'));
     fireEvent.click(screen.getByText('Enable tools'));
@@ -397,11 +499,10 @@ describe('resource session admission', () => {
     expect(state.send).toHaveBeenCalledOnce();
   });
 
-  it.each(['reject', '404', 'mismatch', 'missing-resource', 'group'])('fails closed for %s until an explicit new conversation', async failure => {
+  it.each(['reject', '404', 'mismatch', 'missing-resource'])('fails closed for %s until an explicit new conversation', async failure => {
     const detail = resourceDetail('alpha');
     if (failure === 'mismatch') detail.session.id = 'beta';
     if (failure === 'missing-resource') detail.resourceAgent = null;
-    if (failure === 'group') detail.session.mode = 'GROUP';
     if (failure === 'reject') state.detail.mockRejectedValue(new Error('Unavailable'));
     else state.detail.mockResolvedValue({ code: failure === '404' ? 404 : 200, data: detail });
     mount('/ai/chat?session=alpha');
@@ -456,7 +557,10 @@ describe('chat session URL navigation', () => {
     mount('/ai/chat?session=alpha&keep=1#messages', strict);
     expect(screen.getByTestId('session').textContent).toBe('alpha');
     expect(screen.getByTestId('url').textContent).toBe('/ai/chat?session=alpha&keep=1#messages');
-    expect(state.select).toHaveBeenCalledTimes(1);
+    // StrictMode cleanup invalidates the hook's first GET recovery. Its next
+    // setup must select the same URL session again, never create a new run.
+    expect(state.select).toHaveBeenCalledTimes(strict ? 2 : 1);
+    expect(state.select.mock.calls.every(([id]) => id === 'alpha')).toBe(true);
     expect(state.newChat).not.toHaveBeenCalled();
   });
 

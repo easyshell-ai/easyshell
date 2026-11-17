@@ -19,8 +19,6 @@ public class AiConfigSaveRequest extends StrictSettingsFields {
 
     private OrchestratorConfig orchestrator;
 
-    private QuotaConfig quota;
-
     private ChannelContextConfig channelContext;
     private Map<String, ChannelConfig> channels;
 
@@ -44,19 +42,10 @@ public class AiConfigSaveRequest extends StrictSettingsFields {
 
     @Data
     public static class OrchestratorConfig extends StrictSettingsFields {
-        private Integer maxIterations;
-        private Integer maxToolCalls;
         private Integer maxConsecutiveErrors;
         private Boolean sopEnabled;
         private Boolean memoryEnabled;
         private String systemPromptOverride;
-    }
-
-    @Data
-    public static class QuotaConfig extends StrictSettingsFields {
-        private Integer dailyLimit;
-        private Integer maxTokens;
-        private Integer chatTimeout;
     }
 
     @Data

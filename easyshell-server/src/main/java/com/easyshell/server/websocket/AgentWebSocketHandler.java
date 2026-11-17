@@ -5,6 +5,8 @@ import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.service.TaskService;
+import com.easyshell.server.service.AgentConnectionFence;
+import com.easyshell.server.service.JobSendLedger;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -17,7 +19,6 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import com.easyshell.server.service.FileProxyService;
 
-import java.time.LocalDateTime;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -31,11 +32,38 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     private final TaskService taskService;
     private final JobRepository jobRepository;
     private final JdbcTemplate jdbc;
+    private AgentConnectionFence connectionFence;
+    private JobSendLedger sendLedger;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSendProtocol(AgentConnectionFence connectionFence, JobSendLedger sendLedger) {
+        this.connectionFence = connectionFence;
+        this.sendLedger = sendLedger;
+    }
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMap<>();
+    private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMap<>();
+    private final Map<WebSocketSession, Connection> connections = new ConcurrentHashMap<>();
+    private record Connection(String id, long generation, WebSocketAuthInterceptor.AgentAuthKind kind, Instant expiry) {}
+    public enum DispatchOutcome { SENT, NOT_SENT, UNKNOWN }
     private TerminalWebSocketHandler terminalHandler;
     private FileProxyService fileProxyService;
+    // The worker owns the WHOLE fence until the actual blocking write exits. Caller timeout
+    // is not cancellation or proof of transport termination. No queue, at most four workers.
+    private final java.util.concurrent.ExecutorService socketWriters = new java.util.concurrent.ThreadPoolExecutor(
+            0, 4, 30, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.SynchronousQueue<>(),
+            runnable -> { Thread thread = new Thread(runnable, "agent-socket-writer"); thread.setDaemon(true); return thread; },
+            new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    private static final long SEND_TIMEOUT_SECONDS = 5;
+    static final long BLOCKING_SEND_TIMEOUT_MILLIS = 4000;
+    static final String BLOCKING_SEND_TIMEOUT_PROPERTY = "org.apache.tomcat.websocket.BLOCKING_SEND_TIMEOUT";
+
+    private static final class SendDeadline {
+        private final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(SEND_TIMEOUT_SECONDS);
+        private boolean expired;
+        synchronized void expire() { expired = true; }
+        synchronized boolean open() { return !expired && System.nanoTime() < deadline; }
+    }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
@@ -49,17 +77,47 @@ private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMa
             return;
         }
 
+        try {
+            configureBlockingSendTimeout(session);
+            connectionFence.withIdentity(agentId, identity -> {
+                Object generation = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_AGENT_GENERATION);
+                Object expiry = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_AGENT_EXPIRES_AT);
+                Object kind = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND);
+                if (!(generation instanceof Long value) || value != identity.generation() || !identity.active()
+                        || !(expiry instanceof Instant expires) || !expires.isAfter(Instant.now())
+                        || !(kind instanceof WebSocketAuthInterceptor.AgentAuthKind authKind)) {
+                    closeRejected(session);
+                    return null;
+                }
+                connections.put(session, new Connection(java.util.UUID.randomUUID().toString(), value, authKind, expires));
+                registerConnection(session, agentId);
+                return null;
+            });
+        } catch (Exception failure) {
+            closeRejected(session);
+        }
+    }
+
+    private void registerConnection(WebSocketSession session, String agentId) {
+        WebSocketSession previous = agentSessions.get(agentId);
+        Connection previousConnection = previous == null ? null : connections.get(previous);
+        Connection incoming = connections.get(session);
+        if (previous != null && previousConnection != null
+                && (previousConnection.generation() != incoming.generation() || !previous.isOpen())) {
+            // Identity lock makes installation replacement atomic with sending and retirement.
+            agentSessions.remove(agentId, previous);
+            connections.remove(previous);
+            sendLedger.disconnected(agentId, previousConnection.id());
+            closeRejected(previous);
+        }
         WebSocketSession owner = agentSessions.compute(agentId,
                 (id, existing) -> existing == null || !existing.isOpen() ? session : existing);
         if (owner != session) {
+            connections.remove(session);
             // Another live connection already owns this agentId. Reject the newcomer instead of
             // silently hijacking the mapping (which used to evict the real agent permanently).
             log.warn("Rejecting duplicate agent connection for {} (session {})", agentId, session.getId());
-            try {
-                session.close(CloseStatus.POLICY_VIOLATION);
-            } catch (Exception ignored) {
-                // best effort
-            }
+            closeRejected(session);
             return;
         }
         log.info("Agent WebSocket connected: {}", agentId);
@@ -67,30 +125,47 @@ private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMa
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        if (connectionFence != null && connectionFence.heldByCurrentThread()) {
+            // Tomcat may synchronously invoke onClose from a failed blocking send. Defer the
+            // callback itself, not just close(), until the owning transaction releases identity.
+            connectionFence.afterRelease(() -> afterConnectionClosed(session, status));
+            return;
+        }
         String agentId = extractAgentId(session);
         if (agentId == null) {
             return;
         }
         // Only drop the mapping if this session is still the registered one, otherwise a
         // reconnecting agent would be evicted by the closing of its predecessor.
-        agentSessions.computeIfPresent(agentId, (id, owner) -> {
-            if (owner != session) return owner;
-            // Keep registration serialized with cleanup so a replacement cannot acquire jobs first.
-            try {
-                taskService.failRunningJobsForAgent(agentId,
-                        "Agent disconnected (WebSocket closed: " + status + ")");
-            } catch (Exception e) {
-                log.error("Error failing jobs for disconnected agent {}", agentId, e);
-            }
-            return null;
-        });
+        try {
+            connectionFence.withIdentity(agentId, identity -> {
+                Connection connection = connections.remove(session);
+                agentSessions.remove(agentId, session);
+                if (connection != null) sendLedger.disconnected(agentId, connection.id());
+                return null;
+            });
+        } catch (Exception failure) {
+            // Durable lease recovery handles DB outages; never fail another connection's jobs.
+            agentSessions.remove(agentId, session);
+            connections.remove(session);
+            log.warn("Deferred disconnected send reconciliation for {}", agentId, failure);
+        }
         log.info("Agent WebSocket disconnected: {} (status={})", agentId, status);
     }
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
         String agentId = extractAgentId(session);
-        if (!validSession(session, agentId)) return;
+        if (agentId == null) return;
+        try {
+            connectionFence.withIdentity(agentId, identity -> {
+                if (validSessionLocked(session, agentId, identity)) processMessage(session, message, agentId);
+                return null;
+            });
+        } catch (Exception failure) { closeRejected(session); }
+    }
+
+    private void processMessage(WebSocketSession session, TextMessage message, String agentId) {
         try {
             JsonNode node = objectMapper.readTree(message.getPayload());
             String type = node.has("type") ? node.get("type").asText() : "";
@@ -100,8 +175,11 @@ private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMa
                 case "log" -> {
                     String jobId = node.get("jobId").asText();
                     String logLine = node.get("log").asText();
-                    log.debug("Agent {} log for job {}: {}", agentId, jobId, logLine);
-                    taskService.appendJobLog(jobId, logLine, agentId);
+                    log.debug("Agent {} log received for job {}", agentId, jobId);
+                    Connection connection = connections.get(session);
+                    if (connection != null && sendLedger.owns(jobId, agentId, connection.generation(), connection.id())) {
+                        taskService.appendJobLog(jobId, sendLedger.safeOutput(logLine), agentId);
+                    }
                 }
                 case "result" -> {
                     String jobId = node.get("jobId").asText();
@@ -113,7 +191,8 @@ private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMa
                             .exitCode(node.has("exitCode") ? node.get("exitCode").asInt() : null)
                             .output(node.has("output") ? node.get("output").asText() : null)
                             .build();
-                    taskService.reportJobResult(result, agentId);
+                    Connection connection = connections.get(session);
+                    if (connection != null) sendLedger.result(result, agentId, connection.generation(), connection.id());
                 }
                 case "terminal_output" -> {
                     String sessionId = node.has("sessionId") ? node.get("sessionId").asText() : "";
@@ -157,32 +236,68 @@ private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMa
     }
 
     public boolean dispatchJob(String agentId, Job job, String scriptContent, int timeoutSeconds) {
-        WebSocketSession session = agentSessions.get(agentId);
-        if (session == null || !validSession(session, agentId)) {
-            return false;
-        }
+        if (job.getTargetGeneration() == null) return false;
+        // Compatibility: UNKNOWN must never look like a safe dispatch failure to old callers.
+        return dispatchJob(agentId, job, scriptContent, timeoutSeconds, job.getTargetGeneration(),
+                job.isBoundRequired()) != DispatchOutcome.NOT_SENT;
+    }
 
+    public DispatchOutcome dispatchJob(String agentId, Job job, String scriptContent, int timeoutSeconds,
+                                       long expectedGeneration, boolean boundRequired) {
+        SendDeadline deadline = new SendDeadline();
         try {
-            // Save job status BEFORE sending WebSocket message to avoid race condition:
-            // if agent responds extremely fast, reportJobResult could process the result
-            // before this save completes, leading to started_at=NULL
-            job.setStatus(1);
-            job.setStartedAt(LocalDateTime.now());
-            jobRepository.save(job);
+            var send = socketWriters.submit(() -> dispatchFenced(agentId, job, scriptContent, timeoutSeconds,
+                    expectedGeneration, boundRequired, deadline));
+            return send.get(SEND_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception failure) {
+            deadline.expire();
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            // Never cancel: an interrupt-ignoring transport must keep its identity DB lock.
+            // Rejection is conservative too: an earlier call may already own this same job.
+            return DispatchOutcome.UNKNOWN;
+        }
+    }
 
-            Map<String, Object> payload = Map.of(
-                    "type", "execute",
-                    "jobId", job.getId(),
-                    "taskId", job.getTaskId(),
-                    "script", scriptContent,
-                    "timeout", timeoutSeconds
-            );
-            if (!validSession(session, agentId)) return false;
-            session.sendMessage(new TextMessage(objectMapper.writeValueAsString(payload)));
-            return true;
-        } catch (Exception e) {
-            log.error("Failed to dispatch job {} to agent {}", job.getId(), agentId, e);
-            return false;
+    private DispatchOutcome dispatchFenced(String agentId, Job job, String scriptContent, int timeoutSeconds,
+                                           long expectedGeneration, boolean boundRequired, SendDeadline deadline) {
+        java.util.concurrent.atomic.AtomicBoolean marked = new java.util.concurrent.atomic.AtomicBoolean();
+        try {
+            if (!deadline.open()) return DispatchOutcome.UNKNOWN;
+            return connectionFence.withIdentity(agentId, identity -> {
+                if (!deadline.open()) return DispatchOutcome.UNKNOWN;
+                if (sendLedger.hasAttempt(job.getId())) return DispatchOutcome.UNKNOWN;
+                WebSocketSession session = agentSessions.get(agentId);
+                if (expectedGeneration <= 0 || identity.generation() != expectedGeneration || !identity.active()
+                        || session == null || !validSessionLocked(session, agentId, identity)) return DispatchOutcome.NOT_SENT;
+                Connection connection = connections.get(session);
+                if (connection.generation() != expectedGeneration
+                        || (boundRequired && connection.kind() != WebSocketAuthInterceptor.AgentAuthKind.BOUND)) return DispatchOutcome.NOT_SENT;
+                try {
+                    // Serialization is known-safe before claiming the irreversible send boundary.
+                    String payload = objectMapper.writeValueAsString(Map.of("type", "execute", "jobId", job.getId(),
+                            "taskId", job.getTaskId(), "script", scriptContent, "timeout", timeoutSeconds));
+                    String attempt = sendLedger.start(job.getId(), agentId, expectedGeneration, connection.id(),
+                            connection.kind().name(), boundRequired, timeoutSeconds);
+                    if (attempt == null) return sendLedger.hasAttempt(job.getId()) ? DispatchOutcome.UNKNOWN : DispatchOutcome.NOT_SENT;
+                    marked.set(true);
+                    // Timeout while waiting for identity/claim must not permit a future write.
+                    // Passing this check is the write-entry boundary; the worker retains the
+                    // fence through actual return even if the caller times out immediately after.
+                    if (!deadline.open()) { sendLedger.unknown(job.getId()); return DispatchOutcome.UNKNOWN; }
+                    session.sendMessage(new TextMessage(payload));
+                    if (!deadline.open()) { sendLedger.unknown(job.getId()); return DispatchOutcome.UNKNOWN; }
+                    return DispatchOutcome.SENT;
+                } catch (Exception failure) {
+                    if (!marked.get()) throw new IllegalStateException("Send claim outcome unavailable", failure);
+                    sendLedger.unknown(job.getId());
+                    closeRejected(session);
+                    return DispatchOutcome.UNKNOWN;
+                }
+            });
+        } catch (Exception failure) {
+            // Commit acknowledgement may itself be lost. A DB exception cannot prove NOT_SENT.
+            log.warn("Unresolved dispatch for job {}", job.getId(), failure);
+            return DispatchOutcome.UNKNOWN;
         }
     }
 
@@ -199,14 +314,26 @@ private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMa
     }
 
     public boolean sendToAgent(String agentId, String jsonMessage) {
-        WebSocketSession session = agentSessions.get(agentId);
-        if (session == null || !validSession(session, agentId)) {
-            return false;
-        }
+        SendDeadline deadline = new SendDeadline();
         try {
-            session.sendMessage(new TextMessage(jsonMessage));
-            return true;
+            var send = socketWriters.submit(() -> {
+                if (!deadline.open()) return false;
+                return Boolean.TRUE.equals(connectionFence.withIdentity(agentId, identity -> {
+                if (!deadline.open()) return false;
+                WebSocketSession session = agentSessions.get(agentId);
+                if (session == null || !validSessionLocked(session, agentId, identity)) return false;
+                try {
+                    if (!deadline.open()) return false;
+                    session.sendMessage(new TextMessage(jsonMessage));
+                    return deadline.open();
+                }
+                catch (Exception failure) { closeRejected(session); return false; }
+                }));
+            });
+            return send.get(SEND_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
         } catch (Exception e) {
+            deadline.expire();
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             log.error("Failed to send message to agent {}", agentId, e);
             return false;
         }
@@ -216,14 +343,18 @@ private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMa
         this.terminalHandler = handler;
     }
 
-    private boolean validSession(WebSocketSession session, String agentId) {
+    private boolean validSessionLocked(WebSocketSession session, String agentId,
+                                       com.easyshell.server.service.HostIdentityService.Identity identity) {
         boolean valid = false;
         try {
+            Connection connection = connections.get(session);
             Object authenticatedId = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_AGENT_ID);
             Object kind = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND);
             Object attribute = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_BOUND_AGENT);
             if (agentId == null || !agentId.equals(authenticatedId) || !session.isOpen()
-                    || agentSessions.get(agentId) != session) {
+                    || agentSessions.get(agentId) != session || connection == null
+                    || !identity.active() || identity.generation() != connection.generation()
+                    || !connection.expiry().isAfter(Instant.now()) || kind != connection.kind()) {
                 valid = false;
             } else if (kind == WebSocketAuthInterceptor.AgentAuthKind.LEGACY && attribute == null
                     && agentId.length() <= 64) {
@@ -231,28 +362,45 @@ private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMa
                         (rs, row) -> rs.getString(1), agentId).isEmpty();
             } else if (kind == WebSocketAuthInterceptor.AgentAuthKind.BOUND
                     && attribute instanceof WebSocketAuthInterceptor.BoundAgent bound
-                    && bound.agentId().equals(agentId) && bound.generation() > 0
+                    && bound.agentId().equals(agentId) && bound.generation() == connection.generation()
                     && bound.expiresAt() != null && bound.expiresAt().isAfter(Instant.now())) {
-                var matches = jdbc.query("SELECT agent_id, generation FROM host_identity "
-                                + "WHERE agent_id = ? AND generation = ? AND active = 1",
-                        (rs, row) -> new WebSocketAuthInterceptor.BoundAgent(rs.getString(1), rs.getLong(2), bound.expiresAt()),
-                        bound.agentId(), bound.generation());
-                valid = matches.size() == 1 && bound.equals(matches.get(0))
-                        && bound.expiresAt().isAfter(Instant.now());
+                valid = bound.expiresAt().equals(connection.expiry());
             }
             valid = valid && session.isOpen() && agentSessions.get(agentId) == session;
         } catch (Exception ignored) {
             // Identity lookup failure must not allow traffic.
         }
         if (!valid) {
-            try {
-                session.close(CloseStatus.POLICY_VIOLATION);
-            } catch (Exception ignored) {
-                // best effort
-            }
-            afterConnectionClosed(session, CloseStatus.POLICY_VIOLATION);
+            Connection connection = connections.remove(session);
+            agentSessions.remove(agentId, session);
+            if (connection != null) sendLedger.disconnected(agentId, connection.id());
+            closeRejected(session);
         }
         return valid;
+    }
+
+    private void closeRejected(WebSocketSession session) {
+        Runnable close = () -> {
+            try { session.close(CloseStatus.POLICY_VIOLATION); }
+            catch (Exception ignored) { /* best effort */ }
+        };
+        if (connectionFence == null) close.run();
+        else connectionFence.afterRelease(close);
+    }
+
+    static void configureBlockingSendTimeout(WebSocketSession session) {
+        if (!(session instanceof org.springframework.web.socket.adapter.NativeWebSocketSession nativeSession)
+                || !(nativeSession.getNativeSession() instanceof org.apache.tomcat.websocket.WsSession tomcat)) {
+            throw new IllegalStateException("Agent transport requires Tomcat bounded blocking writes");
+        }
+        tomcat.getUserProperties().put(BLOCKING_SEND_TIMEOUT_PROPERTY, Long.valueOf(BLOCKING_SEND_TIMEOUT_MILLIS));
+        tomcat.getUserProperties().put("org.apache.tomcat.websocket.SESSION_CLOSE_TIMEOUT", Long.valueOf(1000));
+        tomcat.getUserProperties().put("org.apache.tomcat.websocket.ABNORMAL_SESSION_CLOSE_SEND_TIMEOUT", Long.valueOf(100));
+    }
+
+    @jakarta.annotation.PreDestroy
+    public void stopSocketWriters() {
+        socketWriters.shutdownNow();
     }
 
     public void setFileProxyService(FileProxyService service) {

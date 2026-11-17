@@ -1,6 +1,5 @@
 package com.easyshell.server.repository;
 
-import java.sql.Timestamp;
 import java.time.Instant;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -17,8 +16,11 @@ public class AgentEnrollmentTokenRepository {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void insert(String digest, String agentId, long generation, long initiatedBy, Instant expiresAt) {
+        long ttl = java.time.Duration.between(Instant.now(), expiresAt).getSeconds();
+        if (ttl < 1 || ttl > 3600) throw new IllegalArgumentException("Invalid enrollment lifetime");
         jdbc.update("INSERT INTO agent_enrollment_token (token_hash, agent_id, generation, initiated_by, expires_at) "
-                + "VALUES (?, ?, ?, ?, ?)", digest, agentId, generation, initiatedBy, Timestamp.from(expiresAt));
+                + "VALUES (?, ?, ?, ?, TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP(6)))",
+                digest, agentId, generation, initiatedBy, ttl);
     }
 
     /** Caller must hold the agent's HostIdentity row lock in the same transaction. */

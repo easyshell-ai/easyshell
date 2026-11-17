@@ -56,12 +56,9 @@ public final class SettingCatalog {
         live("ai.memory.embedding-model", "string", null, null, List.of(), "EmbeddingModelFactory", "NEXT_MODEL_RESOLUTION_AFTER_COMMIT", "GENERIC", "AI_CONFIG");
         readOnly("ai.memory.embedding-api-key", "secret", "", "Embedding uses provider API key", "NOT_APPLIED");
         readOnly("ai.memory.embedding-base-url", "url", "", "Embedding uses provider base URL", "NOT_APPLIED");
-        live("ai.quota.daily-limit", "integer", 0., 1_000_000., List.of(), "AiQuotaService (zero means unlimited)", "NEXT_QUOTA_CHECK", "GENERIC", "AI_CONFIG");
-        readOnly("ai.quota.max-tokens", "integer", "4096", "No runtime consumer; use provider max-tokens", "NOT_APPLIED");
-        readOnly("ai.chat.timeout", "integer", "120", "No runtime consumer", "NOT_APPLIED");
         readOnly("ai.memory.sop-enabled", "boolean", "true", "Runtime uses ai.sop.enabled", "NOT_APPLIED");
         readOnly("ai.orchestrator.system-prompt-override", "string", "", "No runtime consumer", "NOT_APPLIED");
-        for (String key : List.of("max-iterations", "max-tool-calls", "max-consecutive-errors")) {
+        for (String key : List.of("max-consecutive-errors")) {
             live("ai.orchestrator." + key, "integer", 1., 1000., List.of(), "OrchestratorEngine runtime limits", "NEXT_EXECUTION_READ", "GENERIC", "AI_CONFIG");
         }
         live("ai.memory.enabled", "boolean", null, null, List.of(),
@@ -86,10 +83,9 @@ public final class SettingCatalog {
         live("ai.context.chars-per-token", "number", 0.1, 100., List.of(), "TokenEstimator", "NEXT_READ", "GENERIC");
         live("ai.context.response-reserve-ratio", "number", 0.01, 0.9, List.of(), "Chat context budgeting", "NEXT_READ", "GENERIC");
         integers("ai.tool.", Map.of("output-max-lines", 50));
-        integers("ai.planning.", Map.of("min-message-length", 20, "max-iterations", 3));
+        integers("ai.planning.", Map.of("min-message-length", 20));
         integers("ai.plan.", Map.of("max-step-retries", 2, "confirmation-timeout", 300));
         live("ai.plan.max-parallel-tasks", "integer", 1., 100., List.of(), "PlanExecutor constructor", "SERVER_RESTART", "GENERIC");
-        integers("ai.review.", Map.of("max-iterations", 3));
         for (String key : List.of("ai.planning.enabled", "ai.plan.summary-enabled", "ai.plan.synthesis-enabled", "ai.review.enabled", "ai.review.always", "ai.sop.enabled", "ai.iteration.persistence.enabled")) {
             live(key, "boolean", null, null, List.of(), "Agentic runtime consumer", "NEXT_EXECUTION_READ", "GENERIC");
         }

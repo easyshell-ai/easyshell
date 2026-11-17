@@ -19,13 +19,15 @@ class WorkflowSchemaFilterProviderTest {
         for (SchemaFilter filter : new SchemaFilter[]{provider.getCreateFilter(), provider.getDropFilter(),
                 provider.getMigrateFilter()}) {
             for (String name : new String[]{"workflow", "WORKFLOW_DISPATCH_APPROVAL_BINDING",
-                    "host_identity", "agent_enrollment_token", "task_target_snapshot",
+                    "host_identity", "agent_enrollment_token", "task_target_snapshot", "ai_chat_run_snapshot", "AI_CHAT_RUN_SNAPSHOT", "ai_chat_actual_usage",
                     "agent_bound_key", "AGENT_KEY_CHALLENGE", "lite_setup_state", "dispatch_confirmation",
                     "task_target_snapshot_item", "TASK_TARGET_SNAPSHOT_FUTURE",
                     "resource_ai_agent", "RESOURCE_AI_AGENT", "ai_chat_session", "AI_CHAT_SESSION",
-                    "ai_chat_message", "AI_CHAT_MESSAGE", "ai_team_identity", "AI_TEAM_PARTICIPANT",
+                    "ai_chat_message", "AI_CHAT_MESSAGE", "ai_chat_attachment", "AI_CHAT_ATTACHMENT", "ai_team_identity", "AI_TEAM_PARTICIPANT",
                     "ai_team_topic", "ai_team_reception_operation", "ai_team_event", "ai_team_message_mention",
-                    "ai_team_work_item", "AI_TEAM_RUN", "ai_team_call", "AI_TEAM_MODEL_INPUT", "AI_TEAM_CREDENTIAL_METADATA"}) {
+                    "ai_team_work_item", "AI_TEAM_RUN", "ai_team_call", "AI_TEAM_MODEL_INPUT", "AI_TEAM_CREDENTIAL_METADATA",
+                    "ai_team_routing_plan", "AI_TEAM_ROUTING_TARGET", "ai_team_tool_policy", "ai_team_tool_call", "ai_team_tool_budget",
+                    "ai_team_tool_work_usage", "AI_TEAM_TOOL_MODEL_USAGE", "ai_team_model_budget", "AI_TEAM_DELEGATION", "ai_team_model_slot", "ai_team_model_charge", "ai_team_tool_provision_ref", "ai_team_tool_reconciliation", "job_send_attempt", "agent_identity_rate_limit"}) {
                 assertThat(filter.includeTable(table(name))).as(name).isFalse();
             }
             assertThat(filter.includeTable(table("task"))).isTrue();
@@ -41,13 +43,17 @@ class WorkflowSchemaFilterProviderTest {
         assertThat(filter.includeTable(table("resource_ai_agent"))).isTrue();
         assertThat(filter.includeTable(table("AI_CHAT_SESSION"))).isTrue();
         assertThat(filter.includeTable(table("AI_CHAT_MESSAGE"))).isTrue();
+        assertThat(filter.includeTable(table("ai_chat_attachment"))).isTrue();
+        assertThat(filter.includeTable(table("AI_CHAT_ATTACHMENT"))).isTrue();
         for (String name : new String[]{"ai_team_identity", "AI_TEAM_PARTICIPANT", "ai_team_topic",
                 "ai_team_reception_operation", "ai_team_event", "ai_team_message_mention",
-                "ai_team_work_item", "AI_TEAM_RUN", "ai_team_call", "AI_TEAM_MODEL_INPUT", "AI_TEAM_CREDENTIAL_METADATA"}) {
+                "ai_team_work_item", "AI_TEAM_RUN", "ai_team_call", "AI_TEAM_MODEL_INPUT", "AI_TEAM_CREDENTIAL_METADATA",
+                "ai_team_routing_plan", "AI_TEAM_ROUTING_TARGET", "ai_team_tool_policy", "ai_team_tool_call", "ai_team_tool_budget",
+                "ai_team_tool_work_usage", "AI_TEAM_TOOL_MODEL_USAGE", "ai_team_model_budget", "AI_TEAM_DELEGATION", "ai_team_model_slot", "ai_team_model_charge", "ai_team_tool_provision_ref", "ai_team_tool_reconciliation"}) {
             assertThat(filter.includeTable(table(name))).as(name).isTrue();
         }
         for (String name : new String[]{"host_identity",
-                "task_target_snapshot", "task_target_snapshot_item", "task"}) {
+                "task_target_snapshot", "task_target_snapshot_item", "task", "job_send_attempt", "agent_identity_rate_limit", "ai_chat_run_snapshot", "ai_chat_actual_usage"}) {
             assertThat(filter.includeTable(table(name))).as(name).isFalse();
         }
     }

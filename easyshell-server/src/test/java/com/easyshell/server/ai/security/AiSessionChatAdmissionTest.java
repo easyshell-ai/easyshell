@@ -66,12 +66,37 @@ class AiSessionChatAdmissionTest {
         verifyNoInteractions(resources);
     }
 
+    @Test void childAdmissionIsRejectedForGlobalAndBoundSessionsBeforeResourceLookup() {
+        for (String binding : new String[] {null, "ra"}) {
+            var child = stored(binding);
+            child.setParentSessionId("parent");
+            assertThat(access.requireReadable("s", 2L)).isSameAs(child);
+            assertThatThrownBy(() -> access.requireChatContext("s", binding, null, 2L, "ip"))
+                    .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
+        }
+        verifyNoInteractions(resources);
+    }
+
+    @Test void subscriptionReloadRejectsNewParentForBothAdmissionTypes() {
+        stored(null);
+        var global = access.requireChatContext("s", null, null, 2L, "ip");
+        stored(null).setParentSessionId("parent");
+        assertThatThrownBy(() -> access.revalidateChatContext(global, 2L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
+        var bound = admitted(scope(2L, "ip", List.of()));
+        clearInvocations(resources);
+        stored("ra").setParentSessionId("parent");
+        assertThatThrownBy(() -> access.revalidateChatContext(bound, 2L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
+        verifyNoInteractions(resources);
+    }
+
     @Test void dbBindingWithoutRequestBindingRoutesOnlyWithMatchingActualActorAndEmptyClusterScope() {
         var frozen = scope(2L, "ip", List.of());
         var admission = admitted(frozen);
         assertThat(admission.session().getUserId()).isEqualTo(1L);
         assertThat(admission.context()).isEqualTo(new AiToolContext(2L, "ip", "s", new AiToolContext.Resource(frozen)));
-        assertThat(access.requireChatContext("s", "ra", List.of(), 2L, "ip")).isInstanceOf(ChatAdmission.BoundChat.class);
+        assertThat(access.requireChatContext("s", "ra", null, 2L, "ip")).isInstanceOf(ChatAdmission.BoundChat.class);
         verify(resources, times(2)).readForUserId("ra", 2L, "ip");
         assertThatThrownBy(() -> access.requireRunnable("s", 2L)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> access.requireBackgroundRunnable("s")).isInstanceOf(BusinessException.class);
@@ -90,6 +115,8 @@ class AiSessionChatAdmissionTest {
         assertThatThrownBy(() -> access.requireChatContext("s", "other", null, 2L, "ip")).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> access.requireChatContext("s", null, List.of("h"), 2L, "ip"))
                 .isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> access.requireChatContext("s", null, List.of(), 2L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(400));
         verifyNoInteractions(resources);
         verify(sessions, never()).save(any());
     }

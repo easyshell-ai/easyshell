@@ -27,6 +27,16 @@ for (const route of ROUTES) {
     page.on('pageerror', (error) => pageErrors.push(error));
 
     await bootstrap(page, 'dark');
+    if (route.path === '/ai/chat') {
+      // Workspace consumes ClusterVO.name/agents, not the old list fixture shape.
+      await page.route('**/api/v1/cluster/list', route => route.fulfill({ json: { code: 200, data: [
+        { id: 71, name: '视觉测试集群', agents: [] },
+      ] } }));
+      await page.route('**/api/v1/cluster/71', route => route.fulfill({ json: { code: 200, data: { id: 71, name: '视觉测试集群', agents: [] } } }));
+      await page.route('**/api/v1/ai/config', route => route.fulfill({ json: { code: 200, data: { defaultProvider: 'openai', providers: {} } } }));
+      await page.route('**/api/agents/available-providers', route => route.fulfill({ json: { code: 200, data: [] } }));
+      await page.route('**/api/v1/ai/config/models*', route => route.fulfill({ json: { code: 200, data: [] } }));
+    }
     await page.goto(route.path);
     await waitStable(page);
 
@@ -47,10 +57,12 @@ for (const route of ROUTES) {
         await expect(page.getByText('已断开').first()).toBeVisible();
         break;
       case '/ai/chat':
-        await expect(page.locator('textarea').first()).toBeVisible();
+        await expect(page.getByRole('textbox', { name: '消息输入' })).toBeVisible();
+        await expect(page.locator('body')).not.toContainText('undefined');
+        await expect(page.getByRole('button', { name: /旧版记录|团队会话/ })).toHaveCount(0);
         break;
       case '/system/config':
-        await expect(page.getByText('server.external-url')).toBeVisible();
+        await expect(page.getByRole('textbox', { name: '服务器公开访问地址', exact: true })).toBeVisible();
         break;
       default:
         await expect(page.getByRole('table').first()).toBeVisible();

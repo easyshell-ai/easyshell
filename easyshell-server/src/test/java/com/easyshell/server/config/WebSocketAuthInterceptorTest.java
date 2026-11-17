@@ -52,6 +52,10 @@ class WebSocketAuthInterceptorTest {
         interceptor = new WebSocketAuthInterceptor(jwtUtils,
                 new com.easyshell.server.security.UserSessionAccess(
                         new com.easyshell.server.security.LiteUserAccess(userRepository), generations), generationValidator);
+        var hostIdentities = mock(com.easyshell.server.service.HostIdentityService.class);
+        when(hostIdentities.activeGeneration(org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(java.util.OptionalLong.of(3));
+        interceptor.setHostIdentities(hostIdentities);
     }
 
     @Test

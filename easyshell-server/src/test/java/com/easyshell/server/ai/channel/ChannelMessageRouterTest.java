@@ -17,6 +17,48 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ChannelMessageRouterTest {
+    @Test void receiptPreservesEachTargetAndDoesNotExposeDestinationSecrets() {
+        var channel=mock(BotChannelService.class);
+        when(channel.getChannelKey()).thenReturn("telegram");
+        when(channel.isRunning()).thenReturn(true);
+        when(channel.pushMessage("accepted-secret","notification")).thenReturn(true);
+        when(channel.pushMessage("timeout-secret","notification")).thenThrow(new IllegalStateException("remote accepted before timeout"));
+        when(channel.pushMessage("legacy-false-secret","notification")).thenReturn(false);
+        var configs=mock(SystemConfigRepository.class);
+        var enabled=mock(SystemConfig.class);when(enabled.getConfigValue()).thenReturn("true");
+        var targets=mock(SystemConfig.class);when(targets.getConfigValue()).thenReturn("accepted-secret,timeout-secret,legacy-false-secret");
+        when(configs.findByConfigKey("ai.channel.telegram.enabled")).thenReturn(Optional.of(enabled));
+        when(configs.findByConfigKey("ai.channel.telegram.allowed-chat-ids")).thenReturn(Optional.of(targets));
+        var router=new ChannelMessageRouter(List.of(channel),configs,mock(CryptoUtils.class));router.init();
+        var receipt=router.pushMessageDetailed("telegram","notification");
+        assertEquals(PushOutcome.DELIVERED,receipt.outcome()); // legacy aggregate retained
+        assertEquals(java.util.Map.of("target-1",PushOutcome.DELIVERED,"target-2",PushOutcome.UNKNOWN,"target-3",PushOutcome.UNKNOWN),receipt.targets());
+        assertFalse(receipt.toString().contains("secret"));
+        verify(channel,times(1)).pushMessage("timeout-secret","notification");
+    }
+
+    @Test void timeoutAfterRemoteAcceptanceIsUnknownNeverFailedAndNeverRetried() {
+        var channel=mock(BotChannelService.class);when(channel.getChannelKey()).thenReturn("wechat-work");when(channel.isRunning()).thenReturn(true);
+        var accepted=new java.util.concurrent.atomic.AtomicInteger();
+        when(channel.pushMessage("webhook","notification")).thenAnswer(call->{accepted.incrementAndGet();throw new java.net.SocketTimeoutException("ack lost");});
+        var configs=mock(SystemConfigRepository.class);var enabled=mock(SystemConfig.class);when(enabled.getConfigValue()).thenReturn("true");
+        when(configs.findByConfigKey("ai.channel.wechat-work.enabled")).thenReturn(Optional.of(enabled));
+        var router=new ChannelMessageRouter(List.of(channel),configs,mock(CryptoUtils.class));router.init();
+        var receipt=router.pushMessageDetailed("wechat-work","notification");
+        assertEquals(PushOutcome.UNKNOWN,receipt.outcome());assertEquals(PushOutcome.UNKNOWN,receipt.targets().get("target-1"));assertEquals(1,accepted.get());
+    }
+
+    @Test void unregisteredStoppedAndUnconfiguredChannelsAreProvablyNotSent() {
+        var channel=mock(BotChannelService.class);when(channel.getChannelKey()).thenReturn("telegram");
+        var configs=mock(SystemConfigRepository.class);var enabled=mock(SystemConfig.class);when(enabled.getConfigValue()).thenReturn("true");
+        when(configs.findByConfigKey("ai.channel.telegram.enabled")).thenReturn(Optional.of(enabled));
+        var router=new ChannelMessageRouter(List.of(channel),configs,mock(CryptoUtils.class));router.init();
+        assertEquals(PushOutcome.CHANNEL_UNKNOWN,router.pushMessageDetailed("missing","notification").outcome());
+        assertEquals(PushOutcome.CHANNEL_NOT_RUNNING,router.pushMessageDetailed("telegram","notification").outcome());
+        when(channel.isRunning()).thenReturn(true);
+        var receipt=router.pushMessageDetailed("telegram","notification");assertEquals(PushOutcome.NO_TARGETS,receipt.outcome());assertTrue(receipt.targets().isEmpty());
+        verify(channel,never()).pushMessage(anyString(),anyString());
+    }
     @Test
     void explicitlyBoundInboundDelegatesWithoutReturningInternalErrors() {
         var bound=mock(BoundChannelChatService.class);

@@ -35,12 +35,13 @@ public class AiSessionAccess {
             return new ChatAdmission.GlobalChat(null);
         }
         AiChatSession session = load(sessionId);
+        requireUserWritable(session);
         requireLegacyWritable(session);
         if (requestedBinding != null && !requestedBinding.equals(session.getResourceAgentId())) {
             throw new BusinessException(409, "Session resource binding cannot be changed");
         }
         if (session.getResourceAgentId() == null) return new ChatAdmission.GlobalChat(session);
-        if (targetAgentIds != null && !targetAgentIds.isEmpty()) {
+        if (targetAgentIds != null) {
             throw new BusinessException(400, "Bound chat does not accept targetAgentIds");
         }
         if (resources == null) throw unavailable();
@@ -76,6 +77,7 @@ public class AiSessionAccess {
         }
         var frozen = ((AiToolContext.Resource) context.scope()).value();
         AiChatSession session = load(context.sessionId());
+        requireUserWritable(session);
         requireLegacyWritable(session);
         if (!Objects.equals(session.getResourceAgentId(), frozen.resourceAgentId())) throw unavailable();
         if (resources == null) throw unavailable();
@@ -102,8 +104,16 @@ public class AiSessionAccess {
         return load(sessionId);
     }
 
+    /** Explicit stop needs an active account and the stored target, even for archived/bound children.
+     * Cancellation removes work; it must not depend on current execution qualification. */
+    public AiChatSession requireCancellation(String sessionId, Long userId) {
+        return requireReadable(sessionId, userId);
+    }
+
+    /** User message/plan/edit admission; never use this guard for explicit stop or cancel. */
     public AiChatSession requireRunnable(String sessionId, Long userId) {
         AiChatSession session = requireReadable(sessionId, userId);
+        requireUserWritable(session);
         requireLegacyWritable(session);
         requireUnbound(session);
         return session;
@@ -117,6 +127,7 @@ public class AiSessionAccess {
             return null;
         }
         AiChatSession session = load(sessionId);
+        requireUserWritable(session);
         if (requestedBinding != null && !requestedBinding.equals(session.getResourceAgentId())) {
             throw new BusinessException(409, "Session resource binding cannot be changed");
         }
@@ -141,10 +152,15 @@ public class AiSessionAccess {
         if (session.getResourceAgentId() != null) throw unavailable();
     }
 
+    /** User admission only: delegated children remain readable and writable by trusted internal producers. */
+    public static void requireUserWritable(AiChatSession session) {
+        if (session.getParentSessionId() != null) {
+            throw new BusinessException(409, "Child session is read-only");
+        }
+    }
+
     public static boolean isLegacyWritable(AiChatSession session) {
         return session != null
-                && session.getMode() == com.easyshell.server.ai.team.entity.TeamTypes.SessionMode.DIRECT
-                && session.getTeamSchemaVersion() == null && session.getTeamEnabledAt() == null
                 && session.getArchivedAt() == null;
     }
 

@@ -69,6 +69,13 @@ class ScopedReadToolFactoryTest {
         verify(revalidator, times(3)).revalidateReadScope(any());
     }
 
+    @Test void globalHostSelectionRegistersOnlyHostReadsAndEmptyRegistersNothing() {
+        var selected = new AiToolContext(7L, "test", "s", new AiToolContext.Hosts(new HostSelection(List.of(hostScope(7L)))));
+        assertEquals(Set.of("listHosts", "listHostsByStatus", "getHostTags", "getDashboardStats"), names(factory.createBound(selected)));
+        var empty = new AiToolContext(7L, "test", "s", new AiToolContext.Hosts(new HostSelection(List.of())));
+        assertEquals(0, factory.createBound(empty).length);
+    }
+
     @Test
     void transactionalReaderChecksOnlyCurrentTransactionRouteBeforeAndAfterQuery() {
         var resources = mock(ResourceAgentService.class);
@@ -222,14 +229,23 @@ class ScopedReadToolFactoryTest {
     }
 
     @Test
-    void emptyClusterNeverBecomesGlobalAndClusterOutputIsMasked() throws Exception {
+    void emptyClusterRegistersNoToolsAndNeverBecomesGlobal() {
         ResourceScope empty = clusterScope(List.of());
         ToolCallback[] callbacks = factory.createBound(context(empty));
-        assertEquals(Set.of("listHosts", "listHostsByStatus", "getHostTags", "getDashboardStats",
-                "listClusters", "getClusterDetail"), names(callbacks));
-        assertEquals("[]", tool(callbacks, "listHosts").call("{}"));
+        assertEquals(0, callbacks.length);
+        verifyNoInteractions(hosts, hostTags, tags, clusters);
+    }
+
+    @Test void selectedClusterCallbacksNeverExposeUnselectedMembersAndMaskOutput() throws Exception {
+        var proof = clusterScope(List.of(new ResourceScope.HostTarget("h1", 3),
+                new ResourceScope.HostTarget("outside", 5)));
+        var base = context(proof);
+        var selected = new AiToolContext(base.userId(), base.sourceIp(), base.sessionId(),
+                new AiToolContext.Selected(ResourceSelection.select(proof, List.of("h1"))));
+        ToolCallback[] callbacks = factory.createBound(selected);
+        assertEquals(1, new ObjectMapper().readTree(tool(callbacks, "listHosts").call("{}")).size());
         var stats = new ObjectMapper().readTree(tool(callbacks, "getDashboardStats").call("{}"));
-        assertEquals(0, stats.get("total").asInt());
+        assertEquals(1, stats.get("total").asInt());
         Cluster cluster = new Cluster();
         cluster.setId(12L);
         cluster.setName("bound");
@@ -237,11 +253,14 @@ class ScopedReadToolFactoryTest {
         when(clusters.findById(12L)).thenReturn(Optional.of(cluster));
         String result = tool(callbacks, "getClusterDetail").call("{\"id\":12}");
         assertFalse(result.contains("synthetic-cluster-secret"));
-        assertEquals(0, new ObjectMapper().readTree(result).get("hostCount").asInt());
+        assertEquals(1, new ObjectMapper().readTree(result).get("hostCount").asInt());
+        assertFalse(result.contains("outside"));
+        assertThrows(RuntimeException.class, () -> tool(callbacks, "getHostTags").call("{\"agentId\":\"outside\"}"));
         assertThrows(RuntimeException.class,
                 () -> tool(callbacks, "getClusterDetail").call("{\"id\":13}"));
         verify(clusters, never()).findById(13L);
-        verifyNoInteractions(hosts, hostTags, tags);
+        verify(hosts, never()).findById("outside");
+        verifyNoInteractions(hostTags, tags);
     }
 
     @Test

@@ -33,6 +33,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final UserSessionAccess userSessions;
     private final AgentCredentialGenerationValidator generationValidator;
 
+    /** MVC reactive/SSE completion redispatches on another thread. In STATELESS mode
+     * authenticate that dispatch again instead of relying on the initial thread context.
+     * Route authorization and current account/token generation checks still apply. */
+    @Override
+    protected boolean shouldNotFilterAsyncDispatch() {
+        return false;
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
@@ -48,8 +56,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         SecurityContextHolder.clearContext();
                     } else {
                         var authorities = List.of(new SimpleGrantedAuthority("ROLE_AGENT"));
-                        SecurityContextHolder.getContext().setAuthentication(
-                                new UsernamePasswordAuthenticationToken(identity.agentId(), null, authorities));
+                        var claims = jwtUtils.parseToken(token);
+                        Object generation = claims.get(AgentCredentialGenerationValidator.GENERATION_CLAIM);
+                        if (!(generation instanceof Integer || generation instanceof Long)
+                                || ((Number) generation).longValue() != identity.generation()
+                                || !identity.agentId().equals(claims.getSubject())) {
+                            throw new IllegalArgumentException("Bound credential identity mismatch");
+                        }
+                        var authentication = new UsernamePasswordAuthenticationToken(identity.agentId(), null, authorities);
+                        authentication.setDetails(new AgentCredentialContext(identity.agentId(), AgentCredentialContext.Kind.BOUND,
+                                ((Number) generation).longValue(), claims.getExpiration().toInstant()));
+                        SecurityContextHolder.getContext().setAuthentication(authentication);
                         request.setAttribute(ATTR_AGENT_ID, identity.agentId());
                     }
                 } else if (JwtUtils.TOKEN_TYPE_AGENT.equals(type)) {
@@ -58,8 +75,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         SecurityContextHolder.clearContext();
                     } else {
                         var authorities = List.of(new SimpleGrantedAuthority("ROLE_AGENT"));
-                        SecurityContextHolder.getContext().setAuthentication(
-                                new UsernamePasswordAuthenticationToken(agentId, null, authorities));
+                        var authentication = new UsernamePasswordAuthenticationToken(agentId, null, authorities);
+                        authentication.setDetails(new AgentCredentialContext(agentId, AgentCredentialContext.Kind.LEGACY,
+                                null, jwtUtils.parseToken(token).getExpiration().toInstant()));
+                        SecurityContextHolder.getContext().setAuthentication(authentication);
                         request.setAttribute(ATTR_AGENT_ID, agentId);
                     }
                 } else if (JwtUtils.TOKEN_TYPE_ACCESS.equals(type)) {

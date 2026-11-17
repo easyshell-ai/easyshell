@@ -6,7 +6,6 @@ import com.easyshell.server.ai.model.vo.AiAlertAnalysis;
 import com.easyshell.server.ai.model.vo.AiExecutionResult;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
-import com.easyshell.server.ai.security.AiQuotaService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.repository.AgentRepository;
@@ -30,7 +29,6 @@ public class AiAlertResponder {
     private final AgentRepository agentRepository;
     private final AuditLogService auditLogService;
     private final SensitiveDataFilter sensitiveDataFilter;
-    private final AiQuotaService quotaService;
 
     private static final String ALERT_ANALYSIS_PROMPT = """
             你是一个专业的 Linux 运维 AI 助手。请分析以下告警信息，并给出：
@@ -45,8 +43,6 @@ public class AiAlertResponder {
             """;
 
     public AiAlertAnalysis analyzeAlert(AiAlertRequest request) {
-        quotaService.checkAndIncrement(0L, "alert_analysis");
-
         Agent agent = null;
         if (request.getAgentId() != null) {
             agent = agentRepository.findById(request.getAgentId()).orElse(null);

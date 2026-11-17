@@ -30,8 +30,7 @@ const resource: ResourceAgentVO = {
     conversationAvailable: true, executionAvailable: false, reason: 'READ_ONLY_AVAILABLE' },
 };
 const detail: ResourceChatSessionDetailVO = {
-  session: { id: 'session-1', resourceAgentId: resource.id, mode: 'DIRECT', teamManaged: false,
-    teamSchemaVersion: null, teamEnabledAt: null, archivedAt: null, revision: 0,
+  session: { id: 'session-1', resourceAgentId: resource.id, archivedAt: null,
     title: 'Capacity', provider: null, messageCount: 0, createdAt: null, updatedAt: null },
   resourceAgent: resource,
 };

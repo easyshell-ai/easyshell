@@ -5,19 +5,10 @@ import { getDashboardStats, getHostList } from '../../api/host';
 import { getClusterDetail, getClusterList } from '../../api/cluster';
 import type { Agent, ClusterVO } from '../../types';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import type { ResourceConversationPickerProps } from '../../components/resource-chat/ResourceConversationPicker';
-import { useEffect } from 'react';
 import { getHostGeo } from '../../api/hostGeo';
 import { resolveResourceAgent } from '../../api/resourceAgent';
+import { setToken } from '../../api/request';
 
-vi.mock('../../components/resource-chat/ResourceConversationPicker', () => ({ default: function Picker(props: ResourceConversationPickerProps) {
-  const { open, onAfterClose } = props;
-  useEffect(() => { if (!open) onAfterClose?.(); }, [open, onAfterClose]);
-  return props.open ? <div role="dialog" aria-label="Resource picker">
-  <output data-testid="resource-locator">{JSON.stringify(props.locator)}</output>
-  <button onClick={props.onClose}>Close picker</button>
-  <button onClick={() => props.onSelect('session/opaque?秘密', { displayName: 'password=private-title' } as never)}>Select history</button>
-</div> : null; } }));
 
 function Location() {
   const location = useLocation();
@@ -44,23 +35,22 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('office dashboard', () => {
-  it('resolves the selected resource before navigating to bound group creation', async () => {
-    vi.mocked(resolveResourceAgent).mockResolvedValue(response({ id: 'opaque/id', resourceType: 'HOST', resourceId: 'h1' }) as never);
+  it('preselects a host in the workspace without resolving a resource agent', async () => {
     mount();
     fireEvent.click(await screen.findByTestId('office-host-h1'));
-    fireEvent.click(await screen.findByRole('button', { name: 'teamPage.createBound' }));
-    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/ai/team?resourceAgentId=opaque%2Fid&from=office'));
-    expect(resolveResourceAgent).toHaveBeenCalledWith({ resourceType: 'HOST', resourceId: 'h1' });
+    expect(screen.queryByRole('button', { name: /创建资源协作群|Create resource collaboration group/ })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: /office.analyzeResource/ }));
+    expect(screen.getByTestId('location').textContent).toBe('/ai/chat?targetHost=h1');
+    expect(resolveResourceAgent).not.toHaveBeenCalled();
   });
-  it('does not navigate when resource resolution fails', async () => {
-    vi.mocked(resolveResourceAgent).mockRejectedValue(new Error('unavailable'));
+  it('preselects a cluster with the same workspace entry', async () => {
     mount();
-    fireEvent.click(await screen.findByTestId('office-host-h1'));
-    fireEvent.click(await screen.findByRole('button', { name: 'teamPage.createBound' }));
-    await screen.findByText('teamPage.resourceUnavailable');
-    expect(screen.getByTestId('location').textContent).toBe('/');
+    fireEvent.click(await screen.findByRole('button', { name: 'Second · office.zoneDetails' }));
+    fireEvent.click(await screen.findByRole('button', { name: /office.analyzeResource/ }));
+    expect(screen.getByTestId('location').textContent).toBe('/ai/chat?targetCluster=2');
+    expect(resolveResourceAgent).not.toHaveBeenCalled();
   });
-  it.each([1280, 360])('draws real hosts and opens one HOST/CLUSTER picker at viewport width %s', async width => {
+  it.each([1280, 360])('draws real hosts and navigates with only the encoded target at viewport width %s', async width => {
     const previousWidth = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
     try {
@@ -68,32 +58,18 @@ describe('office dashboard', () => {
     const desk = await screen.findByTestId('office-host-h1');
     expect(screen.getAllByTestId('office-host-h1')).toHaveLength(1);
     expect(within(screen.getByTestId('office-zone-1')).getByTestId('office-host-h1')).toBeTruthy();
-    expect(within(screen.getByTestId('office-zone-2')).getByText('office.emptyCluster')).toBeTruthy();
+    expect(within(screen.getByTestId('office-zone-2')).getByText('office.emptyZone')).toBeTruthy();
     expect(desk.getAttribute('data-tone')).toBe('hot');
     expect(desk.title).toContain('10.0.0.1');
     fireEvent.click(desk);
-    const chatHost = await screen.findByRole('button', { name: /office.chatHost/ });
+     const chatHost = await screen.findByRole('button', { name: /office.analyzeResource/ });
     expect(screen.getByTestId('location').textContent).toBe('/');
     expect(screen.queryByTestId('resource-locator')).toBeNull();
     fireEvent.click(chatHost);
-    await screen.findByTestId('resource-locator');
-    expect(screen.getByTestId('resource-locator').textContent).toBe(JSON.stringify({ type: 'HOST', id: 'h1' }));
-    expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: /office.chatHost/ })).toBeNull();
-    fireEvent.click(screen.getByText('Close picker'));
-    fireEvent.click(screen.getByRole('button', { name: 'Second · office.supervisor' }));
-    fireEvent.click(await screen.findByRole('button', { name: /office.chatCluster/ }));
-    await screen.findByTestId('resource-locator');
-    expect(screen.getByTestId('resource-locator').textContent).toBe(JSON.stringify({ type: 'CLUSTER', id: '2' }));
-    expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    fireEvent.click(screen.getByText('Select history'));
-    await waitFor(() => expect(screen.queryByTestId('resource-locator')).toBeNull());
     const url = new URL(screen.getByTestId('location').textContent!, 'http://localhost');
     expect(url.pathname).toBe('/ai/chat');
-    expect([...url.searchParams.entries()]).toEqual([['session', 'session/opaque?秘密'], ['from', 'office']]);
-    expect(url.search).not.toContain('private-title');
-    expect(url.search).not.toContain('targetCluster');
-    expect(url.search).not.toContain('targetHost');
+    expect([...url.searchParams.entries()]).toEqual([['targetHost', 'h1']]);
+    expect(resolveResourceAgent).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth });
     }
@@ -107,6 +83,18 @@ describe('office dashboard', () => {
     expect(within(desk).queryByText('0.0%')).toBeNull();
     expect(within(screen.getByTestId('recent-tasks-card')).getByText('office.eventsUnavailable')).toBeTruthy();
   });
+  it('limits visible workstations, hides paged-out zones, and searches all hosts', async () => {
+    const many = Array.from({ length: 50 }, (_, index) => ({ ...host, id: `h${String(index).padStart(2, '0')}`, hostname: `Node ${index}` }));
+    vi.mocked(getHostList).mockResolvedValue(response(many));
+    vi.mocked(getClusterDetail).mockImplementation(async id => response({ id, agents: id === 1 ? many.slice(0, 48) : many.slice(48) }) as never);
+    mount();
+    await screen.findByTestId('office-host-h00');
+    expect(screen.queryByTestId('office-zone-2')).toBeNull();
+    expect(screen.getByTestId('office-host-h00').getAttribute('data-state')).toBe('online');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'office.searchHosts' }), { target: { value: 'Node 49' } });
+    expect(screen.getByTestId('office-host-h49')).toBeTruthy();
+    expect(screen.queryByTestId('office-host-h00')).toBeNull();
+  });
   it('shows real task records and marks failed membership explicitly', async () => {
     vi.mocked(getClusterDetail).mockRejectedValue(new Error('Unavailable'));
     vi.mocked(getDashboardStats).mockResolvedValue(response({ tasksAvailable: true, recentTasks: [{ id: 't/a', name: 'Real task', status: 4, createdAt: new Date().toISOString() }] }) as never);
@@ -115,6 +103,23 @@ describe('office dashboard', () => {
     expect(screen.getByTestId('office-zone-ungrouped')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Real task' }).getAttribute('href')).toBe('/task?taskId=t%2Fa');
     expect(screen.getByText('office.taskFailed')).toBeTruthy();
+    expect(screen.getByText('office.taskFailed').parentElement?.previousElementSibling?.getAttribute('data-failed')).toBe('true');
+  });
+  it('clears account data and ignores old responses without requesting for an unverified epoch', async () => {
+    let resolve!: (value: ReturnType<typeof response<Agent[]>>) => void;
+    mount();
+    fireEvent.click(await screen.findByTestId('office-host-h1'));
+    await screen.findByRole('button', { name: /office.analyzeResource/ });
+    await waitFor(() => expect(screen.getByRole('button', { name: /office.refreshBase/ }).className).not.toContain('loading'));
+    vi.mocked(getHostList).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    fireEvent.click(screen.getByRole('button', { name: /office.refresh/ }));
+    act(() => setToken('different-session'));
+    expect(screen.queryByTestId('office-host-h1')).toBeNull();
+    expect(screen.queryByRole('button', { name: /office.analyzeResource/ })).toBeNull();
+    await act(async () => resolve(response([host])));
+    expect(screen.queryByTestId('office-host-h1')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /office.refresh/ }));
+    expect(getHostList).toHaveBeenCalledTimes(2);
   });
   it('does not reenter a pending refresh and discards responses after unmount', async () => {
     let resolve!: (value: ReturnType<typeof response<Agent[]>>) => void;

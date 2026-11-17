@@ -22,9 +22,25 @@ public final class ScopedToolAccess {
 
     public ResourceScope requireReadable(AiToolContext context) {
         ResourceScope expected = requireResource(context);
+        requireBoundReadable(context);
+        return expected;
+    }
+
+    public void requireBoundReadable(AiToolContext context) {
+        if (context == null || !ResourceScopes.isBound(context.scope())) {
+            throw new BusinessException(403, "Bound resource context required");
+        }
+        try { users.requireActive(context.userId()); }
+        catch (RuntimeException failure) { throw new BusinessException(403, "Resource read scope unavailable"); }
+        for (var proof : ResourceScopes.parentProofs(context.scope())) {
+            requireExact(context, proof);
+        }
+    }
+
+    private void requireExact(AiToolContext context, ResourceScope expected) {
+        validateResource(context, expected);
         ResourceScope actual;
         try {
-            users.requireActive(context.userId());
             actual = revalidator.revalidateReadScope(expected);
         } catch (RuntimeException failure) {
             // This callback boundary must not expose database or provider diagnostics.
@@ -34,14 +50,18 @@ public final class ScopedToolAccess {
         if (!expected.equals(actual)) {
             throw new BusinessException(409, "Resource scope changed");
         }
-        return expected;
     }
 
     public ResourceScope requireResource(AiToolContext context) {
-        if (context == null || !(context.scope() instanceof AiToolContext.Resource resource)) {
+        if (context == null || !ResourceScopes.isBound(context.scope())) {
             throw new BusinessException(403, "Bound resource context required");
         }
-        ResourceScope scope = resource.value();
+        ResourceScope scope = ResourceScopes.parentProof(context.scope());
+        validateResource(context, scope);
+        return scope;
+    }
+
+    private void validateResource(AiToolContext context, ResourceScope scope) {
         if (!context.userId().equals(scope.userId())
                 || !Objects.equals(context.sourceIp(), scope.sourceIp())
                 || scope.resourceAgentId().isBlank() || scope.resourceId().isBlank()) {
@@ -61,7 +81,16 @@ public final class ScopedToolAccess {
                 || !canonicalClusterId(scope.resourceId())) {
             throw new BusinessException(403, "Invalid cluster scope");
         }
-        return scope;
+    }
+
+    public <T> T readBound(AiToolContext context, java.util.function.Supplier<T> query) {
+        requireBoundReadable(context);
+        T result;
+        try { result = query.get(); }
+        catch (BusinessException denied) { throw denied; }
+        catch (RuntimeException failure) { throw new BusinessException(409, "Resource read unavailable"); }
+        requireBoundReadable(context);
+        return result;
     }
 
     public void requireHost(ResourceScope scope, String hostId) {

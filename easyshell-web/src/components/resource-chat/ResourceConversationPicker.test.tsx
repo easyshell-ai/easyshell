@@ -16,8 +16,7 @@ const resource: ResourceAgentVO = {
   },
 };
 const session: ResourceChatSessionVO = {
-  id: 's1', resourceAgentId: 'r1', title: 'password=supersecret', mode: 'DIRECT', teamManaged: false,
-  teamSchemaVersion: null, teamEnabledAt: null, archivedAt: '2026-11-01', revision: 0,
+  id: 's1', resourceAgentId: 'r1', title: 'password=supersecret', archivedAt: '2026-11-01',
   provider: null, messageCount: 2, createdAt: null, updatedAt: null,
 };
 const originalAdapter = request.defaults.adapter;

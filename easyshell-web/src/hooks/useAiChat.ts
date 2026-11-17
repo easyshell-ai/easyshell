@@ -2,11 +2,18 @@ import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } fr
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getChatSessions, getChatMessages, deleteChatSession, sendChatStream, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint } from '../api/ai';
+import * as aiApi from '../api/ai';
+import * as agentApi from '../api/agent';
+import { getMe } from '../api/auth';
+import { newIdempotencyKey } from '../utils/idempotencyKey';
+import { MAX_CHAT_ATTACHMENTS, uploadChatAttachment, validateChatAttachment } from '../api/chatAttachments';
+import type { PendingChatAttachment } from '../api/chatAttachments';
+import type { WorkspaceAgentKey } from '../api/agent';
 import { getClusterList, getClusterDetail } from '../api/cluster';
 import { getHostList } from '../api/host';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import type { AiChatSession, AiChatMessage, AiToolCall, ClusterDetailVO, Agent, AgentEvent, ExecutionPlan } from '../types';
-import type { ApprovalRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode } from '../pages/ai/chat/types';
+import type { ApprovalRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot } from '../pages/ai/chat/types';
 import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/ai/chat/workflowToolResult';
 
 // Client-written processData is presentation only: explicitly project legacy fields.
@@ -35,6 +42,11 @@ function liveToolResults(calls: AiToolCall[]) {
   return uniqueWorkflowDraftResults(calls.map(call => call.workflowDraftResult));
 }
 
+function hasPersistedRunMessage(stream: ActiveStreamState) {
+  return stream.assistantMessageId != null && stream.messages.some(msg =>
+    msg.id === stream.assistantMessageId && msg.role === 'assistant' && msg.sessionId === stream.sessionId);
+}
+
 // Module-level mutable state — survives React navigation (unmount/remount).
 // These are intentionally NOT React state.
 let activeStream: ActiveStreamState | null = null;
@@ -50,7 +62,82 @@ function notifyStream(stream: ActiveStreamState) {
 }
 const streamCheckpoints = new WeakMap<ActiveStreamState, Set<number>>();
 const streamResults = new WeakMap<ActiveStreamState, CompletedStreamResult>();
+const stoppingStreams = new WeakSet<ActiveStreamState>();
+const pendingRunStops = new WeakMap<ActiveStreamState, () => void>();
+type TargetSelection = { ids: string[] | null; persistence: 'once' | 'session' };
+const defaultTargetSelection = (): TargetSelection => ({ ids: null, persistence: 'once' });
+// Per-conversation composer state survives navigation, but never an account change.
+const targetSelections = new Map<string | null, TargetSelection>();
+const targetSubscribers = new Set<() => void>();
+const TARGET_PREFERENCES_KEY = 'easyshell-chat-target-preferences';
+let targetAccountId: string | null = null;
+let targetPreferencesLoaded = false;
+let targetPreferencesLoad: Promise<void> | null = null;
+function saveTargetPreferences() {
+  if (!targetAccountId || !targetPreferencesLoaded) return;
+  const sessions = [...targetSelections].flatMap(([sessionId, selection]) =>
+    sessionId && selection.persistence === 'session'
+      ? [{ sessionId, ids: selection.ids, persistence: 'session' }] : []);
+  try { sessionStorage.setItem(TARGET_PREFERENCES_KEY, JSON.stringify({ accountId: targetAccountId, sessions })); }
+  catch { /* Browser storage can be disabled; the current composer remains usable. */ }
+}
+const notifyTargets = () => {
+  saveTargetPreferences();
+  targetSubscribers.forEach(listener => listener());
+};
+function loadTargetPreferences() {
+  if (targetPreferencesLoad) return targetPreferencesLoad;
+  const epoch = getSessionEpoch();
+  targetPreferencesLoad = (async () => {
+    try {
+      const response = await getMe();
+      if (epoch !== getSessionEpoch()) return;
+      const id = response.code === 200 ? response.data?.id : null;
+      if ((typeof id !== 'string' && typeof id !== 'number') || !String(id).trim()) return;
+      targetAccountId = String(id);
+      const stored = JSON.parse(sessionStorage.getItem(TARGET_PREFERENCES_KEY) || 'null');
+      if (stored?.accountId === targetAccountId && Array.isArray(stored.sessions)) {
+        for (const entry of stored.sessions) {
+          if (!entry || typeof entry.sessionId !== 'string' || !entry.sessionId || entry.persistence !== 'session') continue;
+          if (entry.ids !== null && (!Array.isArray(entry.ids) || !entry.ids.every((id: unknown) => typeof id === 'string' && id.length > 0))) continue;
+          if (!targetSelections.has(entry.sessionId)) targetSelections.set(entry.sessionId, {
+            ids: entry.ids === null ? null : [...entry.ids], persistence: 'session',
+          });
+        }
+      }
+    } catch { /* Corrupt or unavailable preferences never become execution authority. */ }
+    finally {
+      if (epoch === getSessionEpoch()) {
+        targetPreferencesLoaded = targetAccountId !== null;
+        notifyTargets();
+      }
+    }
+  })();
+  return targetPreferencesLoad;
+}
+let pendingTargetSubmission: { sessionId: string | null; selection: TargetSelection } | null = null;
+function acceptTargetSubmission(sessionId: string) {
+  const pending = pendingTargetSubmission;
+  if (!pending || (pending.sessionId && pending.sessionId !== sessionId)) return;
+  pendingTargetSubmission = null;
+  const current = targetSelections.get(pending.sessionId);
+  const selection = pending.sessionId === null ? pending.selection : current;
+  const next = selection === pending.selection && selection.persistence === 'once'
+    ? { ...selection, ids: null } : selection;
+  if (next) {
+    targetSelections.set(sessionId, next);
+    if (pending.sessionId === null && current === pending.selection) targetSelections.delete(null);
+  }
+  notifyTargets();
+}
 subscribeSessionEpoch(() => {
+  targetAccountId = null;
+  targetPreferencesLoaded = false;
+  targetPreferencesLoad = null;
+  try { sessionStorage.removeItem(TARGET_PREFERENCES_KEY); } catch { /* Storage unavailable. */ }
+  targetSelections.clear();
+  pendingTargetSubmission = null;
+  notifyTargets();
   const previous = activeStream;
   activeStream = null;
   completedStreamResult = null;
@@ -81,6 +168,11 @@ export function useAiChat(options?: {
 
   const [sessions, setSessions] = useState<AiChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+  const currentSessionIdRef = useRef<string | null>(null);
+  const [draftWorkspaceClusterId, setDraftWorkspaceClusterId] = useState<number | null>(null);
+  const activeWorkspaceClusterId = currentSessionId
+    ? sessions.find(session => session.id === currentSessionId)?.workspaceClusterId ?? null
+    : draftWorkspaceClusterId;
   const [messages, setMessagesState] = useState<AiChatMessage[]>([]);
   const messagesRef = useRef(messages);
   const setMessages = useCallback((next: AiChatMessage[]) => {
@@ -92,11 +184,54 @@ export function useAiChat(options?: {
   const [provider, setProvider] = useState('default');
   const [model, setModel] = useState('');
   const [enableTools, setEnableTools] = useState(true);
+  const [executionMode, setExecutionMode] = useState<'PLAN' | 'BUILD'>('BUILD');
+  const contextRefreshBlocked = useRef(new Set<string>());
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessionEpoch, setSessionEpoch] = useState(getSessionEpoch);
+  const setActiveWorkspaceClusterId = useCallback((id: number | null) => {
+    if (sessionEpoch === getSessionEpoch()) setDraftWorkspaceClusterId(id);
+  }, [sessionEpoch]);
+  const [selectedAgentKey, setSelectedAgentKey] = useState<WorkspaceAgentKey>();
+  const [defaultAgentKey, setDefaultAgentKey] = useState<WorkspaceAgentKey>();
+  const [agentOptions, setAgentOptions] = useState<Array<{ value: WorkspaceAgentKey; label: string; isDefault: boolean }>>([]);
+  const [agentSettingsStatus, setAgentSettingsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const agentKey = selectedAgentKey ?? defaultAgentKey;
+  const setAgentKey = useCallback((key: WorkspaceAgentKey | undefined) => {
+    if (sessionEpoch === getSessionEpoch()) setSelectedAgentKey(key);
+  }, [sessionEpoch]);
   const [hoveredMsgId, setHoveredMsgId] = useState<number | null>(null);
 
-  const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
+  const [, refreshTargets] = useState(0);
+  useEffect(() => {
+    const listener = () => refreshTargets(value => value + 1);
+    targetSubscribers.add(listener);
+    void loadTargetPreferences();
+    return () => { targetSubscribers.delete(listener); };
+  }, [sessionEpoch]);
+  const targetSelection = targetSelections.get(currentSessionId) ?? defaultTargetSelection();
+  const selectedTargetIds = targetSelection.ids ?? [];
+  const targetSelectionMode: 'default' | 'selected' | 'explicit-empty' = targetSelection.ids === null
+    ? 'default' : targetSelection.ids.length ? 'selected' : 'explicit-empty';
+  const setSelectedTargetIds = useCallback((value: React.SetStateAction<string[]>) => {
+    if (sessionEpoch !== getSessionEpoch()) return;
+    const key = currentSessionIdRef.current;
+    const previous = targetSelections.get(key) ?? defaultTargetSelection();
+    const ids = typeof value === 'function' ? value(previous.ids ?? []) : value;
+    targetSelections.set(key, { ...previous, ids: [...ids], persistence: 'session' });
+    notifyTargets();
+  }, [sessionEpoch]);
+  const resetTargetSelection = useCallback(() => {
+    if (sessionEpoch !== getSessionEpoch()) return;
+    const key = currentSessionIdRef.current;
+    targetSelections.set(key, { ...(targetSelections.get(key) ?? defaultTargetSelection()), ids: null });
+    notifyTargets();
+  }, [sessionEpoch]);
+  const setTargetPersistence = useCallback((persistence: 'once' | 'session') => {
+    if (sessionEpoch !== getSessionEpoch()) return;
+    const key = currentSessionIdRef.current;
+    targetSelections.set(key, { ...(targetSelections.get(key) ?? defaultTargetSelection()), persistence });
+    notifyTargets();
+  }, [sessionEpoch]);
   const [clusters, setClusters] = useState<ClusterDetailVO[]>([]);
   const [hosts, setHosts] = useState<Agent[]>([]);
   const [loadingTargets, setLoadingTargets] = useState(true);
@@ -123,13 +258,75 @@ export function useAiChat(options?: {
   const [processModalVisible, setProcessModalVisible] = useState(false);
   const [viewingProcessMsgId, setViewingProcessMsgId] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const currentSessionIdRef = useRef<string | null>(null);
   const initialSessionsLoadedRef = useRef(false);
   const viewVersionRef = useRef(0);
   const attachedStreamRef = useRef<ActiveStreamState | null>(null);
   const mountedRef = useRef(false);
+  const [attachments, setAttachments] = useState<PendingChatAttachment[]>([]);
+  const attachmentsRef = useRef<PendingChatAttachment[]>([]);
+  const attachmentGenerationRef = useRef(0);
+  const attachmentControllersRef = useRef(new Map<string, AbortController>());
+  const updateAttachments = useCallback((next: PendingChatAttachment[]) => {
+    attachmentsRef.current = next;
+    setAttachments(next);
+  }, []);
+  const clearAttachments = useCallback(() => {
+    attachmentGenerationRef.current++;
+    attachmentControllersRef.current.forEach(controller => controller.abort());
+    attachmentControllersRef.current.clear();
+    updateAttachments([]);
+  }, [updateAttachments]);
+  const handleRemoveAttachment = useCallback((key: string) => {
+    attachmentControllersRef.current.get(key)?.abort();
+    attachmentControllersRef.current.delete(key);
+    updateAttachments(attachmentsRef.current.filter(item => item.key !== key));
+  }, [updateAttachments]);
+  const attachmentViewVersion = viewVersionRef.current;
+  const handleAddAttachments = useCallback((files: File[]) => {
+    if (!mountedRef.current || sessionEpoch !== getSessionEpoch() || loading
+      || attachmentViewVersion !== viewVersionRef.current || activeStream
+      || currentSessionIdRef.current !== currentSessionId) return;
+    const resource = resourceSessionRef.current;
+    if (resource && (resource.sessionId !== currentSessionIdRef.current || resource.status === 'loading'
+      || resource.status === 'blocked' || (resource.status === 'bound' && !resource.conversationAvailable))) return;
+    const generation = attachmentGenerationRef.current;
+    const epoch = getSessionEpoch();
+    for (const file of files) {
+      if (attachmentsRef.current.length >= MAX_CHAT_ATTACHMENTS) {
+        message.warning(t('chat.attachments.tooMany'));
+        break;
+      }
+      const key = newIdempotencyKey();
+      const error = validateChatAttachment(file);
+      const item: PendingChatAttachment = { key, name: file.name, status: error ? 'failed' : 'uploading', error };
+      updateAttachments([...attachmentsRef.current, item]);
+      if (error) continue;
+      const controller = new AbortController();
+      attachmentControllersRef.current.set(key, controller);
+      const valid = () => mountedRef.current && epoch === getSessionEpoch()
+        && generation === attachmentGenerationRef.current && !controller.signal.aborted
+        && attachmentsRef.current.some(entry => entry.key === key);
+      void uploadChatAttachment(file, currentSessionId || undefined, controller.signal).then(response => {
+        if (!valid()) return;
+        if (response.code !== 200 || !response.data?.id || response.data.parseStatus !== 'TEXT_EXTRACTED') throw new Error('Upload failed');
+        updateAttachments(attachmentsRef.current.map(entry => entry.key === key
+          ? { ...entry, status: 'ready', attachment: response.data } : entry));
+      }).catch(() => {
+        if (valid()) updateAttachments(attachmentsRef.current.map(entry => entry.key === key
+          ? { ...entry, status: 'failed', error: 'uploadFailed' } : entry));
+      }).finally(() => { attachmentControllersRef.current.delete(key); });
+    }
+  }, [sessionEpoch, loading, currentSessionId, attachmentViewVersion, t, updateAttachments]);
+  useEffect(() => {
+    const controllers = attachmentControllersRef.current;
+    return () => {
+      controllers.forEach(controller => controller.abort());
+      controllers.clear();
+    };
+  }, []);
   const unsubscribeStreamRef = useRef<(() => void) | null>(null);
   const sessionsRequestRef = useRef(0);
+  const recoverRunRef = useRef<(run: ChatRunSnapshot, messages: AiChatMessage[]) => void>(() => {});
   const detachStream = useCallback(() => {
     unsubscribeStreamRef.current?.();
     unsubscribeStreamRef.current = null;
@@ -263,6 +460,7 @@ export function useAiChat(options?: {
 
   useEffect(() => {
     return subscribeSessionEpoch(() => {
+      clearAttachments();
       viewVersionRef.current++;
       detachStream();
       sessionsRequestRef.current++;
@@ -270,6 +468,12 @@ export function useAiChat(options?: {
       setLoadingTargets(false);
       setTargetsStatus('loading');
       setSessionEpoch(getSessionEpoch());
+      contextRefreshBlocked.current.clear();
+      setSelectedAgentKey(undefined);
+      setExecutionMode('BUILD');
+      setDefaultAgentKey(undefined);
+      setAgentOptions([]);
+      setAgentSettingsStatus('loading');
       initialSessionsLoadedRef.current = false;
       abortRef.current = null;
       currentSessionIdRef.current = null;
@@ -296,7 +500,7 @@ export function useAiChat(options?: {
       setCheckpointSteps(new Set());
       setClusters([]);
       setHosts([]);
-      setSelectedTargetIds([]);
+      setDraftWorkspaceClusterId(null);
       setLoading(false);
       setIsStreaming(false);
       setApprovalLoading(false);
@@ -354,6 +558,37 @@ export function useAiChat(options?: {
 
   useEffect(() => {
     let cancelled = false;
+    const epoch = getSessionEpoch();
+    const valid = () => !cancelled && epoch === getSessionEpoch();
+    const load = async () => {
+      try {
+        if (!('getAgentDefaults' in agentApi)) throw new Error('Agent defaults unavailable');
+        const res = await agentApi.getAgentDefaults();
+        if (!valid()) return;
+        const settings = res.data;
+        const keys: WorkspaceAgentKey[] = ['expert', 'operations', 'security'];
+        if (res.code !== 200 || !settings || !keys.includes(settings.defaultAgentKey)
+          || !Array.isArray(settings.slots) || settings.slots.length !== keys.length
+          || keys.some(key => settings.slots.filter(slot => slot.key === key && slot.canBePrimary
+            && typeof slot.displayName === 'string' && slot.displayName.trim()).length !== 1)) {
+          throw new Error('Invalid agent defaults');
+        }
+        setDefaultAgentKey(settings.defaultAgentKey);
+        setAgentOptions(keys.map(key => ({
+          value: key, label: settings.slots.find(slot => slot.key === key)!.displayName,
+          isDefault: key === settings.defaultAgentKey,
+        })));
+        setAgentSettingsStatus('ready');
+      } catch {
+        if (valid()) setAgentSettingsStatus('error');
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [sessionEpoch]);
+
+  useEffect(() => {
+    let cancelled = false;
     const loadTargets = async () => {
       const epoch = getSessionEpoch();
       const current = () => !cancelled && epoch === getSessionEpoch();
@@ -395,14 +630,14 @@ export function useAiChat(options?: {
     const treeNodes: TreeNode[] = [];
 
     for (const cluster of clusters) {
-      if (cluster.agents && cluster.agents.length > 0) {
-        cluster.agents.forEach(a => clusteredAgentIds.add(a.id));
+      {
+        (cluster.agents || []).forEach(a => clusteredAgentIds.add(a.id));
         treeNodes.push({
-          title: `${cluster.name} (${cluster.agents.length})`,
+          title: `${cluster.name} (${cluster.agents?.length || 0})`,
           value: `cluster_${cluster.id}`,
           key: `cluster_${cluster.id}`,
           selectable: false,
-          children: cluster.agents.map(agent => ({
+          children: (cluster.agents || []).map(agent => ({
             title: `${agent.hostname} (${agent.ip})`,
             value: agent.id,
             key: agent.id,
@@ -434,10 +669,15 @@ export function useAiChat(options?: {
     const version = viewVersionRef.current;
     const isCurrentView = () => mountedRef.current && epoch === getSessionEpoch() && version === viewVersionRef.current && !deletedSessions.has(sessionId);
     try {
-      const res = await getChatMessages(sessionId);
+      // Older consumers/tests may provide only the legacy API module surface.
+      const recovery = 'getChatRecovery' in aiApi ? await aiApi.getChatRecovery(sessionId) : null;
+      if (!isCurrentView()) return;
+      if (recovery && (recovery.code !== 200 || recovery.data?.sessionId !== sessionId)) throw new Error('Recovery unavailable');
+      const res = recovery ? { code: 200, data: recovery.data.messages } : await getChatMessages(sessionId);
       if (isCurrentView() && res.code === 200) {
         const msgs = res.data || [];
         setMessages(msgs);
+        contextRefreshBlocked.current.delete(sessionId);
         const newProcessDataMap: Record<number, ProcessData> = {};
         for (const msg of msgs) {
           if (msg.role === 'assistant' && msg.sessionId === sessionId) {
@@ -446,9 +686,23 @@ export function useAiChat(options?: {
           }
         }
         setProcessDataMap(prev => ({ ...prev, ...newProcessDataMap }));
+        if (recovery?.data.run && !['INTERRUPTED', 'UNKNOWN'].includes(recovery.data.run.status)) {
+          recoverRunRef.current(recovery.data.run, msgs);
+        } else if (recovery?.data.run && ['INTERRUPTED', 'UNKNOWN'].includes(recovery.data.run.status)) {
+          const run = recovery.data.run;
+          const persisted = run.assistantMessageId != null && msgs.some(msg => msg.id === run.assistantMessageId
+            && msg.role === 'assistant' && msg.sessionId === sessionId);
+          if (!persisted) setMessages([...msgs, {
+            id: run.assistantMessageId ?? -1, sessionId, role: 'assistant',
+            content: `${run.content}\n\n> ${t('workspace.streamInterrupted')}`, createdAt: '',
+          }]);
+          message.error(t('workspace.streamInterrupted'));
+        }
       }
+      return isCurrentView() && res.code === 200;
     } catch {
       if (isCurrentView()) message.error(t('chat.loadMessagesFailed'));
+      return false;
     }
   }, [setMessages, t]);
 
@@ -477,6 +731,7 @@ export function useAiChat(options?: {
 
   const handleSelectSession = useCallback((sessionId: string) => {
     if (deletedSessions.has(sessionId)) return false;
+    clearAttachments();
     viewVersionRef.current++;
     currentSessionIdRef.current = sessionId;
     detachStream();
@@ -503,7 +758,28 @@ export function useAiChat(options?: {
     return true;
   }, [loadMessages, resetStreamingUI, attachToActiveStream]);
 
+  /** Context mutations invalidate completed-response caches; refresh remains GET-only. */
+  const reloadCurrentSessionHistory = useCallback(async () => {
+    const sessionId = currentSessionIdRef.current;
+    if (!sessionId || sessionEpoch !== getSessionEpoch() || deletedSessions.has(sessionId)) return false;
+    if (activeStream?.sessionId === sessionId) return false;
+    contextRefreshBlocked.current.add(sessionId);
+    if (completedStreamResult?.sessionId === sessionId) {
+      completedStreamResult = null;
+      completedStreamOwner = null;
+    }
+    viewVersionRef.current++;
+    detachStream();
+    resetStreamingUI();
+    setProcessDataMap({});
+    return await loadMessages(sessionId);
+  }, [sessionEpoch, loadMessages, resetStreamingUI]);
+
   const handleNewChat = useCallback(() => {
+    targetSelections.delete(null);
+    notifyTargets();
+    setDraftWorkspaceClusterId(activeWorkspaceClusterId);
+    clearAttachments();
     viewVersionRef.current++;
     currentSessionIdRef.current = null;
     detachStream();
@@ -511,15 +787,18 @@ export function useAiChat(options?: {
     resetStreamingUI();
     setCurrentSessionId(null);
     setMessages([]);
-  }, [resetStreamingUI]);
+  }, [resetStreamingUI, activeWorkspaceClusterId]);
 
   useEffect(() => {
     const onDelete = (sessionId: string) => {
+      targetSelections.delete(sessionId);
+      notifyTargets();
       sessionsRequestRef.current++;
       setLoadingSessions(false);
       setSessions(prev => prev.filter(session => session.id !== sessionId));
       void loadSessions();
       if (currentSessionIdRef.current === sessionId) {
+        clearAttachments();
         viewVersionRef.current++;
         currentSessionIdRef.current = null;
         detachStream();
@@ -659,17 +938,22 @@ export function useAiChat(options?: {
   }, [canDecideLegacyApproval, t]);
 
   const viewVersion = viewVersionRef.current;
-  const doSend = useCallback(async (text: string, retryMessages?: AiChatMessage[]) => {
-    if (!mountedRef.current || sessionEpoch !== getSessionEpoch() || viewVersion !== viewVersionRef.current || currentSessionIdRef.current !== currentSessionId) return;
-    if (messages !== messagesRef.current) return;
+  const doSend = useCallback(async (text: string, retryMessages?: AiChatMessage[], recovered?: ChatRunSnapshot) => {
+    if (!mountedRef.current || sessionEpoch !== getSessionEpoch()) return;
+    if (!recovered && currentSessionIdRef.current && contextRefreshBlocked.current.has(currentSessionIdRef.current)) return;
+    if (!recovered && currentSessionIdRef.current && !targetPreferencesLoaded) return;
+    if (recovered ? recovered.sessionId !== currentSessionIdRef.current
+      : viewVersion !== viewVersionRef.current || currentSessionIdRef.current !== currentSessionId) return;
+    if (!recovered && messages !== messagesRef.current) return;
     const resourceSession = resourceSessionRef.current;
-    if (resourceSession && (
+    if (!recovered && resourceSession && (
       resourceSession.sessionId !== currentSessionIdRef.current
       || resourceSession.status === 'loading'
       || resourceSession.status === 'blocked'
       || (resourceSession.status === 'bound' && !resourceSession.conversationAvailable)
     )) return;
-    if (!text || loading) return;
+    if (!recovered && (!text || loading)) return;
+    if (!recovered && attachmentsRef.current.some(item => item.status !== 'ready')) return;
     if (activeStream) {
       message.warning(t('workspace.otherSessionRunning'));
       return;
@@ -683,17 +967,20 @@ export function useAiChat(options?: {
     const epoch = sessionEpoch;
     const isCurrentEpoch = () => epoch === getSessionEpoch();
 
+    const sentAttachments = recovered || retryMessages ? [] : attachmentsRef.current.flatMap(item => item.attachment ? [item.attachment] : []);
     const userMsg: AiChatMessage = {
       id: Date.now(),
       sessionId: currentSessionId || '',
       role: 'user',
       content: text,
+      ...(sentAttachments.length ? { attachments: sentAttachments } : {}),
       createdAt: new Date().toISOString(),
     };
 
     const currentMessages = retryMessages ?? [...messages, userMsg];
     setMessages(currentMessages);
     setInputValue('');
+    if (!recovered && !retryMessages) clearAttachments();
     setLoading(true);
     setIsStreaming(true);
     setStreamingContent('');
@@ -708,23 +995,34 @@ export function useAiChat(options?: {
     setPlanId(undefined);
     setPlanConfirmationStatus(undefined);
 
-    const actualTargetIds = selectedTargetIds.filter(id => !id.startsWith('cluster_') && id !== 'ungrouped');
+    const submittedSelection = targetSelections.get(currentSessionId) ?? defaultTargetSelection();
+    const actualTargetIds = submittedSelection.ids?.filter(id => !id.startsWith('cluster_') && id !== 'ungrouped');
+    if (!recovered && resourceSession?.status !== 'bound' && !pendingTargetSubmission) {
+      targetSelections.set(currentSessionId, submittedSelection);
+      pendingTargetSubmission = { sessionId: currentSessionId, selection: submittedSelection };
+    }
 
     const requestData = {
+      executionMode,
+      ...(!currentSessionId ? { workspaceClusterId: activeWorkspaceClusterId } : {}),
+      ...(selectedAgentKey ? { agentKey: selectedAgentKey } : {}),
       sessionId: currentSessionId || undefined,
       message: text,
+      ...(sentAttachments.length ? { attachmentIds: sentAttachments.map(item => item.id) } : {}),
       provider: provider === 'default' ? undefined : provider,
       model: model || undefined,
       enableTools,
       ...(resourceSession?.status === 'bound' ? {} : {
-        targetAgentIds: actualTargetIds.length > 0 ? actualTargetIds : undefined,
+        targetAgentIds: actualTargetIds,
       }),
     };
 
-    let streamSessionId = currentSessionId || '';
+    let streamSessionId = recovered?.sessionId || currentSessionId || '';
 
     const singletonState: ActiveStreamState = {
       sessionId: streamSessionId,
+      runId: recovered?.runId,
+      assistantMessageId: recovered?.assistantMessageId,
       controller: null as unknown as AbortController,
       content: '',
       plan: null,
@@ -750,16 +1048,22 @@ export function useAiChat(options?: {
 
     const singletonCheckpoints = new Set<number>();
     streamCheckpoints.set(singletonState, singletonCheckpoints);
+    let streamError: string | null = null;
 
-    const controller = sendChatStream(
-      requestData,
-      (event: AgentEvent & { toolCallId?: string }) => {
+    const transport: typeof aiApi.sendChatRunStream = 'sendChatRunStream' in aiApi
+      ? aiApi.sendChatRunStream
+      : (data, onEvent, onError, onComplete) => sendChatStream(data!, onEvent, onError, onComplete);
+    const handleEvent = (event: AgentEvent & { toolCallId?: string }) => {
         if (!isCurrentEpoch() || activeStream !== singletonState) return;
         if (event.type !== 'SESSION' && event.sessionId && event.sessionId !== singletonState.sessionId) return;
+        // Finalization may have persisted the assistant while the run still owns
+        // cleanup. Observe its terminal waterline without replaying presentation/actions.
+        if (event.type !== 'SESSION' && hasPersistedRunMessage(singletonState)) return;
         switch (event.type) {
           case 'SESSION':
             if (event.sessionId) {
               if (streamSessionId && event.sessionId !== streamSessionId) return;
+              if (!('sendChatRunStream' in aiApi)) acceptTargetSubmission(event.sessionId);
               streamSessionId = event.sessionId;
               singletonState.sessionId = event.sessionId;
 
@@ -815,7 +1119,7 @@ export function useAiChat(options?: {
             break;
           }
           case 'CONTENT':
-            singletonState.content += (event.content || '');
+            if (!hasPersistedRunMessage(singletonState)) singletonState.content += (event.content || '');
 
             break;
           case 'STEP_COMPLETE':
@@ -825,6 +1129,7 @@ export function useAiChat(options?: {
 
             break;
           case 'ERROR':
+            streamError = event.content || t('common.error');
             if (attachedStreamRef.current === singletonState) message.error(event.content || t('common.error'));
             break;
           case 'APPROVAL':
@@ -904,7 +1209,7 @@ export function useAiChat(options?: {
             break;
           }
           case 'PLAN_SUMMARY':
-            if (event.content) {
+            if (event.content && !hasPersistedRunMessage(singletonState)) {
               singletonState.content += event.content;
 
             }
@@ -1009,7 +1314,10 @@ export function useAiChat(options?: {
           }
         }
         notifyStream(singletonState);
-      },
+      };
+    const controller = transport(
+      recovered ? null : requestData,
+      handleEvent,
       (err: Error) => {
         if (!isCurrentEpoch() || activeStream !== singletonState) return;
         singletonState.isStreaming = false;
@@ -1022,7 +1330,7 @@ export function useAiChat(options?: {
         };
         const result: CompletedStreamResult = {
           sessionId: streamSessionId,
-          messages: [...singletonState.messages, {
+          messages: hasPersistedRunMessage(singletonState) ? [...singletonState.messages] : [...singletonState.messages, {
             id: interruptedId, sessionId: streamSessionId, role: 'assistant',
             toolResults: liveToolResults(singletonState.toolCalls),
             content: `${singletonState.content}\n\n> ${t('workspace.streamInterrupted')}`, createdAt: new Date().toISOString(),
@@ -1034,7 +1342,7 @@ export function useAiChat(options?: {
         completedStreamOwner = singletonState;
         if (streamSubscribers.get(singletonState)?.size) {
           notifyStream(singletonState);
-          message.error(t('chat.streamError') + err.message);
+          message.error(err.message || t('common.error'));
         }
         activeStream = null;
       },
@@ -1043,12 +1351,12 @@ export function useAiChat(options?: {
         singletonState.isStreaming = false;
 
         const tempMsgId = Date.now() + 1;
-        if (singletonState.content || liveToolResults(singletonState.toolCalls).length) {
+        if (!hasPersistedRunMessage(singletonState) && (singletonState.content || streamError || liveToolResults(singletonState.toolCalls).length)) {
           const assistantMsg: AiChatMessage = {
             id: tempMsgId,
             sessionId: streamSessionId,
             role: 'assistant',
-            content: singletonState.content,
+            content: streamError ? `${singletonState.content}\n\n> ${streamError}` : singletonState.content,
             toolResults: liveToolResults(singletonState.toolCalls),
             createdAt: new Date().toISOString(),
           };
@@ -1140,7 +1448,7 @@ export function useAiChat(options?: {
           }
         };
 
-        if (isCurrentEpoch() && hasProcessData && streamSessionId) {
+        if (!singletonState.runId && !recovered && isCurrentEpoch() && hasProcessData && streamSessionId) {
           const processDataJson = JSON.stringify(legacyProcessData({
             plan: singletonState.plan,
             thinkingLog: [...singletonState.thinkingLog],
@@ -1154,11 +1462,77 @@ export function useAiChat(options?: {
 
         setTimeout(() => { if (isCurrentEpoch()) inputRef.current?.focus(); }, 100);
       },
+      recovered,
+      (run: ChatRunSnapshot) => {
+        if (!isCurrentEpoch() || activeStream !== singletonState) return;
+        if (!recovered || pendingTargetSubmission?.sessionId === run.sessionId) acceptTargetSubmission(run.sessionId);
+        singletonState.runId = run.runId;
+        singletonState.assistantMessageId = run.assistantMessageId;
+        streamError = (run as aiApi.RecoverableChatRun).error || (run.status === 'FAILED' ? t('common.error') : null);
+        if (run.status === 'FAILED' && attachedStreamRef.current === singletonState)
+          message.error(streamError || t('common.error'));
+        pendingRunStops.get(singletonState)?.();
+        pendingRunStops.delete(singletonState);
+      },
+      (run: aiApi.RecoverableChatRun) => {
+        if (!isCurrentEpoch() || activeStream !== singletonState) return;
+        singletonState.content = '';
+        singletonState.plan = null;
+        singletonState.thinkingLog = [];
+        singletonState.toolCalls = [];
+        singletonState.pendingApprovals = [];
+        singletonState.agent = '';
+        singletonState.stepDescription = '';
+        singletonState.stepIndex = -1;
+        singletonState.planId = undefined;
+        singletonState.planConfirmationStatus = undefined;
+        singletonState.reviewResult = undefined;
+        singletonState.parallelProgress = [];
+        singletonCheckpoints.clear();
+        if (!hasPersistedRunMessage(singletonState)) {
+          singletonState.content = run.content;
+          for (const event of run.presentationEvents || []) handleEvent(event);
+        }
+        notifyStream(singletonState);
+      },
     );
 
     singletonState.controller = controller;
     abortRef.current = controller;
-  }, [sessionEpoch, viewVersion, loading, currentSessionId, provider, model, enableTools, selectedTargetIds, loadSessions, resetStreamingUI, attachToActiveStream, messages, t]);
+  }, [sessionEpoch, viewVersion, loading, currentSessionId, activeWorkspaceClusterId, provider, model, enableTools, executionMode, selectedTargetIds, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream, messages, t]);
+
+  useLayoutEffect(() => {
+    recoverRunRef.current = (run, history) => {
+      if (run.sessionId === currentSessionIdRef.current) void doSend('', history, run);
+    };
+  }, [doSend]);
+
+  useEffect(() => {
+    if (currentSessionId && !isStreaming && 'acknowledgeChatSubmission' in aiApi) {
+      // Keep the association throughout the run, including same-session sends
+      // whose SESSION event does not change React state.
+      aiApi.acknowledgeChatSubmission(currentSessionId);
+    }
+  }, [currentSessionId, isStreaming]);
+
+  useEffect(() => {
+    if (!('recoverChatSubmission' in aiApi) || currentSessionIdRef.current || activeStream) return;
+    const epoch = getSessionEpoch();
+    const version = viewVersionRef.current;
+    let disposed = false;
+    const valid = () => !disposed && mountedRef.current && epoch === getSessionEpoch()
+      && version === viewVersionRef.current && !currentSessionIdRef.current && !activeStream;
+    void aiApi.recoverChatSubmission().then(run => {
+      if (!run || !valid()) return;
+      acceptTargetSubmission(run.sessionId);
+      currentSessionIdRef.current = run.sessionId;
+      setCurrentSessionId(run.sessionId);
+      recoverRunRef.current(run, []);
+    }).catch(error => {
+      if (valid()) message.error(error instanceof Error ? error.message : 'UNKNOWN');
+    });
+    return () => { disposed = true; };
+  }, [sessionEpoch]);
 
   const handleSend = useCallback(() => {
     doSend(inputValue.trim());
@@ -1175,11 +1549,14 @@ export function useAiChat(options?: {
   const handleStop = useCallback(() => {
     if (!activeStream || attachedStreamRef.current !== activeStream) return;
     const stoppedStream = activeStream;
+    const epoch = getSessionEpoch();
+    const finishStop = () => {
+    if (epoch !== getSessionEpoch() || activeStream !== stoppedStream) return;
     viewVersionRef.current++;
     stoppedStream.isStreaming = false;
     const msgId = Date.now() + 1;
     const stoppedMessages = [...stoppedStream.messages];
-    stoppedMessages.push({
+    if (!hasPersistedRunMessage(stoppedStream)) stoppedMessages.push({
         id: msgId, sessionId: stoppedStream.sessionId, role: 'assistant',
         toolResults: liveToolResults(stoppedStream.toolCalls),
         content: (stoppedStream.content || '') + '\n\n*[' + t('chat.stopped') + ']*',
@@ -1196,6 +1573,21 @@ export function useAiChat(options?: {
     notifyStream(stoppedStream);
     activeStream = null;
     stoppedStream.controller?.abort();
+    };
+    if (!('stopChatRun' in aiApi)) { finishStop(); return; }
+    if (stoppingStreams.has(stoppedStream)) return;
+    stoppingStreams.add(stoppedStream);
+    const requestStop = () => {
+    if (!stoppedStream.runId || epoch !== getSessionEpoch() || activeStream !== stoppedStream) return;
+    void aiApi.stopChatRun(stoppedStream.runId).then(res => {
+      if (res.code !== 200) throw new Error(res.message);
+      finishStop();
+    }).catch(() => {
+      if (epoch === getSessionEpoch() && activeStream === stoppedStream) message.error(t('common.error'));
+    }).finally(() => stoppingStreams.delete(stoppedStream));
+    };
+    if (stoppedStream.runId) requestStop();
+    else pendingRunStops.set(stoppedStream, requestStop);
   }, [currentSessionId, resetStreamingUI, t]);
 
   const handleSuggestedPrompt = useCallback((text: string) => {
@@ -1302,10 +1694,17 @@ export function useAiChat(options?: {
   return {
     token,
     sessions, currentSessionId, loadingSessions,
+    activeWorkspaceClusterId, setActiveWorkspaceClusterId,
     messages, loading,
     inputValue, setInputValue,
+    attachments, attachmentsUploading: attachments.some(item => item.status === 'uploading'),
+    handleAddAttachments, handleRemoveAttachment,
     provider, model, setModel, enableTools, setEnableTools,
+    executionMode, setExecutionMode,
+    agentKey, setAgentKey, agentOptions, defaultAgentKey, agentSettingsStatus,
     selectedTargetIds, setSelectedTargetIds, targetTreeData, loadingTargets, hosts, targetsStatus,
+    targetSelectionMode, resetTargetSelection, targetPersistence: targetSelection.persistence, setTargetPersistence,
+    targetPreferencesLoading: !!currentSessionId && !targetPreferencesLoaded,
     streamingContent, streamingPlan, streamingStepIndex,
     streamingThinkingLog, streamingAgent, streamingStepDescription,
     streamingToolCalls, isStreaming, pendingApprovals, approvalLoading,
@@ -1315,6 +1714,7 @@ export function useAiChat(options?: {
     messagesEndRef, inputRef,
     userScrolledUp, handleMessagesScroll, forceScrollToBottom,
     handleSelectSession, handleNewChat, handleDeleteSession,
+    reloadCurrentSessionHistory,
     handleProviderChange, handleCopyMessage, handleSend, handleRetry,
     handleStop, handleSuggestedPrompt, handleKeyDown,
     handleApprove, handleReject,

@@ -28,6 +28,7 @@ public class AgentServiceImpl implements AgentService {
     private final MetricSnapshotRepository metricSnapshotRepository;
     private final HostIdentityService hostIdentityService;
     private final AgentCredentialGenerationValidator credentialValidator;
+    private final com.easyshell.server.service.AgentCredentialGate credentialGate;
 
     @Override
     @Transactional
@@ -69,9 +70,19 @@ public class AgentServiceImpl implements AgentService {
     }
 
     @Override
-    @Transactional
+    @Deprecated
     public void heartbeat(AgentHeartbeatRequest request, String remoteIp) {
-        hostIdentityService.lock(request.getAgentId());
+        throw new BusinessException(401, "Agent credential context required");
+    }
+
+    @Override
+    @Transactional
+    public void heartbeat(AgentHeartbeatRequest request, String remoteIp,
+                          com.easyshell.server.security.AgentCredentialContext credential) {
+        if (credential == null || !credential.agentId().equals(request.getAgentId())) {
+            throw new BusinessException(403, "Agent token does not match agentId");
+        }
+        credentialGate.lockCurrent(credential);
         Agent agent = agentRepository.findById(request.getAgentId())
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + request.getAgentId()));
 

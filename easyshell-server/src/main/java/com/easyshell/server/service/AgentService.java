@@ -11,7 +11,12 @@ public interface AgentService {
 
     Agent register(AgentRegisterRequest request, String remoteIp);
 
+    /** No implicit legacy/HTTP bypass: callers must supply server-authenticated credential details. */
+    @Deprecated
     void heartbeat(AgentHeartbeatRequest request, String remoteIp);
+
+    void heartbeat(AgentHeartbeatRequest request, String remoteIp,
+                   com.easyshell.server.security.AgentCredentialContext credential);
 
     Optional<Agent> findById(String agentId);
 

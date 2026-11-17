@@ -26,7 +26,10 @@ public enum PushOutcome {
     NO_TARGETS,
 
     /** 推送已尝试，但所有目标都返回 false 或抛错 */
-    PUSH_FAILED;
+    PUSH_FAILED,
+
+    /** Transport may have sent; never automatically retry. */
+    UNKNOWN;
 
     /** output_json 里对外的稳定原因码（小写蛇形） */
     public String code() {

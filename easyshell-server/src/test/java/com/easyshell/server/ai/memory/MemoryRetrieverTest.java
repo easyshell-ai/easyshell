@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("MemoryRetriever — long-term memory retrieval")
@@ -43,6 +44,7 @@ class MemoryRetrieverTest {
 
     private void enableMemory() {
         when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
+        lenient().when(summaryRepository.count()).thenReturn(1L);
         lenient().when(configService.getInt(eq("ai.memory.retrieval-top-k"), anyInt())).thenReturn(5);
         lenient().when(configService.getDouble(eq("ai.memory.similarity-threshold"), anyDouble())).thenReturn(0.7);
         lenient().when(configService.getDouble(eq("ai.memory.token-budget-ratio"), anyDouble())).thenReturn(0.15);
@@ -64,6 +66,15 @@ class MemoryRetrieverTest {
     void blankMessage_returnsNull() {
         when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
         assertThat(retriever.retrieveRelevantMemory(1L, "   ")).isNull();
+    }
+
+    @Test
+    void emptyMemoryStore_doesNotRequestQueryEmbedding() {
+        enableMemory();
+        when(summaryRepository.count()).thenReturn(0L);
+
+        assertThat(retriever.retrieveRelevantMemory(1L, "restart nginx")).isNull();
+        verifyNoInteractions(vectorStore);
     }
 
     @Test

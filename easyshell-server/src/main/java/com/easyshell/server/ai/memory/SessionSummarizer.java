@@ -22,10 +22,10 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -42,12 +42,15 @@ public class SessionSummarizer {
     private final SopExtractor sopExtractor;
     private final com.easyshell.server.ai.security.AiSessionAccess sessionAccess;
     private final com.easyshell.server.ai.security.AiLegacySessionWriter legacyWriter;
+    private final AiBackgroundTasks backgroundTasks;
 
     @Autowired(required = false)
     @Lazy
     private VectorStore vectorStore;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    // The persisted existence check alone does not protect overlapping async triggers.
+    private final Set<String> summarizingSessions = ConcurrentHashMap.newKeySet();
     private static final Pattern JSON_BLOCK_PATTERN =
             Pattern.compile("```(?:json)?\\s*\\n?(.*?)\\n?\\s*```", Pattern.DOTALL);
 
@@ -69,8 +72,15 @@ public class SessionSummarizer {
             Return ONLY the JSON, no other text.
             """;
 
-    @Async
     public void summarizeSession(String sessionId, Long userId) {
+        backgroundTasks.submit("summary", sessionId, () -> summarizeInBackground(sessionId, userId));
+    }
+
+    private void summarizeInBackground(String sessionId, Long userId) {
+        if (sessionId == null || !summarizingSessions.add(sessionId)) {
+            log.debug("[Memory] Summarization already in progress for session {}", sessionId);
+            return;
+        }
         log.info("[Memory] Starting summarization for session {} (user={})", sessionId, userId);
         try {
             if (!configService.getBoolean("ai.memory.enabled", true)) {
@@ -164,8 +174,7 @@ public class SessionSummarizer {
                     vectorStore.add(List.of(doc));
                     log.info("[Memory] Stored embedding for session {}", sessionId);
                 } catch (Exception vecEx) {
-                    log.warn("[Memory] VectorStore failed for session {}, saving summary without embedding: {}",
-                            sessionId, vecEx.getMessage());
+                    AiBackgroundTasks.logFailure("embedding-add", sessionId, vecEx);
                 }
             } else {
                 log.warn("[Memory] VectorStore not available, saving summary without embedding for session {}", sessionId);
@@ -176,11 +185,13 @@ public class SessionSummarizer {
             try {
                 sopExtractor.tryExtractFromSession(sessionId);
             } catch (Exception sopEx) {
-                log.warn("SOP extraction failed for session {}: {}", sessionId, sopEx.getMessage());
+                AiBackgroundTasks.logFailure("sop-submit", sessionId, sopEx);
             }
 
         } catch (Exception e) {
-            log.error("[Memory] Failed to summarize session {}: {}", sessionId, e.getMessage(), e);
+            AiBackgroundTasks.logFailure("summary", sessionId, e);
+        } finally {
+            summarizingSessions.remove(sessionId);
         }
     }
 

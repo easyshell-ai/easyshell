@@ -16,6 +16,8 @@
 .workspace-sider .sidebar-header > div .anticon { color: var(--es-color-primary-text) !important; }
 .workspace-sider .sidebar-footer > div { background: transparent !important; border: 0 !important; text-align: start !important; }
 .workspace-header-title { font-weight: 500; color: var(--es-color-text-secondary); }
+.workspace-sidebar-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px max(8px, env(safe-area-inset-bottom)); font-size: 0.75rem; flex-shrink: 0; }
+.workspace-settings-button { min-width: 40px; min-height: 40px; }
 .workspace-chat-content { padding: 0; overflow: hidden; }
 .workspace-chat-content > .es-content { max-width: none; height: 100%; }
 .workspace-chat-content .ai-chat-container { height: 100%; }
@@ -23,6 +25,7 @@
 .workspace-layout { min-height: 100dvh !important; }
 .workspace-layout .main-layout-content { height: calc(100dvh - var(--es-header-height)); }
 @media (max-width: 767px) {
+  .workspace-settings-button { min-width: 44px; min-height: 44px; }
   .es-header-control { min-width: 40px; min-height: 40px; }
   .workspace-menu .ant-menu-item, .workspace-menu .ant-menu-submenu-title { min-height: 44px; line-height: 44px; }
   .workspace-chat-content { min-height: 0; }
