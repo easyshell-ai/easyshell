@@ -62,6 +62,11 @@ public class AiChatSubmissionService {
             var run = chat.startRun(frozen, userId, sourceIp);
             submissions.associate(userId, keyDigest, requestDigest, run.runId(), run.sessionId());
             return new Result("ASSOCIATED", false, run.runId(), run.sessionId(), run);
+        } catch (com.easyshell.server.ai.security.ChatAdmissionRejection rejected) {
+            // Deterministic, side-effect-free admission rejection: release the claim so the
+            // caller sees the real error instead of an ambiguous UNKNOWN that looks retryable.
+            submissions.release(userId, keyDigest, requestDigest);
+            throw rejected;
         } catch (RuntimeException uncertain) {
             // Startup or association commit may already have taken effect. Never release or redispatch.
             return unknown();

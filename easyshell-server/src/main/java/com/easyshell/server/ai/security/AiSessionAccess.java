@@ -155,7 +155,7 @@ public class AiSessionAccess {
     /** User admission only: delegated children remain readable and writable by trusted internal producers. */
     public static void requireUserWritable(AiChatSession session) {
         if (session.getParentSessionId() != null) {
-            throw new BusinessException(409, "Child session is read-only");
+            throw new ChatAdmissionRejection(409, "Child session is read-only");
         }
     }
 
@@ -165,10 +165,10 @@ public class AiSessionAccess {
     }
 
     public static void requireLegacyWritable(AiChatSession session) {
-        if (!isLegacyWritable(session)) throw new BusinessException(409, "Legacy session operation unavailable");
+        if (!isLegacyWritable(session)) throw new ChatAdmissionRejection(409, "Legacy session operation unavailable");
     }
 
     private BusinessException unavailable() {
-        return new BusinessException(409, "Resource agent conversation is not available");
+        return new ChatAdmissionRejection(409, "Resource agent conversation is not available");
     }
 }

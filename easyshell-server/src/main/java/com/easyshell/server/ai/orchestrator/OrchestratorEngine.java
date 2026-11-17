@@ -1065,7 +1065,8 @@ public class OrchestratorEngine {
         String lastUserMsg = extractLastUserMessage(messages);
         if (lastUserMsg == null) return null;
 
-        ToolCallback[] plannerCallbacks = filterToolsByPermissions(allCallbacks, planner.getPermissions());
+        ToolCallback[] plannerCallbacks = com.easyshell.server.ai.context.PlanToolPolicy.planning(
+                filterToolsByPermissions(allCallbacks, planner.getPermissions()));
         Map<String, ToolCallback> plannerToolMap = buildToolMap(plannerCallbacks);
 
         List<Message> plannerMessages = new ArrayList<>();

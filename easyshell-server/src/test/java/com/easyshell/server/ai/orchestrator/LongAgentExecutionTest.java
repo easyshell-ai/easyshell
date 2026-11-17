@@ -45,20 +45,28 @@ class LongAgentExecutionTest {
     }
 
     private ToolCallback callback() {
+        return callback("progress");
+    }
+
+    private ToolCallback callback(String name) {
         var callback = mock(ToolCallback.class);
-        when(callback.getToolDefinition()).thenReturn(ToolDefinition.builder().name("progress")
+        when(callback.getToolDefinition()).thenReturn(ToolDefinition.builder().name(name)
                 .description("Complete another unit of work").inputSchema("{\"type\":\"object\"}").build());
         when(callback.call(anyString())).thenReturn("unit completed");
         return callback;
     }
 
     private ChatModel progressingModel(int tools, String result) {
+        return progressingModel(tools, result, "progress");
+    }
+
+    private ChatModel progressingModel(int tools, String result, String toolName) {
         var model = mock(ChatModel.class);
         var round = new AtomicInteger();
         when(model.stream(any(Prompt.class))).thenAnswer(call -> {
             int current = round.incrementAndGet();
             var output = current <= tools ? AssistantMessage.builder().content("").toolCalls(List.of(
-                    new AssistantMessage.ToolCall("call-" + current, "function", "progress", "{}"))).build()
+                    new AssistantMessage.ToolCall("call-" + current, "function", toolName, "{}"))).build()
                     : new AssistantMessage(result);
             return Flux.just(new ChatResponse(List.of(new Generation(output))));
         });
@@ -101,11 +109,11 @@ class LongAgentExecutionTest {
         var resolver = mock(com.easyshell.server.ai.agent.AgentExecutionResolver.class);
         when(resolver.delegation("planner", null)).thenReturn(definition);
         engine.setAgentExecutionResolver(resolver);
-        var model = progressingModel(35, "```json\n{}\n```");
+        var model = progressingModel(35, "```json\n{}\n```", "getTaskStatus");
         var models = (com.easyshell.server.ai.service.ChatModelFactory) ReflectionTestUtils.getField(engine, "chatModelFactory");
         when(models.resolveModel(null, null)).thenReturn(
                 new com.easyshell.server.ai.service.ChatModelFactory.ResolvedModel(model, "openai", "test-model"));
-        var callback = callback();
+        var callback = callback("getTaskStatus");
         var request = new OrchestratorRequest();
         request.setRun(new OrchestrationRun());
         request.getRun().call(() -> ReflectionTestUtils.invokeMethod(engine, "generatePlan", model,

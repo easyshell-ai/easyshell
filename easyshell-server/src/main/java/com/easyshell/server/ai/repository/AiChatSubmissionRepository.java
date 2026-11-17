@@ -49,4 +49,11 @@ public class AiChatSubmissionRepository {
             }
         });
     }
+
+    /** Release only an unassociated claim for a deterministic pre-dispatch rejection. */
+    public void release(Long userId, String keyDigest, String requestDigest) {
+        transaction.executeWithoutResult(status -> jdbc.update(
+                "DELETE FROM ai_chat_submission WHERE user_id=? AND key_digest=? AND request_digest=? AND state='UNKNOWN'",
+                userId, keyDigest, requestDigest));
+    }
 }

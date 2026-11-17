@@ -87,6 +87,20 @@ class AiChatSubmissionServiceTest {
         verify(chat, times(1)).startRun(any(), anyLong(), anyString());
     }
 
+    @Test void deterministicAdmissionRejectionIsSurfacedAndReleasesClaim() {
+        doThrow(new com.easyshell.server.ai.security.ChatAdmissionRejection(409, "Child session is read-only"))
+                .when(chat).startRun(any(), anyLong(), anyString());
+        assertThatThrownBy(() -> service.submit(request(), 1L, KEY, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(409);
+                    assertThat(e.getMessage()).isEqualTo("Child session is read-only");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_submission", Integer.class)).isZero();
+        assertThatThrownBy(() -> service.lookup(1L, KEY))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
+        verify(chat, times(1)).startRun(any(), anyLong(), anyString());
+    }
+
     @Test void uncertainStartupRemainsUnknownAcrossRecreationAndNeverRedispatches() {
         doThrow(new IllegalStateException(KEY)).when(chat).startRun(any(), anyLong(), anyString());
         assertThat(service.submit(request(), 1L, KEY, "ip").status()).isEqualTo("UNKNOWN");

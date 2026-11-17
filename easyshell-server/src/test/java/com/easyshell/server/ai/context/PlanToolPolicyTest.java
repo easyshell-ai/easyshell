@@ -41,4 +41,18 @@ class PlanToolPolicyTest {
         assertThat(PlanToolPolicy.register(ChatExecutionMode.BUILD, PlanToolPolicy.Origin.SCOPED_OPERATIONS,
                 callbacks)).isSameAs(callbacks);
     }
+
+    @Test void planningNeverGrantsDispatchDelegationOrUnreviewedTools() {
+        var read = callback("getTaskStatus");
+        var readHost = callback("listHosts");
+        var dispatch = callback("executeScript");
+        var create = callback("createTask");
+        var delegate = callback("delegateTask");
+        var future = callback("futureReadTool");
+        assertThat(PlanToolPolicy.planning(new ToolCallback[]{read, readHost, dispatch, create, delegate, future}))
+                .containsExactly(read, readHost);
+        verify(dispatch, never()).call(anyString());
+        verify(create, never()).call(anyString());
+        verify(delegate, never()).call(anyString());
+    }
 }

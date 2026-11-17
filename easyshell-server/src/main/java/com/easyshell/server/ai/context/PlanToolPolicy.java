@@ -3,6 +3,7 @@ package com.easyshell.server.ai.context;
 import org.springframework.ai.tool.ToolCallback;
 
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
@@ -36,6 +37,32 @@ public final class PlanToolPolicy {
 
         private final Set<String> allowed;
         Origin(String... allowed) { this.allowed = Set.of(allowed); }
+    }
+
+    /**
+     * Planning is analysis, never execution: the planner may inspect facts but must not dispatch,
+     * mutate, or spawn a child that could inherit BUILD. The allowlist is server-owned; a tool
+     * added later stays unavailable until it is explicitly reviewed here.
+     */
+    private static final Set<String> PLANNING_ALLOWED = planningAllowlist();
+
+    private static Set<String> planningAllowlist() {
+        Set<String> names = new LinkedHashSet<>();
+        for (Origin origin : new Origin[] {
+                Origin.HOSTS, Origin.HOST_TAGS, Origin.MONITORING, Origin.AUDIT,
+                Origin.TASKS, Origin.SCRIPTS, Origin.CLUSTERS, Origin.SCHEDULES,
+                Origin.SCOPED_READ, Origin.SCOPED_OPERATIONS,
+                Origin.TIME, Origin.CALCULATOR, Origin.TEXT, Origin.DATA, Origin.ENCODING,
+                Origin.WEB_FETCH, Origin.WEB_SEARCH, Origin.KNOWLEDGE }) {
+            names.addAll(origin.allowed);
+        }
+        return Set.copyOf(names);
+    }
+
+    public static ToolCallback[] planning(ToolCallback[] callbacks) {
+        return Arrays.stream(callbacks)
+                .filter(callback -> PLANNING_ALLOWED.contains(callback.getToolDefinition().name()))
+                .toArray(ToolCallback[]::new);
     }
 
     public static ToolCallback[] register(ChatExecutionMode mode, Origin origin, ToolCallback[] callbacks) {
