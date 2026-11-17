@@ -1,13 +1,32 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Collapse, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, Button, Space, Spin, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getActualUsage, type UsageReport } from '../../../api/usage';
 import type { SessionApproval } from '../../../api/ai';
 import type { AiChatSession, AiToolCall } from '../../../types';
-import { ToolCallView } from './components';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
 const DAY_MS = 86_400_000;
+
+function shellCommand(toolArgs: string): string {
+  try {
+    const parsed = JSON.parse(toolArgs);
+    const command = parsed?.scriptContent ?? parsed?.command ?? parsed?.cmd;
+    return typeof command === 'string' ? command : '';
+  } catch {
+    return '';
+  }
+}
+
+function toolResultStatus(result?: string): string {
+  if (!result) return 'running';
+  try {
+    const parsed = JSON.parse(result);
+    return typeof parsed?.status === 'string' ? parsed.status : 'done';
+  } catch {
+    return 'done';
+  }
+}
 
 export default function SessionInfoPanel({ session, sessionId, isStreaming, toolCalls = [], approvals = [], approvalLoading,
   onApprove, onReject }: {
@@ -67,7 +86,8 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
     </div>
     <div className="workspace-info-block">
       <Typography.Text strong>{t('workspace.usage', { defaultValue: '用量' })}</Typography.Text>
-      {usageError ? <Alert type="warning" showIcon title={t('workspace.usageUnavailable', { defaultValue: '用量暂不可用' })} />
+      {!sessionId ? <Typography.Text type="secondary">{t('workspace.usageNoSession', { defaultValue: '发送消息后显示用量' })}</Typography.Text>
+        : usageError ? <Alert type="warning" showIcon title={t('workspace.usageUnavailable', { defaultValue: '用量暂不可用' })} />
         : !report ? <Spin size="small" /> : <>
           <div className="workspace-info-grid">
             <div><span>{t('workspace.usageCalls', { defaultValue: '调用' })}</span><strong>{number(report.totals.calls)}</strong></div>
@@ -79,17 +99,24 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
         </>}
     </div>
     <div className="workspace-info-block">
-      <Typography.Text strong>{t('workspace.liveTools', { defaultValue: '执行中的工具' })}</Typography.Text>
-      {toolCalls.length === 0 ? <Typography.Text type="secondary">{t('workspace.noLiveTools', { defaultValue: '暂无执行中的工具' })}</Typography.Text>
-        : <Collapse size="small" items={[{
-          key: 'live-tools',
-          label: `${t('workspace.toolExecutions', { defaultValue: '工具执行' })} · ${toolCalls.length}`,
-          children: <div style={{ maxHeight: 260, overflowY: 'auto' }}>
-            {toolCalls.slice(-10).map((call, index) => <ToolCallView key={`${call.toolCallId || index}`} active={call.toolResult === undefined}
-              toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
-              toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)} />)}
-          </div>,
-        }]} />}
+      <Typography.Text strong>{t('workspace.liveShell', { defaultValue: '执行中的 Shell' })}</Typography.Text>
+      {toolCalls.filter(call => shellCommand(call.toolArgs)).length === 0 ? <Typography.Text type="secondary">{t('workspace.noLiveShell', { defaultValue: '暂无执行中的 Shell' })}</Typography.Text>
+        : <div className="workspace-shell-list">
+          {toolCalls.filter(call => shellCommand(call.toolArgs)).slice(-8).map((call, index) => {
+            const command = shellCommand(call.toolArgs);
+            const status = toolResultStatus(call.toolResult);
+            return <div key={`${call.toolCallId || index}`} className="workspace-shell-item">
+              <div className="workspace-shell-meta">
+                <span>{call.toolName}</span>
+                <Tag color={status === 'running' ? 'processing' : status === 'DISPATCHED' ? 'warning' : 'default'}>
+                  {status === 'running' ? t('workspace.toolRunning', { defaultValue: '执行中' }) : status}
+                </Tag>
+              </div>
+              {command ? <pre className="workspace-shell-command">{maskChatSecrets(command)}</pre>
+                : <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('workspace.shellNoCommand', { defaultValue: '该工具没有可展示的 shell 命令' })}</Typography.Text>}
+            </div>;
+          })}
+        </div>}
     </div>
     <div className="workspace-info-block">
       <Typography.Text strong>{t('workspace.pendingApprovals', { defaultValue: '待审批' })}</Typography.Text>

@@ -70,6 +70,10 @@ export function getChatMessages(sessionId: string): Promise<ApiResponse<AiChatMe
   return request.get(`/v1/ai/chat/sessions/${sessionId}/messages`);
 }
 
+export function getChatTrace(sessionId: string): Promise<ApiResponse<import('../types').ChatTraceEntry[]>> {
+  return request.get(`/v1/ai/chat/sessions/${sessionId}/trace`);
+}
+
 export function deleteChatSession(sessionId: string): Promise<ApiResponse<null>> {
   return request.delete(`/v1/ai/chat/sessions/${sessionId}`);
 }

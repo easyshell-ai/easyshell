@@ -4,7 +4,7 @@ import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { getTaskDetail } from '../../../api/task';
 import type { TaskDetail } from '../../../types';
 import { useTranslation } from 'react-i18next';
-import { Button, Collapse, Tag, Tooltip, theme } from 'antd';
+import { Button, Tag, Tooltip, theme } from 'antd';
 import {
   CheckCircleOutlined,
   ClockCircleOutlined,
@@ -17,6 +17,7 @@ import {
   DesktopOutlined,
   AuditOutlined,
   ReloadOutlined,
+  CaretRightOutlined,
 } from '@ant-design/icons';
 import type { ApprovalRequest } from './types';
 import type { ExecutionPlan } from '../../../types';
@@ -109,70 +110,30 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
 export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolResult?: string; active?: boolean; trustedWorkflowDraftResult?: unknown }> = ({ toolName, toolArgs, toolResult, active = false, trustedWorkflowDraftResult }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
+  const [open, setOpen] = useState(false);
   const isComplete = toolResult !== undefined;
-  return (
-    <>
+  const status = isComplete ? t('components.toolCall.received') : active ? t('workspace.toolRunning', { defaultValue: '执行中' }) : t('components.toolCall.noResult');
+  return <>
     {trustedWorkflowDraftResult !== undefined && <WorkflowDraftResultCard trustedWorkflowDraftResult={trustedWorkflowDraftResult} />}
-    <Collapse
-      size="small"
-      style={{ marginBottom: 6, border: `1px solid ${token.colorBorder}`, overflow: 'hidden', width: '100%' }}
-      items={[{
-        key: '1',
-        label: (
-          <span style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <ThunderboltOutlined style={{ color: token.colorTextSecondary }} />
-            <span style={{ fontFamily: "'SFMono-Regular', Consolas, monospace", fontWeight: 500 }}>{toolName}</span>
-            {isComplete ? (
-              <span style={{ color: token.colorTextSecondary, marginLeft: 'auto' }}>{t('components.toolCall.received')}</span>
-            ) : active ? (
-              <SyncOutlined spin style={{ color: token.colorPrimary, marginLeft: 'auto' }} />
-            ) : <span style={{ color: token.colorTextSecondary, marginLeft: 'auto' }}>{t('components.toolCall.noResult')}</span>}
-          </span>
-        ),
-        children: (
-          <div style={{ fontSize: 12 }}>
-            {toolArgs && (
-              <div style={{ marginBottom: toolResult ? 8 : 0 }}>
-                <div style={{ color: token.colorTextTertiary, marginBottom: 2 }}>{t('components.toolCall.params')}</div>
-                <pre style={{
-                  background: token.colorFillTertiary,
-                  color: token.colorText,
-                  padding: 8,
-                  borderRadius: 4,
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                  margin: 0,
-                  overflowX: 'auto',
-                  maxHeight: 120,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-all',
-                }}>{maskChatSecrets(toolArgs)}</pre>
-              </div>
-            )}
-            {toolResult !== undefined && (
-              <div>
-                <div style={{ color: token.colorTextTertiary, marginBottom: 2 }}>{t('components.toolCall.result')}</div>
-                <pre style={{
-                  background: token.colorFillTertiary,
-                  color: token.colorText,
-                  padding: 8,
-                  borderRadius: 4,
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                  margin: 0,
-                  overflowX: 'auto',
-                  maxHeight: 200,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-all',
-                }}>{maskChatSecrets(toolResult)}</pre>
-              </div>
-            )}
-          </div>
-        ),
-      }]}
-    />
-    </>
-  );
+    <div className="tool-call">
+      <button type="button" className="workspace-disclosure tool-call-header" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
+        <ThunderboltOutlined style={{ color: token.colorTextTertiary }} />
+        <code>{toolName}</code>
+        <span className="tool-call-status">{active && !isComplete ? <SyncOutlined spin style={{ color: token.colorPrimary }} /> : status}</span>
+      </button>
+      {open && <div className="tool-call-body">
+        {toolArgs && <div style={{ marginBottom: toolResult ? 8 : 0 }}>
+          <div className="tool-call-label">{t('components.toolCall.params')}</div>
+          <pre>{maskChatSecrets(toolArgs)}</pre>
+        </div>}
+        {toolResult !== undefined && <div>
+          <div className="tool-call-label">{t('components.toolCall.result')}</div>
+          <pre>{maskChatSecrets(toolResult)}</pre>
+        </div>}
+      </div>}
+    </div>
+  </>;
 };
 
 export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {

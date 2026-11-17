@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button, Input, Spin, Empty, Popconfirm, Tooltip, Dropdown, Modal, message, theme } from 'antd';
 import { PlusOutlined, DeleteOutlined, SearchOutlined, FolderOutlined, MoreOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { AiChatSession } from '../../../types';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { readRecentSessionIds, subscribeRecentSessions } from '../../../utils/recentSessions';
 import { exportSessionMarkdown } from '../../../utils/sessionExport';
 import './chat-workspace.css';
 
@@ -41,6 +42,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const [renameTarget, setRenameTarget] = useState<AiChatSession | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [limits, setLimits] = useState<Record<string, number>>({});
+  const [recentIds, setRecentIds] = useState<string[]>(() => readRecentSessionIds());
+  useEffect(() => subscribeRecentSessions(() => setRecentIds(readRecentSessionIds())), []);
   const DEFAULT_SESSION_LIMIT = 5;
   const limited = (key: string, list: AiChatSession[]) => {
     const currentIndex = currentSessionId ? list.findIndex(session => session.id === currentSessionId) : -1;
@@ -61,6 +64,9 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const roots = sessions.filter(session => !isChild(session));
   const activeRoots = roots.filter(session => !session.archivedAt);
   const archivedRoots = roots.filter(session => !!session.archivedAt);
+  const recentSet = new Set(recentIds);
+  const recentSessions = recentIds.map(id => activeRoots.find(session => session.id === id))
+    .filter((session): session is AiChatSession => !!session);
   const isRunning = (session: AiChatSession) => {
     if (workspaceStatusState === 'error') return false;
     if (!workspaceStatus) return runningSessionIds.includes(session.id);
@@ -68,7 +74,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     return status ? status.active === true : runningSessionIds.includes(session.id);
   };
   // Children stay reachable from the transcript's child panel, never as ordinary project roots.
-  const runningSessions = activeRoots.filter(session => isRunning(session) && matches(session));
+  const visibleRecentSessions = recentSessions.filter(matches);
   const renderSession = (session: AiChatSession, archived = false) => (
     <div key={session.id} className="workspace-session" style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius }}>
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
@@ -95,7 +101,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     </div>
   );
   const sessionGroups = (groups ?? [{ key: 'global', title: t('workspace.globalSessions'), sessions: roots }])
-    .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt && !isRunning(session)) }));
+    .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt
+      && !recentSet.has(session.id)) }));
   return (
     <div className="ai-chat-sidebar workspace-sidebar" style={{ background: token.colorBgLayout, borderRight: `1px solid ${token.colorBorderSecondary}` }}>
       <div className="workspace-sidebar-header">
@@ -105,9 +112,9 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           placeholder={t('workspace.searchSessions', { defaultValue: '搜索会话' })} style={{ marginTop: token.marginSM }} />
       </div>
       <div className="ai-chat-sidebar-list">
-        {runningSessions.length > 0 && <section aria-label={t('workspace.inProgress')}>
+        {visibleRecentSessions.length > 0 && <section aria-label={t('workspace.inProgress')}>
           <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.inProgress')}</div>
-          {runningSessions.map(session => renderSession(session))}
+          {visibleRecentSessions.slice(0, 5).map(session => renderSession(session))}
         </section>}
         {children}
         {workspaceStatusState === 'error' && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}

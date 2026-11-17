@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import WorkspaceSidebar from './WorkspaceSidebar';
+import { markRecentSession } from '../../../utils/recentSessions';
 import type { ComponentProps } from 'react';
 import type { WorkspaceSessionStatus } from '../../../api/workspaceStatus';
 
@@ -8,6 +9,7 @@ import type { WorkspaceSessionStatus } from '../../../api/workspaceStatus';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({
   t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key,
 }) }));
+beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
 function props(): ComponentProps<typeof WorkspaceSidebar> {
@@ -81,7 +83,8 @@ it('only shows in-progress conversations supplied by real runtime state and remo
   const view = render(<WorkspaceSidebar {...input} />);
   expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
   expect(screen.queryByRole('button', { name: /旧版记录|Legacy history/ })).toBeNull();
-  view.rerender(<WorkspaceSidebar {...input} runningSessionIds={['direct', 'unknown']} />);
+  markRecentSession('direct');
+  view.rerender(<WorkspaceSidebar {...input} />);
   const running = screen.getByRole('region', { name: 'workspace.inProgress' });
   fireEvent.click(within(running).getByRole('button', { name: /Direct conversation/ }));
   expect(input.onSelectSession).toHaveBeenCalledWith('direct');
@@ -115,7 +118,8 @@ function status(sessionId: string, changes: Partial<WorkspaceSessionStatus> = {}
 it('uses global authoritative activity, deduplicates roots, and hides delegated children from project groups', () => {
   const input = props();
   input.sessions.push({ ...input.sessions[0], id: 'child', parentSessionId: 'direct', title: 'Delegated task', workspaceClusterId: 42 });
-  render(<WorkspaceSidebar {...input} runningSessionIds={['global']} workspaceStatusState="ready"
+  markRecentSession('direct');
+  render(<WorkspaceSidebar {...input} workspaceStatusState="ready"
     workspaceStatus={{ serverTime: 'now', sessions: [status('global'), status('direct', {
       active: true, activeDescendantCount: 1, aggregateRunStatus: 'RUNNING',
     }), status('child', { parentSessionId: 'direct', runStatus: 'RUNNING', finalized: false, active: true, aggregateRunStatus: 'RUNNING' })] }} />);

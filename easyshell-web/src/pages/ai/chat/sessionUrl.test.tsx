@@ -46,7 +46,7 @@ vi.mock('../../../api/request', () => ({
   },
 }));
 vi.mock('../../../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: state.mobile }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }), initReactI18next: { type: '3d', init: () => {} } }));
 vi.mock('../../../hooks/useAiChat', () => ({
   useAiChat: (options: unknown) => {
     state.admission = options;

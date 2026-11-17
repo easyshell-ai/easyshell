@@ -1,6 +1,6 @@
 import React, { useState, useCallback } from 'react';
-import { Button, Collapse, Tag, Tooltip, theme } from 'antd';
-import { CopyOutlined, CheckOutlined, EyeOutlined, ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
+import { Button, Tag, Tooltip, theme } from 'antd';
+import { CopyOutlined, CheckOutlined, EyeOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
 import MessageAttachments from '../../../components/conversation/MessageAttachments';
@@ -64,40 +64,36 @@ const StreamingToolGroup: React.FC<{
   results: Map<string, unknown>;
 }> = ({ calls, results }) => {
   const { t } = useTranslation();
-  const { token } = theme.useToken();
+  const [open, setOpen] = useState(false);
   if (calls.length === 0) return null;
   const seen = new Set<string>();
   const pending = calls.some(call => call.toolResult === undefined);
-  return <Collapse
-    size="small"
-    style={{ marginBottom: 8, border: `1px solid ${token.colorBorder}`, overflow: 'hidden' }}
-    items={[{
-      key: 'tools',
-      label: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-        <span>{t('workspace.toolExecutions', { defaultValue: '工具执行' })}</span>
-        <Tag>{calls.length}</Tag>
-        <span style={{ color: token.colorTextTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {Array.from(new Set(calls.map(call => call.toolName))).slice(0, 3).join(' · ')}
-        </span>
-        {pending && <Tag color="processing">{t('workspace.toolRunning', { defaultValue: '执行中' })}</Tag>}
-      </span>,
-      children: <div style={{ maxHeight: 320, overflowY: 'auto', paddingTop: 4 }}>
-        {calls.map((call, index) => {
-          const result = call.toolCallId && !seen.has(call.toolCallId) ? results.get(call.toolCallId) : undefined;
-          if (result && call.toolCallId) seen.add(call.toolCallId);
-          return <ToolCallView key={`${call.toolCallId || index}`} active={call.toolResult === undefined}
-            toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
-            toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
-            trustedWorkflowDraftResult={result} />;
-        })}
-      </div>,
-    }]}
-  />;
+  return <div className="workspace-tool-group">
+    <button type="button" className="workspace-disclosure" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
+      <span>{t('workspace.toolExecutions', { defaultValue: '工具执行' })}</span>
+      <Tag>{calls.length}</Tag>
+      <span className="workspace-disclosure-summary">
+        {Array.from(new Set(calls.map(call => call.toolName))).slice(0, 3).join(' · ')}
+      </span>
+      {pending && <Tag color="processing">{t('workspace.toolRunning', { defaultValue: '执行中' })}</Tag>}
+    </button>
+    {open && <div className="workspace-tool-list">
+      {calls.map((call, index) => {
+        const result = call.toolCallId && !seen.has(call.toolCallId) ? results.get(call.toolCallId) : undefined;
+        if (result && call.toolCallId) seen.add(call.toolCallId);
+        return <ToolCallView key={`${call.toolCallId || index}`} active={call.toolResult === undefined}
+          toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
+          toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
+          trustedWorkflowDraftResult={result} />;
+      })}
+    </div>}
+  </div>;
 };
 
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
-  messages, loading, processDataMap, streamingContent, streamingPlan, streamingStepIndex,
+  messages, loading, streamingContent, streamingPlan, streamingStepIndex,
   streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls,
   pendingApprovals, approvalLoading, planConfirmationStatus, reviewResult, parallelProgress,
   planConfirmLoading, currentSessionId, messagesEndRef, userScrolledUp,
@@ -166,7 +162,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
                 {(msg.role === 'assistant' || msg.role === 'user') && (
                   <div className="workspace-message-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {msg.role === 'assistant' && processDataMap[msg.id] && (
+                    {msg.role === 'assistant' && (
                       <Tooltip title={t('chat.viewProcess')}>
                         <Button type="text" size="small" aria-label={t('chat.viewProcess')} icon={<EyeOutlined />} onClick={() => onViewProcess(msg.id)} style={{ color: token.colorTextSecondary }} />
                       </Tooltip>

@@ -106,7 +106,14 @@
     "pickColor": "Pick a custom color",
     "invalidColor": "Enter a valid HEX color, such as #2563eb. Your previous color is still active.",
     "colorHelp": "Use a 3- or 6-digit HEX color. Interface shades adjust for readable contrast.",
-    "colors": { "coral": "Coral", "blue": "Blue", "teal": "Teal", "violet": "Violet", "rose": "Rose", "amber": "Amber" }
+    "colors": {
+      "coral": "Coral",
+      "blue": "Blue",
+      "teal": "Teal",
+      "violet": "Violet",
+      "rose": "Rose",
+      "amber": "Amber"
+    }
   },
   "workspace": {
     "targetRefs": {
@@ -225,6 +232,12 @@
     },
     "searchSessions": "Search conversations",
     "loadMore": "Load more",
+    "liveShell": "Live shell",
+    "noLiveShell": "No live shell execution",
+    "shellNoCommand": "This tool has no shell command to show",
+    "viewSessionProcess": "View conversation process",
+    "resizeSidebar": "Resize sidebar",
+    "resizeInfo": "Resize info panel",
     "toolExecutions": "Tool executions",
     "toolRunning": "Running",
     "sessionInfo": "Session info",
@@ -236,6 +249,7 @@
     "usageOutput": "Output tokens",
     "usageChildren": "Child sessions",
     "usageIncomplete": "Some calls have no usage; showing known subtotals.",
+    "usageNoSession": "Usage appears after the first message",
     "liveTools": "Live tools",
     "noLiveTools": "No live tool execution",
     "pendingApprovals": "Pending approvals",
@@ -243,8 +257,6 @@
     "approveAndContinue": "Approve and continue",
     "reject": "Reject",
     "approvalContinuePrompt": "The approval was granted. Read the approved task result and continue the remaining work.",
-    "openChats": "Open conversations",
-    "closeTab": "Close conversation",
     "archived": "Archived",
     "rename": "Rename",
     "renameTitle": "Rename conversation",
@@ -542,14 +554,27 @@
   "config": {
     "sections": {
       "intro": "Settings are grouped by purpose. Changes take effect only after saving each row.",
-      "general": "General & hosts", "connections": "Models & connections", "runtime": "Execution & tools",
-      "memory": "Memory & knowledge", "channels": "Messaging channels", "other": "Other settings",
-      "technical": "Technical details", "readOnly": "Read only — unavailable on this page or for the current model.",
-      "dedicated": "Open dedicated settings", "secret": "Credentials are managed on their dedicated page.",
-      "timing": "When changes apply", "restart": "Server restart required", "next": "Next use",
-      "heartbeat": "After the next agent configuration poll (up to 10 seconds)", "retired": "Legacy limits are being removed and are hidden here.",
-      "save": "Save", "empty": "No settings available", "externalUrl": "Public server URL",
-      "heartbeatLabel": "Host heartbeat interval", "aiEnabled": "Enable AI", "defaultProvider": "Default model provider"
+      "general": "General & hosts",
+      "connections": "Models & connections",
+      "runtime": "Execution & tools",
+      "memory": "Memory & knowledge",
+      "channels": "Messaging channels",
+      "other": "Other settings",
+      "technical": "Technical details",
+      "readOnly": "Read only — unavailable on this page or for the current model.",
+      "dedicated": "Open dedicated settings",
+      "secret": "Credentials are managed on their dedicated page.",
+      "timing": "When changes apply",
+      "restart": "Server restart required",
+      "next": "Next use",
+      "heartbeat": "After the next agent configuration poll (up to 10 seconds)",
+      "retired": "Legacy limits are being removed and are hidden here.",
+      "save": "Save",
+      "empty": "No settings available",
+      "externalUrl": "Public server URL",
+      "heartbeatLabel": "Host heartbeat interval",
+      "aiEnabled": "Enable AI",
+      "defaultProvider": "Default model provider"
     },
     "supportAndTiming": "Support / application timing",
     "dedicatedSettings": "Open dedicated settings",
@@ -1152,12 +1177,20 @@
   },
   "chat": {
     "attachments": {
-      "add": "Add attachments", "help": "Supports UTF-8 text, logs, JSON, YAML and Markdown. Up to 6 files, 1 MiB each. Images and PDFs are not supported.",
-      "uploading": "Uploading…", "ready": "Ready", "failed": "Upload failed", "remove": "Remove attachment {{name}}",
+      "add": "Add attachments",
+      "help": "Supports UTF-8 text, logs, JSON, YAML and Markdown. Up to 6 files, 1 MiB each. Images and PDFs are not supported.",
+      "uploading": "Uploading…",
+      "ready": "Ready",
+      "failed": "Upload failed",
+      "remove": "Remove attachment {{name}}",
       "unsupported": "Only text, logs, JSON, YAML and Markdown are supported. Images and PDFs are not supported.",
-      "tooLarge": "Files must not exceed 1 MiB.", "empty": "Empty files are not supported.", "tooMany": "Add up to 6 attachments per message.",
-      "uploadFailed": "Upload failed. Remove the attachment and select the file again.", "taskRequired": "Describe what you want done with the attachments before sending. Remove failed attachments first.",
-      "previewFailed": "Unable to load the attachment preview.", "truncated": "The preview has been truncated."
+      "tooLarge": "Files must not exceed 1 MiB.",
+      "empty": "Empty files are not supported.",
+      "tooMany": "Add up to 6 attachments per message.",
+      "uploadFailed": "Upload failed. Remove the attachment and select the file again.",
+      "taskRequired": "Describe what you want done with the attachments before sending. Remove failed attachments first.",
+      "previewFailed": "Unable to load the attachment preview.",
+      "truncated": "The preview has been truncated."
     },
     "stopped": "Response stopped locally. This answer may be incomplete; operations already started may continue.",
     "stopStreamBeforeDelete": "Stop the active response before deleting this conversation.",
@@ -1228,7 +1261,11 @@
     "workspace": {
       "title": "Agent settings",
       "intro": "All three identities can act as a primary agent or subagent and collaborate as needed.",
-      "identity": { "expert": "Expert", "operations": "Resource administrator", "security": "Security officer" },
+      "identity": {
+        "expert": "Expert",
+        "operations": "Resource administrator",
+        "security": "Security officer"
+      },
       "saved": "Configuration saved",
       "saveError": "Save failed. Your draft is preserved; please retry.",
       "modelPairRequired": "Provide both provider and model, or clear both to inherit the default model.",
@@ -3157,5 +3194,12 @@
     "taskTimeout": "Timed out",
     "ip": "IP address",
     "location": "Region / country"
+  },
+  "process": {
+    "title": "Execution process",
+    "thinkingProcess": "Reasoning and process ({{count}})",
+    "toolCalls": "Tool calls ({{count}})",
+    "executionPlan": "Execution plan",
+    "noData": "No process data to show"
   }
 }

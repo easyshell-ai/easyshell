@@ -475,6 +475,20 @@ export interface AiChatSession {
   archivedAt?: string | null;
 }
 
+export interface ChatTraceEntry {
+  id: number;
+  sessionId?: string;
+  iteration?: number;
+  role?: string;
+  content?: string;
+  toolName?: string;
+  toolArgs?: string;
+  toolResult?: string;
+  agentName?: string;
+  durationMs?: number;
+  createdAt?: string;
+}
+
 export interface AiToolCall {
   toolCallId?: string;
   toolName: string;

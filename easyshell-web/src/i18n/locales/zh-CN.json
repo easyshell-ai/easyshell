@@ -106,7 +106,14 @@
     "pickColor": "选择自定义颜色",
     "invalidColor": "请输入有效的 HEX 颜色，例如 #2563eb。当前颜色保持生效。",
     "colorHelp": "支持三位或六位 HEX 颜色。界面会调整色阶以保证文字清晰。",
-    "colors": { "coral": "珊瑚", "blue": "蓝色", "teal": "青绿", "violet": "紫色", "rose": "玫红", "amber": "琥珀" }
+    "colors": {
+      "coral": "珊瑚",
+      "blue": "蓝色",
+      "teal": "青绿",
+      "violet": "紫色",
+      "rose": "玫红",
+      "amber": "琥珀"
+    }
   },
   "workspace": {
     "targetRefs": {
@@ -225,6 +232,12 @@
     },
     "searchSessions": "搜索会话",
     "loadMore": "加载更多",
+    "liveShell": "执行中的 Shell",
+    "noLiveShell": "暂无执行中的 Shell",
+    "shellNoCommand": "该工具没有可展示的 shell 命令",
+    "viewSessionProcess": "查看会话过程",
+    "resizeSidebar": "调整侧栏宽度",
+    "resizeInfo": "调整信息栏宽度",
     "toolExecutions": "工具执行",
     "toolRunning": "执行中",
     "sessionInfo": "会话信息",
@@ -236,6 +249,7 @@
     "usageOutput": "输出 token",
     "usageChildren": "子会话",
     "usageIncomplete": "部分调用缺少用量，显示已知小计。",
+    "usageNoSession": "发送消息后显示用量",
     "liveTools": "执行中的工具",
     "noLiveTools": "暂无执行中的工具",
     "pendingApprovals": "待审批",
@@ -243,8 +257,6 @@
     "approveAndContinue": "批准并继续",
     "reject": "拒绝",
     "approvalContinuePrompt": "审批已通过，请读取已批准任务的执行结果并继续完成剩余步骤。",
-    "openChats": "已打开会话",
-    "closeTab": "关闭会话",
     "archived": "已归档",
     "rename": "重命名",
     "renameTitle": "重命名会话",
@@ -542,14 +554,27 @@
   "config": {
     "sections": {
       "intro": "按用途管理设置。修改后点击每行的保存按钮生效。",
-      "general": "通用与主机", "connections": "模型与连接", "runtime": "执行与工具",
-      "memory": "记忆与知识", "channels": "消息渠道", "other": "其他设置",
-      "technical": "技术详情", "readOnly": "只读：此页面或当前模型不支持修改。",
-      "dedicated": "打开专用设置", "secret": "凭据仅在专用页面管理。",
-      "timing": "生效时间", "restart": "需要重启服务端", "next": "下次使用时",
-      "heartbeat": "下次主机配置轮询后（最多 10 秒）", "retired": "旧版限制正在移除，此处已隐藏。",
-      "save": "保存", "empty": "暂无可用设置", "externalUrl": "服务器公开访问地址",
-      "heartbeatLabel": "主机心跳间隔", "aiEnabled": "启用 AI", "defaultProvider": "默认模型供应商"
+      "general": "通用与主机",
+      "connections": "模型与连接",
+      "runtime": "执行与工具",
+      "memory": "记忆与知识",
+      "channels": "消息渠道",
+      "other": "其他设置",
+      "technical": "技术详情",
+      "readOnly": "只读：此页面或当前模型不支持修改。",
+      "dedicated": "打开专用设置",
+      "secret": "凭据仅在专用页面管理。",
+      "timing": "生效时间",
+      "restart": "需要重启服务端",
+      "next": "下次使用时",
+      "heartbeat": "下次主机配置轮询后（最多 10 秒）",
+      "retired": "旧版限制正在移除，此处已隐藏。",
+      "save": "保存",
+      "empty": "暂无可用设置",
+      "externalUrl": "服务器公开访问地址",
+      "heartbeatLabel": "主机心跳间隔",
+      "aiEnabled": "启用 AI",
+      "defaultProvider": "默认模型供应商"
     },
     "supportAndTiming": "支持状态／生效时机",
     "dedicatedSettings": "打开专用设置",
@@ -1152,12 +1177,20 @@
   },
   "chat": {
     "attachments": {
-      "add": "添加附件", "help": "支持 UTF-8 文本、日志、JSON、YAML、Markdown；最多 6 个，每个不超过 1 MiB。不支持图片或 PDF。",
-      "uploading": "上传中…", "ready": "已就绪", "failed": "上传失败", "remove": "移除附件 {{name}}",
+      "add": "添加附件",
+      "help": "支持 UTF-8 文本、日志、JSON、YAML、Markdown；最多 6 个，每个不超过 1 MiB。不支持图片或 PDF。",
+      "uploading": "上传中…",
+      "ready": "已就绪",
+      "failed": "上传失败",
+      "remove": "移除附件 {{name}}",
       "unsupported": "仅支持文本、日志、JSON、YAML 和 Markdown；不支持图片或 PDF。",
-      "tooLarge": "文件不得超过 1 MiB。", "empty": "不支持空文件。", "tooMany": "每条消息最多添加 6 个附件。",
-      "uploadFailed": "上传失败，请移除后重新选择文件。", "taskRequired": "请填写希望如何处理附件，再发送消息。失败的附件需先移除。",
-      "previewFailed": "无法加载附件预览。", "truncated": "预览内容已截断。"
+      "tooLarge": "文件不得超过 1 MiB。",
+      "empty": "不支持空文件。",
+      "tooMany": "每条消息最多添加 6 个附件。",
+      "uploadFailed": "上传失败，请移除后重新选择文件。",
+      "taskRequired": "请填写希望如何处理附件，再发送消息。失败的附件需先移除。",
+      "previewFailed": "无法加载附件预览。",
+      "truncated": "预览内容已截断。"
     },
     "stopped": "已在本地停止响应，内容可能不完整；已启动的操作可能继续执行。",
     "stopStreamBeforeDelete": "请先停止正在生成的回复，再删除此对话。",
@@ -1228,7 +1261,11 @@
     "workspace": {
       "title": "Agent 设置",
       "intro": "三个固定身份均可担任主 Agent 或子 Agent，按任务需要协作。",
-      "identity": { "expert": "专家", "operations": "资源管理员", "security": "安全员" },
+      "identity": {
+        "expert": "专家",
+        "operations": "资源管理员",
+        "security": "安全员"
+      },
       "saved": "配置已保存",
       "saveError": "保存失败，草稿已保留，请重试",
       "modelPairRequired": "供应商和模型需同时填写，或同时留空以继承默认模型",
@@ -3071,7 +3108,6 @@
     "sceneView": "场景查看",
     "arithmeticAverageSamples": "算术均值 · 有效样本 {{count}}",
     "overview": "运行总览",
-    "arithmeticAverageSamples": "算术均值 · 有效样本 {{count}}",
     "notOnline": "非在线",
     "averageSamples": "有效样本均值 ({{count}})",
     "searchHosts": "搜索主机或集群",
@@ -3157,5 +3193,12 @@
     "taskTimeout": "超时",
     "ip": "IP 地址",
     "location": "地区 / 国家"
+  },
+  "process": {
+    "title": "执行过程",
+    "thinkingProcess": "推理与过程（{{count}}）",
+    "toolCalls": "工具调用（{{count}}）",
+    "executionPlan": "执行计划",
+    "noData": "没有可展示的过程数据"
   }
 }

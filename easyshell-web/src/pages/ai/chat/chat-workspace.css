@@ -103,49 +103,133 @@
 .workspace-approval-card { border: 1px solid var(--es-color-border); border-radius: 6px; padding: 8px; background: var(--es-color-bg-layout); }
 .workspace-child-sessions { margin: 0 0 8px; }
 
-/* Open conversation tabs. */
-.workspace-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 16px;
-  overflow-x: auto;
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--es-color-border-secondary);
-  background: var(--es-color-bg-layout);
-}
-.workspace-tab {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  max-width: 220px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-}
-.workspace-tab.is-active { border-color: var(--es-color-border); background: var(--es-color-bg-container); }
-.workspace-tab > button:first-child {
-  border: 0;
-  background: transparent;
-  font: inherit;
-  font-size: 0.75rem;
-  padding: 5px 8px;
-  max-width: 188px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-  color: var(--es-color-text);
-}
-.workspace-tab-close { border: 0; background: transparent; cursor: pointer; padding: 4px 6px; color: var(--es-color-text-tertiary); line-height: 1; }
-.workspace-tab-close:hover { color: var(--es-color-text); }
-.workspace-tab-running { display: inline-block; width: 6px; height: 6px; margin-inline-start: 6px; border-radius: 50%; background: var(--es-color-primary); }
-
 @media (max-width: 1100px) {
   .workspace-info-panel { display: none; }
 }
 @media (max-width: 600px) {
-  .workspace-tabs { padding-inline: 12px; }
-  .workspace-tab { max-width: 160px; }
-  .workspace-tab > button:first-child { max-width: 128px; }
+  }
+
+/* Resizable workspace columns. */
+.ai-chat-container > .ai-chat-sidebar {
+  width: var(--workspace-sidebar-width, var(--es-chat-sidebar-width));
+  min-width: var(--workspace-sidebar-width, var(--es-chat-sidebar-width));
 }
+.workspace-info-panel {
+  width: var(--workspace-info-width, 300px);
+  min-width: var(--workspace-info-width, 300px);
+}
+.workspace-resize-handle {
+  width: 7px;
+  flex: 0 0 7px;
+  cursor: col-resize;
+  position: relative;
+  touch-action: none;
+  background: transparent;
+}
+.workspace-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: var(--es-color-border-secondary);
+}
+.workspace-resize-handle:hover::after,
+.workspace-resize-handle:focus-visible::after { background: var(--es-color-primary); width: 2px; left: 2px; }
+@media (max-width: 1100px) {
+  .workspace-resize-handle.is-right { display: none; }
+}
+@media (max-width: 900px) {
+  .workspace-resize-handle.is-left { display: none; }
+}
+
+/* Compact session facts, close to OpenChamber's right rail. */
+.workspace-info-block { margin-bottom: 20px; }
+.workspace-info-grid { display: flex; flex-direction: column; gap: 0; margin-top: 6px; }
+.workspace-info-grid > div {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border: 0;
+  border-bottom: 1px solid var(--es-color-border-secondary);
+  border-radius: 0;
+}
+.workspace-info-grid > div:last-child { border-bottom: 0; }
+.workspace-info-grid span { color: var(--es-color-text-tertiary); font-size: 0.72rem; }
+.workspace-info-grid strong { font-size: 0.85rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.workspace-shell-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.workspace-shell-item { border-bottom: 1px solid var(--es-color-border-secondary); padding-bottom: 8px; }
+.workspace-shell-item:last-child { border-bottom: 0; padding-bottom: 0; }
+.workspace-shell-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.72rem; color: var(--es-color-text-secondary); }
+.workspace-shell-command {
+  margin: 5px 0 0;
+  padding: 6px 8px;
+  max-height: 96px;
+  overflow: auto;
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-text);
+  border-radius: 4px;
+  font-family: var(--es-font-mono, monospace);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Compact OpenChamber-like disclosure rows for child tasks and tool calls. */
+.workspace-disclosure {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--es-color-text);
+  font: inherit;
+  font-size: 0.8rem;
+  text-align: start;
+  cursor: pointer;
+}
+.workspace-disclosure:hover { background: var(--es-color-fill-tertiary); }
+.workspace-disclosure-caret { color: var(--es-color-text-tertiary); font-size: 10px; flex-shrink: 0; }
+.workspace-disclosure-summary {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--es-color-text-tertiary);
+  font-family: var(--es-font-mono, monospace);
+  font-size: 0.7rem;
+}
+.workspace-tool-group { margin: 4px 0 8px; }
+.workspace-tool-list { margin: 2px 0 4px 16px; padding-left: 8px; border-left: 1px solid var(--es-color-border-secondary); }
+.tool-call { margin: 1px 0; }
+.tool-call-header { padding-block: 4px; }
+.tool-call-header code { font-family: var(--es-font-mono, monospace); font-size: 0.72rem; font-weight: 500; }
+.tool-call-status { margin-inline-start: auto; color: var(--es-color-text-tertiary); font-size: 0.68rem; white-space: nowrap; }
+.tool-call-body { padding: 2px 8px 6px 26px; }
+.tool-call-label { color: var(--es-color-text-tertiary); font-size: 0.68rem; margin-bottom: 2px; }
+.tool-call-body pre {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 200px;
+  overflow: auto;
+  border-radius: 4px;
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-text);
+  font-family: var(--es-font-mono, monospace);
+  font-size: 0.7rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.workspace-child-sessions { margin: 2px 0 4px; }
+.workspace-child-list { padding: 4px 8px 8px 26px; }

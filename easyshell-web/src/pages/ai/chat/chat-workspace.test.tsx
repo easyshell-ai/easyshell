@@ -18,11 +18,11 @@ vi.mock('./components', () => ({
   ExecutionPlanView: () => null, ToolCallView: () => null, ThinkingLog: () => null,
   AgentStatusHeader: () => null, ApprovalCard: () => null,
 }));
-beforeEach(() => vi.stubGlobal('ResizeObserver', class {
+beforeEach(() => { localStorage.clear(); vi.stubGlobal('ResizeObserver', class {
   observe() {}
   unobserve() {}
   disconnect() {}
-}));
+}); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function messageProps(): React.ComponentProps<typeof ChatMessages> {

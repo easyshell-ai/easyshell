@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Alert, Drawer, Button, Modal } from 'antd';
-import { ArrowLeftOutlined, CloseOutlined, HistoryOutlined, PlusOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, EyeOutlined, HistoryOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
@@ -16,12 +16,17 @@ import { useSessionApprovals } from '../../../hooks/useSessionApprovals';
 import SessionInfoPanel from './SessionInfoPanel';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
+import { getChatTrace } from '../../../api/ai';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
+import { markRecentSession } from '../../../utils/recentSessions';
+import type { ProcessData } from './types';
 import { getWorkspaceStatus } from '../../../api/workspaceStatus';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 
 type ContextAction = { sessionId: string; epoch: number; revision: number; kind: 'revert' | 'restore' | 'commit' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
 const AiChat: React.FC = () => {
   const { t } = useTranslation();
@@ -32,15 +37,62 @@ const AiChat: React.FC = () => {
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
   const sessionApprovals = useSessionApprovals(chat.currentSessionId, chat.isStreaming);
+  useEffect(() => { markRecentSession(chat.currentSessionId); setTraceProcess(null); }, [chat.currentSessionId]);
+  const openSessionTrace = async () => {
+    const sessionId = chat.currentSessionId;
+    if (!sessionId || traceLoading) return;
+    setTraceLoading(true);
+    try {
+      const response = await getChatTrace(sessionId);
+      if (response.code !== 200) return;
+      const entries = response.data || [];
+      setTraceProcess({
+        plan: null,
+        thinkingLog: entries.filter(entry => !entry.toolName && entry.content)
+          .map(entry => `[${entry.agentName || entry.role || 'agent'} #${entry.iteration ?? '?'}] ${entry.content}`),
+        toolCalls: entries.filter(entry => entry.toolName).map(entry => ({
+          toolCallId: `trace-${entry.id}`, toolName: entry.toolName!, toolArgs: entry.toolArgs || '',
+          toolResult: entry.toolResult,
+        })),
+      });
+      chat.setViewingProcessMsgId(null);
+      chat.setProcessModalVisible(true);
+    } finally {
+      setTraceLoading(false);
+    }
+  };
   const [workspaceStatus, setWorkspaceStatus] = useState<{
     epoch: number; state: 'loading' | 'ready' | 'error'; snapshot?: WorkspaceStatusSnapshot;
   }>(() => ({ epoch: renderEpoch, state: 'loading' }));
-  const [openSessionIds, setOpenSessionIds] = useState<string[]>([]);
+  const [traceProcess, setTraceProcess] = useState<ProcessData | null>(null);
+  const [traceLoading, setTraceLoading] = useState(false);
+  const [leftWidth, setLeftWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-left-width')) || 280, 220, 420));
+  const [rightWidth, setRightWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-right-width')) || 300, 240, 460));
   useEffect(() => {
-    const id = chat.currentSessionId;
-    if (!id) return;
-    setOpenSessionIds(prev => prev.includes(id) ? prev : [...prev, id]);
-  }, [chat.currentSessionId]);
+    localStorage.setItem('easyshell-left-width', String(leftWidth));
+  }, [leftWidth]);
+  useEffect(() => {
+    localStorage.setItem('easyshell-right-width', String(rightWidth));
+  }, [rightWidth]);
+  const startResize = (side: 'left' | 'right', startWidth: number) => (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const move = (moveEvent: PointerEvent) => {
+      const delta = side === 'left' ? moveEvent.clientX - startX : startX - moveEvent.clientX;
+      if (side === 'left') setLeftWidth(clamp(startWidth + delta, 220, 420));
+      else setRightWidth(clamp(startWidth + delta, 240, 460));
+    };
+    const stop = () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', stop);
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop, { once: true });
+  };
   const currentWorkspaceStatus = workspaceStatus.epoch === renderEpoch ? workspaceStatus : undefined;
   const sessionExecutionActive = currentWorkspaceStatus?.snapshot?.sessions.some(status => status.sessionId === chat.currentSessionId && status.active) === true;
   useEffect(() => {
@@ -321,15 +373,6 @@ const AiChat: React.FC = () => {
     setSidebarVisible(false);
   };
 
-  const closeOpenSession = (id: string) => {
-    const next = openSessionIds.filter(sessionId => sessionId !== id);
-    setOpenSessionIds(next);
-    if (id === chat.currentSessionId) {
-      const fallback = next[next.length - 1];
-      if (fallback) handleSelectSession(fallback);
-      else handleNewChat();
-    }
-  };
   const handleApproveTask = (taskId: string) => {
     if (!canUseLegacyActions()) return;
     if (chat.pendingApprovals.some(approval => approval.taskId === taskId)) {
@@ -459,7 +502,10 @@ const AiChat: React.FC = () => {
   };
 
   return (
-    <div className="ai-chat-container">
+    <div className="ai-chat-container" style={{
+      '--workspace-sidebar-width': `${leftWidth}px`,
+      '--workspace-info-width': `${rightWidth}px`,
+    } as React.CSSProperties}>
       {isMobile ? (
         <Drawer
           placement="left"
@@ -488,6 +534,7 @@ const AiChat: React.FC = () => {
           />
         </Drawer>
       ) : (
+        <>
         <WorkspaceSidebar
           workspaceStatus={currentWorkspaceStatus?.snapshot}
           workspaceStatusState={currentWorkspaceStatus?.state || 'loading'}
@@ -506,6 +553,10 @@ const AiChat: React.FC = () => {
           onDeleteSession={chat.handleDeleteSession}
           onUpdateSession={chat.handleUpdateSession}
         />
+        <div className="workspace-resize-handle is-left" role="separator" aria-orientation="vertical"
+          aria-label={t('workspace.resizeSidebar', { defaultValue: '调整侧栏宽度' })}
+          onPointerDown={startResize('left', leftWidth)} />
+        </>
       )}
 
       <div className="ai-chat-main" style={{ background: chat.token.colorBgLayout }}>
@@ -531,24 +582,11 @@ const AiChat: React.FC = () => {
               <div className="workspace-context-title" style={{ color: chat.token.colorTextSecondary }}>{workspaceTitle}</div>
               <h1 className="workspace-conversation-title">{sessionTitle}</h1>
             </div>
+            {chat.currentSessionId && <Button type="text" icon={<EyeOutlined />} loading={traceLoading}
+              aria-label={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}
+              title={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}
+              style={{ marginInlineStart: 'auto' }} onClick={() => { void openSessionTrace(); }} />}
           </header>
-          {openSessionIds.length > 0 && <div className="workspace-tabs" role="tablist" aria-label={t('workspace.openChats', { defaultValue: '已打开会话' })}>
-            {openSessionIds.map(id => {
-              const session = chat.sessions.find(item => item.id === id);
-              const active = id === chat.currentSessionId;
-              const tabRunning = (chat.isStreaming && active)
-                || currentWorkspaceStatus?.snapshot?.sessions.some(status => status.sessionId === id && status.active) === true;
-              return <div key={id} className={`workspace-tab${active ? ' is-active' : ''}`}>
-                <button type="button" role="tab" aria-selected={active} onClick={() => handleSelectSession(id)}>
-                  {maskChatSecrets(session?.title || id)}
-                  {tabRunning && <span className="workspace-tab-running" aria-label={t('workspace.inProgress')} />}
-                </button>
-                <button type="button" className="workspace-tab-close" aria-label={t('workspace.closeTab', { defaultValue: '关闭会话' })}
-                  onClick={() => closeOpenSession(id)}><CloseOutlined /></button>
-              </div>;
-            })}
-            <Button type="text" size="small" icon={<PlusOutlined />} aria-label={t('ai.chat.new_chat')} onClick={handleNewChat} />
-          </div>}
         {(hasTargetQuery || activeTargetContext) && targetBlocked && (
           <Alert
             showIcon
@@ -620,8 +658,13 @@ const AiChat: React.FC = () => {
           onRetry={(...args) => { if (canSend()) chat.handleRetry(...args); }}
           onSuggestedPrompt={(...args) => { if (canSend()) chat.handleSuggestedPrompt(...args); }}
           onViewProcess={(msgId) => {
-            chat.setViewingProcessMsgId(msgId);
-            chat.setProcessModalVisible(true);
+            if (chat.processDataMap[msgId]) {
+              setTraceProcess(null);
+              chat.setViewingProcessMsgId(msgId);
+              chat.setProcessModalVisible(true);
+            } else {
+              void openSessionTrace();
+            }
           }}
           onApprove={(...args) => handleApproveTask(args[0])}
           onReject={(...args) => handleRejectTask(args[0])}
@@ -688,6 +731,9 @@ const AiChat: React.FC = () => {
           }}
         />}
       </div>
+      <div className="workspace-resize-handle is-right" role="separator" aria-orientation="vertical"
+        aria-label={t('workspace.resizeInfo', { defaultValue: '调整信息栏宽度' })}
+        onPointerDown={startResize('right', rightWidth)} />
       <SessionInfoPanel
         session={currentSession}
         sessionId={chat.currentSessionId}
@@ -704,8 +750,9 @@ const AiChat: React.FC = () => {
         onClose={() => {
           chat.setProcessModalVisible(false);
           chat.setViewingProcessMsgId(null);
+          setTraceProcess(null);
         }}
-        processData={chat.viewingProcessMsgId !== null ? chat.processDataMap[chat.viewingProcessMsgId] || null : null}
+        processData={traceProcess ?? (chat.viewingProcessMsgId !== null ? chat.processDataMap[chat.viewingProcessMsgId] || null : null)}
       />
       <Modal open={!!activeContextAction} title={t(`workspace.context.${activeContextAction?.kind || 'revert'}Title`)}
         onCancel={() => { if (!contextBusy) setContextAction(null); }} onOk={confirmContextAction}
