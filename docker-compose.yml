@@ -6,10 +6,13 @@
 # password, JWT secret, encryption key, agent registration secret and setup token, and keeps
 # them in the "easyshell_secrets" volume. Anything you do set in .env wins over the
 # generated values.
+# Published product version shared by server/web/Sandbox. Per-image overrides remain supported.
+# Source builds: docker compose -f docker-compose.build.yml up -d --build
+# EASYSHELL_VERSION defaults to the current candidate, whose registry publication is a release prerequisite.
 services:
   # One-shot: creates the secrets volume content before anything else starts.
   easyshell-secrets:
-    image: ${EASYSHELL_SERVER_IMAGE:-laolupaojiao/easyshell-server:latest}
+    image: ${EASYSHELL_SERVER_IMAGE:-laolupaojiao/easyshell-server:${EASYSHELL_VERSION:-1.2.1-lite-rc.2}}
     container_name: easyshell-secrets
     entrypoint: ["/opt/easyshell/scripts/init-secrets.sh"]
     environment:
@@ -65,10 +68,7 @@ services:
     restart: unless-stopped
 
   easyshell-code-sandbox:
-    build:
-      context: ./easyshell-code-worker
-      dockerfile: lite/Dockerfile
-    image: ${EASYSHELL_CODE_SANDBOX_IMAGE:-easyshell-code-sandbox:lite}
+    image: ${EASYSHELL_CODE_SANDBOX_IMAGE:-laolupaojiao/easyshell-code-sandbox:${EASYSHELL_VERSION:-1.2.1-lite-rc.2}}
     restart: unless-stopped
     user: "65532:65532"
     environment:
@@ -98,7 +98,7 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=128m,uid=65532,gid=65532,mode=0700
 
   easyshell-server:
-    image: ${EASYSHELL_SERVER_IMAGE:-laolupaojiao/easyshell-server:latest}
+    image: ${EASYSHELL_SERVER_IMAGE:-laolupaojiao/easyshell-server:${EASYSHELL_VERSION:-1.2.1-lite-rc.2}}
     container_name: easyshell-server
     ports:
       - "${SERVER_PORT:-18080}:18080"
@@ -107,6 +107,10 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: ${MYSQL_DATABASE:-easyshell}
       MYSQL_USER: root
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-workspace-final}
+      SPRING_FLYWAY_LOCATIONS: classpath:db/finalmigration
+      SPRING_JPA_HIBERNATE_DDL_AUTO: none
+      SPRING_JPA_GENERATE_DDL: "false"
       # MYSQL_PASSWORD / JWT_SECRET / ENCRYPTION_KEY / AGENT_REGISTER_SECRET are filled in
       # by the entrypoint from the generated secrets volume when not set explicitly here.
       REDIS_HOST: easyshell-redis
@@ -116,6 +120,7 @@ services:
       EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
       CODE_WORKER_ENABLED: "true"
       CODE_WORKER_BACKEND: lite
+      EASYSHELL_AI_ATTACHMENTS_DIRECTORY: /var/lib/easyshell/chat-attachments
       CODE_WORKER_ENDPOINT: http://easyshell-code-sandbox:8080
       CODE_WORKER_API_KEY_FILE: /run/secrets/code-sandbox-key
       CODE_WORKER_MAX_CONCURRENCY: ${EASYSHELL_CODE_CONCURRENCY:-2}
@@ -125,6 +130,7 @@ services:
     volumes:
       - easyshell_secrets:/secrets:ro
       - sandbox_secrets:/run/secrets:ro
+      - chat_attachments:/var/lib/easyshell/chat-attachments
     networks:
       - default
       - code_internal
@@ -138,7 +144,7 @@ services:
     restart: unless-stopped
 
   easyshell-web:
-    image: ${EASYSHELL_WEB_IMAGE:-laolupaojiao/easyshell-web:latest}
+    image: ${EASYSHELL_WEB_IMAGE:-laolupaojiao/easyshell-web:${EASYSHELL_VERSION:-1.2.1-lite-rc.2}}
     container_name: easyshell-web
     ports:
       - "${WEB_PORT:-18880}:80"
@@ -153,6 +159,7 @@ volumes:
   sandbox_state:
   mysql_data:
   redis_data:
+  chat_attachments:
 
 networks:
   code_internal:

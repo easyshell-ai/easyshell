@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag (e.g. latest, v0.1.0)"
+        description: "Fixed product image version (e.g. 1.2.1-lite-rc.2)"
         required: false
-        default: "latest"
+        default: "1.2.1-lite-rc.2"
 
 env:
   GHCR_REGISTRY: ghcr.io
@@ -145,12 +145,20 @@ jobs:
           fi
 
   verify-code-worker:
-    name: Verify isolated code worker (no runtime provisioning)
+    name: Verify Lite Sandbox and Docker delivery (no runtime provisioning)
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
+      - name: Validate fixed release version
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9_.-]+)?$ ]]; then
+            echo 'A fixed semantic product version is required.' >&2
+            exit 1
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -158,14 +166,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify locked worker and supervisor
+      - name: Install deployment verification parser
+        run: python3 -m pip install PyYAML==6.0.2
+      - name: Verify locked worker and Lite resource export
         working-directory: easyshell-code-worker
         run: |
           set -euo pipefail
-          ./gradlew clean test installDist --no-daemon --max-workers=1 \
-            --dependency-verification strict -I deploy/locking.init.gradle
-          python3 -B -m unittest discover -s supervisor -t . -p 'test*.py' -q
-          bash deploy/static-verify.sh
+          ./gradlew clean test installDist exportResources --no-daemon --max-workers=1 \
+             --dependency-verification strict -I deploy/locking.init.gradle
+          python3 -B -m unittest discover -s lite -t . -p 'test*.py' -q
+      - name: Verify image delivery configuration and upgrade failure paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/verify-lite-sandbox-compose.py
+          python3 -B scripts/test-docker-delivery.py
+          bash -n scripts/upgrade.sh scripts/backup.sh scripts/backup-common.sh scripts/test-docker-upgrade.sh
+          bash scripts/test-docker-upgrade.sh
 
   build-and-push:
     needs: [verify, verify-code-worker]
@@ -174,9 +192,18 @@ jobs:
       matrix:
         include:
           - component: server
+            context: .
             dockerfile: Dockerfile.server
+            platforms: linux/amd64,linux/arm64
           - component: web
+            context: .
             dockerfile: Dockerfile.web
+            platforms: linux/amd64,linux/arm64
+          # Arm64 needs separate base-image/resource export/runtime evidence before enabling.
+          - component: code-sandbox
+            context: ./easyshell-code-worker
+            dockerfile: easyshell-code-worker/lite/Dockerfile
+            platforms: linux/amd64
 
     steps:
       - name: Checkout
@@ -217,13 +244,13 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
-          context: .
+          context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platforms }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
           build-args: |
-            VERSION=${{ github.ref_name }}
+            VERSION=${{ github.event.inputs.tag || github.ref_name }}

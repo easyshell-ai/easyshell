@@ -109,6 +109,10 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: ${MYSQL_DATABASE:-easyshell}
       MYSQL_USER: root
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-workspace-final}
+      SPRING_FLYWAY_LOCATIONS: classpath:db/finalmigration
+      SPRING_JPA_HIBERNATE_DDL_AUTO: none
+      SPRING_JPA_GENERATE_DDL: "false"
       # MYSQL_PASSWORD / JWT_SECRET / ENCRYPTION_KEY / AGENT_REGISTER_SECRET are filled in
       # by the entrypoint from the generated secrets volume when not set explicitly here.
       REDIS_HOST: easyshell-redis
@@ -118,6 +122,7 @@ services:
       AGENT_REGISTER_SECRET: ${AGENT_REGISTER_SECRET:-}
       CODE_WORKER_ENABLED: "true"
       CODE_WORKER_BACKEND: lite
+      EASYSHELL_AI_ATTACHMENTS_DIRECTORY: /var/lib/easyshell/chat-attachments
       CODE_WORKER_ENDPOINT: http://easyshell-code-sandbox:8080
       CODE_WORKER_API_KEY_FILE: /run/secrets/code-sandbox-key
       CODE_WORKER_MAX_CONCURRENCY: ${EASYSHELL_CODE_CONCURRENCY:-2}
@@ -127,6 +132,7 @@ services:
     volumes:
       - easyshell_secrets:/secrets:ro
       - sandbox_secrets:/run/secrets:ro
+      - chat_attachments:/var/lib/easyshell/chat-attachments
     networks: [default, code_internal]
     depends_on:
       easyshell-mysql:
@@ -153,6 +159,7 @@ volumes:
   sandbox_state:
   mysql_data:
   redis_data:
+  chat_attachments:
 
 networks:
   code_internal:
