@@ -204,8 +204,8 @@ class WorkflowMigrationH2Test {
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(25);
         assertThat(java.util.Arrays.stream(flyway.info().applied())
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
-                .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.34");
+                .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38", "1.2.39");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.39");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;

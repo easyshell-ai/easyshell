@@ -63,6 +63,10 @@ public class AiScheduledTask extends BaseEntity {
     @Column(name = "next_run_at")
     private LocalDateTime nextRunAt;
 
+    /** Explicit IANA zone for cron evaluation and occurrence slots. */
+    @Column(name = "time_zone", length = 64)
+    private String timeZone = "Asia/Shanghai";
+
     @Column(name = "created_by")
     private Long createdBy;
     @Column(name = "execution_user_id")

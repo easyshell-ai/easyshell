@@ -53,12 +53,18 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     private final DispatchProvenanceCodec provenanceCodec = new DispatchProvenanceCodec();
     private DispatchProvenanceService provenanceService;
     private ApprovalWaiter approvalWaiter;
+    private com.easyshell.server.ai.service.ChatNotificationService notifications;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setProvenanceService(DispatchProvenanceService provenanceService) { this.provenanceService = provenanceService; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setApprovalWaiter(ApprovalWaiter approvalWaiter) { this.approvalWaiter = approvalWaiter; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setNotifications(com.easyshell.server.ai.service.ChatNotificationService notifications) {
+        this.notifications = notifications;
+    }
 
     public DispatchConfirmationService(DispatchConfirmationRepository confirmations, TaskRepository tasks,
             TaskTargetSnapshotRepository snapshots, ScriptAccess scripts, HostIdentityService identities,
@@ -168,6 +174,8 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         confirmations.save(c);
         audit.logSync(actor, user.getUsername(), "DISPATCH_CONFIRMATION_SUBMIT", "task", pending.getId(),
                 "confirmation=" + c.getId() + ", risk=" + c.getRiskLevel(), ip, "pending");
+        if (notifications != null) notifications.approvalPending(actor, null, pending.getId(), c.getId(),
+                c.getRiskLevel(), ids.size());
         return pending;
     }
 
@@ -212,6 +220,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         audit.logSync(actor, username, "DISPATCH_CONFIRMATION_APPROVE", "task", pendingTaskId,
                 "confirmation=" + c.getId() + ", dispatchedTask=" + executed.getId(), null, "success");
         notifyWaiter(pendingTaskId, new ApprovalWaiter.Outcome(ApprovalWaiter.Status.APPROVED, executed.getId()));
+        if (notifications != null) notifications.resolveRequest(c.getId());
         return executed;
     }
 
@@ -235,6 +244,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         audit.logSync(actor, username, "DISPATCH_CONFIRMATION_REJECT", "task", pendingTaskId,
                 "confirmation=" + c.getId(), null, "success");
         notifyWaiter(pendingTaskId, new ApprovalWaiter.Outcome(ApprovalWaiter.Status.REJECTED, null));
+        if (notifications != null) notifications.resolveRequest(c.getId());
     }
 
     /** Database-derived expiration survives restarts and never submits a dispatch. */
@@ -253,6 +263,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
             audit.logSync(c.getSubmittedBy(), c.getSubmittedUsername(), "DISPATCH_CONFIRMATION_EXPIRE", "task",
                     c.getPendingTaskId(), "confirmation=" + c.getId() + ", source=system_expiry", null, "expired");
             notifyWaiter(c.getPendingTaskId(), new ApprovalWaiter.Outcome(ApprovalWaiter.Status.EXPIRED, null));
+            if (notifications != null) notifications.resolveRequest(c.getId());
         }
     }
 

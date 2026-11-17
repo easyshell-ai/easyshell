@@ -10,3 +10,13 @@
 .task-center-error { margin: 4px; padding: 8px; color: var(--ant-color-error); background: var(--ant-color-error-bg); border-radius: 8px; }
 .task-center-loading { padding: 24px; text-align: center; }
 .task-center-history { justify-content: center; color: var(--ant-color-primary); }
+
+.task-center-notifications { border-bottom: 1px solid var(--es-color-border-secondary, rgba(5,5,5,.06)); margin: 4px 0 8px; padding-bottom: 8px; }
+.task-center-notifications-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--es-color-text-secondary, #8c8c8c); padding: 2px 4px; }
+.task-center-notification-empty { padding: 6px 4px; color: var(--es-color-text-tertiary, #bfbfbf); font-size: 12px; }
+.task-center-notification { display: flex; gap: 8px; align-items: flex-start; padding: 6px 4px; border-radius: 6px; color: inherit; text-decoration: none; position: relative; }
+.task-center-notification:hover { background: rgba(0,0,0,.04); }
+.task-center-notification.is-unread strong { font-weight: 600; }
+.task-center-notification .task-center-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.task-center-notification .task-center-main small { color: var(--es-color-text-secondary, #8c8c8c); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-center-unread-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--es-color-primary, #1677ff); margin-top: 6px; flex: none; }

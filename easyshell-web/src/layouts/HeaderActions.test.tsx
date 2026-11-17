@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import HeaderActions from './HeaderActions';
@@ -13,7 +14,7 @@ async function show(isMobile = false) {
   const i18n = createInstance();
   await i18n.init({ lng: 'en-US', resources: { 'en-US': { translation: en }, 'zh-CN': { translation: zh } }, interpolation: { escapeValue: false } });
   const actions = { onToggleTheme: vi.fn(), onResetTheme: vi.fn(), onLogout: vi.fn() };
-  render(<I18nextProvider i18n={i18n}><HeaderActions username="tester" isMobile={isMobile} isDark {...actions} /></I18nextProvider>);
+  render(<MemoryRouter><I18nextProvider i18n={i18n}><HeaderActions username="tester" isMobile={isMobile} isDark {...actions} /></I18nextProvider></MemoryRouter>);
   return { i18n, ...actions };
 }
 describe('header actions', () => {

@@ -26,7 +26,7 @@ const initialState: WorkspaceModelsState = {
 };
 
 /** Only server configuration and connection discovery can contribute model options. */
-export function useWorkspaceModels() {
+export function useWorkspaceModels(enabled = true) {
   const [state, setState] = useState<WorkspaceModelsState>(initialState);
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => {
@@ -35,6 +35,7 @@ export function useWorkspaceModels() {
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     const epoch = getSessionEpoch();
     const current = () => active && epoch === getSessionEpoch();
@@ -117,7 +118,7 @@ export function useWorkspaceModels() {
     }
     void load();
     return () => { active = false; unsubscribe(); };
-  }, [revision]);
+  }, [revision, enabled]);
 
   return { ...state, reload };
 }

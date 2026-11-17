@@ -41,6 +41,9 @@ public class AiChatQuestionService {
     private final QuestionWaiter waiter;
     private final TransactionTemplate transaction;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChatNotificationService notifications;
+
     public AiChatQuestionService(JdbcTemplate jdbc, ObjectMapper json, LiteUserAccess users,
             AiSessionAccess access, AuditLogService audit, SensitiveDataFilter filter,
             QuestionWaiter waiter, PlatformTransactionManager transactions) {
@@ -91,6 +94,7 @@ public class AiChatQuestionService {
                     "AI_CHAT_QUESTION_ASK", "ai_chat_question", id, "session=" + context.sessionId(),
                     context.sourceIp(), "success");
         });
+        if (notifications != null) notifications.questionPending(context.userId(), context.sessionId(), runId, id, text);
         var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
         long deadline = System.nanoTime() + Duration.ofSeconds(timeout).toNanos();
         QuestionWaiter.Outcome outcome = null;
@@ -176,6 +180,7 @@ public class AiChatQuestionService {
         for (Row row : expired) {
             if (resolve(row.id(), "EXPIRED", null, null)) {
                 waiter.complete(row.id(), new QuestionWaiter.Outcome(QuestionWaiter.Status.EXPIRED, null));
+                if (notifications != null) notifications.resolveRequest(row.id());
             }
         }
     }
@@ -293,8 +298,14 @@ public class AiChatQuestionService {
     private void notifyAfterCommit(String id, QuestionWaiter.Outcome outcome) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override public void afterCommit() { waiter.complete(id, outcome); }
+                @Override public void afterCommit() {
+                    waiter.complete(id, outcome);
+                    if (notifications != null) notifications.resolveRequest(id);
+                }
             });
-        } else waiter.complete(id, outcome);
+        } else {
+            waiter.complete(id, outcome);
+            if (notifications != null) notifications.resolveRequest(id);
+        }
     }
 }

@@ -21,6 +21,7 @@ public class AiScheduledTaskVO {
     private Boolean enabled;
     private LocalDateTime lastRunAt;
     private LocalDateTime nextRunAt;
+    private String timeZone;
     private Long createdBy;
     private Long executionUserId;
     private LocalDateTime createdAt;

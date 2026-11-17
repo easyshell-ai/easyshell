@@ -81,8 +81,8 @@ class ResourceDispatchIntegrationTest {
         jdbc.update("INSERT INTO cluster(id,name,membership_revision) VALUES(?,?,9)",cluster,"synthetic_"+cluster);
         jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(?,?)",cluster,host);
         jdbc.update("INSERT INTO resource_ai_agent(id,resource_type,resource_id,resource_generation,display_name,template_key,archived,created_at) VALUES(?,'CLUSTER',?,0,'synthetic','resource-cluster',false,CURRENT_TIMESTAMP)",binding,Long.toString(cluster));
-        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,resource_agent_id,message_count,mode,revision,last_message_seq,last_event_seq,runtime_mode) "
-                + "VALUES(?,42,'synthetic',?,0,'DIRECT',0,0,0,'ROOT_ONLY')",session,binding);
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,resource_agent_id,message_count) "
+                + "VALUES(?,42,'synthetic',?,0)",session,binding);
     }
     ResourceScope scope() { return new ResourceScope(binding,ResourceType.CLUSTER,Long.toString(cluster),0,42L,"192.0.2.1",
             List.of(new ResourceScope.HostTarget(host,7)),9); }
@@ -140,8 +140,8 @@ class ResourceDispatchIntegrationTest {
 
     private List<ResourceScope> hostProofs() {
         session = UUID.randomUUID().toString();
-        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,resource_agent_id,message_count,mode,revision,last_message_seq,last_event_seq,runtime_mode) "
-                + "VALUES(?,42,'selected hosts',NULL,0,'DIRECT',0,0,0,'ROOT_ONLY')", session);
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,resource_agent_id,message_count) "
+                + "VALUES(?,42,'selected hosts',NULL,0)", session);
         var proofs = new ArrayList<ResourceScope>();
         for (String id : List.of(host, "second_" + session)) {
             if (!id.equals(host)) {

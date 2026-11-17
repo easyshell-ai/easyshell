@@ -28,6 +28,10 @@ public class AiChatRuns {
     private final LinkedHashMap<String, Run> runs = new LinkedHashMap<>();
     private final ChatRunStore store;
     private final com.easyshell.server.ai.security.SensitiveDataFilter filter = new com.easyshell.server.ai.security.SensitiveDataFilter();
+    private ChatNotificationService notifications;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setNotifications(ChatNotificationService notifications) { this.notifications = notifications; }
 
     /** Compatibility for isolated legacy unit tests only; Spring must use the required store constructor. */
     public AiChatRuns() { this.store = null; }
@@ -358,6 +362,10 @@ public class AiChatRuns {
             finished = true;
             dirty = true;
             persistSafely();
+            if (notifications != null) {
+                try { notifications.runFinished(sessionId, id, status); }
+                catch (RuntimeException ignored) { }
+            }
         }
 
         synchronized void failed(Throwable error) {

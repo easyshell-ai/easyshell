@@ -49,6 +49,10 @@ public class AiSchedulerService {
     private com.easyshell.server.repository.TaskRepository executionTasks;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess users;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AiScheduleOccurrenceService occurrences;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ProjectKnowledgeService projectKnowledge;
 
     private final Map<Long, ScheduledFuture<?>> scheduledFutures = new ConcurrentHashMap<>();
 
@@ -72,7 +76,11 @@ public class AiSchedulerService {
             // Spring CronTrigger uses standard 6-field cron and does NOT support '?'
             // (Quartz-style). Replace '?' with '*' for compatibility.
             String cronExpr = task.getCronExpression().replace('?', '*');
-            CronTrigger trigger = new CronTrigger(cronExpr);
+            java.time.ZoneId zone;
+            try { zone = java.time.ZoneId.of(task.getTimeZone() == null || task.getTimeZone().isBlank()
+                    ? "Asia/Shanghai" : task.getTimeZone()); }
+            catch (RuntimeException invalid) { zone = java.time.ZoneId.of("Asia/Shanghai"); }
+            CronTrigger trigger = new CronTrigger(cronExpr, zone);
             ScheduledFuture<?> future = taskScheduler.schedule(
                     () -> executeScheduledTask(task.getId()),
                     trigger
@@ -116,8 +124,17 @@ public class AiSchedulerService {
             log.warn("Scheduled task {} disabled, skipping", scheduledTaskId);
             return;
         }
+        String occurrenceId = null;
+        if (occurrences != null) {
+            occurrenceId = occurrences.claim(scheduledTaskId, scheduledTask.getTimeZone(), manualRun);
+            if (occurrenceId == null) {
+                log.info("Scheduled task {} slot already claimed by another instance", scheduledTaskId);
+                return;
+            }
+        }
         if (scheduledTask.executionActor() == null || scheduledTask.executionActor() <= 0) {
             log.warn("Scheduled task {} has no valid owner, skipping", scheduledTaskId);
+            if (occurrenceId != null) occurrences.failed(occurrenceId, "Execution account is not bound");
             saveReport(scheduledTask,"执行账号未绑定",null,"failed");
             auditFailure(scheduledTask,triggerActor,manualRun,"Execution account is not bound");
             return;
@@ -130,6 +147,7 @@ public class AiSchedulerService {
         List<String> agentIds = resolveTargetAgents(scheduledTask);
         if (agentIds.isEmpty()) {
             log.warn("No agents resolved for scheduled task [{}]", scheduledTask.getName());
+            if (occurrenceId != null) occurrences.failed(occurrenceId, "No target hosts");
             saveReport(scheduledTask, "无可用目标主机", null, "failed");
             auditFailure(scheduledTask,triggerActor,manualRun,"No target hosts");
             return;
@@ -138,6 +156,7 @@ public class AiSchedulerService {
         String script = resolveScript(scheduledTask);
         if (script == null || script.isBlank()) {
             log.warn("No script resolved for scheduled task [{}]", scheduledTask.getName());
+            if (occurrenceId != null) occurrences.failed(occurrenceId, "Empty script");
             saveReport(scheduledTask, "脚本内容为空", null, "failed");
             auditFailure(scheduledTask,triggerActor,manualRun,"Empty script");
             return;
@@ -156,6 +175,7 @@ public class AiSchedulerService {
             runningReport = execution.report();
             Task task = execution.task();
             if ("pending_confirmation".equals(runningReport.getStatus())) {
+                if (occurrenceId != null) occurrences.sent(occurrenceId, runningReport.getId(), task.getId());
                 Long actor=manualRun ? triggerActor : scheduledTask.executionActor();
                 auditLogService.log(actor,actorName(actor),"SCHEDULED_TASK_CONFIRMATION_REQUIRED","ai_scheduled_task",
                         String.valueOf(scheduledTaskId),"executionAccount="+scheduledTask.executionActor()+", task="+task.getId()
@@ -167,6 +187,7 @@ public class AiSchedulerService {
             // Both LOW and confirmed runs are observed by the same durable tracker and
             // postprocessor. Never run a second analysis/notification path here.
             String status="running";
+            if (occurrenceId != null) occurrences.sent(occurrenceId, runningReport.getId(), task.getId());
 
             scheduledTask.setLastRunAt(LocalDateTime.now());
             scheduledTaskRepository.save(scheduledTask);
@@ -190,7 +211,10 @@ public class AiSchedulerService {
             if (runningReport != null) {
                 preserveCommittedExecution(runningReport);
                 reportRepository.save(runningReport);
+                if (occurrenceId != null) occurrences.unknown(occurrenceId, runningReport.getId(),
+                        runningReport.getExecutionTaskId(), "Bookkeeping failed after submission");
             } else {
+                if (occurrenceId != null) occurrences.failed(occurrenceId, e.getMessage());
                 saveReport(scheduledTask, sensitiveDataFilter.filter("执行异常: " + e.getMessage()), null,
                         e instanceof com.easyshell.server.common.exception.BusinessException business
                                 && business.getCode()==449 ? "blocked" : "failed");
@@ -333,7 +357,9 @@ public class AiSchedulerService {
     private String performAiAnalysis(String aiPrompt, String scriptOutput) {
         try {
             ChatModel chatModel = chatModelFactory.getChatModel(null);
-            String fullPrompt = aiPrompt + "\n\n以下是脚本执行输出:\n" + truncateOutput(scriptOutput, 8000);
+            String knowledge = projectKnowledge == null ? null : projectKnowledge.contextForWorkspace(0);
+            String fullPrompt = (knowledge == null ? "" : knowledge + "\n\n")
+                    + aiPrompt + "\n\n以下是脚本执行输出:\n" + truncateOutput(scriptOutput, 8000);
             // Wrap with overall timeout to prevent blocking scheduler thread indefinitely.
             // Spring AI internal retry can take 8+ minutes; cap total wait at 3 minutes.
             var future = CompletableFuture.supplyAsync(() -> {

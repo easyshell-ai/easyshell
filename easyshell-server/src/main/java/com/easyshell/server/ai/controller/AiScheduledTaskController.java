@@ -9,6 +9,7 @@ import com.easyshell.server.ai.model.vo.AiScheduledTaskVO;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
 import com.easyshell.server.ai.service.AiAlertResponder;
 import com.easyshell.server.ai.service.AiSchedulerService;
+import com.easyshell.server.ai.service.AiScheduleOccurrenceService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.service.AuditLogService;
@@ -32,6 +33,7 @@ public class AiScheduledTaskController {
 
     private final AiScheduledTaskRepository taskRepository;
     private final AiSchedulerService schedulerService;
+    private final AiScheduleOccurrenceService occurrences;
     private final AiAlertResponder alertResponder;
     private final AuditLogService auditLogService;
     @org.springframework.beans.factory.annotation.Autowired
@@ -44,6 +46,14 @@ public class AiScheduledTaskController {
         List<AiScheduledTask> tasks = taskRepository.findAllByOrderByCreatedAtDesc();
         List<AiScheduledTaskVO> vos = tasks.stream().map(this::toVO).collect(Collectors.toList());
         return R.ok(vos);
+    }
+
+    @GetMapping("/{id}/occurrences")
+    @PreAuthorize("hasRole('USER')")
+    public R<List<AiScheduleOccurrenceService.Occurrence>> occurrences(@PathVariable Long id,
+            @RequestParam(value = "limit", defaultValue = "20") int limit) {
+        taskRepository.findById(id).orElseThrow(() -> new BusinessException(404, "定时任务不存在"));
+        return R.ok(occurrences.list(id, limit));
     }
 
     @GetMapping("/{id}")
@@ -73,6 +83,7 @@ public class AiScheduledTaskController {
         task.setNotifyStrategy(request.getNotifyStrategy());
         task.setNotifyChannels(request.getNotifyChannels());
         task.setNotifyAiPrompt(request.getNotifyAiPrompt());
+        task.setTimeZone(normalizeZone(request.getTimeZone()));
         task.setCreatedBy(userId);
         Long executionActor=request.getExecutionUserId()!=null ? request.getExecutionUserId() : userId;
         users.requireActive(executionActor);
@@ -116,6 +127,7 @@ public class AiScheduledTaskController {
         task.setNotifyStrategy(request.getNotifyStrategy());
         task.setNotifyChannels(request.getNotifyChannels());
         task.setNotifyAiPrompt(request.getNotifyAiPrompt());
+        task.setTimeZone(normalizeZone(request.getTimeZone()));
         if (request.getEnabled() != null) {
             task.setEnabled(request.getEnabled());
         }
@@ -261,6 +273,14 @@ public class AiScheduledTaskController {
         return task;
     }
 
+    private static String normalizeZone(String value) {
+        String zone = value == null || value.isBlank() ? "Asia/Shanghai" : value.trim();
+        try { java.time.ZoneId.of(zone); } catch (RuntimeException invalid) {
+            throw new BusinessException(400, "无效的时区");
+        }
+        return zone;
+    }
+
     private AiScheduledTaskVO toVO(AiScheduledTask task) {
         return AiScheduledTaskVO.builder()
                 .id(task.getId())
@@ -275,6 +295,7 @@ public class AiScheduledTaskController {
                 .enabled(task.getEnabled())
                 .lastRunAt(task.getLastRunAt())
                 .nextRunAt(task.getNextRunAt())
+                .timeZone(task.getTimeZone() == null ? "Asia/Shanghai" : task.getTimeZone())
                 .createdBy(task.getCreatedBy())
                 .executionUserId(task.executionActor())
                 .createdAt(task.getCreatedAt())

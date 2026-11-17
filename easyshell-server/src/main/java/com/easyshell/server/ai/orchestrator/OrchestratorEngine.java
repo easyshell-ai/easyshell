@@ -363,6 +363,9 @@ public class OrchestratorEngine {
             // Build adaptive system prompt (replaces static OPS_ASSISTANT)
             String systemPrompt = adaptivePromptBuilder.buildPrompt(taskType, memoryContext, sopSuggestion);
             if (slot != null) systemPrompt = slot.systemPrompt() + "\n\n" + systemPrompt;
+            if (request.getKnowledgeContext() != null && !request.getKnowledgeContext().isBlank()) {
+                systemPrompt += "\n\n" + request.getKnowledgeContext();
+            }
             messages.set(0, new SystemMessage(systemPrompt));
             if (request.getExecutionMode() == ChatExecutionMode.PLAN) messages.add(0, new SystemMessage(
                     "PLAN mode: analyze and propose a plan using read-only tools. Delegates inherit PLAN. Do not execute changes or consume confirmations."));
@@ -756,7 +759,10 @@ public class OrchestratorEngine {
             register(callbacks, context, Origin.SCOPED_READ, scopedReadTools.createBound(context));
             register(callbacks, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
             register(callbacks, context, Origin.DELEGATED_RESULT, ToolCallbacks.from(getTaskResultTool.forContext(context)));
-            register(callbacks, context, Origin.USER_QUESTION, ToolCallbacks.from(askUserTool.forContext(context)));
+            var scopedAskUser = askUserTool == null ? null : askUserTool.forContext(context);
+            if (scopedAskUser != null) {
+                register(callbacks, context, Origin.USER_QUESTION, ToolCallbacks.from(scopedAskUser));
+            }
             if (workspaceOperations != null) register(callbacks, context, Origin.SCOPED_OPERATIONS, workspaceOperations.callbacks(context));
             return callbacks.toArray(ToolCallback[]::new);
         }

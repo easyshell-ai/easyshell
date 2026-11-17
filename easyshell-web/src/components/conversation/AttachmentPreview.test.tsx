@@ -4,7 +4,8 @@ import AttachmentPreview from './AttachmentPreview';
 import { getChatAttachment } from '../../api/chatAttachments';
 import type { AiChatAttachment } from '../../types';
 
-vi.mock('../../api/chatAttachments', () => ({ getChatAttachment: vi.fn() }));
+vi.mock('../../api/chatAttachments', () => ({ getChatAttachment: vi.fn(), getChatAttachmentBlob: vi.fn(),
+  isImageAttachment: (attachment: { mediaType?: string }) => !!attachment.mediaType?.startsWith('image/') }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('antd', () => ({ Modal: ({ open, children }: { open: boolean; children: React.ReactNode }) => open ? <div>{children}</div> : null,
   Alert: ({ title }: { title: string }) => <div>{title}</div>, Spin: () => <div>Loading</div> }));

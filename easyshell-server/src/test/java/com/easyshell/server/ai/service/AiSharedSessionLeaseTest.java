@@ -111,6 +111,12 @@ class AiSharedSessionLeaseTest {
             service = (AiChatService) constructor.newInstance(args);
             messages = messageRepository;
             LiteUserAccess users = mock(LiteUserAccess.class);
+            when(users.requireActive(anyLong())).thenAnswer(call -> {
+                com.easyshell.server.model.entity.User user = new com.easyshell.server.model.entity.User();
+                user.setId(call.getArgument(0));
+                user.setUsername("actor-" + call.getArgument(0));
+                return user;
+            });
             org.springframework.test.util.ReflectionTestUtils.setField(service, "liteUsers", users);
             org.springframework.test.util.ReflectionTestUtils.setField(service, "sessionAccess",
                     new com.easyshell.server.ai.security.AiSessionAccess(sessions, users));

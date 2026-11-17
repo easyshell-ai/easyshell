@@ -45,3 +45,13 @@ CREATE INDEX idx_ai_chat_question_expiry ON ai_chat_question(state,expires_at);
 CREATE TABLE ai_chat_work_state (user_id BIGINT NOT NULL,session_id VARCHAR(64) NOT NULL,state VARCHAR(16) NOT NULL,started_at TIMESTAMP(6) NULL,done_at TIMESTAMP(6) NULL,viewed_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),PRIMARY KEY(user_id,session_id),CONSTRAINT ck_chat_work_state CHECK(state IN ('IDLE','IN_WORK','DONE')));
 CREATE INDEX idx_chat_work_user_state ON ai_chat_work_state(user_id,state,updated_at);
 CREATE INDEX idx_chat_work_session ON ai_chat_work_state(session_id,user_id);
+
+CREATE TABLE ai_chat_notification (id VARCHAR(64) NOT NULL,user_id BIGINT NOT NULL,session_id VARCHAR(64) NULL,group_session_id VARCHAR(64) NULL,run_id VARCHAR(64) NULL,request_id VARCHAR(64) NULL,kind VARCHAR(32) NOT NULL,title VARCHAR(200) NOT NULL,body VARCHAR(500) NULL,state VARCHAR(16) NOT NULL DEFAULT 'UNREAD',dedupe_key VARCHAR(191) NOT NULL,created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),read_at TIMESTAMP(6) NULL,PRIMARY KEY(id),CONSTRAINT uk_chat_notification_dedupe UNIQUE(user_id,dedupe_key),CONSTRAINT ck_chat_notification_state CHECK(state IN ('UNREAD','READ')));
+CREATE INDEX idx_chat_notification_user ON ai_chat_notification(user_id,state,created_at);
+CREATE INDEX idx_chat_notification_session ON ai_chat_notification(session_id,user_id);
+
+CREATE TABLE ai_project_knowledge (id VARCHAR(64) NOT NULL,workspace_cluster_id BIGINT NOT NULL DEFAULT 0,kind VARCHAR(16) NOT NULL,title VARCHAR(200) NOT NULL,body TEXT NULL,parent_plan_id VARCHAR(64) NULL,completed BOOLEAN NOT NULL DEFAULT FALSE,depends_on_json VARCHAR(2000) NULL,origin_session_id VARCHAR(64) NULL,linked_session_id VARCHAR(64) NULL,version BIGINT NOT NULL DEFAULT 1,created_by BIGINT NULL,created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),PRIMARY KEY(id),CONSTRAINT ck_project_knowledge_kind CHECK(kind IN ('NOTE','PLAN','TODO')));
+CREATE INDEX idx_project_knowledge_scope ON ai_project_knowledge(workspace_cluster_id,kind,updated_at);
+CREATE INDEX idx_project_knowledge_plan ON ai_project_knowledge(parent_plan_id);
+CREATE TABLE ai_session_knowledge_pin (user_id BIGINT NOT NULL,session_id VARCHAR(64) NOT NULL,knowledge_id VARCHAR(64) NOT NULL,created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),PRIMARY KEY(user_id,session_id,knowledge_id));
+CREATE INDEX idx_session_knowledge_pin_session ON ai_session_knowledge_pin(session_id,user_id);

@@ -1,0 +1,193 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.security.SensitiveDataFilter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.*;
+
+/** Durable notification facts for run completion/failure, pending questions and risk approvals. */
+@Service
+public class ChatNotificationService {
+    private static final Logger log = LoggerFactory.getLogger(ChatNotificationService.class);
+    private static final int MAX_LIST = 100;
+    private static final int MAX_STORM_WINDOW_SECONDS = 60;
+
+    private final JdbcTemplate jdbc;
+    private final SensitiveDataFilter filter;
+
+    public ChatNotificationService(JdbcTemplate jdbc, SensitiveDataFilter filter) {
+        this.jdbc = jdbc;
+        this.filter = filter;
+    }
+
+    public record NotificationView(String id, String sessionId, String groupSessionId, String runId,
+                                   String requestId, String kind, String title, String body, String state,
+                                   String createdAt, String readAt, String requestState,
+                                   Long createdAtEpochMs) {}
+
+    private record SessionInfo(Long userId, String title, String parentSessionId) {}
+
+    /** Terminal run notification; child storms collapse into one unread group event per minute. */
+    public void runFinished(String sessionId, String runId, String status) {
+        if (!"COMPLETED".equals(status) && !"FAILED".equals(status)) return;
+        SessionInfo session = session(sessionId);
+        if (session == null) return;
+        String kind = "FAILED".equals(status) ? "RUN_FAILED" : "RUN_COMPLETED";
+        String label = "FAILED".equals(status) ? "运行失败" : "运行完成";
+        String body = "FAILED".equals(status) ? "AI 运行未完成，打开会话查看失败原因。" : "AI 运行已完成。";
+        if (session.parentSessionId() != null) {
+            root(session).ifPresent(rootId -> createGrouped(session.userId(), rootId, sessionId, runId,
+                    null, kind, label, body));
+        } else {
+            create(session.userId(), sessionId, sessionId, runId, null, kind,
+                    label, body, "run:" + runId + ":" + kind);
+        }
+    }
+
+    public void questionPending(Long userId, String sessionId, String runId, String questionId, String text) {
+        SessionInfo session = session(sessionId);
+        if (session == null) return;
+        String summary = excerpt(text, 240);
+        create(userId, sessionId, rootId(session), runId, questionId, "QUESTION_PENDING",
+                "需要你的回答", summary, "question:" + questionId);
+    }
+
+    public void approvalPending(Long userId, String sessionId, String taskId, String confirmationId,
+                                String risk, int targetCount) {
+        SessionInfo session = sessionId == null ? null : session(sessionId);
+        String title = "等待风险确认";
+        String body = "高风险操作需要确认" + (risk == null || risk.isBlank() ? "" : "（" + excerpt(risk, 24) + "）")
+                + "，目标 " + targetCount + " 台。";
+        create(userId, sessionId, rootId(session), null, confirmationId, "APPROVAL_PENDING",
+                title, body, "approval:" + confirmationId);
+    }
+
+    public void resolveRequest(String requestId) {
+        if (requestId == null || requestId.isBlank()) return;
+        try {
+            jdbc.update("UPDATE ai_chat_notification SET state='READ', read_at=NOW(6) "
+                    + "WHERE request_id=? AND state='UNREAD'", requestId);
+        } catch (RuntimeException ignored) { }
+    }
+
+    public List<NotificationView> list(Long userId, String excludeSessionId, int limit) {
+        int bounded = Math.max(1, Math.min(MAX_LIST, limit));
+        List<NotificationView> rows = jdbc.query("SELECT id,session_id,group_session_id,run_id,request_id,kind,"
+                        + "title,body,state,created_at,read_at FROM ai_chat_notification WHERE user_id=? "
+                        + "AND (? IS NULL OR session_id<>?) ORDER BY created_at DESC LIMIT ?",
+                (rs, n) -> new NotificationView(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8),
+                        rs.getString(9), text(rs.getTimestamp(10)), text(rs.getTimestamp(11)), null,
+                        epoch(rs.getTimestamp(10))),
+                userId, blank(excludeSessionId), blank(excludeSessionId), bounded);
+        return rows.stream().map(row -> new NotificationView(row.id(), row.sessionId(), row.groupSessionId(),
+                row.runId(), row.requestId(), row.kind(), row.title(), row.body(), row.state(),
+                row.createdAt(), row.readAt(), requestState(row.requestId()), row.createdAtEpochMs())).toList();
+    }
+
+    public int unread(Long userId, String excludeSessionId) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_notification WHERE user_id=? "
+                        + "AND state='UNREAD' AND (? IS NULL OR session_id<>?)", Integer.class,
+                userId, blank(excludeSessionId), blank(excludeSessionId));
+        return count == null ? 0 : count;
+    }
+
+    public int markRead(Long userId, List<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        List<String> bounded = ids.stream().filter(Objects::nonNull).distinct().limit(200).toList();
+        if (bounded.isEmpty()) return 0;
+        String placeholders = String.join(",", Collections.nCopies(bounded.size(), "?"));
+        List<Object> args = new ArrayList<>();
+        args.add(userId);
+        args.addAll(bounded);
+        return jdbc.update("UPDATE ai_chat_notification SET state='READ', read_at=NOW(6) "
+                + "WHERE user_id=? AND state='UNREAD' AND id IN (" + placeholders + ")", args.toArray());
+    }
+
+    public int markAllRead(Long userId) {
+        return jdbc.update("UPDATE ai_chat_notification SET state='READ', read_at=NOW(6) "
+                + "WHERE user_id=? AND state='UNREAD'", userId);
+    }
+
+    public int markSessionRead(Long userId, String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return 0;
+        return jdbc.update("UPDATE ai_chat_notification SET state='READ', read_at=NOW(6) "
+                + "WHERE user_id=? AND session_id=? AND state='UNREAD'", userId, sessionId);
+    }
+
+    private void createGrouped(Long userId, String rootId, String sessionId, String runId, String requestId,
+                               String kind, String title, String body) {
+        long bucket = System.currentTimeMillis() / 1000 / MAX_STORM_WINDOW_SECONDS;
+        create(userId, sessionId, rootId, runId, requestId, kind, title, body,
+                "group:" + rootId + ":" + kind + ":" + bucket);
+    }
+
+    private void create(Long userId, String sessionId, String groupId, String runId, String requestId,
+                        String kind, String title, String body, String dedupe) {
+        try {
+            jdbc.update("INSERT INTO ai_chat_notification(id,user_id,session_id,group_session_id,run_id,"
+                            + "request_id,kind,title,body,state,dedupe_key,created_at) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,'UNREAD',?,?)",
+                    UUID.randomUUID().toString(), userId, sessionId, groupId, runId, requestId, kind,
+                    excerpt(title, 200), excerpt(body, 500), dedupe,
+                    LocalDateTime.now(ZoneOffset.UTC));
+        } catch (DuplicateKeyException duplicate) {
+            // Same event or same storm bucket; the existing unread fact is authoritative.
+        } catch (RuntimeException unavailable) {
+            log.warn("AI_CHAT_NOTIFICATION_WRITE_FAILED kind={}", kind);
+        }
+    }
+
+    private SessionInfo session(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return null;
+        return jdbc.query("SELECT user_id,title,parent_session_id FROM ai_chat_session WHERE id=?",
+                rs -> rs.next() ? new SessionInfo(rs.getLong(1), rs.getString(2), rs.getString(3)) : null,
+                sessionId);
+    }
+
+    private Optional<String> root(SessionInfo session) {
+        return root(session.parentSessionId());
+    }
+
+    private String rootId(SessionInfo session) {
+        return session == null ? null : root(session).orElse(session.parentSessionId());
+    }
+
+    private Optional<String> root(String start) {
+        String current = start;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            String parent = jdbc.query("SELECT parent_session_id FROM ai_chat_session WHERE id=?",
+                    rs -> rs.next() ? rs.getString(1) : null, current);
+            if (parent == null) return Optional.of(current);
+            current = parent;
+        }
+        return Optional.empty();
+    }
+
+    private String requestState(String requestId) {
+        if (requestId == null || requestId.isBlank()) return null;
+        String question = jdbc.query("SELECT state FROM ai_chat_question WHERE id=?",
+                rs -> rs.next() ? rs.getString(1) : null, requestId);
+        if (question != null) return question;
+        return jdbc.query("SELECT status FROM dispatch_confirmation WHERE id=?",
+                rs -> rs.next() ? rs.getString(1) : null, requestId);
+    }
+
+    private String excerpt(String value, int max) {
+        String filtered = filter.filter(value == null ? "" : value).replaceAll("\\s+", " ").trim();
+        return filtered.length() <= max ? filtered : filtered.substring(0, Math.max(0, max - 1)) + "…";
+    }
+
+    private static String blank(String value) { return value == null || value.isBlank() ? null : value; }
+    private static String text(java.sql.Timestamp value) { return value == null ? null : value.toLocalDateTime().toString(); }
+    // created_at is written from the UTC clock above; expose an unambiguous instant to the UI.
+    private static Long epoch(java.sql.Timestamp value) {
+        return value == null ? null : value.toLocalDateTime().toInstant(ZoneOffset.UTC).toEpochMilli();
+    }
+}

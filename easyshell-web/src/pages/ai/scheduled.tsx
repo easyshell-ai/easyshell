@@ -23,6 +23,7 @@ import {
   DeleteOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
+  HistoryOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import {
@@ -36,6 +37,7 @@ import {
   runScheduledTask,
   getTemplates,
   getAiConfig,
+  getScheduledOccurrences,
 } from '../../api/ai';
 import { getHostList } from '../../api/host';
 import { getClusterList } from '../../api/cluster';
@@ -44,7 +46,7 @@ import { getScriptList } from '../../api/script';
 import { getUserList } from '../../api/system';
 import { getMe } from '../../api/auth';
 import type { UserVO } from '../../types';
-import type { AiScheduledTask, AiScheduledTaskRequest, BuiltInTemplate, Agent, ClusterVO, TagVO, Script } from '../../types';
+import type { AiScheduledTask, AiScheduledTaskRequest, AiScheduleOccurrence, BuiltInTemplate, Agent, ClusterVO, TagVO, Script } from '../../types';
 import { taskTypeMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
 import CodeMirror from '@uiw/react-codemirror';
@@ -205,6 +207,9 @@ const AiScheduled: React.FC = () => {
   const [editingTask, setEditingTask] = useState<AiScheduledTask | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [runningIds, setRunningIds] = useState<Set<number>>(new Set());
+  const [occurrenceTask, setOccurrenceTask] = useState<AiScheduledTask | null>(null);
+  const [occurrences, setOccurrences] = useState<AiScheduleOccurrence[]>([]);
+  const [occurrencesLoading, setOccurrencesLoading] = useState(false);
   const [form] = Form.useForm();
   const [accounts, setAccounts] = useState<UserVO[]>([]);
   const [currentAccountId, setCurrentAccountId] = useState<number>();
@@ -317,10 +322,20 @@ const AiScheduled: React.FC = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const openOccurrences = (task: AiScheduledTask) => {
+    setOccurrenceTask(task);
+    setOccurrences([]);
+    setOccurrencesLoading(true);
+    getScheduledOccurrences(task.id, 30)
+      .then(response => { if (response.code === 200) setOccurrences(response.data || []); })
+      .catch(() => message.error(t('scheduled.occurrence.loadFailed', { defaultValue: '运行记录加载失败' })))
+      .finally(() => setOccurrencesLoading(false));
+  };
+
   const handleCreate = () => {
     setEditingTask(null);
     form.resetFields();
-    form.setFieldsValue({ executionUserId: currentAccountId, taskType: 'inspect', targetType: 'agent', enabled: true, cronExpression: '0 0 2 * * ?', notifyStrategy: 'none' });
+    form.setFieldsValue({ executionUserId: currentAccountId, taskType: 'inspect', targetType: 'agent', enabled: true, cronExpression: '0 0 2 * * ?', timeZone: 'Asia/Shanghai', notifyStrategy: 'none' });
     setModalVisible(true);
   };
 
@@ -332,6 +347,7 @@ const AiScheduled: React.FC = () => {
       description: task.description,
       taskType: task.taskType,
       cronExpression: task.cronExpression,
+      timeZone: task.timeZone || 'Asia/Shanghai',
       targetType: task.targetType,
       targetIds: task.targetIds ? task.targetIds.split(',').map(s => s.trim()).filter(Boolean) : [],
       scriptTemplate: task.scriptTemplate,
@@ -358,6 +374,7 @@ const AiScheduled: React.FC = () => {
         description: values.description,
         taskType: values.taskType,
         cronExpression: values.cronExpression,
+        timeZone: values.timeZone,
         targetType: values.targetType,
         targetIds: Array.isArray(values.targetIds) ? values.targetIds.join(',') : (values.targetIds || ''),
         scriptTemplate: values.scriptTemplate,
@@ -485,6 +502,13 @@ const AiScheduled: React.FC = () => {
       ),
     },
     {
+      title: t('scheduled.col.timeZone', { defaultValue: '时区' }),
+      dataIndex: 'timeZone',
+      key: 'timeZone',
+      width: 130,
+      render: (zone: string | undefined) => <span style={{ color: token.colorTextSecondary, fontSize: 12 }}>{zone || 'Asia/Shanghai'}</span>,
+    },
+    {
       title: t('scheduled.col.targetType'),
       dataIndex: 'targetType',
       key: 'targetType',
@@ -532,6 +556,9 @@ const AiScheduled: React.FC = () => {
               {t('common.confirm')}
             </Button>
           </Popconfirm>
+          <Button type="link" size="small" icon={<HistoryOutlined />} onClick={() => openOccurrences(record)}>
+            {t('scheduled.occurrence.title', { defaultValue: '记录' })}
+          </Button>
           <Popconfirm title={t('scheduled.confirmDelete')} onConfirm={() => handleDelete(record.id)} okText={t('common.delete')} cancelText={t('common.cancel')}>
             <Button type="link" size="small" danger icon={<DeleteOutlined />}>
               {t('common.delete')}
@@ -612,6 +639,17 @@ const AiScheduled: React.FC = () => {
 
           <Form.Item name="cronExpression" label={t('scheduled.field.cronExpression')} rules={[{ required: true, message: t('scheduled.field.cronRequired') }]}>
             <CronBuilder />
+          </Form.Item>
+
+          <Form.Item name="timeZone" label={t('scheduled.field.timeZone', { defaultValue: '时区' })}
+            rules={[{ required: true }]}>
+            <Select showSearch options={[
+              { value: 'Asia/Shanghai', label: 'Asia/Shanghai (UTC+8)' },
+              { value: 'UTC', label: 'UTC' },
+              { value: 'Asia/Tokyo', label: 'Asia/Tokyo (UTC+9)' },
+              { value: 'Europe/London', label: 'Europe/London' },
+              { value: 'America/New_York', label: 'America/New_York' },
+            ]} />
           </Form.Item>
 
           <div style={{ display: 'flex', gap: 16 }}>
@@ -716,6 +754,24 @@ const AiScheduled: React.FC = () => {
             </Select>
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal title={`${t('scheduled.occurrence.title', { defaultValue: '运行记录' })} · ${occurrenceTask?.name || ''}`}
+        open={!!occurrenceTask} onCancel={() => setOccurrenceTask(null)} footer={null} width={720} destroyOnClose>
+        <Table size="small" rowKey="id" loading={occurrencesLoading} dataSource={occurrences} pagination={false}
+          columns={[
+            { title: t('scheduled.occurrence.time', { defaultValue: '认领时间' }), dataIndex: 'createdAt', width: 170,
+              render: (value: string, record: AiScheduleOccurrence) => formatTime(record.createdAtEpochMs ? new Date(record.createdAtEpochMs).toISOString() : value) },
+            { title: t('scheduled.occurrence.state', { defaultValue: '状态' }), dataIndex: 'state', width: 110,
+              render: (state: string) => <Tag color={state === 'SENT' || state === 'COMPLETED' ? 'green' : state === 'FAILED' ? 'red' : state === 'UNKNOWN' ? 'orange' : 'blue'}>{state}</Tag> },
+            { title: 'Task', dataIndex: 'taskId', width: 180,
+              render: (value: string | null) => value ? <Typography.Text copyable={{ text: value }} style={{ fontSize: 12 }}>{value.slice(0, 16)}</Typography.Text> : '-' },
+            { title: 'Report', dataIndex: 'reportId', width: 90, render: (value: number | null) => value ?? '-' },
+            { title: t('scheduled.occurrence.error', { defaultValue: '说明' }), dataIndex: 'error', ellipsis: true },
+          ]} />
+        <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
+          {t('scheduled.occurrence.hint', { defaultValue: 'SENT 只代表执行已提交，实际完成状态以任务/报告为准；UNKNOWN 不会被自动重派。' })}
+        </Typography.Paragraph>
       </Modal>
     </div>
   );

@@ -5,6 +5,7 @@ import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
 import com.easyshell.server.ai.service.AiAlertResponder;
 import com.easyshell.server.ai.service.AiSchedulerService;
+import com.easyshell.server.ai.service.AiScheduleOccurrenceService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.service.AuditLogService;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +31,7 @@ import static org.mockito.Mockito.*;
 class AiScheduledTaskControllerTest {
     @Mock AiScheduledTaskRepository repository;
     @Mock AiSchedulerService scheduler;
+    @Mock AiScheduleOccurrenceService occurrences;
     @Mock AiAlertResponder responder;
     @Mock AuditLogService audit;
     @Mock com.easyshell.server.security.LiteUserAccess users;
@@ -38,7 +40,7 @@ class AiScheduledTaskControllerTest {
 
     @BeforeEach
     void setup() {
-        controller = new AiScheduledTaskController(repository, scheduler, responder, audit);
+        controller = new AiScheduledTaskController(repository, scheduler, occurrences, responder, audit);
         org.springframework.test.util.ReflectionTestUtils.setField(controller,"users",users);
         request = new MockHttpServletRequest();
     }

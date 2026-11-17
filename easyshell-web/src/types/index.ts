@@ -711,6 +711,7 @@ export interface AiScheduledTask {
   description: string;
   taskType: string;
   cronExpression: string;
+  timeZone?: string;
   targetType: string;
   targetIds: string;
   scriptTemplate: string | null;
@@ -732,6 +733,7 @@ export interface AiScheduledTaskRequest {
   description?: string;
   taskType: string;
   cronExpression: string;
+  timeZone?: string;
   targetType: string;
   targetIds: string;
   scriptTemplate?: string;
@@ -779,4 +781,16 @@ export interface BuiltInTemplate {
   description: string;
   script: string;
   aiPrompt: string;
+}
+
+export interface AiScheduleOccurrence {
+  id: string;
+  scheduledTaskId: number;
+  slotKey: string;
+  state: 'CLAIMED' | 'SENT' | 'COMPLETED' | 'FAILED' | 'UNKNOWN';
+  reportId?: number | null;
+  taskId?: string | null;
+  error?: string | null;
+  createdAt: string;
+  createdAtEpochMs?: number | null;
 }

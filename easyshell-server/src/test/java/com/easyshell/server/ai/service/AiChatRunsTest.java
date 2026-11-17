@@ -36,14 +36,16 @@ class AiChatRunsTest {
         var received = new java.util.ArrayList<AiChatRuns.Event>();
         var completed = new java.util.concurrent.atomic.AtomicBoolean();
         var error = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var readerSubscribed = new CountDownLatch(1);
         var reader = new BaseSubscriber<AiChatRuns.Event>() {
-            @Override protected void hookOnSubscribe(Subscription subscription) { request(1); }
+            @Override protected void hookOnSubscribe(Subscription subscription) { request(1); readerSubscribed.countDown(); }
             @Override protected void hookOnNext(AiChatRuns.Event event) { received.add(event); }
             @Override protected void hookOnComplete() { completed.set(true); }
             @Override protected void hookOnError(Throwable failure) { error.set(failure); }
         };
         runs.events(snapshot.runId(), 0, replayPolls.asFlux(), terminalPolls.asFlux()).subscribe(reader);
         try {
+            assertThat(readerSubscribed.await(3, TimeUnit.SECONDS)).isTrue();
             replayPolls.emitNext(0L, Sinks.EmitFailureHandler.FAIL_FAST);
             assertThat(received).extracting(AiChatRuns.Event::sequence).containsExactly(1L);
             // Deterministically run the terminal check while DONE is still queued by concatMap.

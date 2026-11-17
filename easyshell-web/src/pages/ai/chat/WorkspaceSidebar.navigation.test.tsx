@@ -21,7 +21,9 @@ vi.mock('../../../api/chatContext', () => ({
 vi.mock('../../../api/workspaceStatus', () => ({ getWorkspaceStatus: (...args: unknown[]) => state.workspaceStatus(...args) }));
 vi.mock('../../../api/resourceAgent', () => ({ getResourceChatSessionDetail: (id: string) => state.detail(id) }));
 vi.mock('../../../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: state.mobile }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }) }));
+vi.mock('../../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({ status: 'empty', groups: [], failedProviders: [], configurationUnavailable: false }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }),
+  initReactI18next: { type: '3rdParty', init: () => {} } }));
 vi.mock('../../../hooks/useAiChat', () => ({ useAiChat: () => {
   const [currentSessionId, setSession] = useState<string | null>(null);
   const [selectedTargetIds, setTargets] = useState<string[]>([]);
@@ -29,6 +31,7 @@ vi.mock('../../../hooks/useAiChat', () => ({ useAiChat: () => {
   return {
     activeWorkspaceClusterId, setActiveWorkspaceClusterId,
     currentSessionId, selectedTargetIds, token: {}, sessions: [], processDataMap: {}, targetsStatus: 'ready',
+    pendingApprovals: [], approvalLoading: false, messages: [], loading: false, isStreaming: false,
     hosts: [{ id: 'h1', hostname: 'Web' }],
     targetTreeData: [{ title: 'Production (1)', key: 'cluster_42', value: 'cluster_42', children: state.empty ? [] : [{ title: 'Web', key: 'h1', value: 'h1' }] }],
     setSelectedTargetIds: (ids: string[]) => { state.selectTargets(ids); setTargets(ids); },
@@ -124,7 +127,7 @@ it.each([true, false])('renders verified resource and session titles with a clea
   await screen.findByRole('heading', { name: 'Incident investigation' });
   expect(document.querySelector('.workspace-context-title')?.textContent).toBe('Production');
   expect(screen.getByText('Message history')).toBeTruthy();
-  if (available) expect(screen.queryByRole('alert')).toBeNull();
+  if (available) expect(screen.queryByText('workspace.resourceSessionReadOnly')).toBeNull();
   else expect(screen.getByText('workspace.resourceSessionReadOnly')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   expect(state.send).toHaveBeenCalledTimes(available ? 1 : 0);

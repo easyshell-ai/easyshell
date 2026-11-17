@@ -1,4 +1,4 @@
-import { BellOutlined, CheckCircleOutlined, ClockCircleOutlined, ExclamationCircleOutlined, LoadingOutlined } from '@ant-design/icons';
+import { BellOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, LoadingOutlined, MessageOutlined, SafetyOutlined } from '@ant-design/icons';
 import { Alert, Badge, Button, Empty, Pagination, Space, Spin, Tabs, Tag, theme } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -8,9 +8,11 @@ import { getPendingWorkflowApprovals, getWorkflowRuns } from '../../pages/workfl
 import type { Task } from '../../types';
 import type { WorkflowRunControlSummary } from '../../pages/workflow/types';
 import { taskStatusMap } from '../../utils/status';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Dropdown } from 'antd';
 import './TaskCenter.css';
+import { useChatNotifications } from '../../hooks/useChatNotifications';
+import type { ChatNotification } from '../../api/notifications';
 
 type View = 'active' | 'completed' | 'history';
 type Entry = { key: string; name: string; status: string; statusKey: string; href: string; createdAt: string; active: boolean; progress?: string; review: boolean };
@@ -54,6 +56,9 @@ async function loadCenter(view: View, page: number): Promise<Snapshot> {
 export default function TaskCenter() {
   const { t } = useTranslation();
   const { token } = theme.useToken();
+  const location = useLocation();
+  const currentSessionId = new URLSearchParams(location.search).get('session');
+  const notes = useChatNotifications(currentSessionId);
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<View>('active');
   const [page, setPage] = useState(0);
@@ -83,6 +88,10 @@ export default function TaskCenter() {
   }, [effectiveView, effectivePage]);
 
   useEffect(() => {
+    if (open) void notes.refresh();
+  }, [open, notes.refresh]);
+
+  useEffect(() => {
     busy.current = false;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 30000);
@@ -93,6 +102,14 @@ export default function TaskCenter() {
 
   const content = <div className="task-center-panel" style={{ background: token.colorBgElevated, color: token.colorText }}>
     <div className="task-center-header"><strong>{t('nav.taskCenter.title', { defaultValue: '任务中心' })}</strong><Link onClick={() => setOpen(false)} to="/task">{t('nav.taskCenter.viewAll', { defaultValue: '查看全部' })}</Link></div>
+    <div className="task-center-notifications">
+      <div className="task-center-notifications-head">
+        <span>{t('nav.taskCenter.notifications', { defaultValue: '通知' })}{notes.unread > 0 ? ` · ${notes.unread}` : ''}</span>
+        {notes.unread > 0 && <Button type="link" size="small" onClick={() => void notes.markAllRead()}>{t('nav.taskCenter.readAll', { defaultValue: '全部已读' })}</Button>}
+      </div>
+      {!notes.items.length && <div className="task-center-notification-empty">{t('nav.taskCenter.noNotifications', { defaultValue: '暂无新通知' })}</div>}
+      {notes.items.slice(0, 6).map(item => <NotificationRow key={item.id} item={item} onClose={() => setOpen(false)} onRead={() => void notes.markRead([item.id])} />)}
+    </div>
     <Tabs activeKey={view} onChange={key => { generation.current++; setState({ entries: [], approvals: 0, pages: 1, error: false }); setView(key as View); setPage(0); }} items={[
        { key: 'active', label: t('nav.taskCenter.active', { defaultValue: '进行中' }) },
        { key: 'completed', label: t('nav.taskCenter.completed', { defaultValue: '已完成' }) },
@@ -115,6 +132,35 @@ export default function TaskCenter() {
      <Space style={{ marginTop: 16 }}><Link to="/task" onClick={() => setOpen(false)}>{t('nav.taskCenter.allHistory', { defaultValue: '打开全局任务历史' })}</Link><Link to="/approvals" onClick={() => setOpen(false)}>{t('nav.taskCenter.riskReview', { defaultValue: '风险确认' })}</Link></Space>
   </div>;
   return <Dropdown trigger={['click']} open={open} onOpenChange={setOpen} popupRender={() => content} placement="bottomRight">
-     <Badge dot={hasActive || state.error}><Button className="es-header-control" icon={<BellOutlined />} aria-label={t('nav.taskCenter.title', { defaultValue: '任务中心' })} /></Badge>
+     <Badge count={notes.unread} size="small" offset={[-2, 2]}><Badge dot={hasActive || state.error}><Button className="es-header-control" icon={<BellOutlined />} aria-label={t('nav.taskCenter.title', { defaultValue: '任务中心' })} /></Badge></Badge>
   </Dropdown>;
+}
+
+
+function requestStateLabel(state?: string | null): string | null {
+  if (!state) return null;
+  if (state === 'PENDING' || state === 'pending') return '待处理';
+  if (state === 'EXPIRED' || state === 'expired') return '已过期';
+  if (state === 'ANSWERED' || state === 'SKIPPED' || state === 'REJECTED') return '已回答';
+  if (state === 'approved' || state === 'rejected') return '已处理';
+  return state;
+}
+
+function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; onClose: () => void; onRead: () => void }) {
+  const unread = item.state === 'UNREAD';
+  const href = item.sessionId ? `/ai/chat?session=${encodeURIComponent(item.sessionId)}` : '/ai/approval';
+  const state = requestStateLabel(item.requestState);
+  const icon = item.kind === 'RUN_FAILED' ? <CloseCircleOutlined />
+    : item.kind === 'QUESTION_PENDING' ? <MessageOutlined />
+      : item.kind === 'APPROVAL_PENDING' ? <SafetyOutlined /> : <CheckCircleOutlined />;
+  return <Link className={`task-center-notification${unread ? ' is-unread' : ''}`} to={href}
+    onClick={() => { onRead(); onClose(); }}>
+    {icon}
+    <span className="task-center-main">
+      <strong>{item.title}{state ? ` · ${state}` : ''}</strong>
+      <small>{item.body || ''}</small>
+      <small>{dayjs(item.createdAtEpochMs ?? item.createdAt).format('MM-DD HH:mm')}</small>
+    </span>
+    {unread && <span className="task-center-unread-dot" aria-hidden="true" />}
+  </Link>;
 }

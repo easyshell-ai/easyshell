@@ -22,6 +22,9 @@ public class ChatWorkStateService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChatNotificationService notifications;
+
     public ChatWorkStateService(JdbcTemplate jdbc, PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(transactions);
@@ -58,6 +61,7 @@ public class ChatWorkStateService {
                 }
             }
         });
+        if (notifications != null) notifications.markSessionRead(userId, sessionId);
     }
 
     /** Opening a session marks it read but does not put it into user work. */
@@ -78,6 +82,7 @@ public class ChatWorkStateService {
                 }
             }
         });
+        if (notifications != null) notifications.markSessionRead(userId, sessionId);
     }
 
     public void done(String sessionId, Long userId) {
@@ -99,6 +104,7 @@ public class ChatWorkStateService {
                 }
             }
         });
+        if (notifications != null) notifications.markSessionRead(userId, sessionId);
     }
 
     public void reopen(String sessionId, Long userId) {
@@ -122,6 +128,7 @@ public class ChatWorkStateService {
                 }
             }
         });
+        if (notifications != null) notifications.markSessionRead(userId, sessionId);
     }
 
     public List<WorkView> list(Long userId) {

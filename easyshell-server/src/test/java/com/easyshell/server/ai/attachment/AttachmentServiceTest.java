@@ -41,6 +41,8 @@ class AttachmentServiceTest {
         });
         when(attachments.findById(any())).thenAnswer(call -> Optional.ofNullable(stored.get(call.getArgument(0))));
         when(attachments.findForUpdate(any())).thenAnswer(call -> Optional.ofNullable(stored.get(call.getArgument(0))));
+        when(attachments.findByMessageIdOrderByCreatedAtAsc(any())).thenAnswer(call ->
+                stored.values().stream().filter(item -> java.util.Objects.equals(item.getMessageId(), call.getArgument(0))).toList());
     }
 
     private AttachmentService.View upload(String name, String type, byte[] content) {
@@ -64,14 +66,51 @@ class AttachmentServiceTest {
         assertThat(upload("data.yaml", "application/yaml", "password: hidden\nname: hello".getBytes()).text())
                 .contains("hello").doesNotContain("hidden");
         assertThat(upload("notes.md", "text/markdown", "# hello".getBytes()).text()).isEqualTo("# hello");
-        for (String name : List.of("photo.png", "report.pdf", "archive.zip")) {
-            assertThatThrownBy(() -> upload(name, "application/octet-stream", new byte[]{1}))
-                    .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(415));
-        }
+        assertThatThrownBy(() -> upload("archive.zip", "application/octet-stream", new byte[]{1}))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(415));
+        assertThatThrownBy(() -> upload("photo.png", "image/png", new byte[]{1}))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(415));
+        assertThatThrownBy(() -> upload("report.pdf", "application/pdf", new byte[]{1}))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(415));
         assertThatThrownBy(() -> upload("bad.txt", "text/plain", new byte[]{(byte) 0xc3, 0x28}))
                 .isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> upload("binary.txt", "text/plain", new byte[]{0, 1, 2}))
                 .isInstanceOf(BusinessException.class);
+    }
+
+    @Test void imageBytesBecomeMediaForTheBoundMessage() {
+        byte[] png = new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0};
+        var view = upload("photo.png", "image/png", png);
+        assertThat(view.parseStatus()).isEqualTo("IMAGE_READY");
+        assertThat(view.text()).isEmpty();
+        var session = new AiChatSession(); session.setId("s"); session.setUserId(1L);
+        when(sessions.findById("s")).thenReturn(Optional.of(session));
+        var message = new AiChatMessage(); message.setId(10L); message.setSessionId("s"); message.setRole("user");
+        when(messages.findById(10L)).thenReturn(Optional.of(message));
+        service.bindToMessage(List.of(view.id()), "s", 10L, 1L);
+        var media = service.mediaForMessage("s", 10L, 1L);
+        assertThat(media).hasSize(1);
+        assertThat(media.get(0).getMimeType().toString()).isEqualTo("image/png");
+        assertThat(media.get(0).getDataAsByteArray()).isEqualTo(png);
+    }
+
+    @Test void pdfTextIsExtracted() throws Exception {
+        try (var document = new org.apache.pdfbox.pdmodel.PDDocument()) {
+            var page = new org.apache.pdfbox.pdmodel.PDPage();
+            document.addPage(page);
+            try (var content = new org.apache.pdfbox.pdmodel.PDPageContentStream(document, page)) {
+                content.beginText();
+                content.setFont(org.apache.pdfbox.pdmodel.font.PDType1Font.HELVETICA, 12);
+                content.newLineAtOffset(50, 700);
+                content.showText("disk full alert");
+                content.endText();
+            }
+            var bytes = new java.io.ByteArrayOutputStream();
+            document.save(bytes);
+            var view = upload("report.pdf", "application/pdf", bytes.toByteArray());
+            assertThat(view.parseStatus()).isEqualTo("TEXT_EXTRACTED");
+            assertThat(view.text()).contains("disk full alert");
+        }
     }
 
     @Test void rejectsOversizeEmptySpoofedTypesAndUnsafeNamesBeforeWriting() throws Exception {

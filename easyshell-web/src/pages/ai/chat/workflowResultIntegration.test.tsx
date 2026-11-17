@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ChatMessages from './ChatMessages';
 import ProcessModal from './ProcessModal';
@@ -46,6 +46,7 @@ it('shows one streaming result for duplicated same-call rows', () => {
   const call = { toolCallId: 'c1', toolName: trusted.toolName, toolArgs: '{}', workflowDraftResult: trusted };
   input.streamingToolCalls = [call, call];
   render(<MemoryRouter><ChatMessages {...input} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: /workspace.toolExecutions/ }));
   expect(screen.getAllByRole('button', { name: 'workflowDraftResult.view' })).toHaveLength(1);
 });
 

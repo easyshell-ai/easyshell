@@ -30,6 +30,8 @@ public class OrchestratorRequest {
     private boolean enableTools = true;
     private List<String> targetAgentIds;
     private List<Message> history = new ArrayList<>();
+    /** Server-derived project knowledge snapshot for this submission; never model-supplied. */
+    private String knowledgeContext;
 
     /** Legacy transport field, ignored by OrchestratorEngine. Remaining callers/config DTOs need cleanup. */
     @Deprecated

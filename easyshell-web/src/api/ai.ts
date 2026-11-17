@@ -578,6 +578,10 @@ export function getScheduledTasks(): Promise<ApiResponse<AiScheduledTask[]>> {
   return request.get('/v1/ai/scheduled-tasks');
 }
 
+export function getScheduledOccurrences(id: number, limit = 20): Promise<ApiResponse<import('../types').AiScheduleOccurrence[]>> {
+  return request.get(`/v1/ai/scheduled-tasks/${id}/occurrences`, { params: { limit } });
+}
+
 export function getScheduledTask(id: number): Promise<ApiResponse<AiScheduledTask>> {
   return request.get(`/v1/ai/scheduled-tasks/${id}`);
 }

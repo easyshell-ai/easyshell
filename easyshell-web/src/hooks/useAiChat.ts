@@ -309,7 +309,7 @@ export function useAiChat(options?: {
         && attachmentsRef.current.some(entry => entry.key === key);
       void uploadChatAttachment(file, currentSessionId || undefined, controller.signal).then(response => {
         if (!valid()) return;
-        if (response.code !== 200 || !response.data?.id || response.data.parseStatus !== 'TEXT_EXTRACTED') throw new Error('Upload failed');
+        if (response.code !== 200 || !response.data?.id || !['TEXT_EXTRACTED', 'IMAGE_READY'].includes(response.data.parseStatus)) throw new Error('Upload failed');
         updateAttachments(attachmentsRef.current.map(entry => entry.key === key
           ? { ...entry, status: 'ready', attachment: response.data } : entry));
       }).catch(() => {

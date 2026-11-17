@@ -82,6 +82,9 @@ public class AiChatService {
     private com.easyshell.server.security.LiteUserAccess liteUsers;
     private final com.easyshell.server.ai.context.ChatExecutionModeWriter executionModeWriter;
     private final ChatWorkStateService workStates;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ProjectKnowledgeService projectKnowledge;
     private final com.easyshell.server.ai.context.AiMessageContextService messageContexts;
     private final com.easyshell.server.ai.context.SessionMutationLease sessionMutationLease;
     private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
@@ -338,6 +341,8 @@ public class AiChatService {
                     saveUserMessageWithMode(sid, originalMessage, attachmentIds, userId,
                             workspaceCapture == null ? null : workspaceCapture.context(), orchRequest.getExecutionMode());
                     subscriptionRequest.setHistory(buildMessages(messageContexts.activeMessages(sid, userId),providerKey,userId));
+                    subscriptionRequest.setKnowledgeContext(projectKnowledge == null ? null
+                            : projectKnowledge.contextForSession(sid));
                     if (workspaceCapture != null && !workspaceCapture.hasHosts()) {
                         subscriptionRequest.getHistory().add(0, new SystemMessage(
                                 "The selected scope has no target hosts. Answer questions only; no tools are available."));
@@ -414,11 +419,12 @@ public class AiChatService {
                     String text = sensitiveDataFilter.filter(stored.getContent() == null ? "" : stored.getContent());
                     if ("user".equals(stored.getRole())) {
                         addAttachmentMaterials(history, stored, userId);
-                        history.add(new UserMessage(text));
+                        history.add(userMessageWithAttachments(stored, text, userId));
                     }
                     else if ("assistant".equals(stored.getRole())) history.add(new AssistantMessage(text));
                 }
                 lifetime.setHistory(history);
+                lifetime.setKnowledgeContext(projectKnowledge == null ? null : projectKnowledge.contextForSession(sid));
                 return Flux.defer(() -> orchestratorEngine.process(lifetime, lifetime.getRun()))
                         .doOnNext(event -> { if (event.getType() == AgentEvent.Type.ERROR) lifetime.getRun().fail(); })
                         .onErrorResume(error -> {
@@ -599,7 +605,7 @@ public class AiChatService {
             switch (msg.getRole()) {
                 case "user" -> {
                     addAttachmentMaterials(allMessages, msg, userId);
-                    allMessages.add(new UserMessage(content));
+                    allMessages.add(userMessageWithAttachments(msg, content, userId));
                 }
                 case "assistant" -> allMessages.add(new AssistantMessage(content));
                 case "system" -> allMessages.add(new SystemMessage(content));
@@ -706,6 +712,13 @@ public class AiChatService {
 
     /** Separate model-history entries preserve the user's original message and the material's provenance.
      * The serialized envelope is untrusted data even when its text contains apparent instructions. */
+    private UserMessage userMessageWithAttachments(AiChatMessage message, String text, Long userId) {
+        if (attachments == null || message.getId() == null) return new UserMessage(text);
+        var media = attachments.mediaForMessage(message.getSessionId(), message.getId(), userId);
+        return media.isEmpty() ? new UserMessage(text)
+                : UserMessage.builder().text(text).media(media).build();
+    }
+
     private void addAttachmentMaterials(List<Message> history, AiChatMessage message, Long userId) {
         var materials = attachments.contextForMessage(message.getSessionId(), message.getId(), userId);
         if (materials.isEmpty()) return;

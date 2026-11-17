@@ -13,6 +13,11 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.util.MimeTypeUtils;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.*;
@@ -25,9 +30,14 @@ public class AttachmentService {
     public static final int HARD_MAX_BYTES = 10 * 1024 * 1024;
     public static final int MAX_ATTACHMENTS = 6;
     private static final int CONTEXT_CHARS = 64_000;
-    private static final Set<String> EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown");
-    private static final Set<String> MEDIA_TYPES = Set.of("text/plain", "text/markdown", "application/json",
+    private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown");
+    private static final Set<String> TEXT_MEDIA_TYPES = Set.of("text/plain", "text/markdown", "application/json",
             "text/json", "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml", "application/octet-stream");
+    private static final Map<String, String> IMAGE_TYPES = Map.of(
+            "png", "image/png", "jpg", "image/jpeg", "jpeg", "image/jpeg",
+            "gif", "image/gif", "webp", "image/webp");
+    private static final Set<String> IMAGE_MEDIA_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
+    private static final int PDF_TEXT_CHARS = 200_000;
     private final AiChatAttachmentRepository attachments;
     private final AiChatMessageRepository messages;
     private final LiteUserAccess users;
@@ -54,13 +64,33 @@ public class AttachmentService {
     @Transactional(readOnly = true)
     public List<Metadata> metadataForMessage(String sessionId, Long messageId, Long userId) {
         return messageAttachments(sessionId, messageId, userId).stream().map(a -> new Metadata(a.getId(),
-                filter.filter(a.getOriginalName()), a.getMediaType(), a.getSizeBytes(), "TEXT_EXTRACTED",
+                filter.filter(a.getOriginalName()), a.getMediaType(), a.getSizeBytes(), parseStatus(a),
                 a.getSessionId(), a.getMessageId(), a.getCreatedAt())).toList();
     }
 
     @Transactional(readOnly = true)
     public List<Context> contextForMessage(String sessionId, Long messageId, Long userId) {
         return contexts(messageAttachments(sessionId, messageId, userId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<org.springframework.ai.content.Media> mediaForMessage(String sessionId, Long messageId, Long userId) {
+        List<org.springframework.ai.content.Media> media = new ArrayList<>();
+        for (var attachment : messageAttachments(sessionId, messageId, userId)) {
+            if (!IMAGE_MEDIA_TYPES.contains(attachment.getMediaType())) continue;
+            try {
+                byte[] bytes = storage.read(attachment.getId(), attachment.getSizeBytes());
+                media.add(org.springframework.ai.content.Media.builder()
+                        .mimeType(MimeTypeUtils.parseMimeType(attachment.getMediaType()))
+                        .data(new ByteArrayResource(bytes))
+                        .name(filter.filter(attachment.getOriginalName()))
+                        .id(attachment.getId())
+                        .build());
+            } catch (IOException unavailable) {
+                // Text/material context remains available; a missing image is not a retry trigger.
+            }
+        }
+        return media;
     }
 
     private List<AiChatAttachment> messageAttachments(String sessionId, Long messageId, Long userId) {
@@ -88,32 +118,48 @@ public class AttachmentService {
         String extension = dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
         String type = file.getContentType();
         type = type == null ? "application/octet-stream" : type.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
-        if (!EXTENSIONS.contains(extension) || !MEDIA_TYPES.contains(type)) {
-            throw new BusinessException(415, "Only UTF-8 text, log, JSON, YAML and Markdown attachments are supported");
+        boolean image = IMAGE_TYPES.containsKey(extension);
+        boolean pdf = "pdf".equals(extension);
+        boolean textFile = TEXT_EXTENSIONS.contains(extension) && TEXT_MEDIA_TYPES.contains(type);
+        if (!textFile && !image && !pdf) {
+            throw new BusinessException(415, "Only text, image (PNG/JPEG/GIF/WebP) and PDF attachments are supported");
         }
+        if (image && !IMAGE_TYPES.get(extension).equals(type) && !"application/octet-stream".equals(type)) {
+            throw new BusinessException(415, "Image content type does not match its extension");
+        }
+        if (pdf && !"application/pdf".equals(type) && !"application/octet-stream".equals(type)) {
+            throw new BusinessException(415, "PDF content type does not match its extension");
+        }
+        long limit = textFile ? maxBytes : HARD_MAX_BYTES;
         byte[] bytes;
         try (var input = file.getInputStream()) {
-            bytes = input.readNBytes((int) maxBytes + 1);
+            bytes = input.readNBytes((int) limit + 1);
         } catch (IOException failure) {
             throw new BusinessException(500, "Unable to read attachment");
         }
-        if (bytes.length > maxBytes) throw new BusinessException(413, "Attachment is too large");
+        if (bytes.length > limit) throw new BusinessException(413, "Attachment is too large");
         if (bytes.length == 0) throw new BusinessException(400, "Empty attachment");
-        String text;
-        try {
-            text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
-        } catch (CharacterCodingException invalid) {
-            throw new BusinessException(415, "Attachment must be UTF-8 text");
-        }
-        if (text.startsWith("\uFEFF")) text = text.substring(1);
-        if (text.codePoints().anyMatch(ch -> Character.isISOControl(ch) && ch != '\n' && ch != '\r' && ch != '\t')) {
-            throw new BusinessException(415, "Binary attachment content is unsupported");
+        if (image) assertImageMagic(extension, bytes);
+        if (pdf && !looksLikePdf(bytes)) throw new BusinessException(415, "Attachment is not a valid PDF");
+        String text = "";
+        if (textFile) {
+            try {
+                text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+            } catch (CharacterCodingException invalid) {
+                throw new BusinessException(415, "Attachment must be UTF-8 text");
+            }
+            if (text.startsWith("\uFEFF")) text = text.substring(1);
+            if (text.codePoints().anyMatch(ch -> Character.isISOControl(ch) && ch != '\n' && ch != '\r' && ch != '\t')) {
+                throw new BusinessException(415, "Binary attachment content is unsupported");
+            }
+        } else if (pdf) {
+            text = extractPdf(bytes);
         }
         var attachment = new AiChatAttachment();
         attachment.setId(UUID.randomUUID().toString());
         attachment.setOriginalName(filter.filter(name));
-        attachment.setMediaType(switch (extension) {
+        attachment.setMediaType(image ? IMAGE_TYPES.get(extension) : pdf ? "application/pdf" : switch (extension) {
             case "json" -> "application/json";
             case "md", "markdown" -> "text/markdown";
             case "yaml", "yml" -> "application/yaml";
@@ -225,8 +271,47 @@ public class AttachmentService {
     private View view(AiChatAttachment attachment) {
         String text = filter.filter(attachment.getExtractedText());
         return new View(attachment.getId(), filter.filter(attachment.getOriginalName()), attachment.getMediaType(),
-                attachment.getSizeBytes(), attachment.getSessionId(), attachment.getMessageId(), "TEXT_EXTRACTED",
+                attachment.getSizeBytes(), attachment.getSessionId(), attachment.getMessageId(), parseStatus(attachment),
                 text.substring(0, Math.min(text.length(), 16_000)), text.length() > 16_000, attachment.getCreatedAt());
+    }
+
+    private static String parseStatus(AiChatAttachment attachment) {
+        String type = attachment.getMediaType() == null ? "" : attachment.getMediaType();
+        if (IMAGE_MEDIA_TYPES.contains(type)) return "IMAGE_READY";
+        if ("application/pdf".equals(type)) return "TEXT_EXTRACTED";
+        return "TEXT_EXTRACTED";
+    }
+
+    private static boolean looksLikePdf(byte[] bytes) {
+        return bytes.length >= 5 && bytes[0] == '%' && bytes[1] == 'P' && bytes[2] == 'D' && bytes[3] == 'F' && bytes[4] == '-';
+    }
+
+    private static void assertImageMagic(String extension, byte[] bytes) {
+        boolean valid = switch (extension) {
+            case "png" -> bytes.length >= 8 && (bytes[0] & 0xff) == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G';
+            case "jpg", "jpeg" -> bytes.length >= 3 && (bytes[0] & 0xff) == 0xff && (bytes[1] & 0xff) == 0xd8 && (bytes[2] & 0xff) == 0xff;
+            case "gif" -> bytes.length >= 4 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8';
+            case "webp" -> bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                    && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
+            default -> false;
+        };
+        if (!valid) throw new BusinessException(415, "Image content is invalid");
+    }
+
+    private static String extractPdf(byte[] bytes) {
+        try (PDDocument document = PDDocument.load(bytes)) {
+            if (document.isEncrypted()) throw new BusinessException(415, "Encrypted PDF is unsupported");
+            PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
+            String text = stripper.getText(document);
+            text = text.replace("\u0000", "");
+            if (text.length() > PDF_TEXT_CHARS) text = text.substring(0, PDF_TEXT_CHARS) + "\n…[PDF text truncated]";
+            return text;
+        } catch (BusinessException business) {
+            throw business;
+        } catch (IOException invalid) {
+            throw new BusinessException(415, "PDF text extraction failed");
+        }
     }
 
     private List<Context> contexts(List<AiChatAttachment> source) {
@@ -234,6 +319,7 @@ public class AttachmentService {
         int remaining = CONTEXT_CHARS;
         for (var attachment : source) {
             String text = filter.filter(attachment.getExtractedText());
+            if (text.isBlank() || remaining <= 0) continue;
             int length = Math.min(text.length(), remaining);
             result.add(new Context(attachment.getId(), filter.filter(attachment.getOriginalName()),
                     text.substring(0, length), length < text.length()));
