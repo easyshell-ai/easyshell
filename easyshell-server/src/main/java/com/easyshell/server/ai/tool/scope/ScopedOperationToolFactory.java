@@ -3,6 +3,7 @@ package com.easyshell.server.ai.tool.scope;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.ai.service.ApprovalWaiter;
 import com.easyshell.server.model.dto.DispatchProvenance;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.TaskCreateRequest;
@@ -38,6 +39,10 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
     private final ObjectMapper mapper;
     private final ScopedToolOutput output;
     private final DispatchProvenanceCodec provenance = new DispatchProvenanceCodec();
+    private ApprovalWaiter approvalWaiter;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setApprovalWaiter(ApprovalWaiter approvalWaiter) { this.approvalWaiter = approvalWaiter; }
 
     public ScopedOperationToolFactory(ScopedToolAccess access, TaskService tasks,
             TaskTargetSnapshotRepository snapshots, ScopedOperationCallStore calls,
@@ -118,7 +123,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
             request.setAgentIds(agentIds.stream().sorted().toList());
             request.setTimeoutSeconds(timeoutSeconds == null ? 60 : timeoutSeconds);
             String digest = digest(context, request);
-            return calls.execute(id, digest, () -> dispatch(request, source), denied -> {
+            String result = calls.execute(id, digest, () -> dispatch(request, source), denied -> {
                 access.requireBoundReadable(context);
                 var pending = context.scope() instanceof AiToolContext.Hosts
                         ? tasks.submitForConfirmationSelected(request, context.userId(), "ai_auto",
@@ -128,6 +133,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                 return output.encode(Map.of("status", "WAITING_CONFIRMATION", "confirmationTaskId",
                         Objects.requireNonNull(pending.getId())));
             });
+            return awaitConfirmation(result);
         }
 
         private String dispatch(TaskCreateRequest request, DispatchSource source) {
@@ -146,6 +152,43 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
         @Tool(description = "Read masked job output for a task from this resource session and fixed host generations.")
         public String getTaskOutput(String taskId) {
             return read(taskId, true);
+        }
+
+        /** Block the same AI run until the human decides, then return the real task output. */
+        private String awaitConfirmation(String result) {
+            if (approvalWaiter == null) return result;
+            try {
+                var parsed = mapper.readTree(result);
+                if (!"WAITING_CONFIRMATION".equals(parsed.path("status").asText())) return result;
+                String pendingTaskId = parsed.path("confirmationTaskId").asText(null);
+                if (pendingTaskId == null || pendingTaskId.isBlank()) return result;
+                var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
+                ApprovalWaiter.Outcome outcome = null;
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(300);
+                while (System.nanoTime() < deadline) {
+                    if (run != null && run.isCancelled())
+                        return output.encode(Map.of("status", "CANCELLED", "confirmationTaskId", pendingTaskId));
+                    var next = approvalWaiter.await(pendingTaskId, java.time.Duration.ofSeconds(1));
+                    if (next.status() != ApprovalWaiter.Status.TIMEOUT) { outcome = next; break; }
+                }
+                if (outcome == null) outcome = new ApprovalWaiter.Outcome(ApprovalWaiter.Status.TIMEOUT, null);
+                if (outcome.status() == ApprovalWaiter.Status.APPROVED && outcome.taskId() != null) {
+                    for (int attempt = 0; attempt < 60; attempt++) {
+                        TaskDetailVO detail = tasks.getTaskDetail(outcome.taskId());
+                        Integer status = detail == null || detail.getTask() == null ? null : detail.getTask().getStatus();
+                        if (status != null && status != 0 && status != 1) return read(outcome.taskId(), true);
+                        try { Thread.sleep(1000); }
+                        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); break; }
+                    }
+                    return output.encode(Map.of("status", "APPROVED_PENDING", "taskId", outcome.taskId()));
+                }
+                if (outcome.status() == ApprovalWaiter.Status.REJECTED)
+                    return output.encode(Map.of("status", "REJECTED", "confirmationTaskId", pendingTaskId));
+                return output.encode(Map.of("status", "APPROVAL_TIMEOUT", "retryable", false,
+                        "confirmationTaskId", pendingTaskId));
+            } catch (RuntimeException | java.io.IOException failure) {
+                return result;
+            }
         }
 
         private String read(String taskId, boolean includeOutput) {
