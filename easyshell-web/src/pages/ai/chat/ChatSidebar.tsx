@@ -46,11 +46,11 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const [renameValue, setRenameValue] = useState('');
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [recentEntries, setRecentEntries] = useState(() => readRecentSessions());
-  const [sections, setSections] = useState<{ recent: boolean; all: boolean }>(() => {
+  const [sections, setSections] = useState<{ recent: boolean; projects: boolean; global: boolean }>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('easyshell-sidebar-sections') || 'null');
-      return { recent: saved?.recent !== false, all: saved?.all !== false };
-    } catch { return { recent: true, all: true }; }
+      return { recent: saved?.recent !== false, projects: saved?.projects !== false, global: saved?.global !== false };
+    } catch { return { recent: true, projects: true, global: true }; }
   });
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => subscribeRecentSessions(() => setRecentEntries(readRecentSessions())), []);
@@ -58,7 +58,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const toggleSection = (key: 'recent' | 'all') => {
+  const toggleSection = (key: 'recent' | 'projects' | 'global') => {
     setSections(previous => {
       const next = { ...previous, [key]: !previous[key] };
       try { localStorage.setItem('easyshell-sidebar-sections', JSON.stringify(next)); } catch { /* optional preference */ }
@@ -156,6 +156,33 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const sessionGroups = (groups ?? [{ key: 'global', title: t('workspace.globalSessions'), sessions: roots }])
     .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt
       && !recentSet.has(session.id)) }));
+  const allProjects = sessionGroups.filter(group => group.key !== 'global');
+  const projects = allProjects.map(group => ({ ...group, filtered: group.sessions.filter(matches) }))
+    .filter(group => !search.trim() || group.filtered.length > 0 || !!group.onSelect);
+  const globalGroup = sessionGroups.find(group => group.key === 'global');
+  const globalFiltered = (globalGroup?.sessions || []).filter(matches);
+  const projectCount = allProjects.reduce((sum, group) => sum + group.sessions.filter(matches).length, 0);
+  const renderGroup = (group: typeof allProjects[number] & { filtered?: typeof roots }) => {
+    const filtered = group.filtered ?? group.sessions.filter(matches);
+    const page = limited(group.key, filtered);
+    return <section key={group.key} className="workspace-project" aria-label={group.title}>
+      {group.onSelect && <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
+        style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
+        <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
+      </button>}
+      {!group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
+      <div className="workspace-project-sessions">
+        {page.visible.map(session => renderSession(session))}
+        {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, [group.key]: (prev[group.key] ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
+          {t('workspace.loadMore')}
+        </Button>}
+        {filtered.length === 0 && search.trim() && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
+          {t('workspace.noMatchingSessions')}
+        </div>}
+      </div>
+    </section>;
+  };
+  const globalPage = limited('global', globalFiltered);
   return (
     <div className="ai-chat-sidebar workspace-sidebar" style={{ background: token.colorBgLayout, borderRight: `1px solid ${token.colorBorderSecondary}` }}>
       <div className="workspace-sidebar-header">
@@ -177,56 +204,56 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
             {visibleRecentSessions.slice(0, 5).map(session => renderSession(session))}
           </div>}
         </section>}
-        <section className="workspace-sidebar-section" aria-label={t('workspace.allSessions', { defaultValue: '全部会话' })}>
-          <button type="button" className="workspace-section-toggle" aria-expanded={sections.all || !!search.trim()}
-            onClick={() => toggleSection('all')}>
-            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.all || !!search.trim() ? 90 : 0} />
-            <span>{t('workspace.allSessions', { defaultValue: '全部会话' })}</span>
-            <Tag>{activeRoots.length}</Tag>
+        {(projects.length > 0 || !!children) && <section className="workspace-sidebar-section" aria-label={t('workspace.projects', { defaultValue: '项目' })}>
+          <button type="button" className="workspace-section-toggle" aria-expanded={sections.projects || !!search.trim()}
+            onClick={() => toggleSection('projects')}>
+            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.projects || !!search.trim() ? 90 : 0} />
+            <span>{t('workspace.projects', { defaultValue: '项目' })}</span>
+            <Tag>{projectCount}</Tag>
           </button>
-          {(sections.all || !!search.trim()) && <div className="workspace-sidebar-section-body">
+          {(sections.projects || !!search.trim()) && <div className="workspace-sidebar-section-body">
             {children}
             {workspaceStatusState === 'error' && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}
             {loadingSessions ? (
               <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
-            ) : sessionGroups.map(group => {
-              const filtered = group.sessions.filter(matches);
-              const page = limited(group.key, filtered);
-              return <section key={group.key} className="workspace-project" aria-label={group.title}>
-                {group.key === 'global' ? !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>
-                  : group.key === sessionGroups.find(item => item.key !== 'global')?.key && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.projects')}</div>}
-                {group.onSelect && <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
-                  style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
-                  <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
-                </button>}
-                {group.key !== 'global' && !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
-                <div className={group.key === 'global' ? undefined : 'workspace-project-sessions'}>
-                  {page.visible.map(session => renderSession(session))}
-                  {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, [group.key]: (prev[group.key] ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
-                    {t('workspace.loadMore')}
-                  </Button>}
-                  {filtered.length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
-                    {search.trim() ? t('workspace.noMatchingSessions') : t('chat.noConversations')}
-                  </div>}
-                </div>
-              </section>;
-            })}
-            {archivedRoots.filter(matches).length > 0 && <section className="workspace-project" aria-label={t('workspace.archived')}>
-              <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.archived')}</div>
-              {(() => {
-                const filtered = archivedRoots.filter(matches);
-                const page = limited('archived', filtered);
-                return <>
-                  {page.visible.map(session => renderSession(session, true))}
-                  {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, archived: (prev.archived ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
-                    {t('workspace.loadMore')}
-                  </Button>}
-                </>;
-              })()}
-            </section>}
-            {!loadingSessions && search.trim() && !roots.some(matches) && <Empty description={t('workspace.noMatchingSessions')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+            ) : projects.map(group => renderGroup(group))}
           </div>}
-        </section>
+        </section>}
+        {globalGroup && (globalFiltered.length > 0 || !!search.trim()) && <section className="workspace-sidebar-section" aria-label={t('workspace.globalSessions', { defaultValue: '全局会话' })}>
+          <button type="button" className="workspace-section-toggle" aria-expanded={sections.global || !!search.trim()}
+            onClick={() => toggleSection('global')}>
+            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.global || !!search.trim() ? 90 : 0} />
+            <span>{t('workspace.globalSessions', { defaultValue: '全局会话' })}</span>
+            <Tag>{globalFiltered.length}</Tag>
+          </button>
+          {(sections.global || !!search.trim()) && <div className="workspace-sidebar-section-body">
+            {loadingSessions ? (
+              <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
+            ) : <>
+              {globalPage.visible.map(session => renderSession(session))}
+              {globalPage.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, global: (prev.global ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
+                {t('workspace.loadMore')}
+              </Button>}
+              {globalFiltered.length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
+                {search.trim() ? t('workspace.noMatchingSessions') : t('chat.noConversations')}
+              </div>}
+            </>}
+          </div>}
+        </section>}
+        {archivedRoots.filter(matches).length > 0 && <section className="workspace-project" aria-label={t('workspace.archived')}>
+          <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.archived')}</div>
+          {(() => {
+            const filtered = archivedRoots.filter(matches);
+            const page = limited('archived', filtered);
+            return <>
+              {page.visible.map(session => renderSession(session, true))}
+              {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, archived: (prev.archived ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
+                {t('workspace.loadMore')}
+              </Button>}
+            </>;
+          })()}
+        </section>}
+        {!loadingSessions && search.trim() && !roots.some(matches) && <Empty description={t('workspace.noMatchingSessions')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
       </div>
       <Modal open={!!renameTarget} title={t('workspace.renameTitle')} okText={t('common.save')} cancelText={t('common.cancel')}
         onCancel={() => setRenameTarget(null)} onOk={() => {

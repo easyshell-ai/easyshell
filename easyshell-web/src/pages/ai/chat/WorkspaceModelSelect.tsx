@@ -48,7 +48,7 @@ export default function WorkspaceModelSelect({ provider, model, onChange, groups
       popupMatchSelectWidth={false} className="workspace-model" size="small" variant="borderless" />
     {hint && <span role="status" className="workspace-model-hint" style={{ fontSize: '0.85em' }}>{hint}</span>}
     {(status === 'error' || status === 'partial' || configurationUnavailable) && reload &&
-      <Button type="text" size="small" icon={<ReloadOutlined />} aria-label={t('workspaceModels.retry')}
+      <Button type="text" size="small" className="workspace-model-retry" icon={<ReloadOutlined />} aria-label={t('workspaceModels.retry')}
         title={t('workspaceModels.retry')} onClick={reload} disabled={disabled} />}
   </div>;
 }

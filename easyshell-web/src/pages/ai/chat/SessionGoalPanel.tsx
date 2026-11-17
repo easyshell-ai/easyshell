@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Drawer, Input, Space, Spin, Switch, Tag, Typography, message } from 'antd';
+import { Alert, Button, Drawer, Dropdown, Input, Space, Spin, Tag, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { DownOutlined } from '@ant-design/icons';
 import {
   actOnSessionGoal, createSessionGoal, getSessionGoal, type SessionGoal,
 } from '../../../api/workspaceAutomation';
@@ -15,7 +16,6 @@ export default function SessionGoalPanel({ open, onClose, sessionId, onRunStarte
   const [goal, setGoal] = useState<SessionGoal | null>(null);
   const [loading, setLoading] = useState(false);
   const [objective, setObjective] = useState('');
-  const [autoContinue, setAutoContinue] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -35,7 +35,7 @@ export default function SessionGoalPanel({ open, onClose, sessionId, onRunStarte
     if (!sessionId || !objective.trim()) return;
     setBusy(true);
     try {
-      const response = await createSessionGoal(sessionId, objective.trim(), autoContinue);
+      const response = await createSessionGoal(sessionId, objective.trim(), false);
       if (response.code !== 200) throw new Error(response.message);
       setObjective('');
       await refresh();
@@ -68,20 +68,19 @@ export default function SessionGoalPanel({ open, onClose, sessionId, onRunStarte
     <Spin spinning={loading}>
       {!sessionId ? <Alert type="info" title={t('workspace.goal.noSession', { defaultValue: '请先打开或创建会话' })} /> : !goal ? <>
         <Typography.Paragraph type="secondary">
-          {t('workspace.goal.hint', { defaultValue: '目标用于分析型持续推进。自动继续不会执行主机变更，也不会扩大范围；模型需明确标记完成、继续或受阻。' })}
+          {t('workspace.goal.hint', { defaultValue: '适用场景：需要 AI 分多轮持续推进同一个分析目标时。普通问答不需要创建。目标只做只读分析，不会执行主机变更，也不会扩大范围。' })}
         </Typography.Paragraph>
-        <Input.TextArea rows={5} value={objective} onChange={event => setObjective(event.target.value)}
+        <Input.TextArea rows={4} value={objective} onChange={event => setObjective(event.target.value)}
           placeholder={t('workspace.goal.objectivePlaceholder', { defaultValue: '例如：完成本次容量风险分析并给出验证清单' })} />
-        <Space style={{ marginTop: 12 }}>
-          <Switch checked={autoContinue} onChange={setAutoContinue} />
-          <span>{t('workspace.goal.autoContinue', { defaultValue: '自动继续（仅 PLAN、无工具）' })}</span>
-        </Space>
         <div style={{ marginTop: 16 }}>
           <Button type="primary" loading={busy} disabled={!objective.trim()} onClick={() => void create()}>
             {t('workspace.goal.create', { defaultValue: '创建目标' })}
           </Button>
         </div>
       </> : <>
+        <Typography.Paragraph type="secondary" className="goal-intro">
+          {t('workspace.goal.when', { defaultValue: '适用场景：需要 AI 分多轮持续推进同一个分析目标时；普通问答不需要创建目标。' })}
+        </Typography.Paragraph>
         <Space wrap style={{ marginBottom: 12 }}>
           <Tag color={stateTone}>{goal.state}</Tag>
           {goal.latestRunStatus && <Tag>{goal.latestRunStatus}</Tag>}
@@ -95,19 +94,21 @@ export default function SessionGoalPanel({ open, onClose, sessionId, onRunStarte
             onClick={() => void act('CONTINUE')}>
             {t('workspace.goal.continue', { defaultValue: '继续推进' })}
           </Button>}
-          {goal.state === 'ACTIVE'
-            ? <Button loading={busy} onClick={() => void act('PAUSE')}>{t('workspace.goal.pause', { defaultValue: '暂停' })}</Button>
-            : goal.state !== 'COMPLETED' && <Button loading={busy} onClick={() => void act('RESUME')}>{t('workspace.goal.resume', { defaultValue: '恢复' })}</Button>}
-          {goal.state !== 'COMPLETED' && <Button loading={busy} onClick={() => void act('COMPLETE')}>{t('workspace.goal.complete', { defaultValue: '标记完成' })}</Button>}
-          {goal.state !== 'COMPLETED' && <Button danger loading={busy} onClick={() => void act('BLOCK')}>{t('workspace.goal.block', { defaultValue: '标记受阻' })}</Button>}
+          <Dropdown trigger={['click']} menu={{ items: [
+            ...(goal.state === 'ACTIVE'
+              ? [{ key: 'pause', label: t('workspace.goal.pause', { defaultValue: '暂停' }), onClick: () => void act('PAUSE') }]
+              : goal.state !== 'COMPLETED'
+                ? [{ key: 'resume', label: t('workspace.goal.resume', { defaultValue: '恢复' }), onClick: () => void act('RESUME') }]
+                : []),
+            ...(goal.state !== 'COMPLETED' ? [
+              { key: 'complete', label: t('workspace.goal.complete', { defaultValue: '标记完成' }), onClick: () => void act('COMPLETE') },
+              { key: 'block', label: t('workspace.goal.block', { defaultValue: '标记受阻' }), onClick: () => void act('BLOCK') },
+              { key: 'auto', label: t('workspace.goal.autoContinue', { defaultValue: '自动继续（仅 PLAN、无工具）' }) + (goal.autoContinue ? '：开' : '：关'), onClick: () => void act('CONFIG', { autoContinue: !goal.autoContinue }) },
+            ] : []),
+          ] }}>
+            <Button loading={busy}>{t('workspace.goal.more', { defaultValue: '更多' })} <DownOutlined /></Button>
+          </Dropdown>
         </Space>
-        <div style={{ marginTop: 16 }}>
-          <Space>
-            <Switch checked={goal.autoContinue} disabled={goal.state === 'COMPLETED'}
-              onChange={value => void act('CONFIG', { autoContinue: value })} />
-            <span>{t('workspace.goal.autoContinue', { defaultValue: '自动继续（仅 PLAN、无工具）' })}</span>
-          </Space>
-        </div>
       </>}
     </Spin>
   </Drawer>;

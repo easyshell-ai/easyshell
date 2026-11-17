@@ -345,13 +345,15 @@
   .workspace-composer .workspace-textarea { min-height: 32px; padding: 5px 8px; line-height: 1.5; }
   .workspace-composer-toolbar { flex-wrap: nowrap; align-items: center; gap: 4px; padding-top: 4px; }
   .workspace-composer-options { flex-wrap: nowrap; gap: 2px; min-width: 0; }
-  .workspace-mode-button.ant-btn { width: 28px; min-width: 28px; height: 32px; padding: 0; }
-  .workspace-mode-label { display: none; }
-  .workspace-composer-options .ant-btn { width: 32px; min-width: 32px; height: 32px; padding: 0; }
+  .workspace-composer-options [role="group"] { flex-wrap: nowrap !important; gap: 2px !important; }
+  .workspace-composer-options .workspace-mode-button.ant-btn { width: auto; min-width: 46px; height: 30px; padding: 0 5px; }
+  .workspace-mode-label { display: inline; font-size: 11px; line-height: 1; white-space: nowrap; }
+  .workspace-mode-button .ant-btn-icon { font-size: 12px; }
+  .workspace-composer-options .ant-btn { width: 32px; min-width: 32px; height: 30px; padding: 0; }
   .workspace-scope-label { display: none; }
-  .workspace-info-button { display: none !important; }
+  .workspace-info-button, .workspace-model-retry { display: none !important; }
   .workspace-model-hint, .workspace-mode-hint { display: none; }
-  .workspace-model { width: 112px; max-width: 112px; }
+  .workspace-model { width: 108px; max-width: 108px; }
   .workspace-composer-toolbar > .ant-btn, .workspace-send-button { width: 36px; min-width: 36px; height: 36px; flex-shrink: 0; }
   .workspace-tools { min-height: 32px; }
   .workspace-user-bubble { max-width: 90%; }
@@ -375,3 +377,8 @@
 .workspace-shell-history-row > pre { margin: 0; padding: 8px; border-radius: 6px; background: var(--es-color-fill-quaternary, rgba(0,0,0,.03)); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.78rem; }
 .workspace-shell-history-row details { margin-top: 6px; font-size: 0.78rem; }
 .workspace-shell-history-row details pre { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.knowledge-intro { margin: 0 0 6px; color: var(--es-color-text-secondary); font-size: 0.8rem; line-height: 1.55; }
+.knowledge-pane-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin: 0 0 10px; color: var(--es-color-text-secondary); font-size: 0.78rem; line-height: 1.45; }
+.knowledge-pane-head > span { flex: 1; min-width: 0; }
+.review-intro { margin: 0 0 10px; color: var(--es-color-text-secondary); font-size: 0.8rem; line-height: 1.55; }
+.goal-intro { margin: 0 0 10px; font-size: 0.8rem; line-height: 1.55; }

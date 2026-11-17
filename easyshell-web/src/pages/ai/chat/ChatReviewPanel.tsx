@@ -41,9 +41,10 @@ export default function ChatReviewPanel({ open, onClose, sessionId }: {
     } finally { setBusy(false); }
   };
 
-  return <Drawer title={t('workspace.review.title', { defaultValue: '结果审阅' })} open={open} onClose={onClose}
+  return <Drawer title={t('workspace.review.title', { defaultValue: '核对结果' })} open={open} onClose={onClose}
     width="min(680px, 100vw)" destroyOnClose={false}>
     <Spin spinning={loading}>
+      <p className="review-intro">{t('workspace.review.when', { defaultValue: '什么时候用：完成一次运维执行或分析后，想核对证据、任务状态和部分失败，再做人工确认时。普通聊天不需要。' })}</p>
       {!sessionId ? <Alert type="info" title={t('workspace.goal.noSession', { defaultValue: '请先打开或创建会话' })} />
         : !review ? <Alert type="info" title={t('workspace.review.empty', { defaultValue: '暂无审阅事实' })} /> : <>
           <Alert type={review.outdated ? 'warning' : review.reviewState === 'NEEDS_ACTION' ? 'error' : 'info'} showIcon

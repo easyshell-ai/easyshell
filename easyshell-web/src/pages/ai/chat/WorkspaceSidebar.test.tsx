@@ -72,7 +72,7 @@ it('nests sessions under their server projects while global conversations remain
   const view = render(<WorkspaceSidebar {...input} activeWorkspaceClusterId={42} />);
   expect(screen.getByRole('button', { name: 'Cluster conversation' })).toBeTruthy();
   expect(within(screen.getByRole('region', { name: 'Production (1)' })).getByRole('button', { name: 'Cluster conversation' })).toBeTruthy();
-  expect(within(screen.getByRole('region', { name: 'workspace.globalSessions' })).getByRole('button', { name: 'Global conversation' })).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: '全局会话' })).getByRole('button', { name: 'Global conversation' })).toBeTruthy();
   view.rerender(<WorkspaceSidebar {...input} activeWorkspaceClusterId={null} />);
   expect(screen.getByRole('button', { name: 'Cluster conversation' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Global conversation' })).toBeTruthy();

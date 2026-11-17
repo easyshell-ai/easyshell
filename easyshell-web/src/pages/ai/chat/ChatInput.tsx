@@ -121,7 +121,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 disabled={!onExecutionModeChange || loading || isStreaming}
                 className="workspace-mode-button"
                 aria-label={mode === 'PLAN' ? 'Plan' : 'Build'}
-                title={mode === 'PLAN' ? 'Plan' : 'Build'}
+                title={mode === 'PLAN'
+                  ? t('workspace.executionMode.planHint', { defaultValue: 'Plan：只读查询，不执行 Shell 或主机变更。' })
+                  : t('workspace.executionMode.buildHint', { defaultValue: 'Build：可使用执行工具，风险操作仍需确认。' })}
                 icon={mode === 'PLAN' ? <FileTextOutlined /> : <ThunderboltOutlined />}
                 onClick={() => { if (mode !== executionMode) onExecutionModeChange?.(mode); }}>
                 <span className="workspace-mode-label">{mode === 'PLAN' ? 'Plan' : 'Build'}</span>
