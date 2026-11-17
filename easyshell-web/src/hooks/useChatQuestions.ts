@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { decideChatQuestion, getChatQuestions, type ChatQuestion, type ChatQuestionDecision } from '../api/questions';
+import { decideChatQuestion, getChatQuestionHistory, getChatQuestions, type ChatQuestion, type ChatQuestionDecision } from '../api/questions';
 import { getSessionEpoch } from '../api/request';
 
 /** Server-persisted questions; refresh is GET-only and answers are atomic. */
 export function useChatQuestions(sessionId: string | null, running: boolean) {
   const [questions, setQuestions] = useState<ChatQuestion[]>([]);
+  const [history, setHistory] = useState<ChatQuestion[]>([]);
   const [answering, setAnswering] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -16,6 +17,18 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
       setQuestions(response.code === 200 ? (response.data || []).filter(item => item.state === 'PENDING') : []);
     } catch {
       if (epoch === getSessionEpoch()) setQuestions([]);
+    }
+  }, [sessionId]);
+
+  const refreshHistory = useCallback(async () => {
+    if (!sessionId) { setHistory([]); return; }
+    const epoch = getSessionEpoch();
+    try {
+      const response = await getChatQuestionHistory(sessionId, true);
+      if (epoch !== getSessionEpoch()) return;
+      setHistory(response.code === 200 ? (response.data || []) : []);
+    } catch {
+      if (epoch === getSessionEpoch()) setHistory([]);
     }
   }, [sessionId]);
 
@@ -33,8 +46,20 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
   }, [refresh, running]);
 
   useEffect(() => {
+    let disposed = false;
+    const load = async () => {
+      if (disposed) return;
+      await refreshHistory();
+    };
+    void load();
+    const timer = setInterval(() => { void load(); }, running ? 5000 : 15000);
+    return () => { disposed = true; clearInterval(timer); };
+  }, [refreshHistory, running]);
+
+  useEffect(() => {
     setQuestions([]);
-    return () => { setQuestions([]); };
+    setHistory([]);
+    return () => { setQuestions([]); setHistory([]); };
   }, [sessionId]);
 
   const decide = useCallback(async (questionId: string, decision: ChatQuestionDecision) => {
@@ -43,14 +68,14 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
       const response = await decideChatQuestion(questionId, decision);
       if (response.code !== 200) return false;
       setQuestions(previous => previous.filter(item => item.id !== questionId));
-      await refresh();
+      await Promise.all([refresh(), refreshHistory()]);
       return true;
     } catch {
       return false;
     } finally {
       setAnswering(null);
     }
-  }, [refresh]);
+  }, [refresh, refreshHistory]);
 
-  return { questions, answering, refresh, decide };
+  return { questions, history, answering, refresh, decide };
 }

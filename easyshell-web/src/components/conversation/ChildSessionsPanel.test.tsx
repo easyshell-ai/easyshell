@@ -34,9 +34,13 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); request.defaults.adapter = originalAdapter; });
 
+const status = (sessionId: string) => ({ sessionId, parentSessionId: 'parent', workspaceClusterId: null,
+  runId: `run-${sessionId}`, runStatus: 'RUNNING' as const, finalized: false, statusVersion: 1, active: true,
+  activeDescendantCount: 0, aggregateRunStatus: 'RUNNING' as const });
+const workspaceStatus = { serverTime: '', sessions: [status('child'), status('late-child')] };
 const view = (onOpenSession = vi.fn(), parentSessionId: string | null = 'parent') =>
   <ConfigProvider theme={{ token: { motion: false } }}>
-    <ChildSessionsPanel parentSessionId={parentSessionId} onOpenSession={onOpenSession} />
+    <ChildSessionsPanel parentSessionId={parentSessionId} workspaceStatus={workspaceStatus} onOpenSession={onOpenSession} />
   </ConfigProvider>;
 
 describe('child session list boundaries', () => {
@@ -58,6 +62,16 @@ describe('child session list boundaries', () => {
     fireEvent.click(child);
     expect(open).toHaveBeenCalledWith('child');
     expect(calls.every(call => call.method === 'get')).toBe(true);
+  });
+
+  it('hides completed children while their parent message keeps the delegation result', async () => {
+    const completed = { ...workspaceStatus, sessions: [status('child'), status('late-child')]
+      .map(item => ({ ...item, active: false, finalized: true, runStatus: 'COMPLETED' as const, aggregateRunStatus: 'COMPLETED' as const })) };
+    render(<ConfigProvider theme={{ token: { motion: false } }}>
+      <ChildSessionsPanel parentSessionId="parent" workspaceStatus={completed} onOpenSession={vi.fn()} />
+    </ConfigProvider>);
+    await act(async () => {});
+    expect(screen.queryByText('子 Agent 任务')).toBeNull();
   });
 
   it('renders nothing without a parent or children', async () => {

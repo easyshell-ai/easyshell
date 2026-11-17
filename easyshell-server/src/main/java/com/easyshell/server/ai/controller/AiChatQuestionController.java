@@ -29,6 +29,13 @@ public class AiChatQuestionController {
         return R.ok(questions.list(sessionId, userId, includeDescendants));
     }
 
+    @GetMapping("/history")
+    @PreAuthorize("hasRole('USER')")
+    public R<List<AiChatQuestionService.QuestionView>> history(@RequestParam String sessionId,
+            @RequestParam(defaultValue = "true") boolean includeDescendants, Authentication auth) {
+        return R.ok(questions.history(sessionId, (Long) auth.getPrincipal(), includeDescendants));
+    }
+
     @PostMapping("/{questionId}/answer")
     @PreAuthorize("hasRole('USER')")
     public R<AiChatQuestionService.QuestionView> answer(@PathVariable String questionId,

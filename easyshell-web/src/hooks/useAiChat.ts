@@ -1046,7 +1046,7 @@ export function useAiChat(options?: {
       ...(sentAttachments.length ? { attachmentIds: sentAttachments.map(item => item.id) } : {}),
       provider: provider === 'default' ? undefined : provider,
       model: model || undefined,
-      enableTools,
+      enableTools: executionMode === 'PLAN' ? true : enableTools,
       ...(resourceSession?.status === 'bound' ? {} : {
         targetAgentIds: actualTargetIds,
       }),

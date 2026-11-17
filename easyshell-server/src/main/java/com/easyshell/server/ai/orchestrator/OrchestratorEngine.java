@@ -368,7 +368,9 @@ public class OrchestratorEngine {
             }
             messages.set(0, new SystemMessage(systemPrompt));
             if (request.getExecutionMode() == ChatExecutionMode.PLAN) messages.add(0, new SystemMessage(
-                    "PLAN mode: analyze and propose a plan using read-only tools. Delegates inherit PLAN. Do not execute changes or consume confirmations."));
+                    "PLAN mode: use the available read-only tools to verify current facts before answering. "
+                        + "For questions about hosts, tasks, scripts, audit, clusters, schedules or metrics, call the relevant read-only tool instead of relying on memory. "
+                        + "Delegates inherit PLAN. Do not execute changes or consume confirmations."));
 
             boolean toolsEnabled = request.isEnableTools();
 

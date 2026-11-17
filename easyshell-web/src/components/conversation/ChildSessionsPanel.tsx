@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { Alert, Button, Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { CaretRightOutlined } from '@ant-design/icons';
-import { getChildChatSessions, getChatRecovery } from '../../api/ai';
+import { getChildChatSessions } from '../../api/ai';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import type { AiChatSession } from '../../types';
 import type { ChatRunSnapshot } from '../../pages/ai/chat/types';
+import type { WorkspaceStatusSnapshot } from '../../api/workspaceStatus';
 import { maskChatSecrets } from '../../utils/chatDisplay';
 
 const statusLabels = {
@@ -21,21 +22,20 @@ function RunStatus({ status }: { status: ChatRunSnapshot['status'] }) {
   return <Tag style={{ marginInlineStart: 6 }}>{t(`workspace.${key}`, { defaultValue })}</Tag>;
 }
 
-export default function ChildSessionsPanel({ parentSessionId, running = false, onOpenSession }: {
+export default function ChildSessionsPanel({ parentSessionId, running = false, workspaceStatus, onOpenSession }: {
   parentSessionId: string | null;
   running?: boolean;
+  workspaceStatus?: WorkspaceStatusSnapshot;
   onOpenSession: (sessionId: string) => void;
 }) {
   const { t } = useTranslation();
   const [sessions, setSessions] = useState<AiChatSession[]>([]);
-  const [statuses, setStatuses] = useState<Record<string, ChatRunSnapshot['status']>>({});
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [epoch, setEpoch] = useState(getSessionEpoch());
   useEffect(() => subscribeSessionEpoch(() => {
     setEpoch(getSessionEpoch());
     setSessions([]);
-    setStatuses({});
     setFailed(false);
   }), []);
 
@@ -52,15 +52,6 @@ export default function ChildSessionsPanel({ parentSessionId, running = false, o
         if (response.code !== 200) throw new Error('Child list unavailable');
         setSessions(response.data || []);
         setFailed(false);
-        const results = await Promise.allSettled((response.data || []).map(async session => {
-          const recovery = await getChatRecovery(session.id);
-          return recovery.code === 200 && recovery.data.sessionId === session.id && recovery.data.run
-            ? [session.id, recovery.data.run.status] as const : null;
-        }));
-        if (!disposed && epoch === getSessionEpoch()) {
-          setStatuses(Object.fromEntries(results.flatMap(result =>
-            result.status === 'fulfilled' && result.value ? [result.value] : [])));
-        }
       } catch {
         if (!disposed && epoch === getSessionEpoch()) setFailed(true);
       } finally {
@@ -72,22 +63,24 @@ export default function ChildSessionsPanel({ parentSessionId, running = false, o
     return () => { disposed = true; clearInterval(timer); };
   }, [parentSessionId, running, epoch]);
 
-  if (!parentSessionId || (sessions.length === 0 && !failed)) return null;
+  const statuses = new Map((workspaceStatus?.sessions || []).map(item => [item.sessionId, item]));
+  const activeSessions = sessions.filter(session => statuses.get(session.id)?.active === true);
+  if (!parentSessionId || activeSessions.length === 0) return null;
   return <div className="workspace-child-sessions">
     <button type="button" className="workspace-disclosure" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
       <Typography.Text strong>{t('workspace.childSessions', { defaultValue: '子 Agent 任务' })}</Typography.Text>
-      <Tag>{sessions.length}</Tag>
-      {Object.values(statuses).some(status => status === 'RUNNING') && <Tag color="processing">{t('workspace.childRunning', { defaultValue: 'Working' })}</Tag>}
+      <Tag>{activeSessions.length}</Tag>
+      {activeSessions.some(session => statuses.get(session.id)?.runStatus === 'RUNNING') && <Tag color="processing">{t('workspace.childRunning', { defaultValue: 'Working' })}</Tag>}
     </button>
     {open && <div className="workspace-child-list">
       {failed && <Alert type="warning" showIcon title={t('workspace.childListFailed', { defaultValue: 'Unable to load child tasks.' })} />}
       <Space wrap>
-        {sessions.map(session => <Button key={session.id} style={{ height: 'auto', whiteSpace: 'normal', textAlign: 'start', maxWidth: '100%' }}
+        {activeSessions.map(session => <Button key={session.id} style={{ height: 'auto', whiteSpace: 'normal', textAlign: 'start', maxWidth: '100%' }}
           onClick={() => onOpenSession(session.id)}>
           <span>{maskChatSecrets(session.title || session.id)}
             {session.agentName && <Typography.Text type="secondary"> · {maskChatSecrets(session.agentName)}</Typography.Text>}
-            {statuses[session.id] && <RunStatus status={statuses[session.id]} />}
+            {statuses.get(session.id)?.runStatus && <RunStatus status={statuses.get(session.id)!.runStatus as ChatRunSnapshot['status']} />}
           </span>
         </Button>)}
       </Space>

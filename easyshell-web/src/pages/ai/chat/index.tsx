@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Alert, Drawer, Button, Modal } from 'antd';
-import { AimOutlined, ArrowLeftOutlined, BookOutlined, BranchesOutlined, EyeOutlined, FileSearchOutlined, HistoryOutlined } from '@ant-design/icons';
+import { Alert, Drawer, Button, Dropdown, Modal } from 'antd';
+import { AimOutlined, AppstoreOutlined, ArrowLeftOutlined, BookOutlined, BranchesOutlined, CodeOutlined, EyeOutlined, FileSearchOutlined, HistoryOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
@@ -18,6 +18,7 @@ import ProjectKnowledgePanel from './ProjectKnowledgePanel';
 import SessionGoalPanel from './SessionGoalPanel';
 import ChatReviewPanel from './ChatReviewPanel';
 import MultiRunPanel from './MultiRunPanel';
+import SessionShellPanel from './SessionShellPanel';
 import ChatQuestionsDock from './ChatQuestionsDock';
 import { useChatQuestions } from '../../../hooks/useChatQuestions';
 import { useChatWork } from '../../../hooks/useChatWork';
@@ -183,6 +184,7 @@ const AiChat: React.FC = () => {
   const [goalOpen, setGoalOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [multiRunOpen, setMultiRunOpen] = useState(false);
+  const [shellOpen, setShellOpen] = useState(false);
   const [targetContext, setTargetContext] = useState<{
     epoch: number; status: 'loading' | 'ready' | 'invalid' | 'error'; label: string;
   } | null>(null);
@@ -605,25 +607,37 @@ const AiChat: React.FC = () => {
               <div className="workspace-context-title" style={{ color: chat.token.colorTextSecondary }}>{workspaceTitle}</div>
               <h1 className="workspace-conversation-title">{sessionTitle}</h1>
             </div>
-            <Button type="text" icon={<AimOutlined />} onClick={() => setGoalOpen(true)}
-              aria-label={t('workspace.goal.title', { defaultValue: '会话目标' })}
-              title={t('workspace.goal.title', { defaultValue: '会话目标' })}
-              style={{ marginInlineStart: 'auto' }} />
-            <Button type="text" icon={<FileSearchOutlined />} onClick={() => setReviewOpen(true)}
-              aria-label={t('workspace.review.title', { defaultValue: '结果审阅' })}
-              title={t('workspace.review.title', { defaultValue: '结果审阅' })} />
-            <Button type="text" icon={<BranchesOutlined />} onClick={() => setMultiRunOpen(true)}
-              aria-label={t('workspace.multirun.title', { defaultValue: '多模型分析' })}
-              title={t('workspace.multirun.title', { defaultValue: '多模型分析' })} />
-            <Button type="text" icon={<BookOutlined />} onClick={() => setKnowledgeOpen(true)}
-              aria-label={t('workspace.knowledge.title', { defaultValue: '项目知识' })}
-              title={t('workspace.knowledge.title', { defaultValue: '项目知识' })}>
-              {!isMobile && t('workspace.knowledge.title', { defaultValue: '项目知识' })}
-            </Button>
-            {chat.currentSessionId && <Button type="text" icon={<EyeOutlined />} loading={traceLoading}
-              aria-label={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}
-              title={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}
-              onClick={() => { void openSessionTrace(); }} />}
+            <Dropdown trigger={['click']} placement="bottomRight" menu={{
+              items: [
+                { key: 'process', icon: <EyeOutlined />, disabled: !chat.currentSessionId || traceLoading,
+                  label: <span className="workspace-menu-label"><strong>{t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}</strong><small>工具调用、思考与执行记录</small></span> },
+                { type: 'divider' as const },
+                { key: 'shell', icon: <CodeOutlined />, disabled: !chat.currentSessionId,
+                  label: <span className="workspace-menu-label"><strong>{t('workspace.shellHistory.title', { defaultValue: 'Shell 执行记录' })}</strong><small>本轮 AI 实际执行过的命令与结果</small></span> },
+                { key: 'knowledge', icon: <BookOutlined />,
+                  label: <span className="workspace-menu-label"><strong>{t('workspace.knowledge.title', { defaultValue: '项目知识' })}</strong><small>笔记、计划、待办与来源上下文</small></span> },
+                { key: 'goal', icon: <AimOutlined />,
+                  label: <span className="workspace-menu-label"><strong>{t('workspace.goal.title', { defaultValue: '会话目标' })}</strong><small>持续推进与完成/受阻状态</small></span> },
+                { key: 'review', icon: <FileSearchOutlined />,
+                  label: <span className="workspace-menu-label"><strong>{t('workspace.review.title', { defaultValue: '结果审阅' })}</strong><small>证据、任务状态与人工结论</small></span> },
+                { key: 'multirun', icon: <BranchesOutlined />,
+                  label: <span className="workspace-menu-label"><strong>{t('workspace.multirun.title', { defaultValue: '多模型分析' })}</strong><small>多 lane 对照与 Fusion</small></span> },
+              ],
+              onClick: ({ key }) => {
+                if (key === 'process') void openSessionTrace();
+                else if (key === 'shell') setShellOpen(true);
+                else if (key === 'knowledge') setKnowledgeOpen(true);
+                else if (key === 'goal') setGoalOpen(true);
+                else if (key === 'review') setReviewOpen(true);
+                else if (key === 'multirun') setMultiRunOpen(true);
+              },
+            }}>
+              <Button type="text" icon={<AppstoreOutlined />} style={{ marginInlineStart: 'auto' }}
+                aria-label={t('workspace.workspaceMenu', { defaultValue: '工作台' })}
+                title={t('workspace.workspaceMenu', { defaultValue: '工作台' })}>
+                {!isMobile && t('workspace.workspaceMenu', { defaultValue: '工作台' })}
+              </Button>
+            </Dropdown>
           </header>
         {(hasTargetQuery || activeTargetContext) && targetBlocked && (
           <Alert
@@ -688,6 +702,7 @@ const AiChat: React.FC = () => {
           parallelProgress={chat.parallelProgress}
           planConfirmLoading={chat.planConfirmLoading}
           currentSessionId={chat.currentSessionId || ''}
+          questionHistory={chatQuestions.history}
           messagesEndRef={chat.messagesEndRef}
           userScrolledUp={chat.userScrolledUp}
           onMessagesScroll={chat.handleMessagesScroll}
@@ -715,7 +730,8 @@ const AiChat: React.FC = () => {
         />
         <div style={{ padding: '0 16px 8px' }}>
           <ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId}
-            running={chat.isStreaming} onOpenSession={selectSessionFromUi} />
+            running={chat.isStreaming} workspaceStatus={currentWorkspaceStatus?.snapshot}
+            onOpenSession={selectSessionFromUi} />
         </div>
 
         <ChatQuestionsDock questions={chatQuestions.questions} currentSessionId={chat.currentSessionId}
@@ -790,6 +806,7 @@ const AiChat: React.FC = () => {
       <SessionGoalPanel open={goalOpen} onClose={() => setGoalOpen(false)} sessionId={chat.currentSessionId}
         onRunStarted={() => { if (chat.currentSessionId) chat.handleSelectSession(chat.currentSessionId); }} />
       <ChatReviewPanel open={reviewOpen} onClose={() => setReviewOpen(false)} sessionId={chat.currentSessionId} />
+      <SessionShellPanel open={shellOpen} onClose={() => setShellOpen(false)} sessionId={chat.currentSessionId} />
       <MultiRunPanel open={multiRunOpen} onClose={() => setMultiRunOpen(false)}
         workspaceClusterId={chat.activeWorkspaceClusterId}
         onOpenSession={sessionId => { setMultiRunOpen(false); selectSessionFromUi(sessionId); }} />

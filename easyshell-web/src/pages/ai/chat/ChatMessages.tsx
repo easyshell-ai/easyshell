@@ -16,6 +16,8 @@ import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
 import type { ApprovalRequest, ProcessData } from './types';
 import type { ChatContextMessage } from '../../../api/chatContext';
+import type { ChatQuestion } from '../../../api/questions';
+import { ChatQuestionsHistory } from './ChatQuestionsDock';
 import './chat-workspace.css';
 
 interface ChatMessagesProps {
@@ -40,6 +42,7 @@ interface ChatMessagesProps {
   parallelProgress: Array<{ group: number; completed: number; total: number }>;
   planConfirmLoading?: boolean;
   currentSessionId: string;
+  questionHistory?: ChatQuestion[];
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
   userScrolledUp: boolean;
   onMessagesScroll: (e: React.UIEvent<HTMLDivElement>) => void;
@@ -96,7 +99,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   messages, loading, streamingContent, streamingPlan, streamingStepIndex,
   streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls,
   pendingApprovals, approvalLoading, planConfirmationStatus, reviewResult, parallelProgress,
-  planConfirmLoading, currentSessionId, messagesEndRef, userScrolledUp,
+  planConfirmLoading, currentSessionId, questionHistory = [], messagesEndRef, userScrolledUp,
   onMessagesScroll, onForceScrollToBottom, onCopyMessage, onSuggestedPrompt,
   onViewProcess, onApprove, onReject, onConfirmPlan, onRejectPlan,
   checkpointSteps, onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
@@ -205,6 +208,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 {actions}
               </article>;
             })}
+            {!!questionHistory.length && <ChatQuestionsHistory questions={questionHistory} currentSessionId={currentSessionId} />}
             {loading && (
               <div className="workspace-message workspace-message-body" aria-busy="true">
                 <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>EasyShell</div>

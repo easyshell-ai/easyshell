@@ -30,6 +30,10 @@ export function getChatQuestions(sessionId: string, includeDescendants = true): 
   return request.get('/v1/ai/chat/questions', { params: { sessionId, includeDescendants } });
 }
 
+export function getChatQuestionHistory(sessionId: string, includeDescendants = true): Promise<ApiResponse<ChatQuestion[]>> {
+  return request.get('/v1/ai/chat/questions/history', { params: { sessionId, includeDescendants } });
+}
+
 export function decideChatQuestion(questionId: string, decision: ChatQuestionDecision): Promise<ApiResponse<ChatQuestion>> {
   return request.post(`/v1/ai/chat/questions/${encodeURIComponent(questionId)}/answer`, decision);
 }

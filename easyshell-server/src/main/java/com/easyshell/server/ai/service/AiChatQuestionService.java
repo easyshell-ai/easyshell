@@ -173,6 +173,18 @@ public class AiChatQuestionService {
                         + "ORDER BY created_at ASC", (rs, n) -> view(row(rs)), ids);
     }
 
+    public List<QuestionView> history(String sessionId, Long userId, boolean includeDescendants) {
+        access.requireReadable(sessionId, userId);
+        LinkedHashSet<String> scope = resolveScope(sessionId, includeDescendants);
+        String placeholders = String.join(",", Collections.nCopies(scope.size(), "?"));
+        Object[] ids = scope.toArray();
+        jdbc.update("UPDATE ai_chat_question SET state='EXPIRED',resolved_at=NOW(6) WHERE state='PENDING' "
+                + "AND expires_at<=NOW(6) AND session_id IN (" + placeholders + ")", ids);
+        return jdbc.query("SELECT * FROM ai_chat_question WHERE state<>'PENDING' AND session_id IN ("
+                        + placeholders + ") ORDER BY created_at ASC LIMIT 200",
+                (rs, n) -> view(row(rs)), ids);
+    }
+
     @Scheduled(fixedDelay = 15000)
     public void expirePending() {
         List<Row> expired = jdbc.query("SELECT * FROM ai_chat_question WHERE state='PENDING' "

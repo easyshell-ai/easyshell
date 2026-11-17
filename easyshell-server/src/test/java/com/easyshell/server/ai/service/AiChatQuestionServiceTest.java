@@ -64,6 +64,9 @@ class AiChatQuestionServiceTest {
                 .contains("because it is the target");
         assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id=?", String.class, id))
                 .isEqualTo("ANSWERED");
+        assertThat(service.history("chat_1", 1L, true)).extracting(AiChatQuestionService.QuestionView::id)
+                .contains(id);
+        assertThat(service.history("chat_1", 1L, true).get(0).answerValues()).containsExactly("b");
     }
 
     @Test void answerRejectsWrongVersionAndInvalidOptionWithoutChangingTheRow() {

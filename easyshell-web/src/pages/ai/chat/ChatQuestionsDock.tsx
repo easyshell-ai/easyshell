@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button, Input, Tag } from 'antd';
+import { CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, QuestionCircleOutlined, StopOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
@@ -65,5 +66,45 @@ export default function ChatQuestionsDock({ questions, currentSessionId, answeri
   return <div className="workspace-questions-dock" aria-label="questions">
     {questions.slice(0, 3).map(question => <QuestionCard key={question.id} question={question}
       currentSessionId={currentSessionId} busy={answering === question.id} onDecide={onDecide} />)}
+  </div>;
+}
+
+
+export function ChatQuestionsHistory({ questions, currentSessionId }: {
+  questions: ChatQuestion[];
+  currentSessionId: string | null;
+}) {
+  const { t } = useTranslation();
+  if (!questions.length) return null;
+  return <div className="workspace-question-history" aria-label={t('questions.history', { defaultValue: '问答记录' })}>
+    {questions.slice(-20).map(question => {
+      const answered = question.state === 'ANSWERED';
+      const answer = answered
+        ? [...(question.answerValues || []), question.answerText || ''].filter(Boolean).join(' · ')
+        : question.state === 'SKIPPED' ? t('questions.skipped', { defaultValue: '已跳过' })
+          : question.state === 'REJECTED' ? t('questions.rejected', { defaultValue: '已拒绝' })
+            : question.state === 'EXPIRED' ? t('questions.expired', { defaultValue: '已过期' })
+              : t('questions.cancelled', { defaultValue: '已取消' });
+      const icon = answered ? <CheckCircleOutlined /> : question.state === 'SKIPPED' || question.state === 'CANCELLED'
+        ? <StopOutlined /> : question.state === 'EXPIRED' ? <ClockCircleOutlined /> : <CloseCircleOutlined />;
+      return <div className="workspace-question-history-card" key={question.id}>
+        <div className="workspace-question-history-q">
+          <QuestionCircleOutlined />
+          <span>{maskChatSecrets(question.question)}</span>
+          {question.sessionId !== currentSessionId && <Tag>{t('questions.fromChild', { defaultValue: '子 Agent 提问' })}</Tag>}
+        </div>
+        <div className="workspace-question-history-a">
+          {icon}
+          <span>{maskChatSecrets(answer || '—')}</span>
+          <Tag color={answered ? 'green' : question.state === 'EXPIRED' ? 'orange' : 'default'}>
+            {question.state === 'ANSWERED' ? t('questions.answered', { defaultValue: '已回答' })
+              : question.state === 'SKIPPED' ? t('questions.skippedShort', { defaultValue: '跳过' })
+                : question.state === 'REJECTED' ? t('questions.rejectedShort', { defaultValue: '拒绝' })
+                  : question.state === 'EXPIRED' ? t('questions.expiredShort', { defaultValue: '过期' })
+                    : t('questions.cancelledShort', { defaultValue: '取消' })}
+          </Tag>
+        </div>
+      </div>;
+    })}
   </div>;
 }

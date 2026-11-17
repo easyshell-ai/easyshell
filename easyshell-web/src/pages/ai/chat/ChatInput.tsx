@@ -120,11 +120,11 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 type={executionMode === mode ? 'primary' : 'text'} aria-pressed={executionMode === mode}
                 disabled={!onExecutionModeChange || loading || isStreaming}
                 className="workspace-mode-button"
-                aria-label={t(`workspace.executionMode.${mode}`)}
-                title={t(`workspace.executionMode.${mode}`)}
+                aria-label={mode === 'PLAN' ? 'Plan' : 'Build'}
+                title={mode === 'PLAN' ? 'Plan' : 'Build'}
                 icon={mode === 'PLAN' ? <FileTextOutlined /> : <ThunderboltOutlined />}
                 onClick={() => { if (mode !== executionMode) onExecutionModeChange?.(mode); }}>
-                <span className="workspace-mode-label">{t(`workspace.executionMode.${mode}`)}</span>
+                <span className="workspace-mode-label">{mode === 'PLAN' ? 'Plan' : 'Build'}</span>
               </Button>)}
             </div>
             {onAddAttachments && <Tooltip title={t('chat.attachments.help')}>

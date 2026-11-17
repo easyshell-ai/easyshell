@@ -357,3 +357,21 @@
   .workspace-user-bubble { max-width: 90%; }
   .workspace-message-actions .ant-btn { width: 32px; min-width: 32px; height: 32px; }
 }
+
+.workspace-question-history { margin: 4px 0 18px; display: flex; flex-direction: column; gap: 6px; }
+.workspace-question-history-card { border: 1px solid var(--es-color-border-secondary); border-radius: 10px; padding: 8px 10px; background: var(--es-color-fill-quaternary, rgba(0,0,0,.018)); font-size: 0.82rem; }
+.workspace-question-history-q, .workspace-question-history-a { display: flex; align-items: flex-start; gap: 7px; overflow-wrap: anywhere; }
+.workspace-question-history-q { color: var(--es-color-text-secondary); }
+.workspace-question-history-a { margin-top: 4px; color: var(--es-color-text); }
+.workspace-question-history-q .anticon, .workspace-question-history-a .anticon { margin-top: 3px; flex-shrink: 0; }
+.workspace-question-history-a .ant-tag { margin-inline-start: auto; flex-shrink: 0; }
+.workspace-menu-label { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.workspace-menu-label strong { font-weight: 600; }
+.workspace-menu-label small { color: var(--es-color-text-secondary); font-size: 0.72rem; }
+.workspace-shell-history-list { display: flex; flex-direction: column; gap: 10px; }
+.workspace-shell-history-row { border: 1px solid var(--es-color-border-secondary); border-radius: 8px; padding: 8px 10px; }
+.workspace-shell-history-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.workspace-shell-history-head code { font-size: 11px; color: var(--es-color-text-secondary); overflow-wrap: anywhere; }
+.workspace-shell-history-row > pre { margin: 0; padding: 8px; border-radius: 6px; background: var(--es-color-fill-quaternary, rgba(0,0,0,.03)); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.78rem; }
+.workspace-shell-history-row details { margin-top: 6px; font-size: 0.78rem; }
+.workspace-shell-history-row details pre { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
