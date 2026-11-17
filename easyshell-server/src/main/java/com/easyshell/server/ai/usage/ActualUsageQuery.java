@@ -5,8 +5,15 @@ import java.time.Duration;
 import java.time.Instant;
 
 public record ActualUsageQuery(Instant from, Instant to, GroupBy groupBy,
-                               String model, String agentId, String sessionId, int page, int size) {
+                               String model, String agentId, String sessionId, int page, int size,
+                               boolean includeDescendants) {
     public enum GroupBy { DAY, MODEL, AGENT, SESSION }
+
+    /** Existing callers without descendant aggregation keep own-session semantics. */
+    public ActualUsageQuery(Instant from, Instant to, GroupBy groupBy,
+                            String model, String agentId, String sessionId, int page, int size) {
+        this(from, to, groupBy, model, agentId, sessionId, page, size, false);
+    }
 
     public ActualUsageQuery {
         if (from == null || to == null || !from.isBefore(to)

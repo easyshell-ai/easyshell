@@ -39,6 +39,6 @@ class ActualUsageControllerTest {
 
     private void read(ActualUsageController controller, Authentication auth) {
         controller.read(auth, Instant.parse("2026-11-01T00:00:00Z"), Instant.parse("2026-11-02T00:00:00Z"),
-                ActualUsageQuery.GroupBy.DAY, null, null, null, 0, 20);
+                ActualUsageQuery.GroupBy.DAY, null, null, null, false, 0, 20);
     }
 }

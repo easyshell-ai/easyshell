@@ -157,6 +157,22 @@ public class AiMessageContextService {
         });
     }
 
+    /**
+     * Finalize a revert without restoring it. Active context is unchanged; the reverted suffix
+     * remains as immutable audit history and can no longer be brought back through restore.
+     */
+    public ContextView commit(String sessionId, RevisionRequest request, Long userId, String sourceIp) {
+        if (request == null || request.expectedRevision() < 0) throw badRequest();
+        return mutate(sessionId, userId, () -> {
+            State state = prepare(sessionId, request.expectedRevision(), userId);
+            if (state.restoreRevision() == null) throw new BusinessException(409, "No reverted context to commit");
+            List<Entry> active = store.entries(sessionId, state.revision());
+            State next = store.advance(state, active, null, userId, "COMMIT");
+            log(userId, "AI_CHAT_CONTEXT_COMMIT", sessionId, "committedRevision=" + state.restoreRevision(), sourceIp);
+            return view(next, userId);
+        });
+    }
+
     public ForkView fork(String sessionId, ForkRequest request, String idempotencyKey, Long userId, String sourceIp) {
         access.requireReadable(sessionId, userId);
         if (request == null || request.boundary() == null) throw badRequest();

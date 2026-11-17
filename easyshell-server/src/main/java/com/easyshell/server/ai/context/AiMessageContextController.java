@@ -34,6 +34,12 @@ public class AiMessageContextController {
         return R.ok(context.restore(sessionId, request, actor(authentication), http.getRemoteAddr()));
     }
 
+    @PostMapping("/commit")
+    public R<AiMessageContextService.ContextView> commit(@PathVariable("sessionId") String sessionId,
+            @RequestBody RevisionRequest request, Authentication authentication, HttpServletRequest http) {
+        return R.ok(context.commit(sessionId, request, actor(authentication), http.getRemoteAddr()));
+    }
+
     @PostMapping("/fork")
     public R<AiMessageContextService.ForkView> fork(@PathVariable("sessionId") String sessionId,
             @RequestBody ForkRequest request,

@@ -21,13 +21,14 @@ const state = vi.hoisted(() => ({
   child: false,
   confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(),
   approve: vi.fn(), reject: vi.fn(),
-  contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextFork: vi.fn(),
+  contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextCommit: vi.fn(), contextFork: vi.fn(),
   reloadContext: vi.fn(),
 }));
 vi.mock('../../../api/chatContext', () => ({
   getChatContext: (...args: unknown[]) => state.contextRead(...args),
   revertChatContext: (...args: unknown[]) => state.contextRevert(...args),
   restoreChatContext: (...args: unknown[]) => state.contextRestore(...args),
+  commitChatContext: (...args: unknown[]) => state.contextCommit(...args),
   forkChatContext: (...args: unknown[]) => state.contextFork(...args),
 }));
 vi.mock('../../../api/workspaceStatus', () => ({ getWorkspaceStatus: () => Promise.resolve({
@@ -153,6 +154,23 @@ it('confirms a server revert, shows restore and never confirms an external task'
   expect(state.confirmPlan).not.toHaveBeenCalled();
   expect(state.approve).not.toHaveBeenCalled();
 });
+it('finalizes a revert only after explicit confirmation', async () => {
+  state.contextRead.mockImplementation((sessionId: string) => Promise.resolve({ code: 200, data: {
+    sessionId, revision: 8, canRestore: true, activeMessages: [], revertedMessages: [], externalOperationsReverted: false,
+  } }));
+  state.contextCommit.mockResolvedValue({ code: 200, data: {
+    sessionId: 'alpha', revision: 9, canRestore: false, activeMessages: [], revertedMessages: [], externalOperationsReverted: false,
+  } });
+  mount('/ai/chat?session=alpha');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'workspace.context.commit' })).toBeTruthy());
+  expect(state.contextCommit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.commit' }));
+  expect(screen.getByRole('dialog').textContent).toContain('workspace.context.commitDescription');
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.confirm' }));
+  await waitFor(() => expect(state.contextCommit).toHaveBeenCalledWith('alpha', 8));
+  expect(state.contextRestore).not.toHaveBeenCalled();
+});
+
 it('retries a failed branch with its original idempotency key and opens the returned user session', async () => {
   state.contextFork.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ code: 200, data: {
     sessionId: 'forked', revision: 0, externalOperationsReverted: false,

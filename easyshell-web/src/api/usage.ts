@@ -24,6 +24,8 @@ export interface UsageQuery {
   model?: string;
   agentId?: string;
   sessionId?: string;
+  /** When a session is selected, include persisted delegated descendant sessions. */
+  includeDescendants?: boolean;
   page: number;
   size: number;
 }
@@ -39,6 +41,10 @@ export interface UsageReport {
   chatCoverage: string;
   firstRecordedChatAt: string | null;
   totals: UsageMetrics;
+  own: UsageMetrics | null;
+  descendants: UsageMetrics | null;
+  descendantSessionCount: number;
+  includeDescendants: boolean;
   items: { key: string; usage: UsageMetrics }[];
   page: number;
   size: number;

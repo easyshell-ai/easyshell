@@ -26,6 +26,10 @@ export function revertChatContext(sessionId: string, messageId: number, expected
 export function restoreChatContext(sessionId: string, expectedRevision: number): Promise<ApiResponse<ChatContextView>> {
   return request.post(`${contextPath(sessionId)}/restore`, { expectedRevision });
 }
+/** Finalize a revert: keep the active cutoff and make restore unavailable. */
+export function commitChatContext(sessionId: string, expectedRevision: number): Promise<ApiResponse<ChatContextView>> {
+  return request.post(`${contextPath(sessionId)}/commit`, { expectedRevision });
+}
 export function forkChatContext(sessionId: string, messageId: number, boundary: ChatBranchBoundary,
   expectedRevision: number, idempotencyKey: string): Promise<ApiResponse<ChatForkView>> {
   return request.post(`${contextPath(sessionId)}/fork`, { messageId, boundary, expectedRevision }, {

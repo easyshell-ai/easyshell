@@ -157,3 +157,22 @@ it('hides resource scope controls while retaining model selection and message co
   expect(screen.getByRole('textbox', { name: '消息输入' })).toBeTruthy();
   expect((screen.getByRole('button', { name: '发送消息' }) as HTMLButtonElement).disabled).toBe(false);
 });
+
+it('keeps archived conversations separate and restores them from the row menu', async () => {
+  const onUpdateSession = vi.fn();
+  const base = { provider: '', messageCount: 1, createdAt: '', updatedAt: 'today' };
+  render(<ChatSidebar
+    sessions={[
+      { ...base, id: 'active', title: 'Active conversation' },
+      { ...base, id: 'archived', title: 'Archived conversation', archivedAt: '2026-11-17 12:00:00' },
+    ]}
+    currentSessionId={null} loadingSessions={false}
+    onSelectSession={vi.fn()} onNewChat={vi.fn()} onDeleteSession={vi.fn()}
+    onUpdateSession={onUpdateSession} />);
+  expect(screen.getByText('Active conversation')).toBeTruthy();
+  expect(screen.getByText('Active conversation').closest('section')?.getAttribute('aria-label')).not.toBe('workspace.archived');
+  expect(screen.getByText('Archived conversation').closest('section')?.getAttribute('aria-label')).toBe('workspace.archived');
+  fireEvent.click(screen.getAllByRole('button', { name: 'workspace.moreActions' })[1]);
+  fireEvent.click(await screen.findByText('workspace.restoreArchived'));
+  expect(onUpdateSession).toHaveBeenCalledWith('archived', { archived: false });
+});

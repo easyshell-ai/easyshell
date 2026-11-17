@@ -13,13 +13,13 @@ import ProcessModal from './ProcessModal';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { useResourceSessionAdmission } from './useResourceSessionAdmission';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
-import { getChatContext, revertChatContext, restoreChatContext, forkChatContext } from '../../../api/chatContext';
+import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
 import { getWorkspaceStatus } from '../../../api/workspaceStatus';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 
-type ContextAction = { sessionId: string; epoch: number; revision: number; kind: 'revert' | 'restore' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
+type ContextAction = { sessionId: string; epoch: number; revision: number; kind: 'revert' | 'restore' | 'commit' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
 
 const AiChat: React.FC = () => {
   const { t } = useTranslation();
@@ -379,7 +379,9 @@ const AiChat: React.FC = () => {
         ? await forkChatContext(action.sessionId, action.messageId!, action.boundary!, action.revision, action.key!)
         : action.kind === 'revert'
           ? await revertChatContext(action.sessionId, action.messageId!, action.revision)
-          : await restoreChatContext(action.sessionId, action.revision);
+          : action.kind === 'restore'
+            ? await restoreChatContext(action.sessionId, action.revision)
+            : await commitChatContext(action.sessionId, action.revision);
       if (!stillCurrent()) return;
       if (response.code !== 200 || !response.data || response.data.externalOperationsReverted !== false) {
         setContextError({ epoch: action.epoch, sessionId: action.sessionId, code: response.code === 409 ? 'conflict' : 'failed' });
@@ -437,6 +439,7 @@ const AiChat: React.FC = () => {
             onSelectSession={handleSelectSession}
             onNewChat={handleNewChat}
             onDeleteSession={chat.handleDeleteSession}
+            onUpdateSession={chat.handleUpdateSession}
           />
         </Drawer>
       ) : (
@@ -455,6 +458,7 @@ const AiChat: React.FC = () => {
           onSelectSession={handleSelectSession}
           onNewChat={handleNewChat}
           onDeleteSession={chat.handleDeleteSession}
+          onUpdateSession={chat.handleUpdateSession}
         />
       )}
 
@@ -509,9 +513,14 @@ const AiChat: React.FC = () => {
           type={activeContextError ? 'warning' : 'info'} showIcon style={{ margin: '12px 16px 0' }}
           title={t(activeContextError ? `workspace.context.${activeContextError}` : activeContext?.canRestore ? 'workspace.context.reverted' : 'workspace.context.branched')}
           description={<div style={{ overflowWrap: 'anywhere' }}>{t('workspace.context.externalNotice')}
-            {activeContext?.canRestore && <div><Button disabled={contextActionsDisabled} onClick={() => prepareContextAction('restore')}>
-              {t('workspace.context.restore')}
-            </Button></div>}
+            {activeContext?.canRestore && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <Button disabled={contextActionsDisabled} onClick={() => prepareContextAction('restore')}>
+                {t('workspace.context.restore')}
+              </Button>
+              <Button disabled={contextActionsDisabled} onClick={() => prepareContextAction('commit')}>
+                {t('workspace.context.commit')}
+              </Button>
+            </div>}
           </div>} />}
         <ChatMessages
           contextActionsDisabled={contextActionsDisabled}

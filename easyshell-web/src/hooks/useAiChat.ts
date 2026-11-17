@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { getChatSessions, getChatMessages, deleteChatSession, sendChatStream, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint } from '../api/ai';
+import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint } from '../api/ai';
 import * as aiApi from '../api/ai';
 import * as agentApi from '../api/agent';
 import { getMe } from '../api/auth';
@@ -839,6 +839,30 @@ export function useAiChat(options?: {
       finishDeletion();
     }
   }, [loadSessions, resetStreamingUI, t]);
+
+  const handleUpdateSession = useCallback(async (sessionId: string,
+          patch: { title?: string; archived?: boolean }) => {
+    const epoch = getSessionEpoch();
+    try {
+      const res = await updateChatSession(sessionId, patch);
+      if (epoch !== getSessionEpoch()) return;
+      if (res.code !== 200 || !res.data) throw new Error('update failed');
+      // A list request started before this mutation may still carry the old archivedAt/title.
+      // Invalidate it before publishing the authoritative response.
+      sessionsRequestRef.current++;
+      setSessions(prev => prev.map(item => {
+        if (item.id !== sessionId) return item;
+        const next = { ...item, ...res.data };
+        // Older servers omit a null field; a successful restore must clear it locally too.
+        if (patch.archived === false && res.data.archivedAt == null) next.archivedAt = null;
+        return next;
+      }));
+      if (patch.archived === true) message.success(t('workspace.archivedDone', { defaultValue: '会话已归档' }));
+      else if (patch.archived === false) message.success(t('workspace.restoreDone', { defaultValue: '会话已恢复' }));
+    } catch {
+      if (mountedRef.current && epoch === getSessionEpoch()) message.error(t('workspace.updateFailed', { defaultValue: '会话更新失败' }));
+    }
+  }, [t]);
 
   const handleProviderChange = useCallback((val: string) => {
     setProvider(val);
@@ -1713,7 +1737,7 @@ export function useAiChat(options?: {
     viewingProcessMsgId, setViewingProcessMsgId,
     messagesEndRef, inputRef,
     userScrolledUp, handleMessagesScroll, forceScrollToBottom,
-    handleSelectSession, handleNewChat, handleDeleteSession,
+    handleSelectSession, handleNewChat, handleDeleteSession, handleUpdateSession,
     reloadCurrentSessionHistory,
     handleProviderChange, handleCopyMessage, handleSend, handleRetry,
     handleStop, handleSuggestedPrompt, handleKeyDown,

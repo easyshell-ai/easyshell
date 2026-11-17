@@ -103,6 +103,31 @@ class AiMessageContextServiceTest {
         verify(store).advance(reverted, List.of(), null, 2, "RESTORE");
     }
 
+    @Test void commitFinalizesRevertWithoutRestoringOrDeletingHistory() {
+        var u = message(1, "user");
+        var reverted = new State("source", 4, 2L, null, null, null);
+        var active = List.of(new Entry("source", 1));
+        when(store.state("source")).thenReturn(Optional.of(reverted));
+        when(store.entries("source", 4)).thenReturn(active);
+        when(store.entries("source", 5)).thenReturn(active);
+        when(messages.findAllById(List.of(1L))).thenReturn(List.of(u));
+        when(store.advance(reverted, active, null, 2, "COMMIT"))
+                .thenReturn(new State("source", 5, null, null, null, null));
+        var result = service.commit("source", new RevisionRequest(4), 2L, "ip");
+        assertFalse(result.canRestore());
+        assertEquals(1, result.activeMessages().size());
+        verify(store).advance(reverted, active, null, 2, "COMMIT");
+        verify(audit).logSync(eq(2L), isNull(), eq("AI_CHAT_CONTEXT_COMMIT"), anyString(), eq("source"),
+                contains("committedRevision=2"), eq("ip"), eq("success"));
+        verify(messages, never()).deleteBySessionId(anyString());
+    }
+
+    @Test void commitWithoutRevertedContextIsRejected() {
+        assertThrows(BusinessException.class,
+                () -> service.commit("source", new RevisionRequest(0), 2L, "ip"));
+        verify(store, never()).advance(any(), anyList(), any(), anyLong(), eq("COMMIT"));
+    }
+
     @Test void forkCreatesUserRootAndCopiesHistoryReferencesWithOriginalResourceConstraint() {
         var u = message(1, "user"); var a = message(2, "assistant");
         var refs = List.of(new Entry("source", 1), new Entry("source", 2));

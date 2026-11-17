@@ -21,7 +21,8 @@ function report(overrides: Partial<UsageReport> = {}): UsageReport {
     from: '2026-11-01T00:00:00Z', to: '2026-11-08T00:00:00Z', timezone: 'UTC', groupBy: 'DAY',
     coverage: 'TEAM_AND_RECORDED_CHAT', legacyChatCovered: false, historicalChatCovered: false,
     chatCoverage: 'RECORDED_INVOCATIONS_ONLY', firstRecordedChatAt: '2026-11-01T01:00:00Z',
-    totals: metrics, items: [{ key: '2026-11-01', usage: metrics }], page: 0, size: 20, totalGroups: 24,
+    totals: metrics, own: metrics, descendants: null, descendantSessionCount: 0, includeDescendants: false,
+    items: [{ key: '2026-11-01', usage: metrics }], page: 0, size: 20, totalGroups: 24,
     ...overrides,
   };
 }

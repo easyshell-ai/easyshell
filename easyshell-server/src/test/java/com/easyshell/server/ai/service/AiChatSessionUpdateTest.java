@@ -1,0 +1,114 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.model.dto.AiChatSessionUpdateRequest;
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class AiChatSessionUpdateTest {
+    private AiChatService service;
+    private AiChatSessionRepository sessions;
+    private AiChatRuns runs;
+    private LiteUserAccess users;
+    private AuditLogService audit;
+    private final AiChatSession session = new AiChatSession();
+
+    @BeforeEach void setup() {
+        service = mock(AiChatService.class, CALLS_REAL_METHODS);
+        sessions = mock(AiChatSessionRepository.class);
+        runs = mock(AiChatRuns.class);
+        users = mock(LiteUserAccess.class);
+        audit = mock(AuditLogService.class);
+        ReflectionTestUtils.setField(service, "sessionRepository", sessions);
+        ReflectionTestUtils.setField(service, "chatRuns", runs);
+        ReflectionTestUtils.setField(service, "liteUsers", users);
+        ReflectionTestUtils.setField(service, "auditLogService", audit);
+        var user = new User();
+        user.setId(1L);
+        user.setUsername("operator");
+        when(users.requireActive(1L)).thenReturn(user);
+        session.setId("session-1");
+        session.setUserId(1L);
+        session.setTitle("Old title");
+        session.setProvider("default");
+        when(sessions.findByIdForUpdate("session-1")).thenReturn(Optional.of(session));
+        when(sessions.saveAndFlush(any())).thenAnswer(call -> call.getArgument(0));
+    }
+
+    private AiChatSessionUpdateRequest request(String title, Boolean archived) {
+        var request = new AiChatSessionUpdateRequest();
+        request.setTitle(title);
+        request.setArchived(archived);
+        return request;
+    }
+
+    @Test void renameUpdatesTitleAndAuditsWithoutChangingContext() {
+        var result = service.updateSession("session-1", request("  New title  ", null), 1L, "ip");
+        assertThat(result.getTitle()).isEqualTo("New title");
+        assertThat(session.getTitle()).isEqualTo("New title");
+        verify(audit).logSync(eq(1L), eq("operator"), eq("AI_CHAT_SESSION_RENAME"),
+                eq("ai_chat_session"), eq("session-1"), eq("title"), eq("ip"), eq("success"));
+    }
+
+    @Test void archiveAndRestoreAreUserVisibleAndAudited() throws Exception {
+        var archived = service.updateSession("session-1", request(null, true), 1L, "ip");
+        assertThat(archived.getArchivedAt()).isNotNull();
+        verify(audit).logSync(eq(1L), eq("operator"), eq("AI_CHAT_SESSION_ARCHIVE"),
+                eq("ai_chat_session"), eq("session-1"), isNull(), eq("ip"), eq("success"));
+
+        var restored = service.updateSession("session-1", request(null, false), 1L, "ip");
+        assertThat(restored.getArchivedAt()).isNull();
+        assertThat(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(restored))
+                .contains("\"archivedAt\":null");
+        verify(audit).logSync(eq(1L), eq("operator"), eq("AI_CHAT_SESSION_RESTORE"),
+                eq("ai_chat_session"), eq("session-1"), isNull(), eq("ip"), eq("success"));
+    }
+
+    @Test void unfinishedRunBlocksArchiveButNotRename() {
+        when(runs.latest("session-1")).thenReturn(new AiChatRuns.Snapshot(
+                "run-1", "session-1", "RUNNING", 1, 2, "", false, List.of(), "PERSISTENT", null,
+                false, List.of(), null));
+        assertThatThrownBy(() -> service.updateSession("session-1", request(null, true), 1L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+        assertThat(service.updateSession("session-1", request("During run", null), 1L, "ip").getTitle())
+                .isEqualTo("During run");
+    }
+
+    @Test void childSessionsStayUserReadOnlyAndInvalidTitlesAreRejected() {
+        session.setParentSessionId("parent");
+        assertThatThrownBy(() -> service.updateSession("session-1", request("Child", null), 1L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(409);
+                    assertThat(e.getMessage()).isEqualTo("Child session is read-only");
+                });
+        session.setParentSessionId(null);
+        assertThatThrownBy(() -> service.updateSession("session-1", request("   ", null), 1L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
+        assertThatThrownBy(() -> service.updateSession("session-1", request("x".repeat(129), null), 1L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
+        verifyNoInteractions(audit);
+    }
+
+    @Test void missingFieldsAndUnknownSessionsAreRejected() {
+        assertThatThrownBy(() -> service.updateSession("session-1", request(null, null), 1L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
+        when(sessions.findByIdForUpdate("missing")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.updateSession("missing", request("Title", null), 1L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
+    }
+}

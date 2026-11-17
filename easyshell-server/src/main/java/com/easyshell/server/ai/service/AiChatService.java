@@ -454,6 +454,50 @@ public class AiChatService {
                 .toList();
     }
 
+    /** User roots may rename or archive/restore; delegated children stay user read-only. */
+    @org.springframework.transaction.annotation.Transactional
+    public AiChatSessionVO updateSession(String sessionId,
+            com.easyshell.server.ai.model.dto.AiChatSessionUpdateRequest request,
+            Long userId, String sourceIp) {
+        var actor = liteUsers.requireActive(userId);
+        if (request == null || (request.getTitle() == null && request.getArchived() == null)) {
+            throw new BusinessException(400, "Session title or archived state is required");
+        }
+        AiChatSession session = sessionRepository.findByIdForUpdate(sessionId)
+                .orElseThrow(() -> new BusinessException(404, "Session not found"));
+        com.easyshell.server.ai.security.AiSessionAccess.requireUserWritable(session);
+        if (request.getTitle() != null) {
+            com.easyshell.server.ai.security.AiSessionAccess.requireLegacyWritable(session);
+            String title = request.getTitle().trim();
+            if (title.isEmpty() || title.length() > 128) {
+                throw new BusinessException(400, "Session title must be 1-128 characters");
+            }
+            if (!title.equals(session.getTitle())) {
+                session.setTitle(title);
+                auditLogService.logSync(userId, actor.getUsername(), "AI_CHAT_SESSION_RENAME",
+                        "ai_chat_session", sessionId, "title", sourceIp, "success");
+            }
+        }
+        if (request.getArchived() != null) {
+            boolean archive = request.getArchived();
+            if (archive && session.getArchivedAt() == null) {
+                com.easyshell.server.ai.security.AiSessionAccess.requireLegacyWritable(session);
+                var latest = chatRuns.latest(sessionId);
+                if (latest != null && !latest.finalized()) {
+                    throw new BusinessException(409, "Session has an unfinished run");
+                }
+                session.setArchivedAt(java.time.LocalDateTime.now());
+                auditLogService.logSync(userId, actor.getUsername(), "AI_CHAT_SESSION_ARCHIVE",
+                        "ai_chat_session", sessionId, null, sourceIp, "success");
+            } else if (!archive && session.getArchivedAt() != null) {
+                session.setArchivedAt(null);
+                auditLogService.logSync(userId, actor.getUsername(), "AI_CHAT_SESSION_RESTORE",
+                        "ai_chat_session", sessionId, null, sourceIp, "success");
+            }
+        }
+        return toSessionVO(sessionRepository.saveAndFlush(session));
+    }
+
     public List<AiChatMessageVO> getSessionMessages(String sessionId, Long userId) {
         requireSessionOwner(sessionId, userId);
         return messageContexts.activeMessageViews(sessionId, userId).stream()

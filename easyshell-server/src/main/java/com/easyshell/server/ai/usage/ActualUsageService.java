@@ -11,6 +11,8 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.TreeMap;
 
@@ -18,6 +20,8 @@ import java.util.TreeMap;
 @Service
 public class ActualUsageService {
     static final int MAX_ROWS = 10000;
+    static final int MAX_DESCENDANT_SESSIONS = 1000;
+    private static final int DESCENDANT_BATCH = 500;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
 
@@ -33,13 +37,17 @@ public class ActualUsageService {
     public record Report(Instant from, Instant to, String timezone, ActualUsageQuery.GroupBy groupBy,
                          String coverage, boolean legacyChatCovered, Metrics totals, List<Bucket> items,
                          int page, int size, int totalGroups, boolean historicalChatCovered,
-                         String chatCoverage, Instant firstRecordedChatAt) {}
+                         String chatCoverage, Instant firstRecordedChatAt,
+                         Metrics own, Metrics descendants, int descendantSessionCount,
+                         boolean includeDescendants) {}
     private record Row(LocalDateTime time, String session, String agent, String status,
                        String usageStatus, String usageJson, String configJson) {}
 
     @Transactional(readOnly = true)
     public Report read(ActualUsageQuery query) {
         // JDBC timestamps are converted to UTC LocalDateTime explicitly, independent of host timezone.
+        LinkedHashSet<String> scope = query.sessionId() == null ? null
+                : resolveSessionScope(query.sessionId(), query.includeDescendants());
         List<Row> rows = new ArrayList<>();
         String chatSql = "SELECT started_at,session_id,agent_identity_id,outcome,input_tokens,output_tokens,provider,model "
                 + "FROM ai_chat_actual_usage WHERE started_at>=? AND started_at<?";
@@ -47,7 +55,10 @@ public class ActualUsageService {
         chatArgs.add(LocalDateTime.ofInstant(query.from(), ZoneOffset.UTC));
         chatArgs.add(LocalDateTime.ofInstant(query.to(), ZoneOffset.UTC));
         if (query.agentId() != null) { chatSql += " AND agent_identity_id=?"; chatArgs.add(query.agentId()); }
-        if (query.sessionId() != null) { chatSql += " AND session_id=?"; chatArgs.add(query.sessionId()); }
+        if (scope != null) {
+            chatSql += " AND session_id IN (" + placeholders(scope.size()) + ")";
+            chatArgs.addAll(scope);
+        }
         chatSql += " ORDER BY started_at,invocation_id LIMIT " + (MAX_ROWS + 1);
         rows.addAll(jdbc.query(chatSql, (rs, n) -> {
             String outcome = rs.getString(4);
@@ -64,6 +75,8 @@ public class ActualUsageService {
         if (rows.size() > MAX_ROWS) throw new BusinessException(400, "USAGE_RANGE_TOO_DENSE_NARROW_RANGE");
         var groups = new TreeMap<String, Counter>();
         var totals = new Counter();
+        var own = new Counter();
+        var descendants = new Counter();
         for (Row row : rows) {
             JsonNode config = parse(row.configJson());
             String model = text(config, "model");
@@ -76,6 +89,7 @@ public class ActualUsageService {
                 case SESSION -> row.session();
             };
             totals.add(row);
+            if (scope != null) (query.sessionId().equals(row.session()) ? own : descendants).add(row);
             groups.computeIfAbsent(key, ignored -> new Counter()).add(row);
         }
         List<Bucket> items = groups.entrySet().stream().skip((long) query.page() * query.size())
@@ -84,7 +98,40 @@ public class ActualUsageService {
                 (rs, n) -> rs.getObject(1, LocalDateTime.class));
         return new Report(query.from(), query.to(), "UTC", query.groupBy(), "RECORDED_CHAT_ONLY", false,
                 totals.metrics(), items, query.page(), query.size(), groups.size(), false,
-                "RECORDED_INVOCATIONS_ONLY", firstChat == null ? null : firstChat.toInstant(ZoneOffset.UTC));
+                "RECORDED_INVOCATIONS_ONLY", firstChat == null ? null : firstChat.toInstant(ZoneOffset.UTC),
+                scope == null ? null : own.metrics(), scope == null ? null : descendants.metrics(),
+                scope == null ? 0 : scope.size() - 1, scope != null && query.includeDescendants());
+    }
+
+    /**
+     * Batch-resolve the persisted delegation tree. Cycles are consumed by the visited set and a
+     * hard cap prevents an unbounded tree from turning one usage query into a full scan.
+     */
+    private LinkedHashSet<String> resolveSessionScope(String root, boolean includeDescendants) {
+        var scope = new LinkedHashSet<String>();
+        scope.add(root);
+        if (!includeDescendants) return scope;
+        List<String> frontier = List.of(root);
+        while (!frontier.isEmpty()) {
+            List<String> next = new ArrayList<>();
+            for (int start = 0; start < frontier.size(); start += DESCENDANT_BATCH) {
+                List<String> batch = frontier.subList(start, Math.min(frontier.size(), start + DESCENDANT_BATCH));
+                List<String> children = jdbc.query(
+                        "SELECT id FROM ai_chat_session WHERE parent_session_id IN (" + placeholders(batch.size()) + ")",
+                        (rs, n) -> rs.getString(1), batch.toArray());
+                for (String id : children) {
+                    if (id != null && scope.add(id)) next.add(id);
+                }
+            }
+            if (scope.size() > MAX_DESCENDANT_SESSIONS + 1)
+                throw new BusinessException(400, "USAGE_DESCENDANT_LIMIT");
+            frontier = next;
+        }
+        return scope;
+    }
+
+    private static String placeholders(int count) {
+        return String.join(",", Collections.nCopies(count, "?"));
     }
 
     private JsonNode parse(String value) {

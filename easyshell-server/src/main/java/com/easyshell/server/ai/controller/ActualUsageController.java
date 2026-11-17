@@ -26,9 +26,11 @@ public class ActualUsageController {
             @RequestParam(required = false) String model,
             @RequestParam(required = false) String agentId,
             @RequestParam(required = false) String sessionId,
+            @RequestParam(defaultValue = "false") boolean includeDescendants,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         users.requireActive(authentication);
-        return R.ok(usage.read(new ActualUsageQuery(from, to, groupBy, model, agentId, sessionId, page, size)));
+        return R.ok(usage.read(new ActualUsageQuery(from, to, groupBy, model, agentId, sessionId,
+                page, size, includeDescendants)));
     }
 }

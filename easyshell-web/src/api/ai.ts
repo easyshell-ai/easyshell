@@ -74,6 +74,16 @@ export function deleteChatSession(sessionId: string): Promise<ApiResponse<null>>
   return request.delete(`/v1/ai/chat/sessions/${sessionId}`);
 }
 
+export interface AiChatSessionUpdate {
+  title?: string;
+  archived?: boolean;
+}
+
+/** Rename or archive/restore a user root; delegated children stay read-only. */
+export function updateChatSession(sessionId: string, data: AiChatSessionUpdate): Promise<ApiResponse<import('../types').AiChatSession>> {
+  return request.patch(`/v1/ai/chat/sessions/${sessionId}`, data);
+}
+
 export function approveExecution(taskId: string): Promise<ApiResponse<null>> {
   return request.post(`/v1/ai/chat/approve/${taskId}`);
 }

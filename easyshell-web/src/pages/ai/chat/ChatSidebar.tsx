@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Button, Input, Spin, Empty, Popconfirm, Tooltip, theme } from 'antd';
-import { PlusOutlined, DeleteOutlined, SearchOutlined, FolderOutlined } from '@ant-design/icons';
+import { Button, Input, Spin, Empty, Popconfirm, Tooltip, Dropdown, Modal, message, theme } from 'antd';
+import { PlusOutlined, DeleteOutlined, SearchOutlined, FolderOutlined, MoreOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { AiChatSession } from '../../../types';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { exportSessionMarkdown } from '../../../utils/sessionExport';
 import './chat-workspace.css';
 
 export interface SidebarSessionGroup {
@@ -23,6 +24,7 @@ interface ChatSidebarProps {
   onSelectSession: (id: string) => void;
   onNewChat: () => void;
   onDeleteSession: (id: string) => void;
+  onUpdateSession?: (id: string, patch: { title?: string; archived?: boolean }) => void | Promise<void>;
   children?: React.ReactNode;
   groups?: SidebarSessionGroup[];
   runningSessionIds?: string[];
@@ -31,20 +33,32 @@ interface ChatSidebarProps {
 }
 
 const ChatSidebar: React.FC<ChatSidebarProps> = ({
-  sessions, currentSessionId, loadingSessions, onSelectSession, onNewChat, onDeleteSession, children, groups, runningSessionIds = [], workspaceStatus, workspaceStatusState,
+  sessions, currentSessionId, loadingSessions, onSelectSession, onNewChat, onDeleteSession, onUpdateSession, children, groups, runningSessionIds = [], workspaceStatus, workspaceStatusState,
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
+  const [renameTarget, setRenameTarget] = useState<AiChatSession | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const exportSession = async (session: AiChatSession, includeChildren: boolean) => {
+    try {
+      await exportSessionMarkdown(session.id, includeChildren);
+      message.success(t('workspace.exportDone'));
+    } catch {
+      message.error(t('workspace.exportFailed'));
+    }
+  };
   const matches = (session: AiChatSession) => maskChatSecrets(session.title).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase());
   const statuses = new Map(workspaceStatus?.sessions.map(status => [status.sessionId, status]));
   const isChild = (session: AiChatSession) => !!(session.parentSessionId || statuses.get(session.id)?.parentSessionId);
   const roots = sessions.filter(session => !isChild(session));
+  const activeRoots = roots.filter(session => !session.archivedAt);
+  const archivedRoots = roots.filter(session => !!session.archivedAt);
   const isRunning = (session: AiChatSession) => workspaceStatusState === 'error' ? false
     : workspaceStatus ? statuses.get(session.id)?.active === true : runningSessionIds.includes(session.id);
   // Children stay reachable from the transcript's child panel, never as ordinary project roots.
-  const runningSessions = roots.filter(session => isRunning(session) && matches(session));
-  const renderSession = (session: AiChatSession) => (
+  const runningSessions = activeRoots.filter(session => isRunning(session) && matches(session));
+  const renderSession = (session: AiChatSession, archived = false) => (
     <div key={session.id} className="workspace-session" style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius }}>
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
         <span className="workspace-session-title">{maskChatSecrets(session.title)}</span>{' '}
@@ -53,13 +67,23 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </span>}
         <span className="workspace-session-date" style={{ color: token.colorTextTertiary }}>{session.updatedAt}</span>
       </button>
+      <Dropdown trigger={['click']} menu={{ items: archived ? [
+        { key: 'restore', label: t('workspace.restoreArchived'), onClick: () => onUpdateSession?.(session.id, { archived: false }) },
+      ] : [
+        { key: 'rename', label: t('workspace.rename'), onClick: () => { setRenameTarget(session); setRenameValue(session.title); } },
+        { key: 'export', label: t('workspace.export'), onClick: () => { void exportSession(session, false); } },
+        { key: 'exportTree', label: t('workspace.exportTree'), onClick: () => { void exportSession(session, true); } },
+        { key: 'archive', label: t('workspace.archive'), onClick: () => onUpdateSession?.(session.id, { archived: true }) },
+      ] }}>
+        <Button type="text" size="small" aria-label={t('workspace.moreActions')} icon={<MoreOutlined />} className="workspace-session-more" style={{ color: token.colorTextTertiary }} />
+      </Dropdown>
       <Popconfirm title={t('chat.deleteConfirm')} onConfirm={() => onDeleteSession(session.id)} okText={t('common.delete')} cancelText={t('common.cancel')}>
         <Tooltip title={t('common.delete')}><Button type="text" size="small" aria-label={t('common.delete')} icon={<DeleteOutlined />} className="workspace-session-delete" style={{ color: token.colorTextTertiary }} /></Tooltip>
       </Popconfirm>
     </div>
   );
   const sessionGroups = (groups ?? [{ key: 'global', title: t('workspace.globalSessions'), sessions: roots }])
-    .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !isRunning(session)) }));
+    .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt && !isRunning(session)) }));
   return (
     <div className="ai-chat-sidebar workspace-sidebar" style={{ background: token.colorBgLayout, borderRight: `1px solid ${token.colorBorderSecondary}` }}>
       <div className="workspace-sidebar-header">
@@ -71,7 +95,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
       <div className="ai-chat-sidebar-list">
         {runningSessions.length > 0 && <section aria-label={t('workspace.inProgress')}>
           <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.inProgress')}</div>
-          {runningSessions.map(renderSession)}
+          {runningSessions.map(session => renderSession(session))}
         </section>}
         {children}
         {workspaceStatusState === 'error' && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}
@@ -86,14 +110,33 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           </button>}
           {group.key !== 'global' && !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
           <div className={group.key === 'global' ? undefined : 'workspace-project-sessions'}>
-            {group.sessions.filter(matches).map(renderSession)}
+            {group.sessions.filter(matches).map(session => renderSession(session))}
             {group.sessions.filter(matches).length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
               {search.trim() ? t('workspace.noMatchingSessions') : t('chat.noConversations')}
             </div>}
           </div>
         </section>)}
+        {archivedRoots.filter(matches).length > 0 && <section className="workspace-project" aria-label={t('workspace.archived')}>
+          <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.archived')}</div>
+          {archivedRoots.filter(matches).map(session => renderSession(session, true))}
+        </section>}
         {!loadingSessions && search.trim() && !roots.some(matches) && <Empty description={t('workspace.noMatchingSessions')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
       </div>
+      <Modal open={!!renameTarget} title={t('workspace.renameTitle')} okText={t('common.save')} cancelText={t('common.cancel')}
+        onCancel={() => setRenameTarget(null)} onOk={() => {
+          const title = renameValue.trim();
+          if (!renameTarget || !title) return;
+          void onUpdateSession?.(renameTarget.id, { title });
+          setRenameTarget(null);
+        }}>
+        <Input value={renameValue} maxLength={128} onChange={event => setRenameValue(event.target.value)}
+          aria-label={t('workspace.rename')} onPressEnter={() => {
+            const title = renameValue.trim();
+            if (!renameTarget || !title) return;
+            void onUpdateSession?.(renameTarget.id, { title });
+            setRenameTarget(null);
+          }} />
+      </Modal>
     </div>
   );
 };

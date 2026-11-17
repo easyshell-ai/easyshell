@@ -15,6 +15,7 @@ import com.easyshell.server.common.result.R;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Task;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.HttpHeaders;
@@ -162,6 +163,15 @@ public class AiChatController {
                                                          Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
         return R.ok(aiChatService.getSessionMessages(sessionId, userId));
+    }
+
+    @PatchMapping("/sessions/{sessionId}")
+    public R<com.easyshell.server.ai.model.vo.AiChatSessionVO> updateSession(
+            @PathVariable String sessionId,
+            @Valid @RequestBody com.easyshell.server.ai.model.dto.AiChatSessionUpdateRequest request,
+            Authentication auth, HttpServletRequest httpRequest) {
+        Long userId = (Long) auth.getPrincipal();
+        return R.ok(aiChatService.updateSession(sessionId, request, userId, httpRequest.getRemoteAddr()));
     }
 
     @DeleteMapping("/sessions/{sessionId}")

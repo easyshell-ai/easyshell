@@ -472,6 +472,7 @@ export interface AiChatSession {
   messageCount: number;
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string | null;
 }
 
 export interface AiToolCall {
