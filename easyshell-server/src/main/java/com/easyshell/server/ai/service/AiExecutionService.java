@@ -29,6 +29,8 @@ public class AiExecutionService {
     private final TaskRepository taskRepository;
     private final AuditLogService auditLogService;
     private final ObjectMapper objectMapper;
+    private final com.easyshell.server.service.DispatchProvenanceCodec provenanceCodec =
+            new com.easyshell.server.service.DispatchProvenanceCodec();
 
     private com.easyshell.server.security.LiteUserAccess liteUsers;
 
@@ -92,6 +94,22 @@ public class AiExecutionService {
 
     public List<Task> getPendingApprovals() {
         return taskRepository.findByApprovalStatusOrderByCreatedAtDesc("pending");
+    }
+
+    /** Session-scoped pending approvals, derived from the frozen dispatch provenance. */
+    public List<com.easyshell.server.ai.model.vo.PendingApprovalVO> getPendingApprovalsForSession(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return List.of();
+        return getPendingApprovals().stream().filter(task -> {
+            try {
+                var provenance = provenanceCodec.decode(task.getProvenanceJson());
+                return sessionId.equals(provenance.sessionId())
+                        || (provenance.source() != null && sessionId.equals(provenance.source().id()));
+            } catch (RuntimeException invalidOrLegacy) {
+                return false;
+            }
+        }).map(task -> new com.easyshell.server.ai.model.vo.PendingApprovalVO(
+                task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
+                task.getCreatedAt() == null ? null : task.getCreatedAt().toString(), sessionId)).toList();
     }
 
     @Transactional

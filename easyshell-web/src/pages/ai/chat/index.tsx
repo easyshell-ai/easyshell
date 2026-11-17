@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Alert, Drawer, Button, Modal } from 'antd';
-import { HistoryOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, CloseOutlined, HistoryOutlined, PlusOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
@@ -12,6 +12,8 @@ import ChatInput from './ChatInput';
 import ProcessModal from './ProcessModal';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { useResourceSessionAdmission } from './useResourceSessionAdmission';
+import { useSessionApprovals } from '../../../hooks/useSessionApprovals';
+import SessionInfoPanel from './SessionInfoPanel';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
@@ -29,9 +31,16 @@ const AiChat: React.FC = () => {
   const routeSessionId = new URLSearchParams(location.search).get('session') || null;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
+  const sessionApprovals = useSessionApprovals(chat.currentSessionId, chat.isStreaming);
   const [workspaceStatus, setWorkspaceStatus] = useState<{
     epoch: number; state: 'loading' | 'ready' | 'error'; snapshot?: WorkspaceStatusSnapshot;
   }>(() => ({ epoch: renderEpoch, state: 'loading' }));
+  const [openSessionIds, setOpenSessionIds] = useState<string[]>([]);
+  useEffect(() => {
+    const id = chat.currentSessionId;
+    if (!id) return;
+    setOpenSessionIds(prev => prev.includes(id) ? prev : [...prev, id]);
+  }, [chat.currentSessionId]);
   const currentWorkspaceStatus = workspaceStatus.epoch === renderEpoch ? workspaceStatus : undefined;
   const sessionExecutionActive = currentWorkspaceStatus?.snapshot?.sessions.some(status => status.sessionId === chat.currentSessionId && status.active) === true;
   useEffect(() => {
@@ -312,6 +321,41 @@ const AiChat: React.FC = () => {
     setSidebarVisible(false);
   };
 
+  const closeOpenSession = (id: string) => {
+    const next = openSessionIds.filter(sessionId => sessionId !== id);
+    setOpenSessionIds(next);
+    if (id === chat.currentSessionId) {
+      const fallback = next[next.length - 1];
+      if (fallback) handleSelectSession(fallback);
+      else handleNewChat();
+    }
+  };
+  const handleApproveTask = (taskId: string) => {
+    if (!canUseLegacyActions()) return;
+    if (chat.pendingApprovals.some(approval => approval.taskId === taskId)) {
+      void chat.handleApprove(taskId);
+      void sessionApprovals.refresh();
+      return;
+    }
+    void sessionApprovals.approve(taskId).then(approved => {
+      if (approved) chat.handleContinueAfterApproval();
+    });
+  };
+  const handleRejectTask = (taskId: string) => {
+    if (!canUseLegacyActions()) return;
+    if (chat.pendingApprovals.some(approval => approval.taskId === taskId)) {
+      void chat.handleReject(taskId);
+      void sessionApprovals.refresh();
+      return;
+    }
+    void sessionApprovals.reject(taskId);
+  };
+  const mergedApprovals = [
+    ...chat.pendingApprovals,
+    ...sessionApprovals.approvals
+      .filter(approval => !chat.pendingApprovals.some(pending => pending.taskId === approval.id))
+      .map(approval => ({ taskId: approval.id, description: approval.name, status: 'pending' as const })),
+  ];
   const handleSelectCluster = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
     const search = new URLSearchParams(location.search);
@@ -434,6 +478,7 @@ const AiChat: React.FC = () => {
             targetsStatus={chat.targetsStatus}
             onSelectCluster={handleSelectCluster}
             sessions={chat.sessions}
+            runningSessionIds={chat.isStreaming && chat.currentSessionId ? [chat.currentSessionId] : []}
             currentSessionId={chat.currentSessionId}
             loadingSessions={chat.loadingSessions}
             onSelectSession={handleSelectSession}
@@ -453,6 +498,7 @@ const AiChat: React.FC = () => {
           targetsStatus={chat.targetsStatus}
           onSelectCluster={handleSelectCluster}
           sessions={chat.sessions}
+          runningSessionIds={chat.isStreaming && chat.currentSessionId ? [chat.currentSessionId] : []}
           currentSessionId={chat.currentSessionId}
           loadingSessions={chat.loadingSessions}
           onSelectSession={handleSelectSession}
@@ -475,11 +521,34 @@ const AiChat: React.FC = () => {
               onClick={() => setSidebarVisible(true)}
             />
             )}
+            {currentSession?.parentSessionId && (
+              <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => handleSelectSession(currentSession.parentSessionId!)}
+                aria-label={t('workspace.returnToParent', { defaultValue: '返回父级' })}>
+                {t('workspace.returnToParent', { defaultValue: '返回父级' })}
+              </Button>
+            )}
             <div className="workspace-conversation-titles">
               <div className="workspace-context-title" style={{ color: chat.token.colorTextSecondary }}>{workspaceTitle}</div>
               <h1 className="workspace-conversation-title">{sessionTitle}</h1>
             </div>
           </header>
+          {openSessionIds.length > 0 && <div className="workspace-tabs" role="tablist" aria-label={t('workspace.openChats', { defaultValue: '已打开会话' })}>
+            {openSessionIds.map(id => {
+              const session = chat.sessions.find(item => item.id === id);
+              const active = id === chat.currentSessionId;
+              const tabRunning = (chat.isStreaming && active)
+                || currentWorkspaceStatus?.snapshot?.sessions.some(status => status.sessionId === id && status.active) === true;
+              return <div key={id} className={`workspace-tab${active ? ' is-active' : ''}`}>
+                <button type="button" role="tab" aria-selected={active} onClick={() => handleSelectSession(id)}>
+                  {maskChatSecrets(session?.title || id)}
+                  {tabRunning && <span className="workspace-tab-running" aria-label={t('workspace.inProgress')} />}
+                </button>
+                <button type="button" className="workspace-tab-close" aria-label={t('workspace.closeTab', { defaultValue: '关闭会话' })}
+                  onClick={() => closeOpenSession(id)}><CloseOutlined /></button>
+              </div>;
+            })}
+            <Button type="text" size="small" icon={<PlusOutlined />} aria-label={t('ai.chat.new_chat')} onClick={handleNewChat} />
+          </div>}
         {(hasTargetQuery || activeTargetContext) && targetBlocked && (
           <Alert
             showIcon
@@ -508,7 +577,6 @@ const AiChat: React.FC = () => {
             </> : undefined}
           />
         )}
-        <ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId} running={chat.isStreaming} />
         {(activeContextError || activeContext?.canRestore || activeContext?.branchSourceSessionId) && <Alert
           type={activeContextError ? 'warning' : 'info'} showIcon style={{ margin: '12px 16px 0' }}
           title={t(activeContextError ? `workspace.context.${activeContextError}` : activeContext?.canRestore ? 'workspace.context.reverted' : 'workspace.context.branched')}
@@ -537,8 +605,8 @@ const AiChat: React.FC = () => {
           streamingStepDescription={chat.streamingStepDescription}
           streamingToolCalls={chat.streamingToolCalls}
           isStreaming={chat.isStreaming}
-          pendingApprovals={chat.pendingApprovals}
-          approvalLoading={chat.approvalLoading}
+          pendingApprovals={mergedApprovals}
+          approvalLoading={chat.approvalLoading || sessionApprovals.loading}
           planConfirmationStatus={chat.planConfirmationStatus}
           reviewResult={chat.reviewResult}
           parallelProgress={chat.parallelProgress}
@@ -555,8 +623,8 @@ const AiChat: React.FC = () => {
             chat.setViewingProcessMsgId(msgId);
             chat.setProcessModalVisible(true);
           }}
-          onApprove={(...args) => { if (canUseLegacyActions()) chat.handleApprove(...args); }}
-          onReject={(...args) => { if (canUseLegacyActions()) chat.handleReject(...args); }}
+          onApprove={(...args) => handleApproveTask(args[0])}
+          onReject={(...args) => handleRejectTask(args[0])}
           onConfirmPlan={(...args) => { if (canUseLegacyActions()) chat.handleConfirmPlan(...args); }}
           onRejectPlan={(...args) => { if (canUseLegacyActions()) chat.handleRejectPlan(...args); }}
           checkpointSteps={chat.checkpointSteps}
@@ -564,12 +632,16 @@ const AiChat: React.FC = () => {
           onRejectCheckpoint={(...args) => { if (canUseLegacyActions()) chat.handleRejectCheckpoint(...args); }}
           checkpointLoading={chat.checkpointLoading}
         />
+        <div style={{ padding: '0 16px 8px' }}>
+          <ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId}
+            running={chat.isStreaming} onOpenSession={handleSelectSession} />
+        </div>
 
         {childReadOnly ? <div className="workspace-input" style={{ padding: 16 }}>
-          <Button type="text" onClick={() => handleSelectSession(currentSession!.parentSessionId!)}>
-            {t('workspace.returnToParent', { defaultValue: '返回主会话' })}
-          </Button>
           <span>{t('workspace.childReadOnly', { defaultValue: '子 Agent 会话只读，请在主会话中调整任务。' })}</span>
+          <Button danger disabled={!chat.isStreaming} onClick={chat.handleStop} style={{ marginInlineStart: 12 }}>
+            {t('workspace.childStop', { defaultValue: '停止子任务' })}
+          </Button>
         </div> : <ChatInput
           executionMode={chat.executionMode}
           onExecutionModeChange={mode => {
@@ -616,6 +688,16 @@ const AiChat: React.FC = () => {
           }}
         />}
       </div>
+      <SessionInfoPanel
+        session={currentSession}
+        sessionId={chat.currentSessionId}
+        isStreaming={chat.isStreaming}
+        toolCalls={chat.streamingToolCalls}
+        approvals={sessionApprovals.approvals}
+        approvalLoading={sessionApprovals.loading}
+        onApprove={handleApproveTask}
+        onReject={handleRejectTask}
+      />
 
       <ProcessModal
         visible={chat.processModalVisible}

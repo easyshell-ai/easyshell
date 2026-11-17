@@ -978,9 +978,19 @@ export function useAiChat(options?: {
     )) return;
     if (!recovered && (!text || loading)) return;
     if (!recovered && attachmentsRef.current.some(item => item.status !== 'ready')) return;
-    if (activeStream) {
+    const activeSessionId = activeStream?.sessionId || '';
+    const visibleSessionId = currentSessionIdRef.current || '';
+    if (activeStream && (activeSessionId === visibleSessionId || (!visibleSessionId && !activeSessionId))) {
       message.warning(t('workspace.otherSessionRunning'));
       return;
+    }
+    if (activeStream && activeSessionId !== visibleSessionId) {
+      // Keep the server run alive, but detach the previous reader so another
+      // conversation can be opened. Switching back recovers the same run by GET.
+      const previous = activeStream;
+      detachStream();
+      previous.controller?.abort();
+      activeStream = null;
     }
     if (currentSessionId && deletedSessions.has(currentSessionId)) return;
     if (pendingSessionDeletes.size) {
@@ -1088,9 +1098,18 @@ export function useAiChat(options?: {
             if (event.sessionId) {
               if (streamSessionId && event.sessionId !== streamSessionId) return;
               if (!('sendChatRunStream' in aiApi)) acceptTargetSubmission(event.sessionId);
-              streamSessionId = event.sessionId;
-              singletonState.sessionId = event.sessionId;
-
+              const assignedSessionId = event.sessionId;
+              streamSessionId = assignedSessionId;
+              singletonState.sessionId = assignedSessionId;
+              if (!currentSessionIdRef.current) {
+                currentSessionIdRef.current = assignedSessionId;
+                setCurrentSessionId(assignedSessionId);
+              }
+              setSessions(prev => prev.some(session => session.id === assignedSessionId)
+                ? prev
+                : [{ id: assignedSessionId, title: text.slice(0, 50), provider: 'default', messageCount: 1,
+                    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }, ...prev]);
+              void loadSessions();
             }
             break;
           case 'PLAN':
@@ -1562,6 +1581,14 @@ export function useAiChat(options?: {
     doSend(inputValue.trim());
   }, [inputValue, doSend]);
 
+  /** Explicit one-click continuation after a human approves a blocked shell action. */
+  const handleContinueAfterApproval = useCallback(() => {
+    if (!mountedRef.current || activeStream || loading || !currentSessionIdRef.current) return;
+    void doSend(t('workspace.approvalContinuePrompt', {
+      defaultValue: '审批已通过，请读取已批准任务的执行结果并继续完成剩余步骤。',
+    }));
+  }, [doSend, loading, t]);
+
   const handleRetry = useCallback(() => {
     if (messages !== messagesRef.current) return;
     const lastUserIndex = messages.length - 1 - [...messages].reverse().findIndex(m => m.role === 'user');
@@ -1739,7 +1766,7 @@ export function useAiChat(options?: {
     userScrolledUp, handleMessagesScroll, forceScrollToBottom,
     handleSelectSession, handleNewChat, handleDeleteSession, handleUpdateSession,
     reloadCurrentSessionHistory,
-    handleProviderChange, handleCopyMessage, handleSend, handleRetry,
+    handleProviderChange, handleCopyMessage, handleSend, handleContinueAfterApproval, handleRetry,
     handleStop, handleSuggestedPrompt, handleKeyDown,
     handleApprove, handleReject,
     handleConfirmPlan, handleRejectPlan,

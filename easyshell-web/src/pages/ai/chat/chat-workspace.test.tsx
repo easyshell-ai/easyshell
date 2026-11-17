@@ -176,3 +176,18 @@ it('keeps archived conversations separate and restores them from the row menu', 
   fireEvent.click(await screen.findByText('workspace.restoreArchived'));
   expect(onUpdateSession).toHaveBeenCalledWith('archived', { archived: false });
 });
+
+it('shows five conversations by default and loads more on demand', () => {
+  const sessions = Array.from({ length: 7 }, (_, index) => ({
+    id: `limit-${index}`, title: `Limit conversation ${index}`, provider: '',
+    messageCount: 1, createdAt: '', updatedAt: 'today',
+  }));
+  render(<ChatSidebar sessions={sessions} currentSessionId={null} loadingSessions={false}
+    onSelectSession={vi.fn()} onNewChat={vi.fn()} onDeleteSession={vi.fn()} />);
+  expect(screen.getByText('Limit conversation 0')).toBeTruthy();
+  expect(screen.getByText('Limit conversation 4')).toBeTruthy();
+  expect(screen.queryByText('Limit conversation 5')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.loadMore' }));
+  expect(screen.getByText('Limit conversation 5')).toBeTruthy();
+  expect(screen.getByText('Limit conversation 6')).toBeTruthy();
+});

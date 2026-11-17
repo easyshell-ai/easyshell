@@ -24,6 +24,9 @@ const state = vi.hoisted(() => ({
   contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextCommit: vi.fn(), contextFork: vi.fn(),
   reloadContext: vi.fn(),
 }));
+vi.mock('../../../hooks/useSessionApprovals', () => ({
+  useSessionApprovals: () => ({ approvals: [], loading: false, refresh: vi.fn(), approve: vi.fn(), reject: vi.fn() }),
+}));
 vi.mock('../../../api/chatContext', () => ({
   getChatContext: (...args: unknown[]) => state.contextRead(...args),
   revertChatContext: (...args: unknown[]) => state.contextRevert(...args),

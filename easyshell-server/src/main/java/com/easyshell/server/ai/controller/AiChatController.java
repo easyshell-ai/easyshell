@@ -188,6 +188,15 @@ public class AiChatController {
         return R.ok(aiExecutionService.getPendingApprovals());
     }
 
+    @GetMapping("/sessions/{sessionId}/approvals")
+    @PreAuthorize("hasRole('USER')")
+    public R<List<com.easyshell.server.ai.model.vo.PendingApprovalVO>> getSessionApprovals(
+            @PathVariable String sessionId, Authentication auth) {
+        Long userId = (Long) auth.getPrincipal();
+        aiChatService.requireSessionOwner(sessionId, userId);
+        return R.ok(aiExecutionService.getPendingApprovalsForSession(sessionId));
+    }
+
     @PostMapping("/approve/{taskId}")
     @PreAuthorize("hasRole('USER')")
     public R<Void> approveExecution(@PathVariable String taskId,

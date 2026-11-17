@@ -1,5 +1,5 @@
 import React, { useState, useCallback } from 'react';
-import { Button, Tooltip, theme } from 'antd';
+import { Button, Collapse, Tag, Tooltip, theme } from 'antd';
 import { CopyOutlined, CheckOutlined, EyeOutlined, ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
@@ -59,6 +59,42 @@ interface ChatMessagesProps {
   checkpointLoading?: number | null;
 }
 
+const StreamingToolGroup: React.FC<{
+  calls: AiToolCall[];
+  results: Map<string, unknown>;
+}> = ({ calls, results }) => {
+  const { t } = useTranslation();
+  const { token } = theme.useToken();
+  if (calls.length === 0) return null;
+  const seen = new Set<string>();
+  const pending = calls.some(call => call.toolResult === undefined);
+  return <Collapse
+    size="small"
+    style={{ marginBottom: 8, border: `1px solid ${token.colorBorder}`, overflow: 'hidden' }}
+    items={[{
+      key: 'tools',
+      label: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <span>{t('workspace.toolExecutions', { defaultValue: '工具执行' })}</span>
+        <Tag>{calls.length}</Tag>
+        <span style={{ color: token.colorTextTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {Array.from(new Set(calls.map(call => call.toolName))).slice(0, 3).join(' · ')}
+        </span>
+        {pending && <Tag color="processing">{t('workspace.toolRunning', { defaultValue: '执行中' })}</Tag>}
+      </span>,
+      children: <div style={{ maxHeight: 320, overflowY: 'auto', paddingTop: 4 }}>
+        {calls.map((call, index) => {
+          const result = call.toolCallId && !seen.has(call.toolCallId) ? results.get(call.toolCallId) : undefined;
+          if (result && call.toolCallId) seen.add(call.toolCallId);
+          return <ToolCallView key={`${call.toolCallId || index}`} active={call.toolResult === undefined}
+            toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
+            toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
+            trustedWorkflowDraftResult={result} />;
+        })}
+      </div>,
+    }]}
+  />;
+};
+
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
   messages, loading, processDataMap, streamingContent, streamingPlan, streamingStepIndex,
@@ -84,7 +120,6 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   }));
   const streamingResults = new Map(uniqueWorkflowDraftResults(streamingToolCalls.map(tc => tc.workflowDraftResult))
     .filter(result => !shownCallIds.has(result.callId)).map(result => [result.callId, result]));
-  const renderedStreamIds = new Set<string>();
   const handleCopy = useCallback((msgId: number, content: string) => {
     onCopyMessage(maskChatSecrets(content));
     setCopiedMsgId(msgId);
@@ -160,11 +195,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   <PlanCard plan={streamingPlan} currentStepIndex={streamingStepIndex} sessionId={currentSessionId} confirmationStatus={planConfirmationStatus} onConfirm={onConfirmPlan} onReject={onRejectPlan} confirmLoading={planConfirmLoading} checkpointSteps={checkpointSteps} onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint} checkpointLoading={checkpointLoading} />
                 ) : <ExecutionPlanView plan={streamingPlan} currentStepIndex={streamingStepIndex} />)}
                 <AgentStatusHeader agent={streamingAgent} stepDescription={maskChatSecrets(streamingStepDescription)} />
-                 {streamingToolCalls.map((tc, i) => {
-                   const result = tc.toolCallId && !renderedStreamIds.has(tc.toolCallId) ? streamingResults.get(tc.toolCallId) : undefined;
-                   if (result) renderedStreamIds.add(result.callId);
-                   return <ToolCallView active key={i} toolName={tc.toolName} toolArgs={maskChatSecrets(tc.toolArgs)} toolResult={tc.toolResult === undefined ? undefined : maskChatSecrets(tc.toolResult)} trustedWorkflowDraftResult={result} />;
-                 })}
+                 <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} />
                 {parallelProgress.length > 0 && <ParallelTaskPanel groups={parallelProgress} />}
                 {reviewResult && <ReviewResultCard content={maskChatSecrets(reviewResult)} />}
                 {pendingApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval} onApprove={onApprove} onReject={onReject} loading={approvalLoading} />)}

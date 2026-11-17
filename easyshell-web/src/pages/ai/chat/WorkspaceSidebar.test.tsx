@@ -36,7 +36,7 @@ it('opens a cluster draft using its real ID and keeps historical sessions indepe
   expect(screen.queryByRole('button', { name: 'Ungrouped hosts' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Global conversation' }));
   expect(input.onSelectSession).toHaveBeenCalledWith('global');
-  expect(screen.getByRole('button', { name: 'Direct conversation' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Direct conversation/ })).toBeTruthy();
 });
 
 it('preserves session search without hiding cluster entrances', () => {
@@ -83,7 +83,7 @@ it('only shows in-progress conversations supplied by real runtime state and remo
   expect(screen.queryByRole('button', { name: /旧版记录|Legacy history/ })).toBeNull();
   view.rerender(<WorkspaceSidebar {...input} runningSessionIds={['direct', 'unknown']} />);
   const running = screen.getByRole('region', { name: 'workspace.inProgress' });
-  fireEvent.click(within(running).getByRole('button', { name: 'Direct conversation' }));
+  fireEvent.click(within(running).getByRole('button', { name: /Direct conversation/ }));
   expect(input.onSelectSession).toHaveBeenCalledWith('direct');
   expect(within(running).queryByText('Global conversation')).toBeNull();
 });
@@ -131,7 +131,7 @@ it('shows unknown status on snapshot failure without continuing stale running cl
     workspaceStatus={{ serverTime: 'old', sessions: [status('direct', { active: true })] }} />);
   expect(screen.getByRole('status').textContent).toContain('workspace.statusUnavailable');
   expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Direct conversation' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Direct conversation/ })).toBeTruthy();
 });
 
 it('keeps delegated sessions out of ordinary roots even without a loaded status snapshot', () => {

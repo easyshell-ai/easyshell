@@ -116,6 +116,20 @@ export function getPendingApprovals(): Promise<ApiResponse<Task[]>> {
   return request.get('/v1/ai/chat/pending-approvals');
 }
 
+export interface SessionApproval {
+  id: string;
+  name: string;
+  riskLevel?: string | null;
+  approvalStatus?: string | null;
+  createdAt?: string | null;
+  sessionId: string;
+}
+
+/** Session-scoped pending approvals; the server derives them from frozen provenance. */
+export function getSessionApprovals(sessionId: string): Promise<ApiResponse<SessionApproval[]>> {
+  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/approvals`);
+}
+
 const STREAM_TIMEOUT_MS = 180_000;
 
 /** Display facts at latestSequence. These never authorize execution or resubmission. */

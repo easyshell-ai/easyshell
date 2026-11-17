@@ -40,6 +40,13 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const [search, setSearch] = useState('');
   const [renameTarget, setRenameTarget] = useState<AiChatSession | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [limits, setLimits] = useState<Record<string, number>>({});
+  const DEFAULT_SESSION_LIMIT = 5;
+  const limited = (key: string, list: AiChatSession[]) => {
+    const currentIndex = currentSessionId ? list.findIndex(session => session.id === currentSessionId) : -1;
+    const limit = Math.max(limits[key] ?? DEFAULT_SESSION_LIMIT, currentIndex + 1);
+    return { visible: list.slice(0, limit), hasMore: list.length > limit };
+  };
   const exportSession = async (session: AiChatSession, includeChildren: boolean) => {
     try {
       await exportSessionMarkdown(session.id, includeChildren);
@@ -54,16 +61,21 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const roots = sessions.filter(session => !isChild(session));
   const activeRoots = roots.filter(session => !session.archivedAt);
   const archivedRoots = roots.filter(session => !!session.archivedAt);
-  const isRunning = (session: AiChatSession) => workspaceStatusState === 'error' ? false
-    : workspaceStatus ? statuses.get(session.id)?.active === true : runningSessionIds.includes(session.id);
+  const isRunning = (session: AiChatSession) => {
+    if (workspaceStatusState === 'error') return false;
+    if (!workspaceStatus) return runningSessionIds.includes(session.id);
+    const status = statuses.get(session.id);
+    return status ? status.active === true : runningSessionIds.includes(session.id);
+  };
   // Children stay reachable from the transcript's child panel, never as ordinary project roots.
   const runningSessions = activeRoots.filter(session => isRunning(session) && matches(session));
   const renderSession = (session: AiChatSession, archived = false) => (
     <div key={session.id} className="workspace-session" style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius }}>
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
         <span className="workspace-session-title">{maskChatSecrets(session.title)}</span>{' '}
-        {workspaceStatusState === 'ready' && statuses.has(session.id) && statuses.get(session.id)?.aggregateRunStatus !== 'IDLE' && <span className="workspace-session-date">
-          {t(`workspace.runStatus.${statuses.get(session.id)?.aggregateRunStatus}`)}
+        {(isRunning(session) || (workspaceStatusState === 'ready' && statuses.has(session.id)
+          && statuses.get(session.id)?.aggregateRunStatus !== 'IDLE')) && <span className="workspace-session-date">
+          {t(`workspace.runStatus.${isRunning(session) ? 'RUNNING' : statuses.get(session.id)?.aggregateRunStatus}`)}
         </span>}
         <span className="workspace-session-date" style={{ color: token.colorTextTertiary }}>{session.updatedAt}</span>
       </button>
@@ -101,24 +113,40 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         {workspaceStatusState === 'error' && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}
         {loadingSessions ? (
           <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
-        ) : sessionGroups.map(group => <section key={group.key} className="workspace-project" aria-label={group.title}>
-          {group.key === 'global' ? !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>
-            : group.key === sessionGroups.find(item => item.key !== 'global')?.key && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.projects')}</div>}
-          {group.onSelect && <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
-            style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
-            <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
-          </button>}
-          {group.key !== 'global' && !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
-          <div className={group.key === 'global' ? undefined : 'workspace-project-sessions'}>
-            {group.sessions.filter(matches).map(session => renderSession(session))}
-            {group.sessions.filter(matches).length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
-              {search.trim() ? t('workspace.noMatchingSessions') : t('chat.noConversations')}
-            </div>}
-          </div>
-        </section>)}
+        ) : sessionGroups.map(group => {
+          const filtered = group.sessions.filter(matches);
+          const page = limited(group.key, filtered);
+          return <section key={group.key} className="workspace-project" aria-label={group.title}>
+            {group.key === 'global' ? !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>
+              : group.key === sessionGroups.find(item => item.key !== 'global')?.key && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.projects')}</div>}
+            {group.onSelect && <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
+              style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
+              <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
+            </button>}
+            {group.key !== 'global' && !group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
+            <div className={group.key === 'global' ? undefined : 'workspace-project-sessions'}>
+              {page.visible.map(session => renderSession(session))}
+              {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, [group.key]: (prev[group.key] ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
+                {t('workspace.loadMore')}
+              </Button>}
+              {filtered.length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
+                {search.trim() ? t('workspace.noMatchingSessions') : t('chat.noConversations')}
+              </div>}
+            </div>
+          </section>;
+        })}
         {archivedRoots.filter(matches).length > 0 && <section className="workspace-project" aria-label={t('workspace.archived')}>
           <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.archived')}</div>
-          {archivedRoots.filter(matches).map(session => renderSession(session, true))}
+          {(() => {
+            const filtered = archivedRoots.filter(matches);
+            const page = limited('archived', filtered);
+            return <>
+              {page.visible.map(session => renderSession(session, true))}
+              {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, archived: (prev.archived ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
+                {t('workspace.loadMore')}
+              </Button>}
+            </>;
+          })()}
         </section>}
         {!loadingSessions && search.trim() && !roots.some(matches) && <Empty description={t('workspace.noMatchingSessions')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
       </div>
