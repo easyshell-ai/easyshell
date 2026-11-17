@@ -1,6 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import { Button, Tag, Tooltip, theme } from 'antd';
-import { CopyOutlined, CheckOutlined, EyeOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined } from '@ant-design/icons';
+import { ArrowDownOutlined, ArrowUpOutlined, BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, UndoOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
 import MessageAttachments from '../../../components/conversation/MessageAttachments';
@@ -148,42 +148,63 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           </div>
         ) : (
           <div className="workspace-reading-column">
-            {messages.map((msg, index) => (
-              <article key={msg.id} className={`workspace-message${msg.role === 'user' ? ' workspace-user-message' : ''}`} style={{ background: msg.role === 'user' ? token.colorFillTertiary : undefined }}>
-                <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>
-                  {msg.role === 'user' ? t('workspace.you', { defaultValue: '你' }) : 'EasyShell'}
-                </div>
-                <div className="workspace-message-body">
-                  {msg.role === 'user' ? <span style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(msg.content)}</span> : <MarkdownContent content={maskChatSecrets(msg.content)} />}
-                </div>
-                {msg.role === 'user' && (!msg.sessionId || msg.sessionId === currentSessionId) && <MessageAttachments
-                  attachments={msg.attachments} sessionId={msg.sourceSessionId || currentSessionId} />}
-                {msg.role === 'user' && msg.sessionId === currentSessionId && <MessageTargetRefs refs={msg.refs} />}
-                {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
-                {(msg.role === 'assistant' || msg.role === 'user') && (
-                  <div className="workspace-message-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {msg.role === 'assistant' && (
-                      <Tooltip title={t('chat.viewProcess')}>
-                        <Button type="text" size="small" aria-label={t('chat.viewProcess')} icon={<EyeOutlined />} onClick={() => onViewProcess(msg.id)} style={{ color: token.colorTextSecondary }} />
-                      </Tooltip>
-                    )}
-                    <Tooltip title={copiedMsgId === msg.id ? t('common.copied') : t('chat.copy')}>
-                      <Button type="text" size="small" aria-label={t('chat.copy')} icon={copiedMsgId === msg.id ? <CheckOutlined /> : <CopyOutlined />} onClick={() => handleCopy(msg.id, msg.content)} style={{ color: copiedMsgId === msg.id ? token.colorSuccess : token.colorTextTertiary }} />
-                    </Tooltip>
-                    {onBranchMessage && (msg.role === 'user' || (msg.role === 'assistant' && (!messages[index + 1] || messages[index + 1].role === 'user'))) && <Button
-                      type="text" size="small" disabled={contextActionsDisabled || loading || isStreaming}
-                      style={{ minHeight: 36, maxWidth: '100%', whiteSpace: 'normal', height: 'auto' }}
-                      onClick={() => onBranchMessage(msg.id, msg.role === 'user' ? 'BEFORE' : 'THROUGH')}>
-                      {t(`workspace.context.${msg.role === 'user' ? 'branchBefore' : 'branchThrough'}`)}
-                    </Button>}
-                    {msg.role === 'user' && onRevertMessage && <Button type="text" size="small"
-                      disabled={contextActionsDisabled || loading || isStreaming}
-                      style={{ minHeight: 36, maxWidth: '100%', whiteSpace: 'normal', height: 'auto' }}
-                      onClick={() => onRevertMessage(msg.id)}>{t('workspace.context.revert')}</Button>}
-                  </div>
+            {messages.map((msg, index) => {
+              const isUser = msg.role === 'user';
+              const canBranch = !!onBranchMessage && (isUser
+                || (msg.role === 'assistant' && (!messages[index + 1] || messages[index + 1].role === 'user')));
+              const actions = <div className="workspace-message-actions">
+                {msg.role === 'assistant' && (
+                  <Tooltip title={t('chat.viewProcess')}>
+                    <Button type="text" size="small" aria-label={t('chat.viewProcess')} icon={<EyeOutlined />}
+                      onClick={() => onViewProcess(msg.id)} />
+                  </Tooltip>
                 )}
-              </article>
-            ))}
+                <Tooltip title={copiedMsgId === msg.id ? t('common.copied') : t('chat.copy')}>
+                  <Button type="text" size="small" aria-label={t('chat.copy')}
+                    icon={copiedMsgId === msg.id ? <CheckOutlined /> : <CopyOutlined />}
+                    onClick={() => handleCopy(msg.id, msg.content)}
+                    style={copiedMsgId === msg.id ? { color: token.colorSuccess } : undefined} />
+                </Tooltip>
+                {canBranch && (
+                  <Tooltip title={t(`workspace.context.${isUser ? 'branchBefore' : 'branchThrough'}`)}>
+                    <Button type="text" size="small" aria-label={t(`workspace.context.${isUser ? 'branchBefore' : 'branchThrough'}`)}
+                      icon={<BranchesOutlined />} disabled={contextActionsDisabled || loading || isStreaming}
+                      onClick={() => onBranchMessage?.(msg.id, isUser ? 'BEFORE' : 'THROUGH')} />
+                  </Tooltip>
+                )}
+                {isUser && onRevertMessage && (
+                  <Tooltip title={t('workspace.context.revert')}>
+                    <Button type="text" size="small" aria-label={t('workspace.context.revert')}
+                      icon={<UndoOutlined />} disabled={contextActionsDisabled || loading || isStreaming}
+                      onClick={() => onRevertMessage(msg.id)} />
+                  </Tooltip>
+                )}
+              </div>;
+              if (isUser) {
+                return <article key={msg.id} className="workspace-message workspace-user-message">
+                  <div className="workspace-user-row">
+                    <div className="workspace-user-bubble" style={{ background: token.colorFillTertiary }}>
+                      <div className="workspace-message-body">
+                        <span style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(msg.content)}</span>
+                      </div>
+                      {(!msg.sessionId || msg.sessionId === currentSessionId) && <MessageAttachments
+                        attachments={msg.attachments} sessionId={msg.sourceSessionId || currentSessionId} />}
+                      {msg.sessionId === currentSessionId && <MessageTargetRefs refs={msg.refs} />}
+                      {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
+                    </div>
+                  </div>
+                  {actions}
+                </article>;
+              }
+              return <article key={msg.id} className="workspace-message workspace-assistant-message">
+                <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>EasyShell</div>
+                <div className="workspace-message-body">
+                  <MarkdownContent content={maskChatSecrets(msg.content)} />
+                </div>
+                {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
+                {actions}
+              </article>;
+            })}
             {loading && (
               <div className="workspace-message workspace-message-body" aria-busy="true">
                 <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>EasyShell</div>

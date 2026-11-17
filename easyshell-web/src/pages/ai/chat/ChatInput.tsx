@@ -1,12 +1,13 @@
 import React, { useId, useRef, useState } from 'react';
-import { Input, Select, TreeSelect, Button, Tooltip, Modal, theme } from 'antd';
-import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, InfoCircleOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined } from '@ant-design/icons';
+import { Input, Select, TreeSelect, Button, Tooltip, Modal, Dropdown, theme } from 'antd';
+import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, InfoCircleOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, FileTextOutlined, ThunderboltOutlined, RobotOutlined } from '@ant-design/icons';
 import { CHAT_ATTACHMENT_ACCEPT } from '../../../api/chatAttachments';
 import type { PendingChatAttachment } from '../../../api/chatAttachments';
 import type { AiChatAttachment } from '../../../types';
 import AttachmentPreview from '../../../components/conversation/AttachmentPreview';
 import { useTranslation } from 'react-i18next';
 import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
+import { useResponsive } from '../../../hooks/useResponsive';
 import WorkspaceModelSelect from './WorkspaceModelSelect';
 import type { TreeNode } from './types';
 import './chat-workspace.css';
@@ -61,6 +62,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
+  const { isMobile } = useResponsive();
   const modeHintId = useId();
   const [targetsOpen, setTargetsOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -106,7 +108,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
           }}
           placeholder={t('workspace.inputPlaceholder', { defaultValue: '描述你的目标，或从一个问题开始…' })}
           aria-label={t('workspace.messageInput', { defaultValue: '消息输入' })}
-          autoSize={{ minRows: 2, maxRows: 8 }}
+          autoSize={{ minRows: isMobile ? 1 : 2, maxRows: 8 }}
           variant="borderless"
           className="workspace-textarea"
         />
@@ -117,25 +119,39 @@ const ChatInput: React.FC<ChatInputProps> = ({
               {(['PLAN', 'BUILD'] as const).map(mode => <Button key={mode} size="small"
                 type={executionMode === mode ? 'primary' : 'text'} aria-pressed={executionMode === mode}
                 disabled={!onExecutionModeChange || loading || isStreaming}
-                style={{ minHeight: 36, minWidth: 60 }}
+                className="workspace-mode-button"
+                aria-label={t(`workspace.executionMode.${mode}`)}
+                title={t(`workspace.executionMode.${mode}`)}
+                icon={mode === 'PLAN' ? <FileTextOutlined /> : <ThunderboltOutlined />}
                 onClick={() => { if (mode !== executionMode) onExecutionModeChange?.(mode); }}>
-                {t(`workspace.executionMode.${mode}`)}
+                <span className="workspace-mode-label">{t(`workspace.executionMode.${mode}`)}</span>
               </Button>)}
             </div>
             {onAddAttachments && <Tooltip title={t('chat.attachments.help')}>
               <Button type="text" size="small" icon={<PaperClipOutlined />} aria-label={t('chat.attachments.add')}
                 disabled={loading || isStreaming || attachments.length >= 6} onClick={() => fileInputRef.current?.click()} />
             </Tooltip>}
-            {!!agentOptions?.length && onAgentChange && <Select
-              aria-label={t('workspace.agent', { defaultValue: 'Agent' })}
-              value={agentKey} options={agentOptions} onChange={onAgentChange}
-              size="small" variant="borderless" style={{ minWidth: 100, maxWidth: 160 }}
-            />}
+            {!!agentOptions?.length && onAgentChange && (isMobile
+              ? <Dropdown trigger={['click']} menu={{
+                  items: agentOptions.map(option => ({ key: option.value, label: option.label })),
+                  selectedKeys: agentKey ? [agentKey] : [],
+                  onClick: ({ key }) => onAgentChange(key),
+                }}>
+                <Button type="text" size="small" icon={<RobotOutlined />}
+                  aria-label={t('workspace.agent', { defaultValue: 'Agent' })}
+                  title={t('workspace.agent', { defaultValue: 'Agent' })} />
+              </Dropdown>
+              : <Select
+                aria-label={t('workspace.agent', { defaultValue: 'Agent' })}
+                value={agentKey} options={agentOptions} onChange={onAgentChange}
+                size="small" variant="borderless" style={{ minWidth: 100, maxWidth: 160 }}
+              />)}
             {!resourceScopeLocked && <Tooltip title={t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}>
               <Button type="text" size="small" icon={<ApartmentOutlined />} className="workspace-scope-summary"
                 aria-label={t('workspace.chooseTargets')} onClick={() => setTargetsOpen(true)}>
-                {targetSelectionMode === 'default' ? `${t('workspace.chooseTargets')} · ${t(`workspace.targetScope.${defaultTargetScope}`)}`
-                  : t(`workspace.targetScope.${targetSelectionMode}`, { count: selectedTargetIds.length })}
+                <span className="workspace-scope-label">{targetSelectionMode === 'default'
+                  ? `${t('workspace.chooseTargets')} · ${t(`workspace.targetScope.${defaultTargetScope}`)}`
+                  : t(`workspace.targetScope.${targetSelectionMode}`, { count: selectedTargetIds.length })}</span>
               </Button>
             </Tooltip>}
             <WorkspaceModelSelect {...workspaceModels}
@@ -148,7 +164,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
               }}
             />
             <Tooltip title={t('workspace.displayMaskHint', { defaultValue: '常见凭据仅在消息展示中遮罩；输入与发送内容保持原样。' })}>
-              <Button type="text" size="small" icon={<InfoCircleOutlined />} aria-label={t('workspace.displayMaskHint', { defaultValue: '常见凭据仅在消息展示中遮罩；输入与发送内容保持原样。' })} />
+              <Button type="text" size="small" className="workspace-info-button" icon={<InfoCircleOutlined />} aria-label={t('workspace.displayMaskHint', { defaultValue: '常见凭据仅在消息展示中遮罩；输入与发送内容保持原样。' })} />
             </Tooltip>
           </div>
           {isStreaming ? (
@@ -158,11 +174,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
               aria-label={t('workspace.sendMessage', { defaultValue: '发送消息' })}
               title={t('workspace.sendMessage', { defaultValue: '发送消息' })}
               icon={<ArrowUpOutlined />} onClick={onSend} disabled={sendDisabled} shape="circle"
+              className="workspace-send-button"
               style={sendDisabled ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}
             />
           )}
         </div>
-        <div id={modeHintId} aria-live="polite" style={{ color: token.colorTextSecondary, fontSize: 12, padding: '8px 4px 0', overflowWrap: 'anywhere' }}>
+        <div id={modeHintId} className="workspace-mode-hint" aria-live="polite" style={{ color: token.colorTextSecondary, fontSize: 12, padding: '8px 4px 0', overflowWrap: 'anywhere' }}>
           {t(`workspace.executionMode.${executionMode === 'PLAN' ? 'planHint' : 'buildHint'}`)}
           {' '}{t('workspace.executionMode.switchHint')}
         </div>

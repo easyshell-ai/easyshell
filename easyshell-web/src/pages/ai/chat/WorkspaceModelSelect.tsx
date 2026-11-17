@@ -1,4 +1,5 @@
 import { Button, Select } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { WorkspaceModelsState } from '../../../hooks/useWorkspaceModels';
 
@@ -45,8 +46,9 @@ export default function WorkspaceModelSelect({ provider, model, onChange, groups
       filterOption={(input, option) => `${option?.label || ''} ${option && 'search' in option ? option.search : ''}`.toLowerCase().includes(input.toLowerCase())}
       onChange={next => { const [nextProvider, nextModel] = JSON.parse(next) as [string, string]; onChange(nextProvider, nextModel); }}
       popupMatchSelectWidth={false} className="workspace-model" size="small" variant="borderless" />
-    {hint && <span role="status" style={{ fontSize: '0.85em' }}>{hint}</span>}
+    {hint && <span role="status" className="workspace-model-hint" style={{ fontSize: '0.85em' }}>{hint}</span>}
     {(status === 'error' || status === 'partial' || configurationUnavailable) && reload &&
-      <Button type="text" size="small" onClick={reload} disabled={disabled}>{t('workspaceModels.retry')}</Button>}
+      <Button type="text" size="small" icon={<ReloadOutlined />} aria-label={t('workspaceModels.retry')}
+        title={t('workspaceModels.retry')} onClick={reload} disabled={disabled} />}
   </div>;
 }
