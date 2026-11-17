@@ -6,6 +6,7 @@ import type { AiChatSession } from '../../../types';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { readRecentSessions, subscribeRecentSessions } from '../../../utils/recentSessions';
+import type { ChatWorkAction, ChatWorkView } from '../../../api/work';
 import { exportSessionMarkdown } from '../../../utils/sessionExport';
 import './chat-workspace.css';
 
@@ -26,6 +27,8 @@ interface ChatSidebarProps {
   onNewChat: () => void;
   onDeleteSession: (id: string) => void;
   onUpdateSession?: (id: string, patch: { title?: string; archived?: boolean }) => void | Promise<void>;
+  workStates?: Record<string, ChatWorkView>;
+  onWorkAction?: (id: string, action: ChatWorkAction) => void;
   children?: React.ReactNode;
   groups?: SidebarSessionGroup[];
   runningSessionIds?: string[];
@@ -34,7 +37,7 @@ interface ChatSidebarProps {
 }
 
 const ChatSidebar: React.FC<ChatSidebarProps> = ({
-  sessions, currentSessionId, loadingSessions, onSelectSession, onNewChat, onDeleteSession, onUpdateSession, children, groups, runningSessionIds = [], workspaceStatus, workspaceStatusState,
+  sessions, currentSessionId, loadingSessions, onSelectSession, onNewChat, onDeleteSession, onUpdateSession, workStates, onWorkAction, children, groups, runningSessionIds = [], workspaceStatus, workspaceStatusState,
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
@@ -91,9 +94,13 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const roots = sessions.filter(session => !isChild(session));
   const activeRoots = roots.filter(session => !session.archivedAt);
   const archivedRoots = roots.filter(session => !!session.archivedAt);
-  const recentIds = recentEntries.map(entry => entry.id);
-  const recentStartedAt = new Map(recentEntries.map(entry => [entry.id, entry.at]));
+  const localRecentIds = recentEntries.map(entry => entry.id);
+  const serverInWork = Object.values(workStates || {}).filter(item => item.state === 'IN_WORK').map(item => item.sessionId);
+  const candidateRecentIds = [...new Set([...localRecentIds, ...serverInWork])]
+    .filter(id => workStates?.[id]?.state !== 'DONE');
+  const recentIds = candidateRecentIds;
   const recentSet = new Set(recentIds);
+  const recentStartedAt = new Map(recentEntries.map(entry => [entry.id, entry.at]));
   const recentSessions = recentIds.map(id => activeRoots.find(session => session.id === id))
     .filter((session): session is AiChatSession => !!session);
   const isRunning = (session: AiChatSession) => {
@@ -106,16 +113,23 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const visibleRecentSessions = recentSessions.filter(matches);
   const renderSession = (session: AiChatSession, archived = false) => {
     const status = statuses.get(session.id);
+    const work = workStates?.[session.id];
     const running = isRunning(session);
-    const elapsed = running ? formatElapsed(status?.startedAtEpochMs ?? recentStartedAt.get(session.id)) : '';
+    const inWork = work?.state === 'IN_WORK';
+    const started = work?.startedAtEpochMs ?? (work?.startedAt ? Date.parse(work.startedAt) : undefined);
+    const elapsed = (running || inWork) ? formatElapsed(started ?? status?.startedAtEpochMs ?? recentStartedAt.get(session.id)) : '';
+    const unread = session.id === currentSessionId ? 0 : (work?.aggregateUnreadCount ?? 0);
+    const failed = session.id === currentSessionId ? 0 : (work?.aggregateFailedRunCount ?? 0);
     return (
     <div key={session.id} className="workspace-session" style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius }}>
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
         <span className="workspace-session-title">{maskChatSecrets(session.title)}</span>{' '}
-        {running && <span className="workspace-session-running">
+        {(running || inWork) && <span className="workspace-session-running">
           <span className="workspace-running-dot" aria-hidden="true" />
-          {t('workspace.runStatus.RUNNING')}{elapsed ? ` · ${elapsed}` : ''}
+          {running ? t('workspace.runStatus.RUNNING') : t('workspace.workInProgress', { defaultValue: '进行中' })}{elapsed ? ` · ${elapsed}` : ''}
         </span>}
+        {unread > 0 && <span className="workspace-unread-badge" aria-label={t('workspace.unread', { defaultValue: '未读' })}>{unread}</span>}
+        {failed > 0 && <span className="workspace-failure-badge" aria-label={t('workspace.failedRuns', { defaultValue: '失败' })}>{failed}</span>}
         {!running && workspaceStatusState === 'ready' && status && status.aggregateRunStatus !== 'IDLE' && <span className="workspace-session-date">
           {t(`workspace.runStatus.${status.aggregateRunStatus}`)}
         </span>}
@@ -127,6 +141,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         { key: 'rename', label: t('workspace.rename'), onClick: () => { setRenameTarget(session); setRenameValue(session.title); } },
         { key: 'export', label: t('workspace.export'), onClick: () => { void exportSession(session, false); } },
         { key: 'exportTree', label: t('workspace.exportTree'), onClick: () => { void exportSession(session, true); } },
+        ...((work?.state === 'IN_WORK' || (work?.state !== 'DONE' && recentSet.has(session.id))) ? [{ key: 'done', label: t('workspace.markDone', { defaultValue: '标记完成' }), onClick: () => onWorkAction?.(session.id, 'DONE') }] : []),
+        ...(work?.state === 'DONE' ? [{ key: 'reopen', label: t('workspace.reopenWork', { defaultValue: '重新打开' }), onClick: () => onWorkAction?.(session.id, 'REOPEN') }] : []),
         { key: 'archive', label: t('workspace.archive'), onClick: () => onUpdateSession?.(session.id, { archived: true }) },
       ] }}>
         <Button type="text" size="small" aria-label={t('workspace.moreActions')} icon={<MoreOutlined />} className="workspace-session-more" style={{ color: token.colorTextTertiary }} />

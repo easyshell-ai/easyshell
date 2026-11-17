@@ -291,3 +291,12 @@
 .workspace-question-option.is-selected { border-color: var(--es-color-primary); background: var(--es-color-primary-bg, var(--es-color-fill-tertiary)); }
 .workspace-question-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 @media (max-width: 600px) { .workspace-questions-dock { padding-inline: 12px; } }
+
+.workspace-session-select { position: relative; }
+.workspace-unread-badge, .workspace-failure-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 16px; height: 16px; padding: 0 4px; margin-inline-start: 6px;
+  border-radius: 8px; font-size: 0.62rem; font-weight: 600; vertical-align: middle;
+}
+.workspace-unread-badge { background: var(--es-color-primary); color: var(--es-color-primary-foreground, #fff); }
+.workspace-failure-badge { background: var(--es-color-error, #cf1322); color: #fff; }

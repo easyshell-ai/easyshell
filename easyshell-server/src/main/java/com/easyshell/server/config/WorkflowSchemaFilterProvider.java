@@ -39,7 +39,8 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
             "agent_bound_key", "agent_key_challenge", "user_refresh_generation", "lite_setup_state",
             "dispatch_confirmation", "job_send_attempt", "agent_identity_rate_limit", "ai_chat_run_snapshot", "ai_chat_actual_usage", "ai_resource_tool_call", "ai_chat_submission",
             "ai_chat_context_state", "ai_chat_context_revision", "ai_chat_context_entry", "ai_chat_context_fork_key",
-            "ai_chat_question");
+            "ai_chat_question",
+            "ai_chat_work_state");
     private static final String TASK_TARGET_SNAPSHOT_PREFIX = "task_target_snapshot";
 
     private static boolean isWorkflowTable(String name) {

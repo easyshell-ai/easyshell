@@ -16,6 +16,7 @@ import { useSessionApprovals } from '../../../hooks/useSessionApprovals';
 import SessionInfoPanel from './SessionInfoPanel';
 import ChatQuestionsDock from './ChatQuestionsDock';
 import { useChatQuestions } from '../../../hooks/useChatQuestions';
+import { useChatWork } from '../../../hooks/useChatWork';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatTrace } from '../../../api/ai';
@@ -39,6 +40,8 @@ const AiChat: React.FC = () => {
   const chat = useAiChat({ resourceSession: admission });
   const sessionApprovals = useSessionApprovals(chat.currentSessionId, chat.isStreaming);
   const chatQuestions = useChatQuestions(chat.currentSessionId, chat.isStreaming);
+  const chatWork = useChatWork();
+  useEffect(() => { if (chat.isStreaming) void chatWork.refresh(); }, [chat.isStreaming, chatWork.refresh]);
   useEffect(() => { setTraceProcess(null); }, [chat.currentSessionId]);
   const openSessionTrace = async () => {
     const sessionId = chat.currentSessionId;
@@ -356,6 +359,11 @@ const AiChat: React.FC = () => {
     }
   };
 
+  const selectSessionFromUi = (sessionId: string) => {
+    void chatWork.act(sessionId, 'VIEW');
+    handleSelectSession(sessionId);
+  };
+
   useEffect(() => {
     if (!routeSessionId || hasTargetQuery || chat.currentSessionId !== routeSessionId || renderEpoch !== getSessionEpoch()) return;
     const session = chat.sessions.find(item => item.id === routeSessionId);
@@ -530,10 +538,12 @@ const AiChat: React.FC = () => {
             runningSessionIds={chat.isStreaming && chat.currentSessionId ? [chat.currentSessionId] : []}
             currentSessionId={chat.currentSessionId}
             loadingSessions={chat.loadingSessions}
-            onSelectSession={handleSelectSession}
+            onSelectSession={selectSessionFromUi}
             onNewChat={handleNewChat}
             onDeleteSession={chat.handleDeleteSession}
             onUpdateSession={chat.handleUpdateSession}
+            workStates={chatWork.states}
+            onWorkAction={(id, action) => { void chatWork.act(id, action); }}
           />
         </Drawer>
       ) : (
@@ -551,10 +561,12 @@ const AiChat: React.FC = () => {
           runningSessionIds={chat.isStreaming && chat.currentSessionId ? [chat.currentSessionId] : []}
           currentSessionId={chat.currentSessionId}
           loadingSessions={chat.loadingSessions}
-          onSelectSession={handleSelectSession}
+          onSelectSession={selectSessionFromUi}
           onNewChat={handleNewChat}
           onDeleteSession={chat.handleDeleteSession}
           onUpdateSession={chat.handleUpdateSession}
+          workStates={chatWork.states}
+          onWorkAction={(id, action) => { void chatWork.act(id, action); }}
         />
         <div className="workspace-resize-handle is-left" role="separator" aria-orientation="vertical"
           aria-label={t('workspace.resizeSidebar', { defaultValue: '调整侧栏宽度' })}
@@ -680,7 +692,7 @@ const AiChat: React.FC = () => {
         />
         <div style={{ padding: '0 16px 8px' }}>
           <ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId}
-            running={chat.isStreaming} onOpenSession={handleSelectSession} />
+            running={chat.isStreaming} onOpenSession={selectSessionFromUi} />
         </div>
 
         <ChatQuestionsDock questions={chatQuestions.questions} currentSessionId={chat.currentSessionId}

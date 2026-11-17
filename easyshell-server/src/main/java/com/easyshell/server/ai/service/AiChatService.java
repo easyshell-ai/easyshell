@@ -81,6 +81,7 @@ public class AiChatService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess liteUsers;
     private final com.easyshell.server.ai.context.ChatExecutionModeWriter executionModeWriter;
+    private final ChatWorkStateService workStates;
     private final com.easyshell.server.ai.context.AiMessageContextService messageContexts;
     private final com.easyshell.server.ai.context.SessionMutationLease sessionMutationLease;
     private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
@@ -436,6 +437,7 @@ public class AiChatService {
     private void saveUserMessageWithMode(String sid, String content, List<String> attachmentIds, Long userId,
             AiToolContext context, com.easyshell.server.ai.context.ChatExecutionMode mode) {
         executionModeWriter.saveUserMessage(sid, content, attachmentIds, userId, capturedTargetRefs(context), mode);
+        workStates.touchUserMessage(sid, userId);
     }
 
     private void requireTargetAccess(List<String> ids, Long userId) {

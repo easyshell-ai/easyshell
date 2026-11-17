@@ -41,3 +41,7 @@ CREATE TABLE ai_chat_submission (
 CREATE TABLE ai_chat_question (id VARCHAR(64) NOT NULL PRIMARY KEY,session_id VARCHAR(64) NOT NULL,run_id VARCHAR(64) NULL,request_type VARCHAR(16) NOT NULL,question_text VARCHAR(2000) NOT NULL,schema_json MEDIUMTEXT NOT NULL,state VARCHAR(16) NOT NULL,request_version BIGINT NOT NULL DEFAULT 1,created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),expires_at TIMESTAMP(6) NOT NULL,resolved_at TIMESTAMP(6) NULL,resolved_by BIGINT NULL,answer_json MEDIUMTEXT NULL,CONSTRAINT ck_ai_chat_question_state CHECK(state IN ('PENDING','ANSWERED','REJECTED','SKIPPED','EXPIRED','CANCELLED')),CONSTRAINT ck_ai_chat_question_version CHECK(request_version>=1));
 CREATE INDEX idx_ai_chat_question_session ON ai_chat_question(session_id,state,created_at);
 CREATE INDEX idx_ai_chat_question_expiry ON ai_chat_question(state,expires_at);
+
+CREATE TABLE ai_chat_work_state (user_id BIGINT NOT NULL,session_id VARCHAR(64) NOT NULL,state VARCHAR(16) NOT NULL,started_at TIMESTAMP(6) NULL,done_at TIMESTAMP(6) NULL,viewed_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),PRIMARY KEY(user_id,session_id),CONSTRAINT ck_chat_work_state CHECK(state IN ('IDLE','IN_WORK','DONE')));
+CREATE INDEX idx_chat_work_user_state ON ai_chat_work_state(user_id,state,updated_at);
+CREATE INDEX idx_chat_work_session ON ai_chat_work_state(session_id,user_id);
