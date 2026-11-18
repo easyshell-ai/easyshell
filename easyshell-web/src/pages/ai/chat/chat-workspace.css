@@ -382,3 +382,24 @@
 .knowledge-pane-head > span { flex: 1; min-width: 0; }
 .review-intro { margin: 0 0 10px; color: var(--es-color-text-secondary); font-size: 0.8rem; line-height: 1.55; }
 .goal-intro { margin: 0 0 10px; font-size: 0.8rem; line-height: 1.55; }
+.review-run-summary { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--es-color-border-secondary); border-radius: 8px; font-size: 0.82rem; }
+.review-run-summary > div { display: flex; align-items: center; gap: 8px; }
+.review-details { margin-top: 6px; font-size: 0.78rem; }
+.review-details summary { cursor: pointer; color: var(--es-color-text-secondary); }
+.review-details pre { margin: 6px 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--es-color-fill-quaternary, rgba(0,0,0,.03)); padding: 8px; border-radius: 6px; }
+.review-task-list-title { display: flex; align-items: center; gap: 6px; font-weight: 600; margin: 16px 0 8px; }
+.review-task-card { border: 1px solid var(--es-color-border-secondary); border-radius: 10px; padding: 9px 10px; margin-bottom: 8px; }
+.review-task-head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.review-task-head .ant-typography { overflow-wrap: anywhere; }
+.review-task-id { color: var(--es-color-text-tertiary); font-family: var(--es-font-mono, monospace); font-size: 0.68rem; margin-top: 2px; }
+.review-task-counts { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--es-color-text-secondary); font-size: 0.78rem; margin-top: 4px; flex-wrap: wrap; }
+.review-host-list { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.review-host-row { border-top: 1px solid var(--es-color-border-secondary); padding-top: 4px; }
+.review-host-row summary { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 0.76rem; }
+.review-host-row summary code { overflow-wrap: anywhere; }
+.review-no-task { margin-top: 12px; }
+.review-decision { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--es-color-border-secondary); }
+.review-decision-title { font-weight: 600; margin-bottom: 4px; }
+.review-decision p { color: var(--es-color-text-secondary); font-size: 0.8rem; line-height: 1.55; margin: 0 0 8px; }
+.review-audit { margin-top: 14px; font-size: 0.78rem; }
+.review-audit > summary { cursor: pointer; color: var(--es-color-text-secondary); }

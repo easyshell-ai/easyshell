@@ -28,6 +28,17 @@ export interface GoalAction {
 }
 
 export interface ReviewEvidence { kind: string; ref: string; state: string; summary: string; }
+export interface ReviewHostResult { agentId: string; status: string; exitCode?: number | null; output?: string | null; }
+export interface ReviewTask {
+  taskId: string;
+  name?: string | null;
+  state: string;
+  total: number;
+  success: number;
+  failed: number;
+  scriptPreview?: string | null;
+  hosts: ReviewHostResult[];
+}
 export interface ChatReview {
   sessionId: string;
   manifestHash: string;
@@ -39,6 +50,8 @@ export interface ChatReview {
   outdated: boolean;
   latestRunId?: string | null;
   latestRunStatus?: string | null;
+  runContent?: string | null;
+  tasks?: ReviewTask[];
 }
 
 export interface MultiRunLane {

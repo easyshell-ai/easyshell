@@ -30,9 +30,13 @@ public class ChatReviewService {
     }
 
     public record Evidence(String kind, String ref, String state, String summary) { }
+    public record HostResult(String agentId, String status, Integer exitCode, String output) { }
+    public record TaskView(String taskId, String name, String state, int total, int success, int failed,
+                           String scriptPreview, List<HostResult> hosts) { }
     public record ReviewView(String sessionId, String manifestHash, List<Evidence> evidence,
                              String reviewState, String note, Long reviewer, String reviewedAt,
-                             boolean outdated, String latestRunId, String latestRunStatus) { }
+                             boolean outdated, String latestRunId, String latestRunStatus,
+                             String runContent, List<TaskView> tasks) { }
     public record Decision(String manifestHash, String state, String note) { }
 
     public ReviewView review(String sessionId, Long userId) {
@@ -70,7 +74,10 @@ public class ChatReviewService {
         List<Evidence> evidence = new ArrayList<>();
         String runId = latest == null ? null : latest.runId();
         String status = latest == null ? "NONE" : latest.status();
+        String runContent = latest == null || latest.content() == null ? null
+                : latest.content().substring(0, Math.min(4000, latest.content().length()));
         facts.add("run:" + runId + ":" + status + ":" + (latest != null && latest.finalized()));
+        facts.add("runContent:" + (runContent == null ? 0 : sha256(runContent)));
         evidence.add(new Evidence("RUN", runId == null ? "-" : runId, status,
                 latest == null ? "尚无运行记录" : latest.finalized() ? "运行已终结" : "运行未终结"));
         Long messageCount = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_message WHERE session_id=?",
@@ -90,28 +97,33 @@ public class ChatReviewService {
             }
         }
         for (var row : trace) facts.add("trace:" + row[0] + ":" + row[1]);
+        List<TaskView> tasks = new ArrayList<>();
         for (String taskId : taskIds) {
-            var task = jdbc.query("SELECT status,total_count,success_count,failed_count FROM task WHERE id=?",
-                    rs -> rs.next() ? new Integer[]{rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4)} : null,
-                    taskId);
+            var task = jdbc.query("SELECT name,status,total_count,success_count,failed_count,script_content FROM task WHERE id=?",
+                    rs -> rs.next() ? new Object[]{rs.getString(1), rs.getInt(2), rs.getInt(3), rs.getInt(4),
+                            rs.getInt(5), rs.getString(6)} : null, taskId);
             if (task == null) {
                 evidence.add(new Evidence("TASK", taskId, "MISSING", "任务记录不存在"));
                 facts.add("task:" + taskId + ":MISSING");
-            } else {
-                String taskState = switch (task[0]) {
-                    case 0 -> "PENDING";
-                    case 1 -> "RUNNING";
-                    case 2 -> "SUCCESS";
-                    case 3 -> "PARTIAL";
-                    case 4 -> "FAILED";
-                    case 5 -> "CANCELLED";
-                    case 6 -> "PENDING_CONFIRMATION";
-                    default -> "UNKNOWN";
-                };
-                evidence.add(new Evidence("TASK", taskId, taskState,
-                        "成功 " + task[2] + " / 失败 " + task[3] + " / 总数 " + task[1]));
-                facts.add("task:" + taskId + ":" + taskState + ":" + task[2] + ":" + task[3] + ":" + task[1]);
+                continue;
             }
+            String taskState = taskState((Integer) task[1]);
+            String name = (String) task[0];
+            String script = task[5] == null ? "" : (String) task[5];
+            String scriptPreview = script.substring(0, Math.min(500, script.length()));
+            List<HostResult> hosts = jdbc.query("SELECT agent_id,status,exit_code,output FROM job WHERE task_id=? "
+                            + "ORDER BY agent_id LIMIT 50",
+                    (rs, n) -> new HostResult(rs.getString(1), hostState(rs.getInt(2)), (Integer) rs.getObject(3),
+                            rs.getString(4) == null ? null : rs.getString(4).substring(0,
+                                    Math.min(2000, rs.getString(4).length()))), taskId);
+            tasks.add(new TaskView(taskId, name, taskState, (Integer) task[2], (Integer) task[3],
+                    (Integer) task[4], scriptPreview, hosts));
+            evidence.add(new Evidence("TASK", taskId, taskState,
+                    (name == null ? "" : name + " · ") + "成功 " + task[3] + " / 失败 " + task[4] + " / 总数 " + task[2]));
+            facts.add("task:" + taskId + ":" + taskState + ":" + task[2] + ":" + task[3] + ":" + task[4]
+                    + ":" + name + ":" + script);
+            for (HostResult host : hosts) facts.add("host:" + taskId + ":" + host.agentId() + ":" + host.status()
+                    + ":" + host.exitCode());
         }
         String hash = sha256(String.join("\n", facts));
         var stored = jdbc.query("SELECT manifest_hash,state,note,reviewer,updated_at FROM ai_chat_review "
@@ -122,7 +134,30 @@ public class ChatReviewService {
                 stored == null ? null : (String) stored[2],
                 stored == null ? null : (Long) stored[3],
                 stored == null || stored[4] == null ? null : ((java.sql.Timestamp) stored[4]).toLocalDateTime().toString(),
-                stored != null && !hash.equals(stored[0]), runId, status);
+                stored != null && !hash.equals(stored[0]), runId, status, runContent, tasks);
+    }
+
+    private static String taskState(int status) {
+        return switch (status) {
+            case 0 -> "PENDING";
+            case 1 -> "RUNNING";
+            case 2 -> "SUCCESS";
+            case 3 -> "PARTIAL";
+            case 4 -> "FAILED";
+            case 5 -> "CANCELLED";
+            case 6 -> "PENDING_CONFIRMATION";
+            default -> "UNKNOWN";
+        };
+    }
+
+    private static String hostState(int status) {
+        return switch (status) {
+            case 0 -> "PENDING";
+            case 1 -> "RUNNING";
+            case 2 -> "SUCCESS";
+            case 3 -> "FAILED";
+            default -> "UNKNOWN";
+        };
     }
 
     private static String sha256(String value) {

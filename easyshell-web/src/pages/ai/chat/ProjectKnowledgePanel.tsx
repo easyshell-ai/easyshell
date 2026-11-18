@@ -187,7 +187,7 @@ export default function ProjectKnowledgePanel({ open, onClose, sessionId, worksp
 
   return <Drawer title={t('workspace.knowledge.title', { defaultValue: '项目资料' })} open={open}
     onClose={onClose} width="min(520px, 100vw)" destroyOnClose={false}>
-    <p className="knowledge-intro">{t('workspace.knowledge.intro', { defaultValue: '这里放希望 AI 长期参考的项目资料。普通问答不需要填写；需要跨会话保留背景时再用。' })}</p>
+    <p className="knowledge-intro">{t('workspace.knowledge.intro', { defaultValue: '笔记、计划和待办由你创建和维护，AI 只读取作为参考，不会自动写入或修改。普通问答不需要填写。' })}</p>
     <Spin spinning={loading}>
       <Tabs defaultActiveKey="notes" items={[
         { key: 'notes', label: t('workspace.knowledge.notes', { defaultValue: '笔记' }), children: <>
