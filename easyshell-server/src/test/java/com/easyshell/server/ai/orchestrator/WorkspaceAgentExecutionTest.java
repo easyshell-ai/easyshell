@@ -77,8 +77,9 @@ class WorkspaceAgentExecutionTest {
         request.setSessionId("workspace-test");
         request.setUserId(1L);
         request.setAgentKey(requested);
-        request.setProvider("old-provider");
-        request.setModel("old-model");
+        // "default" means inherit: the selected slot owns the model when the request is not explicit.
+        request.setProvider("default");
+        request.setModel(null);
         request.setEnableTools(false);
         request.setSkipPlanning(true);
         request.setMaxIterations(3);
