@@ -69,7 +69,7 @@ describe('workspace membership', () => {
     expect(hook.result.current.activeWorkspaceClusterId).toBeNull();
   });
 
-  it('restores true server membership and keeps a new draft in that workspace', async () => {
+  it('restores true server membership and resets a new draft to global', async () => {
     mocks.sessions.mockResolvedValue({ code: 200, data: [
       { id: 'bound', workspaceClusterId: 42 }, { id: 'legacy', workspaceClusterId: null },
     ] });
@@ -78,7 +78,7 @@ describe('workspace membership', () => {
     await act(async () => hook.result.current.handleSelectSession('bound'));
     expect(hook.result.current.activeWorkspaceClusterId).toBe(42);
     act(() => hook.result.current.handleNewChat());
-    expect(hook.result.current.activeWorkspaceClusterId).toBe(42);
+    expect(hook.result.current.activeWorkspaceClusterId).toBeNull();
     await act(async () => hook.result.current.handleSelectSession('legacy'));
     expect(hook.result.current.activeWorkspaceClusterId).toBeNull();
   });

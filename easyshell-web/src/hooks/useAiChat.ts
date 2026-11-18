@@ -784,7 +784,7 @@ export function useAiChat(options?: {
   const handleNewChat = useCallback(() => {
     targetSelections.delete(null);
     notifyTargets();
-    setDraftWorkspaceClusterId(activeWorkspaceClusterId);
+    setDraftWorkspaceClusterId(null);
     clearAttachments();
     viewVersionRef.current++;
     currentSessionIdRef.current = null;
@@ -793,7 +793,7 @@ export function useAiChat(options?: {
     resetStreamingUI();
     setCurrentSessionId(null);
     setMessages([]);
-  }, [resetStreamingUI, activeWorkspaceClusterId]);
+  }, [resetStreamingUI]);
 
   useEffect(() => {
     const onDelete = (sessionId: string) => {

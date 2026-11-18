@@ -97,12 +97,25 @@ it('routes a sidebar cluster to a persistent workspace and only preselects hosts
   expect(state.send).toHaveBeenCalledOnce();
 });
 
-it('restores a cluster workspace from the URL without sending and keeps it for a new draft', () => {
+it('clears the project binding when New Chat starts from a selected project', () => {
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Production (1)' }));
+  expect(screen.getByTestId('url').textContent).toBe('/ai/chat?keep=1&workspace=42#messages');
+  expect(screen.getByRole('button', { name: 'Production (1)' }).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: /ai\.chat\.new_chat/ }));
+  expect(screen.getByTestId('url').textContent).toBe('/ai/chat?keep=1#messages');
+  expect(screen.getByRole('button', { name: 'Production (1)' }).getAttribute('aria-pressed')).toBe('false');
+  expect(screen.queryByText('workspace.targetInvalid')).toBeNull();
+  expect(state.send).not.toHaveBeenCalled();
+});
+
+it('restores a cluster workspace from the URL without sending and clears it for a new chat', () => {
   mount('/ai/chat?workspace=42&keep=1#messages');
   expect(state.selectTargets).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: 'Production (1)' }).getAttribute('aria-pressed')).toBe('true');
   fireEvent.click(screen.getByRole('button', { name: /ai\.chat\.new_chat/ }));
-  expect(screen.getByTestId('url').textContent).toBe('/ai/chat?workspace=42&keep=1#messages');
+  expect(screen.getByTestId('url').textContent).toBe('/ai/chat?keep=1#messages');
+  expect(screen.getByRole('button', { name: 'Production (1)' }).getAttribute('aria-pressed')).toBe('false');
   expect(state.send).not.toHaveBeenCalled();
 });
 
@@ -113,7 +126,9 @@ it('opens an empty workspace and explicitly blocks empty-target sends', () => {
   expect(screen.getByText('workspace.targetInvalid')).toBeTruthy();
   expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: /ai\.chat\.new_chat/ }));
-  expect(screen.getByTestId('url').textContent).toBe('/ai/chat?workspace=42');
+  expect(screen.getByTestId('url').textContent).toBe('/ai/chat');
+  expect(screen.queryByText('workspace.targetInvalid')).toBeNull();
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false);
   expect(state.send).not.toHaveBeenCalled();
 });
 

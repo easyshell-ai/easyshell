@@ -384,15 +384,23 @@ const AiChat: React.FC = () => {
     if (workspace !== workspaceLocator) navigateToSession(routeSessionId, true);
   });
 
+  /** A new conversation always starts global; project and target selections never leak into it. */
+  const resetToGlobalDraft = () => {
+    chat.handleNewChat();
+    chat.setActiveWorkspaceClusterId?.(null);
+    chat.resetTargetSelection?.();
+    setTargetContext(null);
+    // Match the locator being left so its effect cannot re-apply the project during navigation.
+    workspaceApplied.current = `${renderEpoch}:${workspaceLocator || ''}`;
+    const search = new URLSearchParams(location.search);
+    ['session', 'workspace', 'targetHost', 'targetCluster'].forEach(key => search.delete(key));
+    navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash });
+    setSidebarVisible(false);
+  };
+
   const handleNewChat = () => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
-    if (chat.activeWorkspaceClusterId == null) setTargetContext(null);
-    if (new URLSearchParams(location.search).has('session') || hasTargetQuery) {
-      workspaceApplied.current = null;
-      navigateToSession(null);
-    }
-    else chat.handleNewChat();
-    setSidebarVisible(false);
+    resetToGlobalDraft();
   };
 
   const handleApproveTask = (taskId: string) => {
@@ -433,15 +441,7 @@ const AiChat: React.FC = () => {
 
   const handleSelectGlobal = () => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
-    chat.handleNewChat();
-    chat.setActiveWorkspaceClusterId?.(null);
-    chat.resetTargetSelection?.();
-    setTargetContext(null);
-    workspaceApplied.current = `${renderEpoch}:`;
-    const search = new URLSearchParams(location.search);
-    ['session', 'workspace', 'targetHost', 'targetCluster'].forEach(key => search.delete(key));
-    navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash });
-    setSidebarVisible(false);
+    resetToGlobalDraft();
   };
 
   const sessionTitle = maskChatSecrets(admission.detail?.session.title
