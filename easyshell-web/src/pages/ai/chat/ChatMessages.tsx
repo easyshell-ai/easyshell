@@ -109,14 +109,25 @@ const StreamingToolGroup: React.FC<{
 
 const actionIcon = (icon: React.ReactNode) => <span aria-hidden="true">{icon}</span>;
 
-const StreamingSegments: React.FC<{ segments: StreamSegment[]; results: Map<string, unknown> }> = ({ segments, results }) => <>
-  {segments.map((segment, index) => segment.kind === 'text'
-    ? segment.text.trim() ? <MarkdownContent key={`text-${index}`} content={maskChatSecrets(segment.text)} /> : null
-    : <ToolCallView key={`tool-${segment.call.toolCallId || index}`} active={segment.call.toolResult === undefined}
-        toolName={segment.call.toolName} toolArgs={maskChatSecrets(segment.call.toolArgs)}
-        toolResult={segment.call.toolResult === undefined ? undefined : maskChatSecrets(segment.call.toolResult)}
-        trustedWorkflowDraftResult={segment.call.toolCallId ? results.get(segment.call.toolCallId) : undefined} />)}
-</>;
+const StreamingSegments: React.FC<{
+  segments: StreamSegment[];
+  results: Map<string, unknown>;
+  childSessions?: React.ReactNode;
+}> = ({ segments, results, childSessions }) => {
+  const lastDelegate = segments.reduce((last, segment, index) =>
+    segment.kind === 'tool' && segment.call.toolName === 'delegateTask' ? index : last, -1);
+  return <>
+    {segments.map((segment, index) => <React.Fragment key={`${segment.kind}-${index}`}>
+      {segment.kind === 'text'
+        ? segment.text.trim() ? <MarkdownContent content={maskChatSecrets(segment.text)} /> : null
+        : <ToolCallView active={segment.call.toolResult === undefined}
+            toolName={segment.call.toolName} toolArgs={maskChatSecrets(segment.call.toolArgs)}
+            toolResult={segment.call.toolResult === undefined ? undefined : maskChatSecrets(segment.call.toolResult)}
+            trustedWorkflowDraftResult={segment.call.toolCallId ? results.get(segment.call.toolCallId) : undefined} />}
+      {index === lastDelegate && childSessions}
+    </React.Fragment>)}
+  </>;
+};
 
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
@@ -248,7 +259,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 {reviewResult && <ReviewResultCard content={maskChatSecrets(reviewResult)} />}
                 {pendingApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval} onApprove={onApprove} onReject={onReject} loading={approvalLoading} />)}
                 {streamingSegments.length > 0
-                  ? <StreamingSegments segments={streamingSegments} results={streamingResults} />
+                  ? <StreamingSegments segments={streamingSegments} results={streamingResults} childSessions={childSessions} />
                   : <>
                     <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} />
                     {streamingContent ? <MarkdownContent content={maskChatSecrets(streamingContent)} /> : (
@@ -263,7 +274,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               </div>
             )}
             {!loading && pendingApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval} onApprove={onApprove} onReject={onReject} loading={approvalLoading} />)}
-            {childSessions}
+            {!(loading && streamingSegments.some(segment => segment.kind === 'tool' && segment.call.toolName === 'delegateTask')) && childSessions}
             <div ref={messagesEndRef} />
           </div>
         )}
