@@ -131,6 +131,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 icon={mode === 'PLAN' ? <FileTextOutlined /> : <ThunderboltOutlined />}
                 onClick={() => { if (mode !== executionMode) onExecutionModeChange?.(mode); }}>
                 <span className="workspace-mode-label">{mode === 'PLAN' ? 'Plan' : 'Build'}</span>
+                <span className="workspace-mode-badge">{mode === 'PLAN'
+                  ? t('workspace.executionMode.readOnly', { defaultValue: '只读' })
+                  : t('workspace.executionMode.canExecute', { defaultValue: '可执行' })}</span>
               </Button>)}
             </div>
             {onAddAttachments && <Tooltip title={t('chat.attachments.help')}>

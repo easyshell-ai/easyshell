@@ -266,8 +266,10 @@
       "label": "执行模式",
       "PLAN": "Plan",
       "BUILD": "Build",
-      "planHint": "Plan：只读分析与制定计划，不执行操作。",
-      "buildHint": "Build：使用可用工具完成请求，风险操作仍需确认。",
+      "planHint": "Plan：只读分析。禁止执行 Shell、创建任务或变更主机。",
+      "buildHint": "Build：可执行 Shell 和任务，中高风险操作仍需确认。",
+      "readOnly": "只读",
+      "canExecute": "可执行",
       "switchHint": "切换模式不会发送消息或启动待办任务。"
     },
     "context": {

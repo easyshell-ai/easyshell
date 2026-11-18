@@ -267,8 +267,10 @@
       "label": "Execution mode",
       "PLAN": "Plan",
       "BUILD": "Build",
-      "planHint": "Plan: read-only analysis and planning; no operations are executed.",
-      "buildHint": "Build: carry out the requested work using available tools, with risk confirmation when required.",
+      "planHint": "Plan: read-only analysis. Shell execution, task creation and host changes are blocked.",
+      "buildHint": "Build: run shell commands and tasks; medium- and high-risk actions still require confirmation.",
+      "readOnly": "Read-only",
+      "canExecute": "Can execute",
       "switchHint": "Switching modes does not send a message or start pending tasks."
     },
     "context": {
