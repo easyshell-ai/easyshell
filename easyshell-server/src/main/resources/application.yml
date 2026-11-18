@@ -111,6 +111,10 @@ easyshell:
   websocket:
     # Comma separated list of browser origins allowed to open WebSockets. Empty = same-origin only.
     allowed-origins: ${WEBSOCKET_ALLOWED_ORIGINS:}
+  ai:
+    provider-registry:
+      # Explicitly imports configured legacy five-provider slots once; tests disable this.
+      auto-migrate: ${PROVIDER_REGISTRY_AUTO_MIGRATE:true}
   workflow:
     # 启动时把五个工作流实体与 Flyway DDL 逐字段比对，不一致即 fail-fast（不建议关闭）
     schema-check:

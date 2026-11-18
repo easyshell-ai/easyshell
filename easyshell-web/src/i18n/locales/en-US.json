@@ -892,6 +892,9 @@
     }
   },
   "aiConfig": {
+    "legacyPageTitle": "Legacy provider compatibility page",
+    "legacyPageHint": "Normal settings now use connection instances. This page only keeps the old configuration compatible; after automatic migration manage connections and defaults under AI providers.",
+    "pageHint": "Manage providers as connection instances: multiple URLs and credentials per protocol, then sync models and choose default chat or embedding models. The legacy fixed-provider page remains only as a compatibility entry.",
     "providersTitle": "AI provider connections",
     "providersHint": "Select a connection to inspect it; discovery only updates candidates and never changes the default model.",
     "configured": "Configured",

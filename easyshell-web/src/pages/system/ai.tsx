@@ -633,6 +633,9 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
     <div onChangeCapture={() => { dirty.current = true; }} onPointerDownCapture={event => {
       if ((event.target as HTMLElement).closest('.ant-select, .ant-switch, .ant-slider')) dirty.current = true;
     }}>
+      <Alert style={{ marginBottom: 16 }} type="warning" showIcon
+        title={t('aiConfig.legacyPageTitle', { defaultValue: '旧版供应商兼容页面' })}
+        description={t('aiConfig.legacyPageHint', { defaultValue: '普通设置页已改为连接实例管理。这里只保留旧配置兼容；自动迁移后请优先在“AI 供应商”页管理连接与默认模型。' })} />
       {fetchError && <Alert type="error" title={t('aiConfig.fetchError')} action={<Button onClick={() => fetchConfig()}>{t('common.retry')}</Button>} />}
       {catalogError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={() => setCatalogAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
       <div style={{ 

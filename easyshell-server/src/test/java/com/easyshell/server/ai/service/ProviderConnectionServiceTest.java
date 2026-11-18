@@ -19,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -107,6 +108,14 @@ class ProviderConnectionServiceTest {
         service.requireProviderReference("conn_a", "model-a");
         assertThatThrownBy(() -> service.requireProviderReference("conn_a", "other"))
                 .hasMessageContaining("目录");
+    }
+
+    @Test
+    void startupMigrationRunsOnlyOnce() {
+        when(systemConfigRepository.findByConfigKey(ProviderConnectionService.MIGRATION_MARKER))
+                .thenReturn(Optional.of(config(ProviderConnectionService.MIGRATION_MARKER, "1")));
+        assertThat(service.migrateLegacyOnce(null)).isEmpty();
+        verifyNoInteractions(repository);
     }
 
     @Test

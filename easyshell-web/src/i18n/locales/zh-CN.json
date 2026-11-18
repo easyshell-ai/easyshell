@@ -891,6 +891,9 @@
     }
   },
   "aiConfig": {
+    "legacyPageTitle": "旧版供应商兼容页面",
+    "legacyPageHint": "普通设置页已改为连接实例管理。这里只保留旧配置兼容；自动迁移后请优先在“AI 供应商”页管理连接与默认模型。",
+    "pageHint": "以连接实例管理供应商：同一协议可以添加多个地址和凭据；模型同步后选择默认聊天或 Embedding 模型。旧版固定供应商页面仅保留为兼容入口。",
     "providersTitle": "AI 供应商连接",
     "providersHint": "选择连接查看详情；模型发现只更新候选，不会自动切换默认模型。",
     "configured": "已配置",

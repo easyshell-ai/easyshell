@@ -31,6 +31,7 @@ import java.util.UUID;
 public class ProviderConnectionService {
     public static final String DEFAULT_CHAT_KEY = "ai.model-defaults.chat";
     public static final String DEFAULT_EMBEDDING_KEY = "ai.model-defaults.embedding";
+    public static final String MIGRATION_MARKER = "ai.provider-registry.migration-version";
     public static final Set<String> PROTOCOLS = Set.of(
             "OPENAI_CHAT_COMPATIBLE", "ANTHROPIC_MESSAGES", "OLLAMA", "GEMINI_COMPATIBLE", "GITHUB_COPILOT");
     public static final Set<String> AUTH_TYPES = Set.of("API_KEY", "NONE", "COPILOT_OAUTH");
@@ -247,8 +248,9 @@ public class ProviderConnectionService {
         List<String> imported = new ArrayList<>();
         for (String provider : List.of("openai", "anthropic", "gemini", "ollama", "github-copilot")) {
             String id = "conn_legacy_" + provider;
-            if (repository.findConnection(id).isPresent()) {
-                imported.add(id);
+            var existing = repository.findConnection(id);
+            if (existing.isPresent()) {
+                if (existing.get().archivedAt() == null) imported.add(id);
                 continue;
             }
             String apiKeyEncrypted = configRaw("ai." + provider + ".api-key");
@@ -371,6 +373,19 @@ public class ProviderConnectionService {
 
     private Integer integerValue(Object value) {
         return value instanceof Number number ? number.intValue() : null;
+    }
+
+    /** Idempotent startup migration for deployments that still use the legacy five slots. */
+    @Transactional
+    public List<ConnectionView> migrateLegacyOnce(Long userId) {
+        if (systemConfigRepository.findByConfigKey(MIGRATION_MARKER).isPresent()) return List.of();
+        List<ConnectionView> imported = importLegacy(userId);
+        saveConfig(MIGRATION_MARKER, "1");
+        return imported;
+    }
+
+    public boolean migrated() {
+        return systemConfigRepository.findByConfigKey(MIGRATION_MARKER).isPresent();
     }
 
     public ModelDefault modelDefaults() {
