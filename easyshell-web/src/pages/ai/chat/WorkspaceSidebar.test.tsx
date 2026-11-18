@@ -91,6 +91,20 @@ it('only shows in-progress conversations supplied by real runtime state and remo
   expect(within(running).queryByText('Global conversation')).toBeNull();
 });
 
+it('expands the recent conversation list beyond the first five', () => {
+  const input = props();
+  for (let index = 0; index < 7; index += 1) {
+    const id = `recent-${index}`;
+    input.sessions.push({ id, title: `Recent ${index}`, provider: 'default', messageCount: 1, createdAt: '', updatedAt: '' });
+    markRecentSession(id);
+  }
+  render(<WorkspaceSidebar {...input} />);
+  const recent = screen.getByRole('region', { name: 'workspace.inProgress' });
+  expect(within(recent).getAllByRole('button', { name: /Recent \d/ })).toHaveLength(5);
+  fireEvent.click(within(recent).getByRole('button', { name: 'workspace.loadMore' }));
+  expect(within(recent).getAllByRole('button', { name: /Recent \d/ })).toHaveLength(7);
+});
+
 it('allows an empty cluster to be selected as a workspace', () => {
   const input = props();
   input.targetTreeData[0].children = [];
@@ -123,7 +137,7 @@ it('uses global authoritative activity, deduplicates roots, and hides delegated 
     workspaceStatus={{ serverTime: 'now', sessions: [status('global'), status('direct', {
       active: true, activeDescendantCount: 1, aggregateRunStatus: 'RUNNING',
     }), status('child', { parentSessionId: 'direct', runStatus: 'RUNNING', finalized: false, active: true, aggregateRunStatus: 'RUNNING' })] }} />);
-  const running = screen.getByRole('region', { name: 'workspace.inProgress' });
+  const running = screen.getByRole('region', { name: '进行中' });
   expect(within(running).getByRole('button', { name: /Direct conversation/ })).toBeTruthy();
   expect(within(running).queryByText('Global conversation')).toBeNull();
   expect(screen.getAllByText('Direct conversation')).toHaveLength(1);

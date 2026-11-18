@@ -1,6 +1,6 @@
 import React, { useState, useCallback } from 'react';
-import { Button, Tag, Tooltip, theme } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined, BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, UndoOutlined } from '@ant-design/icons';
+import { Button, Dropdown, Tag, theme } from 'antd';
+import { ArrowDownOutlined, ArrowUpOutlined, BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, MoreOutlined, UndoOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
 import MessageAttachments from '../../../components/conversation/MessageAttachments';
@@ -12,6 +12,7 @@ import ParallelTaskPanel from './ParallelTaskPanel';
 import ReviewResultCard from './ReviewResultCard';
 import { SUGGESTED_PROMPTS } from './constants';
 import type { AiToolCall, ExecutionPlan } from '../../../types';
+import type { MenuProps } from 'antd';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
 import type { ApprovalRequest, ProcessData } from './types';
@@ -19,6 +20,16 @@ import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ChatQuestion } from '../../../api/questions';
 import { ChatQuestionsHistory } from './ChatQuestionsDock';
 import './chat-workspace.css';
+
+function formatMessageTime(value?: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return sameDay
+    ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
 
 interface ChatMessagesProps {
   contextActionsDisabled?: boolean;
@@ -94,6 +105,8 @@ const StreamingToolGroup: React.FC<{
   </div>;
 };
 
+const actionIcon = (icon: React.ReactNode) => <span aria-hidden="true">{icon}</span>;
+
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
   messages, loading, streamingContent, streamingPlan, streamingStepIndex,
@@ -155,58 +168,62 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               const isUser = msg.role === 'user';
               const canBranch = !!onBranchMessage && (isUser
                 || (msg.role === 'assistant' && (!messages[index + 1] || messages[index + 1].role === 'user')));
+              const actionsDisabled = contextActionsDisabled || loading || isStreaming;
+              const copied = copiedMsgId === msg.id;
+              const menuItems: MenuProps['items'] = [
+                ...(msg.role === 'assistant' ? [{
+                  key: 'process', label: t('chat.viewProcess'), icon: actionIcon(<EyeOutlined />),
+                  onClick: () => onViewProcess(msg.id),
+                }] : []),
+                {
+                  key: 'copy', label: copied ? t('common.copied') : t('chat.copy'),
+                  icon: actionIcon(copied ? <CheckOutlined /> : <CopyOutlined />),
+                  onClick: () => handleCopy(msg.id, msg.content),
+                },
+                ...(canBranch ? [{
+                  key: 'branch', label: t(`workspace.context.${isUser ? 'branchBefore' : 'branchThrough'}`),
+                  icon: actionIcon(<BranchesOutlined />), disabled: actionsDisabled,
+                  onClick: () => onBranchMessage?.(msg.id, isUser ? 'BEFORE' : 'THROUGH'),
+                }] : []),
+                ...(isUser && onRevertMessage ? [{
+                  key: 'revert', label: t('workspace.context.revert'), icon: actionIcon(<UndoOutlined />),
+                  disabled: actionsDisabled, onClick: () => onRevertMessage(msg.id),
+                }] : []),
+              ];
+              const menu = { items: menuItems };
+              const time = formatMessageTime(msg.createdAt);
               const actions = <div className="workspace-message-actions">
-                {msg.role === 'assistant' && (
-                  <Tooltip title={t('chat.viewProcess')}>
-                    <Button type="text" size="small" aria-label={t('chat.viewProcess')} icon={<EyeOutlined />}
-                      onClick={() => onViewProcess(msg.id)} />
-                  </Tooltip>
-                )}
-                <Tooltip title={copiedMsgId === msg.id ? t('common.copied') : t('chat.copy')}>
-                  <Button type="text" size="small" aria-label={t('chat.copy')}
-                    icon={copiedMsgId === msg.id ? <CheckOutlined /> : <CopyOutlined />}
-                    onClick={() => handleCopy(msg.id, msg.content)}
-                    style={copiedMsgId === msg.id ? { color: token.colorSuccess } : undefined} />
-                </Tooltip>
-                {canBranch && (
-                  <Tooltip title={t(`workspace.context.${isUser ? 'branchBefore' : 'branchThrough'}`)}>
-                    <Button type="text" size="small" aria-label={t(`workspace.context.${isUser ? 'branchBefore' : 'branchThrough'}`)}
-                      icon={<BranchesOutlined />} disabled={contextActionsDisabled || loading || isStreaming}
-                      onClick={() => onBranchMessage?.(msg.id, isUser ? 'BEFORE' : 'THROUGH')} />
-                  </Tooltip>
-                )}
-                {isUser && onRevertMessage && (
-                  <Tooltip title={t('workspace.context.revert')}>
-                    <Button type="text" size="small" aria-label={t('workspace.context.revert')}
-                      icon={<UndoOutlined />} disabled={contextActionsDisabled || loading || isStreaming}
-                      onClick={() => onRevertMessage(msg.id)} />
-                  </Tooltip>
-                )}
+                {time && <time className="workspace-message-time" dateTime={msg.createdAt}
+                  title={new Date(msg.createdAt).toLocaleString()}>{time}</time>}
+                <Dropdown menu={menu} trigger={['click']} placement={isUser ? 'bottomRight' : 'bottomLeft'}>
+                  <Button type="text" size="small" aria-label={t('workspace.messageMore', { defaultValue: '更多操作' })}
+                    title={t('workspace.messageMore', { defaultValue: '更多操作' })} icon={<MoreOutlined />} />
+                </Dropdown>
               </div>;
-              if (isUser) {
-                return <article key={msg.id} className="workspace-message workspace-user-message">
-                  <div className="workspace-user-row">
-                    <div className="workspace-user-bubble" style={{ background: token.colorFillTertiary }}>
-                      <div className="workspace-message-body">
-                        <span style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(msg.content)}</span>
+              const article = isUser
+                ? <article className="workspace-message workspace-user-message">
+                    <div className="workspace-user-row">
+                      <div className="workspace-user-bubble" style={{ background: token.colorFillTertiary }}>
+                        <div className="workspace-message-body">
+                          <span style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(msg.content)}</span>
+                        </div>
+                        {(!msg.sessionId || msg.sessionId === currentSessionId) && <MessageAttachments
+                          attachments={msg.attachments} sessionId={msg.sourceSessionId || currentSessionId} />}
+                        {msg.sessionId === currentSessionId && <MessageTargetRefs refs={msg.refs} />}
+                        {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
                       </div>
-                      {(!msg.sessionId || msg.sessionId === currentSessionId) && <MessageAttachments
-                        attachments={msg.attachments} sessionId={msg.sourceSessionId || currentSessionId} />}
-                      {msg.sessionId === currentSessionId && <MessageTargetRefs refs={msg.refs} />}
-                      {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
                     </div>
-                  </div>
-                  {actions}
-                </article>;
-              }
-              return <article key={msg.id} className="workspace-message workspace-assistant-message">
-                <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>EasyShell</div>
-                <div className="workspace-message-body">
-                  <MarkdownContent content={maskChatSecrets(msg.content)} />
-                </div>
-                {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
-                {actions}
-              </article>;
+                    {actions}
+                  </article>
+                : <article className="workspace-message workspace-assistant-message">
+                    <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>EasyShell</div>
+                    <div className="workspace-message-body">
+                      <MarkdownContent content={maskChatSecrets(msg.content)} />
+                    </div>
+                    {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
+                    {actions}
+                  </article>;
+              return <Dropdown key={msg.id} menu={menu} trigger={['contextMenu']} placement="bottomLeft">{article}</Dropdown>;
             })}
             {!!questionHistory.length && <ChatQuestionsHistory questions={questionHistory} currentSessionId={currentSessionId} />}
             {loading && (

@@ -74,7 +74,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
   return (
     <div className="ai-chat-input-wrapper workspace-input" style={{ color: token.colorText }}>
-      <div className="workspace-composer" style={{ background: token.colorBgContainer, border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadiusLG }}
+      <div className="workspace-composer"
         onDragOver={event => { if (onAddAttachments && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
         onDrop={event => {
           if (!onAddAttachments || !event.dataTransfer.types.includes('Files')) return;
@@ -118,7 +118,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
         />
         <div className="workspace-composer-toolbar">
           <div className="workspace-composer-options">
-            <div role="group" aria-label={t('workspace.executionMode.label')} aria-describedby={modeHintId}
+            <div className="workspace-mode-group" role="group" aria-label={t('workspace.executionMode.label')} aria-describedby={modeHintId}
               style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxWidth: '100%' }}>
               {(['PLAN', 'BUILD'] as const).map(mode => <Button key={mode} size="small"
                 type={executionMode === mode ? 'primary' : 'text'} aria-pressed={executionMode === mode}
@@ -156,7 +156,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
               <Button type="text" size="small" icon={<ApartmentOutlined />} className="workspace-scope-summary"
                 aria-label={t('workspace.chooseTargets')} onClick={() => setTargetsOpen(true)}>
                 <span className="workspace-scope-label">{targetSelectionMode === 'default'
-                  ? `${t('workspace.chooseTargets')} · ${t(`workspace.targetScope.${defaultTargetScope}`)}`
+                  ? t(`workspace.targetScope.${defaultTargetScope}`)
                   : t(`workspace.targetScope.${targetSelectionMode}`, { count: selectedTargetIds.length })}</span>
               </Button>
             </Tooltip>}
@@ -185,7 +185,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
             />
           )}
         </div>
-        <div id={modeHintId} className="workspace-mode-hint" aria-live="polite" style={{ color: token.colorTextSecondary, fontSize: 12, padding: '8px 4px 0', overflowWrap: 'anywhere' }}>
+        <div id={modeHintId} className="workspace-mode-hint" aria-live="polite">
           {t(`workspace.executionMode.${executionMode === 'PLAN' ? 'planHint' : 'buildHint'}`)}
           {' '}{t('workspace.executionMode.switchHint')}
         </div>

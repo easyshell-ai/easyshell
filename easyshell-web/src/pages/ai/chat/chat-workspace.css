@@ -9,7 +9,8 @@
 .workspace-user-row { display: flex; justify-content: flex-end; width: 100%; }
 .workspace-user-bubble { max-width: min(85%, 680px); padding: 10px 14px; border-radius: 18px 18px 4px 18px; overflow-wrap: anywhere; }
 .workspace-user-bubble .workspace-message-body { line-height: 1.6; }
-.workspace-message-actions { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
+.workspace-message-actions { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+.workspace-message-time { color: var(--es-color-text-tertiary); font-size: 0.66rem; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .workspace-empty { min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 32px 0; box-sizing: border-box; }
 .workspace-empty-eyebrow { font-size: 0.8rem; margin-bottom: 12px; }
 .workspace-empty h2 { font-size: 1.5rem; font-weight: 600; line-height: 1.35; margin: 0 0 12px; }
@@ -18,33 +19,69 @@
 .workspace-suggestion { appearance: none; font: inherit; text-align: left; padding: 12px 14px; display: flex; align-items: flex-start; gap: 12px; line-height: 1.5; cursor: pointer; transition: background 160ms ease; }
 .workspace-suggestion:hover { background: var(--es-color-fill-tertiary) !important; }
 .workspace-suggestion:focus-visible, .workspace-session-select:focus-visible { outline: 2px solid var(--es-color-text-secondary); outline-offset: 3px; }
-.workspace-input.ai-chat-input-wrapper { padding: 12px 28px 16px; transition: none; }
+.workspace-input.ai-chat-input-wrapper { padding: 14px 28px 18px; transition: none; }
 .workspace-input.ai-chat-input-wrapper::before { display: none; }
-.workspace-composer { max-width: 800px; margin: 0 auto; padding: 8px 10px 10px; }
-.workspace-composer .workspace-textarea { padding: 10px 12px; resize: none; font-size: 1rem; line-height: 1.7; box-shadow: none; }
-.workspace-composer-toolbar { display: flex; align-items: flex-end; gap: 8px; padding-top: 6px; }
-.workspace-composer-options { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.workspace-composer {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 8px 10px 7px 14px;
+  border: 1px solid transparent;
+  border-radius: 20px;
+  background: var(--es-color-fill-quaternary, var(--es-color-fill-tertiary));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+.workspace-composer:focus-within {
+  background: var(--es-color-bg-container);
+  border-color: var(--es-color-border-secondary);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.07);
+}
+.workspace-composer .workspace-textarea { padding: 9px 6px 6px; resize: none; font-size: 0.98rem; line-height: 1.65; box-shadow: none; background: transparent; }
+.workspace-composer-toolbar { display: flex; align-items: flex-end; gap: 6px; padding-top: 2px; }
+.workspace-composer-options { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.workspace-mode-group { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 10px; background: var(--es-color-fill-tertiary); }
+.workspace-composer .workspace-mode-button.ant-btn { height: 26px; padding-inline: 9px; border: 0; border-radius: 8px; color: var(--es-color-text-secondary); box-shadow: none; }
+.workspace-composer .workspace-mode-button.ant-btn:hover { background: var(--es-color-fill-secondary) !important; color: var(--es-color-text) !important; }
+.workspace-composer .workspace-mode-button.ant-btn-primary { background: var(--es-color-bg-container) !important; color: var(--es-color-text) !important; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.workspace-composer-options > .ant-btn-text,
+.workspace-composer-options .ant-select .ant-select-selector { color: var(--es-color-text-secondary); }
+.workspace-composer-options > .ant-btn-text:hover { background: var(--es-color-fill-tertiary) !important; color: var(--es-color-text) !important; border-radius: 8px; }
+.workspace-composer .ant-select .ant-select-selector { background: transparent !important; border-color: transparent !important; box-shadow: none !important; border-radius: 8px !important; }
+.workspace-composer .ant-select:hover .ant-select-selector,
+.workspace-composer .ant-select-focused .ant-select-selector { background: var(--es-color-fill-tertiary) !important; }
+.workspace-composer .workspace-scope-summary { padding-inline: 8px; border-radius: 8px; color: var(--es-color-text-secondary); }
+.workspace-composer .workspace-scope-summary:hover { background: var(--es-color-fill-tertiary) !important; color: var(--es-color-text) !important; }
+.workspace-composer .workspace-send-button.ant-btn { width: 32px; height: 32px; min-width: 32px; }
+.workspace-mode-hint { max-width: 820px; margin: 0 auto; padding: 7px 8px 0; color: var(--es-color-text-tertiary); font-size: 0.68rem; line-height: 1.45; overflow-wrap: anywhere; }
 .workspace-provider { width: 108px; max-width: 100%; }
 .workspace-model { width: 210px; max-width: 100%; }
 .workspace-scope-summary { max-width: 100%; height: auto; white-space: normal; text-align: start; color: var(--ant-color-text-secondary); }
 .workspace-targets { width: 180px; max-width: 100%; }
 .workspace-tools { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font-size: 0.75rem; min-height: 28px; }
-.workspace-sidebar-header { padding: 18px 14px 8px; flex-shrink: 0; }
+.workspace-sidebar-header { padding: 14px 12px 6px; flex-shrink: 0; }
+.workspace-new-chat.ant-btn { justify-content: flex-start; height: 38px; padding-inline: 12px; border: 0; border-radius: 10px; background: var(--es-color-fill-tertiary); box-shadow: none; font-weight: 600; }
+.workspace-new-chat.ant-btn:hover { background: var(--es-color-fill-secondary) !important; }
+.workspace-search.ant-input-affix-wrapper { height: 34px; padding-inline: 10px; border: 0; border-radius: 10px; background: var(--es-color-fill-tertiary); box-shadow: none; }
+.workspace-search.ant-input-affix-wrapper-focused { background: var(--es-color-bg-container); box-shadow: 0 0 0 1px var(--es-color-border-secondary); }
+.workspace-search.ant-input-affix-wrapper .ant-input { background: transparent; font-size: 0.82rem; }
 .workspace-sidebar-label { margin: 24px 10px 6px; font-size: 0.75rem; }
-.workspace-session { display: flex; align-items: center; margin-bottom: 4px; padding-right: 4px; }
-.workspace-session-select { flex: 1; min-width: 0; text-align: left; padding: 10px 12px; font: inherit; background: none; border: 0; cursor: pointer; border-radius: inherit; }
-.workspace-session-title { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 0.875rem; }
-.workspace-session-date { display: block; margin-top: 4px; font-size: 0.7rem; }
+.workspace-session { display: flex; align-items: center; margin-bottom: 2px; padding-right: 2px; border-radius: 10px; }
+.workspace-session-select { flex: 1; min-width: 0; text-align: left; padding: 7px 10px; font: inherit; background: none; border: 0; cursor: pointer; border-radius: inherit; }
+.workspace-session-title { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 0.84rem; line-height: 1.35; }
 .workspace-session-delete { flex-shrink: 0; }
+.workspace-session-more, .workspace-session-delete { opacity: 0; transition: opacity 120ms ease; }
+.workspace-session:hover .workspace-session-more, .workspace-session:hover .workspace-session-delete,
+.workspace-session:focus-within .workspace-session-more, .workspace-session:focus-within .workspace-session-delete { opacity: 1; }
+@media (hover: none) { .workspace-session-more, .workspace-session-delete { opacity: 1; } }
 .workspace-sidebar .ai-chat-sidebar-list { padding: 0 12px 16px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.workspace-project-sessions { margin-left: 16px; padding-left: 6px; border-left: 1px solid var(--es-color-border-secondary); }
+.workspace-project-sessions { margin-left: 12px; padding-left: 6px; border-left: 1px solid var(--es-color-border-secondary); }
 .workspace-group-empty { padding: 8px 12px; font-size: 0.75rem; line-height: 1.5; }
 .workspace-project { margin-top: 8px; }
 .workspace-session:hover { background: var(--es-color-fill-tertiary); }
 .workspace-clusters { margin-top: 12px; }
 .workspace-clusters .workspace-sidebar-label { margin-top: 12px; }
 .workspace-cluster-list { max-height: 180px; overflow-y: auto; }
-.workspace-cluster-select { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border: 0; border-radius: 6px; background: transparent; font: inherit; font-size: 0.8125rem; text-align: left; cursor: pointer; }
+.workspace-cluster-select { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 0.8125rem; text-align: left; cursor: pointer; }
 .workspace-cluster-select span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-cluster-select:hover { background: var(--es-color-fill-tertiary); }
 .workspace-cluster-select:focus-visible { outline: 2px solid var(--es-color-text-secondary); outline-offset: -2px; }
@@ -84,6 +121,7 @@
   .workspace-input.ai-chat-input-wrapper { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
   .workspace-composer-toolbar > .ant-btn { min-width: 44px; min-height: 44px; flex-shrink: 0; }
   .workspace-composer-options .ant-select { min-height: 36px; }
+  .workspace-composer { padding: 8px 8px 6px 12px; border-radius: 18px; }
   .workspace-composer .workspace-textarea { font-size: 16px; max-height: min(28dvh, 180px) !important; overflow-y: auto !important; }
   .workspace-tools { min-height: 40px; }
   .workspace-empty h2 { overflow-wrap: anywhere; }
@@ -245,10 +283,10 @@
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 7px;
+  padding: 7px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--es-color-text-secondary);
   font: inherit;
@@ -260,10 +298,12 @@
 .workspace-section-toggle > span:nth-child(2) { font-weight: 600; }
 .workspace-section-toggle .ant-tag { margin-inline-start: auto; font-size: 0.65rem; line-height: 16px; padding: 0 5px; }
 .workspace-sidebar-section-body { padding-top: 2px; }
-.workspace-session-running { display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; color: var(--es-color-primary); font-size: 0.68rem; }
-.workspace-running-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--es-color-primary); flex-shrink: 0; animation: workspace-pulse 1.6s ease-in-out infinite; }
+.workspace-session-running { display: inline-flex; align-items: center; gap: 5px; margin-top: 3px; color: var(--es-color-text-tertiary); font-size: 0.66rem; font-variant-numeric: tabular-nums; }
+.workspace-running-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--es-color-success, var(--es-color-primary)); flex-shrink: 0; animation: workspace-pulse 1.6s ease-in-out infinite; }
 @keyframes workspace-pulse { 50% { opacity: 0.35; } }
 .workspace-sidebar-label { margin: 12px 10px 4px; font-size: 0.72rem; }
+.workspace-running-label { display: flex; align-items: center; gap: 7px; margin: 8px 10px 4px; font-weight: 600; color: var(--es-color-text-secondary); }
+.workspace-running-label .ant-tag { margin-inline-start: auto; font-size: 0.65rem; line-height: 16px; padding: 0 5px; }
 .workspace-session-select { padding: 8px 10px; }
 .workspace-session { margin-bottom: 2px; }
 .workspace-session-delete, .workspace-session-more { min-width: 28px; padding-inline: 4px; }
@@ -272,6 +312,7 @@
 .workspace-user-message { background: transparent !important; border: 0 !important; padding: 0 !important; }
 .workspace-user-message .workspace-message-actions { justify-content: flex-end; margin-top: 2px; padding-inline-end: 4px; }
 .workspace-message-actions { gap: 2px; }
+.workspace-message-time { margin-inline-end: 2px; }
 .workspace-message-actions .ant-btn { width: 26px; min-width: 26px; height: 26px; padding: 0; }
 .workspace-message-actions .ant-btn .anticon { font-size: 13px; }
 @media (hover: hover) and (pointer: fine) {

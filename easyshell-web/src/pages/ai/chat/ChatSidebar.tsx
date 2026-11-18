@@ -54,10 +54,12 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   });
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => subscribeRecentSessions(() => setRecentEntries(readRecentSessions())), []);
+  const hasRunning = runningSessionIds.length > 0 || !!workspaceStatus?.sessions.some(status => status.active);
   useEffect(() => {
+    if (!hasRunning) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [hasRunning]);
   const toggleSection = (key: 'recent' | 'projects' | 'global') => {
     setSections(previous => {
       const next = { ...previous, [key]: !previous[key] };
@@ -111,29 +113,28 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   };
   // Children stay reachable from the transcript's child panel, never as ordinary project roots.
   const visibleRecentSessions = recentSessions.filter(matches);
+  const runningSessions = activeRoots.filter(isRunning).filter(matches);
+  const runningSet = new Set(runningSessions.map(session => session.id));
+  const idleRecentSessions = visibleRecentSessions.filter(session => !isRunning(session));
+  const recentPage = limited('recent', idleRecentSessions);
   const renderSession = (session: AiChatSession, archived = false) => {
     const status = statuses.get(session.id);
     const work = workStates?.[session.id];
     const running = isRunning(session);
-    const inWork = work?.state === 'IN_WORK';
     const started = work?.startedAtEpochMs ?? (work?.startedAt ? Date.parse(work.startedAt) : undefined);
-    const elapsed = (running || inWork) ? formatElapsed(started ?? status?.startedAtEpochMs ?? recentStartedAt.get(session.id)) : '';
+    const elapsed = running ? formatElapsed(status?.startedAtEpochMs ?? started ?? recentStartedAt.get(session.id)) : '';
     const unread = session.id === currentSessionId ? 0 : (work?.aggregateUnreadCount ?? 0);
     const failed = session.id === currentSessionId ? 0 : (work?.aggregateFailedRunCount ?? 0);
     return (
     <div key={session.id} className="workspace-session" style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius }}>
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
         <span className="workspace-session-title">{maskChatSecrets(session.title)}</span>{' '}
-        {(running || inWork) && <span className="workspace-session-running">
+        {running && <span className="workspace-session-running" title={t('workspace.runStatus.RUNNING')}>
           <span className="workspace-running-dot" aria-hidden="true" />
-          {running ? t('workspace.runStatus.RUNNING') : t('workspace.workInProgress', { defaultValue: '进行中' })}{elapsed ? ` · ${elapsed}` : ''}
+          {elapsed}
         </span>}
         {unread > 0 && <span className="workspace-unread-badge" aria-label={t('workspace.unread', { defaultValue: '未读' })}>{unread}</span>}
         {failed > 0 && <span className="workspace-failure-badge" aria-label={t('workspace.failedRuns', { defaultValue: '失败' })}>{failed}</span>}
-        {!running && workspaceStatusState === 'ready' && status && status.aggregateRunStatus !== 'IDLE' && <span className="workspace-session-date">
-          {t(`workspace.runStatus.${status.aggregateRunStatus}`)}
-        </span>}
-        <span className="workspace-session-date" style={{ color: token.colorTextTertiary }}>{session.updatedAt}</span>
       </button>
       <Dropdown trigger={['click']} menu={{ items: archived ? [
         { key: 'restore', label: t('workspace.restoreArchived'), onClick: () => onUpdateSession?.(session.id, { archived: false }) },
@@ -155,7 +156,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   };
   const sessionGroups = (groups ?? [{ key: 'global', title: t('workspace.globalSessions'), sessions: roots }])
     .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt
-      && !recentSet.has(session.id)) }));
+      && !recentSet.has(session.id) && !runningSet.has(session.id)) }));
   const allProjects = sessionGroups.filter(group => group.key !== 'global');
   const projects = allProjects.map(group => ({ ...group, filtered: group.sessions.filter(matches) }))
     .filter(group => !search.trim() || group.filtered.length > 0 || !!group.onSelect);
@@ -186,22 +187,34 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   return (
     <div className="ai-chat-sidebar workspace-sidebar" style={{ background: token.colorBgLayout, borderRight: `1px solid ${token.colorBorderSecondary}` }}>
       <div className="workspace-sidebar-header">
-        <Button icon={<PlusOutlined />} block onClick={onNewChat} style={{ background: token.colorBgContainer, boxShadow: 'none' }}>{t('ai.chat.new_chat')}</Button>
-        <Input variant="borderless" prefix={<SearchOutlined />} allowClear value={search} onChange={event => setSearch(event.target.value)}
+        <Button className="workspace-new-chat" icon={<PlusOutlined />} block onClick={onNewChat}>{t('ai.chat.new_chat')}</Button>
+        <Input className="workspace-search" variant="borderless" prefix={<SearchOutlined />} allowClear value={search} onChange={event => setSearch(event.target.value)}
           aria-label={t('workspace.searchSessions', { defaultValue: '搜索会话' })}
           placeholder={t('workspace.searchSessions', { defaultValue: '搜索会话' })} style={{ marginTop: token.marginSM }} />
       </div>
       <div className="ai-chat-sidebar-list">
-        {visibleRecentSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.inProgress')}>
+        {runningSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.runningSessions', { defaultValue: '进行中' })}>
+          <div className="workspace-sidebar-label workspace-running-label">
+            <span className="workspace-running-dot" aria-hidden="true" />
+            <span>{t('workspace.runningSessions', { defaultValue: '进行中' })}</span>
+            <Tag>{runningSessions.length}</Tag>
+          </div>
+          <div className="workspace-sidebar-section-body">
+            {runningSessions.map(session => renderSession(session))}
+          </div>
+        </section>}
+        {idleRecentSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.inProgress')}>
           <button type="button" className="workspace-section-toggle" aria-expanded={sections.recent || !!search.trim()}
             onClick={() => toggleSection('recent')}>
             <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.recent || !!search.trim() ? 90 : 0} />
             <span>{t('workspace.inProgress')}</span>
-            <Tag>{visibleRecentSessions.length}</Tag>
-            {visibleRecentSessions.some(isRunning) && <span className="workspace-running-dot" aria-hidden="true" />}
+            <Tag>{idleRecentSessions.length}</Tag>
           </button>
           {(sections.recent || !!search.trim()) && <div className="workspace-sidebar-section-body">
-            {visibleRecentSessions.slice(0, 5).map(session => renderSession(session))}
+            {recentPage.visible.map(session => renderSession(session))}
+            {recentPage.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, recent: (prev.recent ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
+              {t('workspace.loadMore')}
+            </Button>}
           </div>}
         </section>}
         {(projects.length > 0 || !!children) && <section className="workspace-sidebar-section" aria-label={t('workspace.projects', { defaultValue: '项目' })}>

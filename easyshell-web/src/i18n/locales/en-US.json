@@ -132,7 +132,8 @@
   "workspace": {
     "sessionTodos": {
       "title": "Tasks",
-      "inProgress": "In progress",
+      "inProgress": "Recent conversations",
+    "runningSessions": "In progress",
       "hint": "A short, read-only checklist the AI maintains for this turn; it is separate from durable project todos.",
       "empty": "The AI has not created tasks yet",
       "failed": "Unable to load tasks"
@@ -214,7 +215,8 @@
     "you": "You",
     "jumpToLatest": "Jump to latest",
     "recentChats": "Recent conversations",
-    "inProgress": "In progress",
+    "inProgress": "Recent conversations",
+    "runningSessions": "In progress",
     "projects": "Projects",
     "globalSessions": "Global conversations",
     "unavailableProjects": "Conversations in unavailable projects",
@@ -354,6 +356,7 @@
     },
     "sendMessage": "Send message",
     "displayMaskHint": "Recognizable credentials are hidden in displayed messages. You can still enter and send them normally.",
+    "messageMore": "More actions",
     "title": "Operations workspace",
     "openSessions": "Open conversations",
     "frozenIntent": "Review the frozen execution intent",
@@ -2264,7 +2267,8 @@
     "list": {
       "stats": {
         "total": "Total",
-        "inProgress": "In progress",
+        "inProgress": "Recent conversations",
+    "runningSessions": "In progress",
         "unknown": "Status unresolved"
       },
       "title": "Workflows",

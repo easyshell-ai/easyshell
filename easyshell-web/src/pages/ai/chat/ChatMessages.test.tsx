@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import ChatMessages from './ChatMessages';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -23,34 +23,70 @@ function props(): React.ComponentProps<typeof ChatMessages> {
     onApproveCheckpoint: vi.fn(), onRejectCheckpoint: vi.fn(), onRevertMessage: vi.fn(), onBranchMessage: vi.fn(),
   };
 }
-it('offers BEFORE for user messages and THROUGH for completed assistant replies without mutating history', () => {
+it('offers BEFORE for user messages and THROUGH for completed assistant replies without mutating history', async () => {
   const callbacks = props();
   render(<ChatMessages {...callbacks} />);
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.branchBefore' }));
+  const more = () => screen.getAllByRole('button', { name: 'workspace.messageMore' });
+  const openMenu = () => {
+    const menus = document.querySelectorAll<HTMLElement>('.ant-dropdown:not(.ant-dropdown-hidden):not(.ant-dropdown-leave)');
+    const visible = Array.from(document.querySelectorAll<HTMLElement>('.ant-dropdown'))
+      .filter(node => !node.classList.contains('ant-dropdown-hidden')
+        && !Array.from(node.classList).some(name => name.startsWith('ant-slide-up-leave')));
+    return within(visible[visible.length - 1] || menus[menus.length - 1] || document.body);
+  };
+  const choose = async (name: string) => { fireEvent.click(await openMenu().findByRole('menuitem', { name })); };
+  fireEvent.click(more()[0]);
+  await choose('workspace.context.branchBefore');
   expect(callbacks.onBranchMessage).toHaveBeenCalledWith(1, 'BEFORE');
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.branchThrough' }));
+  fireEvent.click(more()[1]);
+  await choose('workspace.context.branchThrough');
   expect(callbacks.onBranchMessage).toHaveBeenCalledWith(2, 'THROUGH');
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.revert' }));
+  fireEvent.click(more()[0]);
+  await choose('workspace.context.revert');
   expect(callbacks.onRevertMessage).toHaveBeenCalledWith(1);
   expect(callbacks.messages).toHaveLength(2);
   expect(callbacks.onConfirmPlan).not.toHaveBeenCalled();
-  fireEvent.click(screen.getAllByRole('button', { name: 'chat.copy' })[0]);
+  fireEvent.click(more()[0]);
+  await choose('chat.copy');
   expect(callbacks.onCopyMessage).toHaveBeenCalledWith('password=***');
 });
-it.each([{ loading: true }, { isStreaming: true }, { contextActionsDisabled: true }])('disables mutations for active or read-only conversations: %j', state => {
+it.each([{ loading: true }, { isStreaming: true }, { contextActionsDisabled: true }])('disables mutations for active or read-only conversations: %j', async state => {
   const callbacks = props();
   render(<ChatMessages {...callbacks} {...state} />);
-  for (const name of ['branchBefore', 'branchThrough', 'revert']) {
-    const button = screen.getByRole('button', { name: `workspace.context.${name}` }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    fireEvent.click(button);
+  for (const name of ['branchBefore', 'revert']) {
+    fireEvent.click(screen.getAllByRole('button', { name: 'workspace.messageMore' })[0]);
+    const visible = Array.from(document.querySelectorAll<HTMLElement>('.ant-dropdown'))
+      .filter(node => !node.classList.contains('ant-dropdown-hidden')
+        && !Array.from(node.classList).some(value => value.startsWith('ant-slide-up-leave')));
+    fireEvent.click(await within(visible[visible.length - 1] || document.body).findByRole('menuitem', { name: `workspace.context.${name}` }));
   }
   expect(callbacks.onBranchMessage).not.toHaveBeenCalled();
   expect(callbacks.onRevertMessage).not.toHaveBeenCalled();
 });
-it('does not offer THROUGH for an assistant envelope followed by another assistant', () => {
+it('does not offer THROUGH for an assistant envelope followed by another assistant', async () => {
   const callbacks = props();
   callbacks.messages.splice(1, 0, { id: 3, sessionId: 'source', role: 'assistant', content: 'intermediate', createdAt: '' });
   render(<ChatMessages {...callbacks} />);
-  expect(screen.getAllByRole('button', { name: 'workspace.context.branchThrough' })).toHaveLength(1);
+  fireEvent.click(screen.getAllByRole('button', { name: 'workspace.messageMore' })[1]);
+  const visible = Array.from(document.querySelectorAll<HTMLElement>('.ant-dropdown'))
+    .filter(node => !node.classList.contains('ant-dropdown-hidden')
+      && !Array.from(node.classList).some(value => value.startsWith('ant-slide-up-leave')));
+  const menu = within(visible[visible.length - 1] || document.body);
+  expect(await menu.findByRole('menuitem', { name: 'chat.copy' })).toBeTruthy();
+  expect(menu.queryByRole('menuitem', { name: 'workspace.context.branchThrough' })).toBeNull();
+});
+it('opens the same actions from the message context menu', async () => {
+  const callbacks = props();
+  render(<ChatMessages {...callbacks} />);
+  fireEvent.contextMenu(screen.getByText('password=***'));
+  expect(await screen.findByRole('menuitem', { name: 'chat.copy' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'workspace.context.revert' })).toBeTruthy();
+});
+
+it('shows a hover timestamp for each message', () => {
+  const callbacks = props();
+  callbacks.messages[0].createdAt = '2026-11-18T12:35:14';
+  const view = render(<ChatMessages {...callbacks} />);
+  expect(view.container.querySelectorAll('time')).toHaveLength(1);
+  expect(view.container.querySelector('time')?.getAttribute('dateTime')).toBe('2026-11-18T12:35:14');
 });

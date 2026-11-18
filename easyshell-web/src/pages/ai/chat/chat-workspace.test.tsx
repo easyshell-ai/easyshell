@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import ChatMessages from './ChatMessages';
 import ChatInput from './ChatInput';
 import ChatSidebar from './ChatSidebar';
@@ -24,6 +24,14 @@ beforeEach(() => { localStorage.clear(); vi.stubGlobal('ResizeObserver', class {
   disconnect() {}
 }); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+async function chooseMessageAction(index: number, name: string) {
+  fireEvent.click(screen.getAllByRole('button', { name: /更多操作|workspace.messageMore/ })[index]);
+  const visible = Array.from(document.querySelectorAll<HTMLElement>('.ant-dropdown'))
+    .filter(node => !node.classList.contains('ant-dropdown-hidden')
+      && !Array.from(node.classList).some(value => value.startsWith('ant-slide-up-leave')));
+  fireEvent.click(await within(visible[visible.length - 1] || document.body).findByRole('menuitem', { name }));
+}
 
 function messageProps(): React.ComponentProps<typeof ChatMessages> {
   return {
@@ -64,7 +72,7 @@ it('keeps attachment metadata in optimistic user messages and refreshed history'
   expect(screen.getByTestId('message-attachments').dataset.sessionId).toBe('session');
 });
 
-it('masks user and assistant Markdown, copies displayed text, and exposes no regenerate action', () => {
+it('masks user and assistant Markdown, copies displayed text, and exposes no regenerate action', async () => {
   const props = messageProps();
   props.messages = [
     { id: 1, sessionId: 'session', role: 'user', content: 'password=user-secret', createdAt: '' },
@@ -74,7 +82,7 @@ it('masks user and assistant Markdown, copies displayed text, and exposes no reg
   expect(screen.getByText('password=***')).toBeTruthy();
   expect(document.body.textContent).not.toContain('user-secret');
   expect(document.body.textContent).not.toContain('assistant-secret');
-  fireEvent.click(screen.getAllByRole('button', { name: 'chat.copy' })[1]);
+  await chooseMessageAction(1, 'chat.copy');
   expect(props.onCopyMessage).toHaveBeenCalledWith('**token=***');
   expect(screen.queryByRole('button', { name: 'chat.regenerate' })).toBeNull();
   expect(props.messages[0].content).toBe('password=user-secret');
@@ -88,12 +96,12 @@ it('masks streaming Markdown and retains the jump-to-latest control', () => {
   expect(props.onForceScrollToBottom).toHaveBeenCalledOnce();
 });
 
-it('preserves the historical process action without retrying', () => {
+it('preserves the historical process action without retrying', async () => {
   const props = messageProps();
   props.messages = [{ id: 2, sessionId: 'session', role: 'assistant', content: 'done', createdAt: '' }];
   props.processDataMap = { 2: { plan: null, thinkingLog: [], toolCalls: [] } };
   render(<ChatMessages {...props} />);
-  fireEvent.click(screen.getByRole('button', { name: 'chat.viewProcess' }));
+  await chooseMessageAction(0, 'chat.viewProcess');
   expect(props.onViewProcess).toHaveBeenCalledWith(2);
   expect(props.onRetry).not.toHaveBeenCalled();
 });
@@ -129,7 +137,7 @@ it('offers stop instead of send during streaming', () => {
 it('masks session titles and uses a keyboard-operable session button', () => {
   const onSelectSession = vi.fn();
   render(<ChatSidebar sessions={[{ id: 'one', title: 'password=title-secret', provider: '', messageCount: 1, createdAt: '', updatedAt: 'today' }]} currentSessionId="one" loadingSessions={false} onSelectSession={onSelectSession} onNewChat={vi.fn()} onDeleteSession={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'password=*** today' }));
+  fireEvent.click(screen.getByRole('button', { name: 'password=***' }));
   expect(onSelectSession).toHaveBeenCalledWith('one');
   expect(document.body.innerHTML).not.toContain('title-secret');
 });
@@ -142,8 +150,8 @@ it('searches visible session titles without changing or deleting the active conv
   }));
   render(<ChatSidebar sessions={sessions} currentSessionId="0" loadingSessions={false} onSelectSession={onSelectSession} onNewChat={vi.fn()} onDeleteSession={onDeleteSession} />);
   fireEvent.change(screen.getByRole('textbox', { name: '搜索会话' }), { target: { value: ' release ' } });
-  expect(screen.queryByRole('button', { name: 'Disk inspection today' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Release review today' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Disk inspection' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Release review' })).toBeTruthy();
   expect(onSelectSession).not.toHaveBeenCalled();
   expect(onDeleteSession).not.toHaveBeenCalled();
 });
