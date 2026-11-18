@@ -93,6 +93,17 @@ class ProjectKnowledgeServiceTest {
         assertThat(afterPlan.planId()).isNull();
     }
 
+    @Test void aiSessionMethodsCreateAndCompleteTodos() {
+        var plan = knowledge.createForSession("s1", 1L, "PLAN", "AI plan", "steps", null, List.of());
+        var todo = knowledge.createForSession("s1", 1L, "TODO", "AI todo", "", plan.id(), List.of());
+        assertThat(todo.planId()).isEqualTo(plan.id());
+        assertThat(todo.completed()).isFalse();
+        var done = knowledge.updateTodoForSession("s1", 1L, todo.id(), null, true, plan.id(), List.of());
+        assertThat(done.completed()).isTrue();
+        assertThat(knowledge.listForSession("s1", 1L)).extracting(ProjectKnowledgeService.KnowledgeView::id)
+                .contains(plan.id(), todo.id());
+    }
+
     @Test void externalSourceContextIsUserSuppliedAndNeverFetched() {
         var source = knowledge.addSource("s1", new ProjectKnowledgeService.SourceRequest("ALERT",
                 "Disk full", "https://alerts.example/1", "host A /var is 98%"), 1L);

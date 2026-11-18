@@ -615,7 +615,7 @@ const AiChat: React.FC = () => {
                 { key: 'shell', icon: <CodeOutlined />, disabled: !chat.currentSessionId,
                   label: <span className="workspace-menu-label"><strong>{t('workspace.shellHistory.title', { defaultValue: 'Shell 执行记录' })}</strong><small>本轮 AI 实际执行过的命令与结果</small></span> },
                 { key: 'knowledge', icon: <BookOutlined />,
-                  label: <span className="workspace-menu-label"><strong>{t('workspace.knowledge.title', { defaultValue: '项目资料' })}</strong><small>笔记、计划、待办；工单/告警/日志作为 AI 参考</small></span> },
+                  label: <span className="workspace-menu-label"><strong>{t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}</strong><small>AI 自动记录笔记、计划和待办；用户只读</small></span> },
                 { key: 'goal', icon: <AimOutlined />,
                   label: <span className="workspace-menu-label"><strong>{t('workspace.goal.title', { defaultValue: '会话目标' })}</strong><small>持续推进与完成/受阻状态</small></span> },
                 { key: 'review', icon: <FileSearchOutlined />,
@@ -802,7 +802,7 @@ const AiChat: React.FC = () => {
       />
 
       <ProjectKnowledgePanel open={knowledgeOpen} onClose={() => setKnowledgeOpen(false)}
-        sessionId={chat.currentSessionId} workspaceClusterId={chat.activeWorkspaceClusterId ?? 0} />
+        workspaceClusterId={chat.activeWorkspaceClusterId ?? 0} />
       <SessionGoalPanel open={goalOpen} onClose={() => setGoalOpen(false)} sessionId={chat.currentSessionId}
         onRunStarted={() => { if (chat.currentSessionId) chat.handleSelectSession(chat.currentSessionId); }} />
       <ChatReviewPanel open={reviewOpen} onClose={() => setReviewOpen(false)} sessionId={chat.currentSessionId} />

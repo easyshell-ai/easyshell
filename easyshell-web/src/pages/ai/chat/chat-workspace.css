@@ -403,3 +403,5 @@
 .review-decision p { color: var(--es-color-text-secondary); font-size: 0.8rem; line-height: 1.55; margin: 0 0 8px; }
 .review-audit { margin-top: 14px; font-size: 0.78rem; }
 .review-audit > summary { cursor: pointer; color: var(--es-color-text-secondary); }
+.knowledge-read-row { padding: 8px 4px; border-bottom: 1px solid var(--es-color-border-secondary); }
+.knowledge-read-row .knowledge-item-body { margin-top: 4px; }

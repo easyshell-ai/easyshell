@@ -88,6 +88,7 @@ public class OrchestratorEngine {
     private final DelegateTaskTool delegateTaskTool;
     private final GetTaskResultTool getTaskResultTool;
     private final AskUserTool askUserTool;
+    private final ProjectKnowledgeTool projectKnowledgeTool;
     private final WorkflowDraftTool workflowDraftTool;
     private final PlanExecutor planExecutor;
     private final PlanConfirmationManager planConfirmationManager;
@@ -191,6 +192,7 @@ public class OrchestratorEngine {
             @Lazy DelegateTaskTool delegateTaskTool,
             GetTaskResultTool getTaskResultTool,
             AskUserTool askUserTool,
+            ProjectKnowledgeTool projectKnowledgeTool,
             WorkflowDraftTool workflowDraftTool,
             @Lazy PlanExecutor planExecutor,
             PlanConfirmationManager planConfirmationManager,
@@ -230,6 +232,7 @@ public class OrchestratorEngine {
         this.delegateTaskTool = delegateTaskTool;
         this.getTaskResultTool = getTaskResultTool;
         this.askUserTool = askUserTool;
+        this.projectKnowledgeTool = projectKnowledgeTool;
         this.workflowDraftTool = workflowDraftTool;
         this.planExecutor = planExecutor;
         this.planConfirmationManager = planConfirmationManager;
@@ -366,6 +369,9 @@ public class OrchestratorEngine {
             if (request.getKnowledgeContext() != null && !request.getKnowledgeContext().isBlank()) {
                 systemPrompt += "\n\n" + request.getKnowledgeContext();
             }
+            systemPrompt += "\n\nProject notebook: when the user asks you to remember a durable project fact, use saveProjectNote. "
+                    + "For work spanning multiple steps, create saveProjectPlan and saveProjectTodo entries, then update todos "
+                    + "with updateProjectTodo as work completes. These entries are AI-maintained; the user can only view them.";
             messages.set(0, new SystemMessage(systemPrompt));
             if (request.getExecutionMode() == ChatExecutionMode.PLAN) messages.add(0, new SystemMessage(
                     "PLAN mode: use the available read-only tools to verify current facts before answering. "
@@ -766,6 +772,10 @@ public class OrchestratorEngine {
                 register(callbacks, context, Origin.USER_QUESTION, ToolCallbacks.from(scopedAskUser));
             }
             if (workspaceOperations != null) register(callbacks, context, Origin.SCOPED_OPERATIONS, workspaceOperations.callbacks(context));
+            var scopedKnowledge = projectKnowledgeTool == null ? null : projectKnowledgeTool.forContext(context);
+            if (scopedKnowledge != null) {
+                register(callbacks, context, Origin.PROJECT_KNOWLEDGE, ToolCallbacks.from(scopedKnowledge));
+            }
             return callbacks.toArray(ToolCallback[]::new);
         }
         if (context.executionMode() == ChatExecutionMode.PLAN) return planCallbacks(context);
@@ -801,6 +811,10 @@ public class OrchestratorEngine {
         register(result, context, Origin.WEB_FETCH, ToolCallbacks.from(webFetchTool));
         register(result, context, Origin.WEB_SEARCH, ToolCallbacks.from(webSearchTool));
         register(result, context, Origin.KNOWLEDGE, ToolCallbacks.from(knowledgeBaseTool));
+        var scopedKnowledge = projectKnowledgeTool == null ? null : projectKnowledgeTool.forContext(context);
+        if (scopedKnowledge != null) {
+            register(result, context, Origin.PROJECT_KNOWLEDGE, ToolCallbacks.from(scopedKnowledge));
+        }
         return result.toArray(ToolCallback[]::new);
     }
 
@@ -839,7 +853,12 @@ public class OrchestratorEngine {
                 dataFormatTool, encodingTool
         ));
         tools.add(knowledgeBaseTool);
-        if (context != null) tools.add(askUserTool.forContext(context));
+        if (context != null) {
+            var scopedAsk = askUserTool == null ? null : askUserTool.forContext(context);
+            if (scopedAsk != null) tools.add(scopedAsk);
+            var scopedKnowledge = projectKnowledgeTool == null ? null : projectKnowledgeTool.forContext(context);
+            if (scopedKnowledge != null) tools.add(scopedKnowledge);
+        }
         return tools.toArray();
     }
 

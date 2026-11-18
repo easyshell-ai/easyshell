@@ -179,6 +179,46 @@ public class ProjectKnowledgeService {
         return sources == null ? project : project + "\n\n" + sources;
     }
 
+    /** AI-maintained project memory, scoped to the current chat session. */
+    public List<KnowledgeView> listForSession(String sessionId, Long userId) {
+        sessions.requireReadable(sessionId, userId);
+        return list(workspaceForSession(sessionId));
+    }
+
+    public KnowledgeView createForSession(String sessionId, Long userId, String rawKind, String rawTitle,
+                                           String rawBody, String planId, List<String> dependsOn) {
+        sessions.requireReadable(sessionId, userId);
+        String kind = kind(rawKind);
+        long workspace = workspaceForSession(sessionId);
+        String title = title(rawTitle);
+        String body = body(rawBody);
+        String parent = blank(planId);
+        List<String> deps = "TODO".equals(kind) ? dependsOn(dependsOn) : List.of();
+        if ("TODO".equals(kind) && parent != null) requirePlan(workspace, parent);
+        if ("TODO".equals(kind)) validateDependencies(workspace, null, parent, deps);
+        String id = UUID.randomUUID().toString();
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        transaction.executeWithoutResult(status -> jdbc.update(
+                "INSERT INTO ai_project_knowledge(id,workspace_cluster_id,kind,title,body,parent_plan_id,completed,"
+                        + "depends_on_json,origin_session_id,linked_session_id,version,created_by,created_at,updated_at) "
+                        + "VALUES(?,?,?,?,?,?,FALSE,?,?,?,1,?,?,?)",
+                id, workspace, kind, title, body, "TODO".equals(kind) ? parent : null,
+                "TODO".equals(kind) ? encode(deps) : "[]", sessionId,
+                "PLAN".equals(kind) ? sessionId : null, userId, now, now));
+        return get(id);
+    }
+
+    public KnowledgeView updateTodoForSession(String sessionId, Long userId, String id, String rawTitle,
+                                                Boolean completed, String planId, List<String> dependsOn) {
+        sessions.requireReadable(sessionId, userId);
+        Row current = byId(id);
+        if (!"TODO".equals(current.kind())) throw new BusinessException(409, "KNOWLEDGE_NOT_TODO");
+        if (current.workspace() != workspaceForSession(sessionId))
+            throw new BusinessException(409, "KNOWLEDGE_NOT_IN_SESSION_PROJECT");
+        return update(id, new UpdateRequest(rawTitle, null, completed, planId, dependsOn, null,
+                current.version()), userId);
+    }
+
     public record SourceView(String id, String sessionId, String kind, String title, String reference,
                              String content, String contentDigest, long version, String createdAt,
                              Long createdAtEpochMs) { }

@@ -34,7 +34,8 @@ public final class PlanToolPolicy {
         TEXT("extractByRegex", "diffText", "textStats"),
         DATA("convertFormat", "prettyPrintJson", "extractJsonPath"),
         ENCODING("base64", "urlEncode", "hash"),
-        WEB_FETCH("fetchUrl"), WEB_SEARCH("webSearch"), KNOWLEDGE("searchKnowledge");
+        WEB_FETCH("fetchUrl"), WEB_SEARCH("webSearch"), KNOWLEDGE("searchKnowledge"),
+        PROJECT_KNOWLEDGE("listProjectKnowledge", "saveProjectNote", "saveProjectPlan", "saveProjectTodo", "updateProjectTodo");
 
         private final Set<String> allowed;
         Origin(String... allowed) { this.allowed = Set.of(allowed); }
@@ -54,7 +55,7 @@ public final class PlanToolPolicy {
                 Origin.TASKS, Origin.SCRIPTS, Origin.CLUSTERS, Origin.SCHEDULES,
                 Origin.SCOPED_READ, Origin.SCOPED_OPERATIONS,
                 Origin.TIME, Origin.CALCULATOR, Origin.TEXT, Origin.DATA, Origin.ENCODING,
-                Origin.WEB_FETCH, Origin.WEB_SEARCH, Origin.KNOWLEDGE }) {
+                Origin.WEB_FETCH, Origin.WEB_SEARCH, Origin.KNOWLEDGE, Origin.PROJECT_KNOWLEDGE }) {
             names.addAll(origin.allowed);
         }
         return Set.copyOf(names);

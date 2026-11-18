@@ -1,307 +1,103 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Button, Checkbox, Drawer, Empty, Form, Input, Modal, Popconfirm, Progress, Select, Space,
-  Spin, Tabs, Tag, Typography, message,
-} from 'antd';
-import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
+import { Button, Checkbox, Drawer, Empty, Progress, Spin, Tabs, Tag, Typography, message } from 'antd';
+import { ReloadOutlined, RobotOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import {
-  addSessionSource, createProjectKnowledge, deleteProjectKnowledge, deleteSessionSource, getProjectKnowledge,
-  getSessionSources, updateProjectKnowledge,
-  type KnowledgeItem, type KnowledgeKind, type SourceContext,
-} from '../../../api/knowledge';
+import { getProjectKnowledge, type KnowledgeItem } from '../../../api/knowledge';
 
-interface FormValues { kind: KnowledgeKind; title: string; body?: string; planId?: string; dependsOn?: string[]; }
+function todoReadyLabel(item: KnowledgeItem) {
+  return item.completed ? null : item.ready ? '可开始' : '等待依赖';
+}
 
-export default function ProjectKnowledgePanel({ open, onClose, sessionId, workspaceClusterId }: {
+export default function ProjectKnowledgePanel({ open, onClose, workspaceClusterId }: {
   open: boolean;
   onClose: () => void;
-  sessionId?: string | null;
   workspaceClusterId: number;
 }) {
   const { t } = useTranslation();
   const [items, setItems] = useState<KnowledgeItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [editing, setEditing] = useState<KnowledgeItem | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [sources, setSources] = useState<SourceContext[]>([]);
-  const [sourceOpen, setSourceOpen] = useState(false);
-  const [sourceSaving, setSourceSaving] = useState(false);
-  const [sourceForm] = Form.useForm<{ kind: SourceContext['kind']; title: string; reference?: string; content?: string }>();
-  const [form] = Form.useForm<FormValues>();
-  const planId = Form.useWatch('planId', form);
-  const kind = Form.useWatch('kind', form);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [listResponse, sourceResponse] = await Promise.all([
-        getProjectKnowledge(workspaceClusterId),
-        sessionId ? getSessionSources(sessionId) : Promise.resolve(null),
-      ]);
-      if (listResponse.code === 200) setItems(listResponse.data || []);
-      if (sourceResponse && sourceResponse.code === 200) setSources(sourceResponse.data || []);
+      const response = await getProjectKnowledge(workspaceClusterId);
+      if (response.code === 200) setItems(response.data || []);
     } catch {
       message.error(t('workspace.knowledge.loadFailed', { defaultValue: '项目知识加载失败' }));
-    } finally {
-      setLoading(false);
-    }
-  }, [sessionId, t, workspaceClusterId]);
+    } finally { setLoading(false); }
+  }, [t, workspaceClusterId]);
 
   useEffect(() => {
     if (!open) return;
     void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 10000);
+    return () => window.clearInterval(timer);
   }, [open, refresh]);
 
-  const plans = useMemo(() => items.filter(item => item.kind === 'PLAN'), [items]);
   const notes = useMemo(() => items.filter(item => item.kind === 'NOTE'), [items]);
+  const plans = useMemo(() => items.filter(item => item.kind === 'PLAN'), [items]);
   const todos = useMemo(() => items.filter(item => item.kind === 'TODO'), [items]);
-  const planTodos = (id: string) => todos.filter(todo => todo.planId === id);
-  const looseTodos = todos.filter(todo => !todo.planId);
+  const planTitle = (id?: string | null) => plans.find(plan => plan.id === id)?.title;
+  const todosFor = (planId: string) => todos.filter(todo => todo.planId === planId);
 
-  const openCreate = (nextKind: KnowledgeKind) => {
-    setEditing(null);
-    form.setFieldsValue({ kind: nextKind, title: '', body: '', planId: undefined, dependsOn: [] });
-    setModalOpen(true);
-  };
+  const noteRow = (item: KnowledgeItem) => <div className="knowledge-read-row" key={item.id}>
+    <Typography.Text strong>{item.title}</Typography.Text>
+    {item.body && <div className="knowledge-item-body">{item.body}</div>}
+    {item.originSessionId && <div className="knowledge-item-meta">
+      {t('workspace.knowledge.fromSession', { defaultValue: '来自会话' })} {item.originSessionId.slice(0, 12)}…
+    </div>}
+  </div>;
 
-  const openEdit = (item: KnowledgeItem) => {
-    setEditing(item);
-    form.setFieldsValue({ kind: item.kind, title: item.title, body: item.body || '',
-      planId: item.planId || undefined, dependsOn: item.dependsOn || [] });
-    setModalOpen(true);
-  };
-
-  const submit = async () => {
-    const values = await form.validateFields();
-    setSaving(true);
-    try {
-      if (editing) {
-        const response = await updateProjectKnowledge(editing.id, {
-          title: values.title, body: values.body || '',
-          completed: editing.completed,
-          planId: values.kind === 'TODO' ? (values.planId || null) : null,
-          dependsOn: values.kind === 'TODO' ? (values.dependsOn || []) : [],
-          expectedVersion: editing.version,
-        });
-        if (response.code !== 200) throw new Error(response.message);
-      } else {
-        const response = await createProjectKnowledge({
-          workspaceClusterId, kind: values.kind, title: values.title, body: values.body || '',
-          planId: values.kind === 'TODO' ? (values.planId || null) : null,
-          dependsOn: values.kind === 'TODO' ? (values.dependsOn || []) : [],
-          originSessionId: sessionId || null,
-          linkedSessionId: values.kind === 'PLAN' ? (sessionId || null) : null,
-        });
-        if (response.code !== 200) throw new Error(response.message);
-      }
-      setModalOpen(false);
-      setEditing(null);
-      await refresh();
-    } catch (error) {
-      message.error((error as Error).message || t('workspace.knowledge.saveFailed', { defaultValue: '保存失败，可能已被其他人修改' }));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const remove = async (item: KnowledgeItem) => {
-    try {
-      const response = await deleteProjectKnowledge(item.id, item.version);
-      if (response.code !== 200) throw new Error(response.message);
-      await refresh();
-    } catch (error) {
-      message.error((error as Error).message || t('workspace.knowledge.deleteFailed', { defaultValue: '删除失败' }));
-    }
-  };
-
-  const toggleDone = async (item: KnowledgeItem, completed: boolean) => {
-    try {
-      const response = await updateProjectKnowledge(item.id, { completed, expectedVersion: item.version });
-      if (response.code !== 200) throw new Error(response.message);
-      await refresh();
-    } catch (error) {
-      message.error((error as Error).message || t('workspace.knowledge.saveFailed', { defaultValue: '保存失败，可能已被其他人修改' }));
-    }
-  };
-
-  const addSource = async () => {
-    if (!sessionId) return;
-    const values = await sourceForm.validateFields();
-    setSourceSaving(true);
-    try {
-      const response = await addSessionSource(sessionId, { kind: values.kind, title: values.title,
-        reference: values.reference, content: values.content });
-      if (response.code !== 200) throw new Error(response.message);
-      setSourceOpen(false);
-      sourceForm.resetFields();
-      await refresh();
-    } catch (error) {
-      message.error((error as Error).message || t('workspace.knowledge.sourceSaveFailed', { defaultValue: '来源上下文保存失败' }));
-    } finally { setSourceSaving(false); }
-  };
-
-  const removeSource = async (source: SourceContext) => {
-    if (!sessionId) return;
-    try {
-      const response = await deleteSessionSource(sessionId, source.id);
-      if (response.code !== 200) throw new Error(response.message);
-      await refresh();
-    } catch (error) {
-      message.error((error as Error).message || t('workspace.knowledge.sourceDeleteFailed', { defaultValue: '来源上下文删除失败' }));
-    }
-  };
-
-  const itemRow = (item: KnowledgeItem, withCheckbox = false) => (
-    <div className={`knowledge-item${item.completed ? ' is-done' : ''}`} key={item.id}>
-      <div className="knowledge-item-main">
-        {withCheckbox && <Checkbox checked={item.completed} onChange={event => void toggleDone(item, event.target.checked)}
-          aria-label={t('workspace.knowledge.done', { defaultValue: '完成' })} />}
-        <div style={{ minWidth: 0 }}>
-          <div className="knowledge-item-title">
-            <Typography.Text delete={item.completed}>{item.title}</Typography.Text>
-            {item.kind === 'TODO' && !item.completed && <Tag color={item.ready ? 'green' : 'default'}>
-              {item.ready ? t('workspace.knowledge.ready', { defaultValue: '可开始' })
-                : t('workspace.knowledge.waiting', { defaultValue: '等待依赖' })}
-            </Tag>}
-          </div>
-          {item.body && <div className="knowledge-item-body">{item.body}</div>}
-          {item.kind === 'TODO' && item.dependsOn.length > 0 && <div className="knowledge-item-meta">
-            {t('workspace.knowledge.dependsOn', { defaultValue: '依赖' })}: {item.dependsOn
-              .map(id => items.find(candidate => candidate.id === id)?.title || id).join('、')}
-          </div>}
+  const todoRow = (item: KnowledgeItem) => <div className={`knowledge-item${item.completed ? ' is-done' : ''}`} key={item.id}>
+    <div className="knowledge-item-main">
+      <Checkbox checked={item.completed} disabled aria-label={item.completed ? '已完成' : '未完成'} />
+      <div style={{ minWidth: 0 }}>
+        <div className="knowledge-item-title">
+          <Typography.Text delete={item.completed}>{item.title}</Typography.Text>
+          {todoReadyLabel(item) && <Tag color={item.ready ? 'green' : 'default'}>{todoReadyLabel(item)}</Tag>}
         </div>
+        {item.planId && <div className="knowledge-item-meta">{t('workspace.knowledge.plan', { defaultValue: '所属计划' })}: {planTitle(item.planId) || item.planId}</div>}
+        {item.body && <div className="knowledge-item-body">{item.body}</div>}
       </div>
-      <Space size={2}>
-        <Button type="text" size="small" onClick={() => openEdit(item)}
-          aria-label={t('workspace.knowledge.edit', { defaultValue: '编辑' })} icon={<EditOutlined />} />
-        <Popconfirm title={t('workspace.knowledge.confirmDelete', { defaultValue: '删除这条项目知识？' })}
-          onConfirm={() => void remove(item)}>
-          <Button type="text" size="small" danger
-            aria-label={t('workspace.knowledge.delete', { defaultValue: '删除' })} icon={<DeleteOutlined />} />
-        </Popconfirm>
-      </Space>
     </div>
-  );
+  </div>;
 
-  return <Drawer title={t('workspace.knowledge.title', { defaultValue: '项目资料' })} open={open}
-    onClose={onClose} width="min(520px, 100vw)" destroyOnClose={false}>
-    <p className="knowledge-intro">{t('workspace.knowledge.intro', { defaultValue: '笔记、计划和待办由你创建和维护，AI 只读取作为参考，不会自动写入或修改。普通问答不需要填写。' })}</p>
+  const planPane = (plan: KnowledgeItem) => {
+    const children = todosFor(plan.id);
+    const done = children.filter(todo => todo.completed).length;
+    return <div className="knowledge-plan" key={plan.id}>
+      <div className="knowledge-read-row">
+        <Typography.Text strong>{plan.title}</Typography.Text>
+        {plan.body && <div className="knowledge-item-body">{plan.body}</div>}
+      </div>
+      {!!children.length && <div className="knowledge-plan-progress">
+        <Progress percent={Math.round(done * 100 / children.length)} size="small" />
+        {children.map(todoRow)}
+      </div>}
+    </div>;
+  };
+
+  return <Drawer title={<span><RobotOutlined /> {t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}</span>}
+    open={open} onClose={onClose} width="min(560px, 100vw)" destroyOnClose={false}
+    extra={<Button size="small" icon={<ReloadOutlined />} onClick={() => void refresh()}
+      aria-label={t('common.refresh')} />}>
+    <p className="knowledge-intro">
+      {t('workspace.knowledge.aiReadOnly', {
+        defaultValue: '这里的内容由 AI 在对话中自动记录，用户只读。需要修改时直接告诉 AI。',
+      })}
+    </p>
     <Spin spinning={loading}>
       <Tabs defaultActiveKey="notes" items={[
-        { key: 'notes', label: t('workspace.knowledge.notes', { defaultValue: '笔记' }), children: <>
-          <div className="knowledge-pane-head">
-            <span>{t('workspace.knowledge.notesHint', { defaultValue: '项目背景、约定和结论。' })}</span>
-            <Button size="small" icon={<PlusOutlined />} onClick={() => openCreate('NOTE')}>
-              {t('workspace.knowledge.addNote', { defaultValue: '添加笔记' })}
-            </Button>
-          </div>
-          {!notes.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noNotes', { defaultValue: '暂无笔记' })} />}
-          {notes.map(item => itemRow(item))}
-        </> },
-        { key: 'plans', label: t('workspace.knowledge.plans', { defaultValue: '计划与待办' }), children: <>
-          <div className="knowledge-pane-head">
-            <span>{t('workspace.knowledge.plansHint', { defaultValue: '把较长的任务拆成步骤；待办可以依赖同一计划里的其它待办。' })}</span>
-            <Space size={4}>
-              <Button size="small" icon={<PlusOutlined />} onClick={() => openCreate('PLAN')}>{t('workspace.knowledge.addPlan', { defaultValue: '计划' })}</Button>
-              <Button size="small" icon={<PlusOutlined />} onClick={() => openCreate('TODO')}>{t('workspace.knowledge.addTodo', { defaultValue: '待办' })}</Button>
-            </Space>
-          </div>
-          {!plans.length && !looseTodos.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noPlans', { defaultValue: '暂无计划和待办' })} />}
-          {plans.map(plan => {
-            const children = planTodos(plan.id);
-            const done = children.filter(todo => todo.completed).length;
-            return <div className="knowledge-plan" key={plan.id}>
-              {itemRow(plan)}
-              {!!children.length && <div className="knowledge-plan-progress">
-                <Progress percent={children.length ? Math.round(done * 100 / children.length) : 0} size="small" />
-                {children.map(todo => itemRow(todo, true))}
-              </div>}
-            </div>;
-          })}
-          {!!looseTodos.length && <section className="knowledge-section">
-            <h4>{t('workspace.knowledge.looseTodos', { defaultValue: '未归类待办' })}</h4>
-            {looseTodos.map(item => itemRow(item, true))}
-          </section>}
-        </> },
-        ...(sessionId ? [{ key: 'sources', label: t('workspace.knowledge.sources', { defaultValue: '外部资料' }), children: <>
-          <div className="knowledge-pane-head">
-            <span>{t('workspace.knowledge.sourcesHint', { defaultValue: '工单、告警、仪表板或任务日志可以直接粘贴；AI 只作为参考资料，服务端不会自动打开链接。用户和 AI 都会用到它。' })}</span>
-            <Button size="small" icon={<PlusOutlined />} onClick={() => { sourceForm.setFieldsValue({ kind: 'ISSUE' }); setSourceOpen(true); }}>
-              {t('workspace.knowledge.addSource', { defaultValue: '添加' })}
-            </Button>
-          </div>
-          {!sources.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noSources', { defaultValue: '暂无外部资料' })} />}
-          {sources.map(source => <div className="knowledge-item" key={source.id}>
-            <div className="knowledge-item-main"><div style={{ minWidth: 0 }}>
-              <div className="knowledge-item-title"><Tag>{source.kind}</Tag><Typography.Text>{source.title}</Typography.Text></div>
-              {source.reference && <div className="knowledge-item-meta">{source.reference}</div>}
-              {source.content && <div className="knowledge-item-body">{source.content.slice(0, 400)}</div>}
-            </div></div>
-            <Popconfirm title={t('workspace.knowledge.confirmDelete', { defaultValue: '删除这条项目知识？' })}
-              onConfirm={() => void removeSource(source)}>
-              <Button type="text" size="small" danger icon={<DeleteOutlined />}
-                aria-label={t('workspace.knowledge.delete', { defaultValue: '删除' })} />
-            </Popconfirm>
-          </div>)}
-        </> }] : []),
+        { key: 'notes', label: `${t('workspace.knowledge.notes', { defaultValue: '笔记' })} ${notes.length}`,
+          children: notes.length ? <>{notes.map(noteRow)}</>
+            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noNotes', { defaultValue: 'AI 还没有记录笔记' })} /> },
+        { key: 'todos', label: `${t('workspace.knowledge.todos', { defaultValue: '待办' })} ${todos.length}`,
+          children: todos.length ? <>{todos.map(todoRow)}</>
+            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noTodos', { defaultValue: 'AI 还没有创建待办' })} /> },
+        { key: 'plans', label: `${t('workspace.knowledge.plansShort', { defaultValue: '计划' })} ${plans.length}`,
+          children: plans.length ? <>{plans.map(planPane)}</>
+            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noPlans', { defaultValue: 'AI 还没有创建计划' })} /> },
       ]} />
     </Spin>
-    <Modal title={editing ? t('workspace.knowledge.editItem', { defaultValue: '编辑项目知识' })
-      : t('workspace.knowledge.newItem', { defaultValue: '新建项目知识' })}
-      open={modalOpen} onCancel={() => { setModalOpen(false); setEditing(null); }}
-      onOk={() => void submit()} confirmLoading={saving} destroyOnClose>
-      <Form form={form} layout="vertical">
-        <Form.Item name="kind" label={t('workspace.knowledge.kind', { defaultValue: '类型' })} rules={[{ required: true }]}>
-          <Select disabled={!!editing} options={[
-            { value: 'NOTE', label: t('workspace.knowledge.notes', { defaultValue: '笔记' }) },
-            { value: 'PLAN', label: t('workspace.knowledge.plans', { defaultValue: '计划' }) },
-            { value: 'TODO', label: t('workspace.knowledge.todos', { defaultValue: '待办' }) },
-          ]} />
-        </Form.Item>
-        <Form.Item name="title" label={t('workspace.knowledge.itemTitle', { defaultValue: '标题' })}
-          rules={[{ required: true, max: 200 }]}>
-          <Input maxLength={200} />
-        </Form.Item>
-        <Form.Item name="body" label={t('workspace.knowledge.body', { defaultValue: '内容' })}>
-          <Input.TextArea rows={6} maxLength={20000} showCount />
-        </Form.Item>
-        {kind === 'TODO' && <>
-          <Form.Item name="planId" label={t('workspace.knowledge.plan', { defaultValue: '所属计划' })}>
-            <Select allowClear options={plans.map(plan => ({ value: plan.id, label: plan.title }))} />
-          </Form.Item>
-          <Form.Item name="dependsOn" label={t('workspace.knowledge.dependencies', { defaultValue: '依赖待办' })}>
-            <Select mode="multiple" options={todos.filter(todo => todo.id !== editing?.id && (!planId || todo.planId === planId))
-              .map(todo => ({ value: todo.id, label: todo.title }))} />
-          </Form.Item>
-        </>}
-      </Form>
-    </Modal>
-    <Modal title={t('workspace.knowledge.addSource', { defaultValue: '添加工单/告警/日志' })}
-      open={sourceOpen} onCancel={() => setSourceOpen(false)} onOk={() => void addSource()}
-      confirmLoading={sourceSaving} destroyOnClose>
-      <Form form={sourceForm} layout="vertical">
-        <Form.Item name="kind" label={t('workspace.knowledge.sourceKind', { defaultValue: '来源类型' })} rules={[{ required: true }]}>
-          <Select options={[
-            { value: 'ISSUE', label: t('workspace.knowledge.sourceKindIssue', { defaultValue: '工单 / Issue' }) },
-            { value: 'ALERT', label: t('workspace.knowledge.sourceKindAlert', { defaultValue: '告警' }) },
-            { value: 'DASHBOARD', label: t('workspace.knowledge.sourceKindDashboard', { defaultValue: '仪表板' }) },
-            { value: 'TASK_LOG', label: t('workspace.knowledge.sourceKindTaskLog', { defaultValue: '任务日志' }) },
-            { value: 'URL', label: t('workspace.knowledge.sourceKindUrl', { defaultValue: '链接引用' }) },
-            { value: 'NOTE', label: t('workspace.knowledge.sourceKindNote', { defaultValue: '备注' }) },
-          ]} />
-        </Form.Item>
-        <Form.Item name="title" label={t('workspace.knowledge.itemTitle', { defaultValue: '标题' })} rules={[{ required: true, max: 200 }]}>
-          <Input maxLength={200} />
-        </Form.Item>
-        <Form.Item name="reference" label={t('workspace.knowledge.sourceReference', { defaultValue: '引用/链接（可选，不自动抓取）' })}>
-          <Input maxLength={1000} />
-        </Form.Item>
-        <Form.Item name="content" label={t('workspace.knowledge.body', { defaultValue: '内容' })}>
-          <Input.TextArea rows={6} maxLength={50000} showCount />
-        </Form.Item>
-      </Form>
-    </Modal>
   </Drawer>;
 }
