@@ -68,7 +68,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<AiChatAttachment | null>(null);
   const previewAttachment = preview && attachments.some(item => item.attachment?.id === preview.id) ? preview : null;
-  const sendDisabled = !inputValue.trim() || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
+  const hasReadyAttachment = attachments.some(item => item.status === 'ready');
+  const sendDisabled = (!inputValue.trim() && !hasReadyAttachment) || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
   const hasImageAttachment = attachments.some(item => item.attachment?.mediaType?.startsWith('image/'));
   const workspaceModels = useWorkspaceModels();
 

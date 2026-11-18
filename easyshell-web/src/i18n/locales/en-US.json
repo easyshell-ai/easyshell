@@ -1259,17 +1259,19 @@
   "chat": {
     "attachments": {
       "add": "Add attachments",
-      "help": "Supports UTF-8 text, logs, JSON, YAML and Markdown. Up to 6 files, 1 MiB each. Images and PDFs are not supported.",
+      "help": "Supports UTF-8 text, logs, JSON, YAML, Markdown, PNG/JPEG/GIF/WebP images and PDF; up to 6 files, text no larger than 1 MiB, images/PDF no larger than 10 MiB.",
       "uploading": "Uploading…",
       "ready": "Ready",
       "failed": "Upload failed",
       "remove": "Remove attachment {{name}}",
-      "unsupported": "Only text, logs, JSON, YAML and Markdown are supported. Images and PDFs are not supported.",
-      "tooLarge": "Files must not exceed 1 MiB.",
+      "unsupported": "Only text, logs, JSON, YAML, Markdown, PNG/JPEG/GIF/WebP images and PDF are supported.",
+      "tooLarge": "Text files must not exceed 1 MiB; images/PDF must not exceed 10 MiB.",
       "empty": "Empty files are not supported.",
       "tooMany": "Add up to 6 attachments per message.",
       "uploadFailed": "Upload failed. Remove the attachment and select the file again.",
-      "taskRequired": "Describe what you want done with the attachments before sending. Remove failed attachments first.",
+      "taskRequired": "Send attachments directly, or add instructions about what to do with them. Remove failed attachments first.",
+      "imageModelHint": "Images are sent as visual input and require a vision-capable model; PDF and text attachments are extracted as text.",
+      "defaultPrompt": "Read and analyze the attached files.",
       "previewFailed": "Unable to load the attachment preview.",
       "truncated": "The preview has been truncated."
     },

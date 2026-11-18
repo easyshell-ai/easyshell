@@ -61,13 +61,20 @@ describe('attachment composer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'chat.attachments.remove' }));
     expect(callbacks.onRemoveAttachment).toHaveBeenCalledWith('pending');
   });
-  it('keeps text mandatory and prevents sending failed attachments', () => {
+  it('keeps an empty message disabled without ready attachments and blocks failed files', () => {
     const callbacks = props();
     const view = render(<ChatInput {...callbacks} attachments={[{ key: 'bad', name: 'photo.png', status: 'failed', error: 'unsupported' }]} />);
     expect(screen.getByText('chat.attachments.unsupported')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement).disabled).toBe(true);
     view.rerender(<ChatInput {...callbacks} inputValue="" />);
     expect((screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('allows sending a ready attachment without typed text', () => {
+    const callbacks = props();
+    render(<ChatInput {...callbacks} inputValue="" attachments={[{ key: 'pdf', name: 'report.pdf', status: 'ready' }]} />);
+    expect(screen.getByText('chat.attachments.taskRequired')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });
 

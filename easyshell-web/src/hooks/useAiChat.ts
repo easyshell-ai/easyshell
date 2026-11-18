@@ -1580,8 +1580,11 @@ export function useAiChat(options?: {
   }, [sessionEpoch]);
 
   const handleSend = useCallback(() => {
-    doSend(inputValue.trim());
-  }, [inputValue, doSend]);
+    const text = inputValue.trim();
+    const hasReadyAttachment = attachmentsRef.current.some(item => item.status === 'ready');
+    if (!text && !hasReadyAttachment) return;
+    doSend(text || t('chat.attachments.defaultPrompt', { defaultValue: '请读取并分析附件内容。' }));
+  }, [inputValue, doSend, t]);
 
   /** Explicit one-click continuation after a human approves a blocked shell action. */
   const handleContinueAfterApproval = useCallback(() => {

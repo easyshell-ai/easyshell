@@ -1258,17 +1258,19 @@
   "chat": {
     "attachments": {
       "add": "添加附件",
-      "help": "支持 UTF-8 文本、日志、JSON、YAML、Markdown；最多 6 个，每个不超过 1 MiB。不支持图片或 PDF。",
+      "help": "支持 UTF-8 文本、日志、JSON、YAML、Markdown、PNG/JPEG/GIF/WebP 图片和 PDF；最多 6 个，文本不超过 1 MiB，图片/PDF 不超过 10 MiB。",
       "uploading": "上传中…",
       "ready": "已就绪",
       "failed": "上传失败",
       "remove": "移除附件 {{name}}",
-      "unsupported": "仅支持文本、日志、JSON、YAML 和 Markdown；不支持图片或 PDF。",
-      "tooLarge": "文件不得超过 1 MiB。",
+      "unsupported": "仅支持文本、日志、JSON、YAML、Markdown、PNG/JPEG/GIF/WebP 图片和 PDF。",
+      "tooLarge": "文本文件不得超过 1 MiB，图片/PDF 不得超过 10 MiB。",
       "empty": "不支持空文件。",
       "tooMany": "每条消息最多添加 6 个附件。",
       "uploadFailed": "上传失败，请移除后重新选择文件。",
-      "taskRequired": "请填写希望如何处理附件，再发送消息。失败的附件需先移除。",
+      "taskRequired": "可直接发送附件，或补充希望如何处理。失败的附件需先移除。",
+      "imageModelHint": "图片会作为视觉输入发送，当前模型需要支持图像；PDF 和文本附件会提取文字内容。",
+      "defaultPrompt": "请读取并分析附件内容。",
       "previewFailed": "无法加载附件预览。",
       "truncated": "预览内容已截断。"
     },
