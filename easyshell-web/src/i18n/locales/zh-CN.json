@@ -270,6 +270,10 @@
       "buildHint": "Build：可执行 Shell 和任务，中高风险操作仍需确认。",
       "readOnly": "只读",
       "canExecute": "可执行",
+      "helpTitle": "Plan 与 Build 的区别",
+      "help": "查看 Plan 与 Build 的区别",
+      "planDetail": "只读分析：可查询主机、监控、任务、脚本、集群、审计等平台信息，也可检索知识和网络；不能执行 Shell、创建任务、变更主机或委派执行。",
+      "buildDetail": "可执行 Shell、创建任务和变更主机；中高风险操作仍需人工确认，审批通过后才会执行。",
       "switchHint": "切换模式不会发送消息或启动待办任务。"
     },
     "context": {

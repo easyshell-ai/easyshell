@@ -1,6 +1,6 @@
 import React, { useId, useRef, useState } from 'react';
-import { Input, Select, TreeSelect, Button, Tooltip, Modal, Dropdown, theme } from 'antd';
-import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, InfoCircleOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, FileTextOutlined, ThunderboltOutlined, RobotOutlined } from '@ant-design/icons';
+import { Input, Select, TreeSelect, Button, Tooltip, Modal, Dropdown, Popover, Segmented, theme } from 'antd';
+import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, InfoCircleOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import { CHAT_ATTACHMENT_ACCEPT } from '../../../api/chatAttachments';
 import type { PendingChatAttachment } from '../../../api/chatAttachments';
 import type { AiChatAttachment } from '../../../types';
@@ -63,7 +63,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
-  const modeHintId = useId();
+  const modeHelpId = useId();
   const [targetsOpen, setTargetsOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<AiChatAttachment | null>(null);
@@ -118,23 +118,39 @@ const ChatInput: React.FC<ChatInputProps> = ({
         />
         <div className="workspace-composer-toolbar">
           <div className="workspace-composer-options">
-            <div className="workspace-mode-group" role="group" aria-label={t('workspace.executionMode.label')} aria-describedby={modeHintId}
-              style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxWidth: '100%' }}>
-              {(['PLAN', 'BUILD'] as const).map(mode => <Button key={mode} size="small"
-                type={executionMode === mode ? 'primary' : 'text'} aria-pressed={executionMode === mode}
+            <div className="workspace-mode-switch-wrap" role="group" aria-label={t('workspace.executionMode.label')}>
+              <Segmented
+                className="workspace-mode-switch"
+                size="small"
+                value={executionMode}
                 disabled={!onExecutionModeChange || loading || isStreaming}
-                className="workspace-mode-button"
-                aria-label={mode === 'PLAN' ? 'Plan' : 'Build'}
-                title={mode === 'PLAN'
-                  ? t('workspace.executionMode.planHint', { defaultValue: 'Plan：只读查询，不执行 Shell 或主机变更。' })
-                  : t('workspace.executionMode.buildHint', { defaultValue: 'Build：可使用执行工具，风险操作仍需确认。' })}
-                icon={mode === 'PLAN' ? <FileTextOutlined /> : <ThunderboltOutlined />}
-                onClick={() => { if (mode !== executionMode) onExecutionModeChange?.(mode); }}>
-                <span className="workspace-mode-label">{mode === 'PLAN' ? 'Plan' : 'Build'}</span>
-                <span className="workspace-mode-badge">{mode === 'PLAN'
-                  ? t('workspace.executionMode.readOnly', { defaultValue: '只读' })
-                  : t('workspace.executionMode.canExecute', { defaultValue: '可执行' })}</span>
-              </Button>)}
+                options={[
+                  { value: 'PLAN', label: t('workspace.executionMode.PLAN') },
+                  { value: 'BUILD', label: t('workspace.executionMode.BUILD') },
+                ]}
+                onChange={value => {
+                  const mode = value as 'PLAN' | 'BUILD';
+                  if (mode !== executionMode) onExecutionModeChange?.(mode);
+                }}
+              />
+              <Popover
+                trigger={['click', 'hover']}
+                placement="topLeft"
+                title={t('workspace.executionMode.helpTitle', { defaultValue: 'Plan 与 Build 的区别' })}
+                content={<div id={modeHelpId} className="workspace-mode-help">
+                  <div className="workspace-mode-help-item">
+                    <strong>{t('workspace.executionMode.PLAN')} · {t('workspace.executionMode.readOnly', { defaultValue: '只读' })}</strong>
+                    <p>{t('workspace.executionMode.planDetail', { defaultValue: '只读分析：可查询主机、监控、任务、脚本、集群、审计等平台信息，也可检索知识和网络；不能执行 Shell、创建任务、变更主机或委派执行。' })}</p>
+                  </div>
+                  <div className="workspace-mode-help-item">
+                    <strong>{t('workspace.executionMode.BUILD')} · {t('workspace.executionMode.canExecute', { defaultValue: '可执行' })}</strong>
+                    <p>{t('workspace.executionMode.buildDetail', { defaultValue: '可执行 Shell、创建任务和变更主机；中高风险操作仍需人工确认，审批通过后才会执行。' })}</p>
+                  </div>
+                </div>}
+              >
+                <Button type="text" size="small" className="workspace-mode-help-button"
+                  icon={<QuestionCircleOutlined />} aria-label={t('workspace.executionMode.help', { defaultValue: '查看 Plan 与 Build 的区别' })} />
+              </Popover>
             </div>
             {onAddAttachments && <Tooltip title={t('chat.attachments.help')}>
               <Button type="text" size="small" icon={<PaperClipOutlined />} aria-label={t('chat.attachments.add')}
@@ -187,10 +203,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
               style={sendDisabled ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}
             />
           )}
-        </div>
-        <div id={modeHintId} className="workspace-mode-hint" aria-live="polite">
-          {t(`workspace.executionMode.${executionMode === 'PLAN' ? 'planHint' : 'buildHint'}`)}
-          {' '}{t('workspace.executionMode.switchHint')}
         </div>
       </div>
       <AttachmentPreview attachment={previewAttachment} onClose={() => setPreview(null)} />

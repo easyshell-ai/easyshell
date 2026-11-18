@@ -271,6 +271,10 @@
       "buildHint": "Build: run shell commands and tasks; medium- and high-risk actions still require confirmation.",
       "readOnly": "Read-only",
       "canExecute": "Can execute",
+      "helpTitle": "Plan vs. Build",
+      "help": "Show the full Plan and Build comparison",
+      "planDetail": "Read-only analysis: query hosts, monitoring, tasks, scripts, clusters, audit and other platform data, plus knowledge and web search. Shell execution, task creation, host changes and delegated execution are blocked.",
+      "buildDetail": "Can run shell commands, create tasks and change hosts. Medium- and high-risk actions still require human confirmation before execution.",
       "switchHint": "Switching modes does not send a message or start pending tasks."
     },
     "context": {

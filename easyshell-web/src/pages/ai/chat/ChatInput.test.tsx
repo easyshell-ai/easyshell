@@ -100,15 +100,17 @@ describe('configured model composer', () => {
 });
 
 describe('execution mode composer', () => {
-  it('defaults to Build and exposes a separate accessible mode group', () => {
+  it('defaults to Build and exposes a separate accessible mode group', async () => {
     render(<ChatInput {...props()} onExecutionModeChange={vi.fn()}
       agentKey="expert" agentOptions={[{ value: 'expert', label: 'Expert' }]} onAgentChange={vi.fn()} />);
     expect(screen.getByRole('group', { name: 'workspace.executionMode.label' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Build' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('button', { name: 'Plan' }).getAttribute('aria-pressed')).toBe('false');
+    expect((screen.getByRole('radio', { name: 'workspace.executionMode.BUILD' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('radio', { name: 'workspace.executionMode.PLAN' }) as HTMLInputElement).checked).toBe(false);
     expect(screen.getByRole('combobox', { name: 'workspace.agent' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'workspaceModels.label' })).toBeTruthy();
-    expect(screen.getByText(/workspace.executionMode.buildHint/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.executionMode.help' }));
+    expect(await screen.findByText(/workspace.executionMode.planDetail/)).toBeTruthy();
+    expect(screen.getByText(/workspace.executionMode.buildDetail/)).toBeTruthy();
   });
 
   it('switches only the preference without sending, changing the agent, model or host scope', () => {
@@ -121,19 +123,17 @@ describe('execution mode composer', () => {
         onExecutionModeChange={next => { setMode(next); onExecutionModeChange(next); }} />;
     }
     render(<Composer />);
-    fireEvent.click(screen.getByRole('button', { name: 'Plan' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'workspace.executionMode.PLAN' }));
     expect(onExecutionModeChange).toHaveBeenCalledWith('PLAN');
-    expect(screen.getByText(/workspace.executionMode.planHint/)).toBeTruthy();
-    expect(screen.getByText(/workspace.executionMode.switchHint/)).toBeTruthy();
     expect(callbacks.onSend).not.toHaveBeenCalled();
     expect(callbacks.onKeyDown).not.toHaveBeenCalled();
     expect(callbacks.onProviderChange).not.toHaveBeenCalled();
     expect(callbacks.onModelChange).not.toHaveBeenCalled();
     expect(callbacks.onSelectedTargetIdsChange).not.toHaveBeenCalled();
     expect(onAgentChange).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Plan' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'workspace.executionMode.PLAN' }));
     expect(onExecutionModeChange).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Build' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'workspace.executionMode.BUILD' }));
     expect(onExecutionModeChange).toHaveBeenLastCalledWith('BUILD');
     fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' }));
     expect(callbacks.onSend).toHaveBeenCalledOnce();
@@ -143,7 +143,7 @@ describe('execution mode composer', () => {
     'locks the mode while a request is active: %j', active => {
       const change = vi.fn();
       render(<ChatInput {...props()} {...active} executionMode="PLAN" onExecutionModeChange={change} />);
-      const build = screen.getByRole('button', { name: 'Build' }) as HTMLButtonElement;
+      const build = screen.getByRole('radio', { name: 'workspace.executionMode.BUILD' }) as HTMLInputElement;
       expect(build.disabled).toBe(true);
       fireEvent.click(build);
       expect(change).not.toHaveBeenCalled();
