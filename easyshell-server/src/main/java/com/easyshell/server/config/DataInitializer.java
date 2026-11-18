@@ -295,6 +295,7 @@ public class DataInitializer {
         createConfigIfAbsent("ai.memory.embedding-model", "text-embedding-3-small", "config.desc.ai_memory_embedding_model", "memory");
         createConfigIfAbsent("ai.memory.max-results", "5", "config.desc.ai_memory_max_results", "memory");
         createConfigIfAbsent("ai.memory.similarity-threshold", "0.7", "config.desc.ai_memory_similarity_threshold", "memory");
+        createConfigIfAbsent("ai.memory.retrieval-top-k", "5", "config.desc.ai_memory_retrieval_top_k", "memory");
         createConfigIfAbsent("ai.memory.token-budget-ratio", "0.15", "config.desc.ai_memory_token_budget_ratio", "memory");
         createConfigIfAbsent("ai.memory.vector-store-path", "data/memory-vectors.json", "config.desc.ai_memory_vector_store_path", "memory");
 

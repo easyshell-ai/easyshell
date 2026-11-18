@@ -13,6 +13,9 @@ import {
   Col,
   Table,
   Empty,
+  Collapse,
+  Steps,
+  Alert,
 } from 'antd';
 import {
   SaveOutlined,
@@ -42,10 +45,17 @@ const RiskConfig: React.FC = () => {
   const [bannedCommands, setBannedCommands] = useState<string[]>([]);
   const [highCommands, setHighCommands] = useState<string[]>([]);
   const [lowCommands, setLowCommands] = useState<string[]>([]);
+  const [lowCompoundCommands, setLowCompoundCommands] = useState<string[]>([]);
+  const [defaultBanned, setDefaultBanned] = useState<string[]>([]);
+  const [defaultHigh, setDefaultHigh] = useState<string[]>([]);
+  const [defaultLow, setDefaultLow] = useState<string[]>([]);
+  const [defaultLowCompound, setDefaultLowCompound] = useState<string[]>([]);
 
   const [newBanned, setNewBanned] = useState('');
   const [newHigh, setNewHigh] = useState('');
   const [newLow, setNewLow] = useState('');
+  const [newLowCompound, setNewLowCompound] = useState('');
+  const [dirty, setDirty] = useState(false);
 
   const [scriptContent, setScriptContent] = useState('');
   const [assessment, setAssessment] = useState<RiskAssessment | null>(null);
@@ -58,6 +68,12 @@ const RiskConfig: React.FC = () => {
           setBannedCommands(res.data.bannedCommands || []);
           setHighCommands(res.data.highCommands || []);
           setLowCommands(res.data.lowCommands || []);
+          setLowCompoundCommands(res.data.lowCompoundCommands || []);
+          setDefaultBanned(res.data.defaultBannedCommands || []);
+          setDefaultHigh(res.data.defaultHighCommands || []);
+          setDefaultLow(res.data.defaultLowCommands || []);
+          setDefaultLowCompound(res.data.defaultLowCompoundCommands || []);
+          setDirty(false);
         }
       })
       .catch(() => message.error(t('risk.fetchError')))
@@ -75,6 +91,7 @@ const RiskConfig: React.FC = () => {
         bannedCommands,
         highCommands,
         lowCommands,
+        lowCompoundCommands,
       });
       if (res.code === 200) {
         message.success(t('risk.saveSuccess'));
@@ -124,10 +141,12 @@ const RiskConfig: React.FC = () => {
     }
     setList([...list, trimmed]);
     setValue('');
+    setDirty(true);
   };
 
   const removeCommand = (list: string[], setList: (v: string[]) => void, cmd: string) => {
     setList(list.filter((c) => c !== cmd));
+    setDirty(true);
   };
 
   const renderCommandCard = (
@@ -203,6 +222,11 @@ const RiskConfig: React.FC = () => {
     </Card>
   );
 
+  const conflicts = Array.from(new Set([
+    ...lowCommands.filter(item => highCommands.includes(item) || bannedCommands.includes(item)),
+    ...lowCompoundCommands.filter(item => highCommands.includes(item) || bannedCommands.includes(item)),
+  ]));
+
   if (loading) {
     return (
       <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 120 }}>
@@ -235,8 +259,24 @@ const RiskConfig: React.FC = () => {
         </Button>
       </div>
 
+      <Card style={{ marginBottom: 16 }}>
+        <Title level={5} style={{ marginTop: 0 }}>{t('risk.behavior.title', { defaultValue: '执行行为与覆盖范围' })}</Title>
+        <Steps size="small" responsive={false} items={[
+          { title: t('risk.behavior.low', { defaultValue: 'LOW 自动执行' }), status: 'finish' },
+          { title: t('risk.behavior.confirm', { defaultValue: 'MEDIUM / HIGH 本人确认' }), status: 'process' },
+          { title: t('risk.behavior.banned', { defaultValue: 'BANNED 直接拒绝' }), status: 'error' },
+        ]} />
+        <Typography.Paragraph type="secondary" style={{ margin: '12px 0 0' }}>
+          {t('risk.behavior.coverage', { defaultValue: '覆盖任务派发、AI Shell、工作流 script-exec；不逐条覆盖交互终端和所有 SSH 运维通道。未知命令按 MEDIUM 处理，需要确认。' })}
+        </Typography.Paragraph>
+        {dirty && <Alert style={{ marginTop: 12 }} type="warning" showIcon
+          title={t('risk.behavior.dirty', { defaultValue: '当前有未保存草稿；下方风险测试仍使用已生效策略。' })} />}
+        {!!conflicts.length && <Alert style={{ marginTop: 12 }} type="error" showIcon
+          title={t('risk.behavior.conflict', { defaultValue: '规则冲突：{{rules}} 同时出现在低风险和高/封禁列表中。执行时按更严格等级处理，HIGH/封禁优先。', rules: conflicts.join(', ') })} />}
+      </Card>
+
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-        <Col xs={24} md={8}>
+        <Col xs={24} md={12} xl={6}>
           {renderCommandCard(
             t('risk.bannedCommands'),
             t('risk.bannedDescription'),
@@ -251,7 +291,7 @@ const RiskConfig: React.FC = () => {
             t('risk.bannedPlaceholder'),
           )}
         </Col>
-        <Col xs={24} md={8}>
+        <Col xs={24} md={12} xl={6}>
           {renderCommandCard(
             t('risk.highCommands'),
             t('risk.highDescription'),
@@ -266,7 +306,7 @@ const RiskConfig: React.FC = () => {
             t('risk.highPlaceholder'),
           )}
         </Col>
-        <Col xs={24} md={8}>
+        <Col xs={24} md={12} xl={6}>
           {renderCommandCard(
             t('risk.lowCommands'),
             t('risk.lowDescription'),
@@ -281,9 +321,42 @@ const RiskConfig: React.FC = () => {
             t('risk.lowPlaceholder'),
           )}
         </Col>
+        <Col xs={24} md={12} xl={6}>
+          {renderCommandCard(
+            t('risk.lowCompoundCommands', { defaultValue: '低风险复合命令' }),
+            t('risk.lowCompoundDescription', { defaultValue: '只匹配完整命令或带惰性参数的已验证前缀；单条规则不会授权任意后续参数。' }),
+            <SafetyCertificateOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorSuccess }} />,
+            'cyan',
+            token.colorSuccess,
+            token.colorSuccessBg,
+            lowCompoundCommands,
+            setLowCompoundCommands,
+            newLowCompound,
+            setNewLowCompound,
+            t('risk.lowCompoundPlaceholder', { defaultValue: '例如 git status' }),
+          )}
+        </Col>
       </Row>
 
-      <Card>
+      <Collapse style={{ marginBottom: 16 }} items={[{
+        key: 'builtin',
+        label: t('risk.builtin.title', { defaultValue: '内置规则（只读，删除自定义项不会删除它们）' }),
+        children: <Row gutter={[16, 16]}>
+          {([
+            [t('risk.bannedCommands'), defaultBanned, 'magenta'],
+            [t('risk.highCommands'), defaultHigh, 'red'],
+            [t('risk.lowCommands'), defaultLow, 'green'],
+            [t('risk.lowCompoundCommands', { defaultValue: '低风险复合命令' }), defaultLowCompound, 'cyan'],
+          ] as const).map(([label, items, color]) => <Col xs={24} md={12} key={label}>
+            <Text strong>{label}</Text>
+            <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {items.map(item => <Tag key={item} color={color}><code>{item}</code></Tag>)}
+            </div>
+          </Col>)}
+        </Row>,
+      }]} />
+
+      <Card style={{ marginBottom: 16 }}>
         <Title level={5} style={{ marginTop: 0, color: token.colorText }}>
           {t('risk.scriptAssess.title')}
         </Title>

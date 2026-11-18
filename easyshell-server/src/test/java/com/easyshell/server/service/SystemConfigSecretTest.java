@@ -26,8 +26,10 @@ class SystemConfigSecretTest {
         normal.setConfigValue("https://example.test");
         when(repository.findAll()).thenReturn(List.of(secret, normal));
         var result = service.findAll();
-        assertEquals("***", result.get(0).getConfigValue());
-        assertEquals("https://example.test", result.get(1).getConfigValue());
+        var secretRow = result.stream().filter(row -> "ai.openai.api-key".equals(row.getConfigKey())).findFirst().orElseThrow();
+        var normalRow = result.stream().filter(row -> "server.external-url".equals(row.getConfigKey())).findFirst().orElseThrow();
+        assertEquals("***", secretRow.getConfigValue());
+        assertEquals("https://example.test", normalRow.getConfigValue());
         assertEquals("private-provider-credential", secret.getConfigValue());
     }
 

@@ -14,10 +14,8 @@ test('settings catalog: only known generic keys are editable', async ({ page }, 
   await expect(row.getByRole('button', { name: '保存 服务器公开访问地址', exact: true })).toBeDisabled();
   await input.fill('https://fixture.example.test');
   await expect(row.getByRole('button', { name: '保存 服务器公开访问地址', exact: true })).toBeEnabled();
-  const unknown = page.locator('.settings-row').filter({ hasText: 'task.log-retention-days' });
-  await expect(unknown).toContainText('只读：此页面或当前模型不支持修改。');
-  await expect(unknown.getByRole('textbox')).toHaveCount(0);
-  await expect(unknown.getByRole('button')).toHaveCount(0);
+  // Catalog ownership is authoritative: keys without a definition are not rendered as editable rows.
+  await expect(page.locator('.settings-row').filter({ hasText: 'task.log-retention-days' })).toHaveCount(0);
   await row.getByText('技术详情', { exact: true }).click();
   await expect(row.getByText('server.external-url', { exact: true })).toBeVisible();
   await expect(page).toHaveScreenshot('settings-catalog.png');

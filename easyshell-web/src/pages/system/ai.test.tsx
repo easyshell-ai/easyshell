@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { message } from 'antd';
 import AiConfig from './ai';
@@ -69,8 +69,7 @@ it('saves the current DTO fields while preserving provider output settings and m
   fireEvent.click(save);
   await waitFor(() => expect(saveAiConfig).toHaveBeenCalledOnce());
   const request = vi.mocked(saveAiConfig).mock.calls[0][0];
-  expect(Object.keys(request).sort()).toEqual(['defaultProvider', 'embedding', 'enabled', 'orchestrator', 'providers']);
-  expect(Object.keys(request.orchestrator!).sort()).toEqual(['maxConsecutiveErrors', 'memoryEnabled', 'sopEnabled', 'systemPromptOverride']);
+  expect(Object.keys(request).sort()).toEqual(['defaultProvider', 'enabled', 'providers']);
   expect(request.providers?.openai).toEqual({ baseUrl: 'https://example.test', model: 'gpt-4o', maxTokens: 8192 });
 });
 
@@ -78,6 +77,8 @@ it('tests with the saved credential and sends only an explicit replacement secre
   vi.mocked(getAiConfig).mockResolvedValue({ code: 200, message: '', data: config });
   vi.mocked(testAiConnection).mockResolvedValue({ code: 200, message: '', data: { success: true, message: 'connected', responseTimeMs: 10, modelInfo: 'gpt-4o' } });
   render(<MemoryRouter><AiConfig /></MemoryRouter>);
+  const manage = await screen.findByRole('button', { name: 'aiConfig.manageConnection' });
+  fireEvent.click(manage);
   const test = await screen.findByRole('button', { name: /aiConfig.provider.testConnection$/ });
   await waitFor(() => expect((test as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(test);
@@ -93,10 +94,9 @@ it('keeps provider details selectable and Copilot authorization separate from AP
   vi.mocked(copilotRequestDeviceCode).mockResolvedValue({ code: 200, message: '', data: { deviceCode: 'device', userCode: 'ABCD', verificationUri: 'https://github.com/login/device', interval: 8, expiresIn: 900 } });
   const open = vi.spyOn(window, 'open').mockImplementation(() => null);
   render(<MemoryRouter><AiConfig /></MemoryRouter>);
-  const copilot = await screen.findByRole('tab', { name: /GitHub Copilot/ });
-  fireEvent.click(copilot);
-  expect(copilot.getAttribute('aria-selected')).toBe('true');
-  const login = screen.getByRole('button', { name: /aiConfig.provider.copilotLogin/ });
+  const copilotCard = (await screen.findByText('GitHub Copilot')).closest('.ant-card') as HTMLElement;
+  fireEvent.click(within(copilotCard).getByRole('button', { name: 'aiConfig.configureConnection' }));
+  const login = await screen.findByRole('button', { name: /aiConfig.provider.copilotLogin/ });
   await waitFor(() => expect((login as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(login);
   await screen.findByText('ABCD');

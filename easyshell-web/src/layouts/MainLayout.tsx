@@ -30,7 +30,9 @@ const icons: Record<string, React.ReactNode> = {
 const MainLayout: React.FC = () => {
   const [collapsed, setCollapsed] = useState(() => window.location.pathname === '/ai/chat');
   const [drawerVisible, setDrawerVisible] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(() => {
+    try { return new URLSearchParams(window.location.search).has('settings'); } catch { return false; }
+  });
   const [openSections, setOpenSections] = useState<string[]>([]);
   const sidebarButtonRef = useRef<HTMLButtonElement>(null);
   const [verified, setVerified] = useState<{ epoch: number; username: string } | null>(null);

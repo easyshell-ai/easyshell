@@ -260,60 +260,123 @@ public class CommandRiskEngine {
             return RiskLevel.HIGH;
         }
 
+        BuiltInRisk builtIn = classifyBuiltIn(trimmed);
+        boolean customHigh = matchesCustomHigh(trimmed);
+        boolean customLow = matchesCustomLow(trimmed);
+        boolean customCompound = matchesCustomLowCompound(trimmed);
+
+        // Built-in BANNED, write redirection, substitution and obfuscation always win.
+        if (builtIn.level() == RiskLevel.BANNED) return RiskLevel.BANNED;
+        // A custom HIGH may tighten any command, including one that looks LOW to built-in rules.
+        if (customHigh) return RiskLevel.HIGH;
+        // Custom LOW/compound may only reclassify candidates with no explicit built-in risk.
+        // This prevents a user-added LOW entry from silently disabling built-in HIGH/MEDIUM rules.
+        if (builtIn.explicit() && builtIn.level() != RiskLevel.LOW) return builtIn.level();
+        if (customLow || customCompound) return RiskLevel.LOW;
+        return builtIn.level();
+    }
+
+    private record BuiltInRisk(RiskLevel level, boolean explicit) { }
+
+    /**
+     * Computes risk from the built-in rules only. Custom rules are applied by the caller so
+     * that they can tighten, but never weaken, an explicit built-in judgement.
+     */
+    private BuiltInRisk classifyBuiltIn(String trimmed) {
         String baseCommand = extractBaseCommand(trimmed);
 
         // MF-1：find 的写操作（删除/执行/写文件）不是只读用法，排除出 LOW 白名单，
         // 与解释器 -c 降级路径（isReadOnlySimpleCommand 的 find 分支）同一份名单。
         // 只读用法（-print/-mtime/-newer/-iname/-type 等）不受影响。
         if ("find".equals(baseCommand) && FIND_WRITE_FLAG_PATTERN.matcher(trimmed).find()) {
-            return RiskLevel.MEDIUM;
+            return new BuiltInRisk(RiskLevel.MEDIUM, true);
         }
 
-        for (String compound : getAllLowCompoundCommands()) {
+        for (String compound : FALLBACK_LOW_COMPOUND_COMMANDS) {
             if (trimmed.equals(compound) || trimmed.startsWith(compound + " ")
                     || trimmed.startsWith(compound + "\t")) {
-                return RiskLevel.LOW;
+                return new BuiltInRisk(RiskLevel.LOW, true);
             }
         }
 
-        if (getAllLowCommands().contains(baseCommand)) {
+        if (FALLBACK_LOW_COMMANDS.contains(baseCommand)) {
             if (hasRiskModifier(trimmed, baseCommand)) {
-                return RiskLevel.MEDIUM;
+                return new BuiltInRisk(RiskLevel.MEDIUM, true);
             }
-            return RiskLevel.LOW;
+            return new BuiltInRisk(RiskLevel.LOW, true);
         }
 
         if ("kill".equals(baseCommand)) {
             if (trimmed.contains("-9") || trimmed.contains("-KILL") || trimmed.contains("SIGKILL")) {
-                return RiskLevel.HIGH;
+                return new BuiltInRisk(RiskLevel.HIGH, true);
             }
-            return RiskLevel.MEDIUM;
+            return new BuiltInRisk(RiskLevel.MEDIUM, true);
         }
 
         if ("rm".equals(baseCommand)) {
-            if (trimmed.contains("-rf") || trimmed.contains("-r")) {
-                return RiskLevel.MEDIUM;
-            }
-            return RiskLevel.MEDIUM;
+            return new BuiltInRisk(RiskLevel.MEDIUM, true);
         }
 
-        if (getAllHighCommands().contains(baseCommand)) {
-            return RiskLevel.HIGH;
+        if (FALLBACK_HIGH_COMMANDS.contains(baseCommand)) {
+            return new BuiltInRisk(RiskLevel.HIGH, true);
         }
 
-        for (String highCmd : getAllHighCommands()) {
+        for (String highCmd : FALLBACK_HIGH_COMMANDS) {
             if (trimmed.startsWith(highCmd + " ") || trimmed.equals(highCmd)) {
-                return RiskLevel.HIGH;
+                return new BuiltInRisk(RiskLevel.HIGH, true);
             }
         }
 
         if (isNetworkEgress(baseCommand)) {
-            return isNetworkWriteOrExecute(trimmed) ? RiskLevel.HIGH : RiskLevel.MEDIUM;
+            return new BuiltInRisk(isNetworkWriteOrExecute(trimmed) ? RiskLevel.HIGH : RiskLevel.MEDIUM, true);
         }
 
         // Unknown command: fail closed. Anything that is not explicitly recognised as
-        // read-only requires human confirmation instead of being auto-executed.
-        return RiskLevel.MEDIUM;
+        // read-only requires human confirmation instead of being auto-executed. This is the
+        // only MEDIUM that a custom LOW rule may lower.
+        return new BuiltInRisk(RiskLevel.MEDIUM, false);
+    }
+
+    private boolean matchesCustomHigh(String command) {
+        String base = extractBaseCommand(command);
+        for (String high : getCustomHighCommands()) {
+            String rule = high == null ? "" : high.trim();
+            if (rule.isEmpty()) continue;
+            if (base.equals(rule) || command.equals(rule) || command.startsWith(rule + " ")
+                    || command.startsWith(rule + "\t")) return true;
+        }
+        return false;
+    }
+
+    private boolean matchesCustomLow(String command) {
+        String base = extractBaseCommand(command);
+        for (String low : getCustomLowCommands()) {
+            String rule = low == null ? "" : low.trim();
+            if (rule.isEmpty() || !base.equals(rule)) continue;
+            // A read-only base command is still not LOW when a write/output modifier is present.
+            return !hasRiskModifier(command, base);
+        }
+        return false;
+    }
+
+    /**
+     * User-defined compound prefixes are intentionally narrower than built-in compounds:
+     * a single-word rule only matches the exact command, and a multi-word prefix may extend
+     * only with shell-inert tokens. A broad prefix must not turn arbitrary arguments into LOW.
+     */
+    private boolean matchesCustomLowCompound(String command) {
+        for (String compound : getCustomLowCompoundCommands()) {
+            String rule = compound == null ? "" : compound.trim();
+            if (rule.isEmpty()) continue;
+            if (command.equals(rule)) return true;
+            if (!rule.contains(" ")) continue;
+            if (!command.startsWith(rule + " ")) continue;
+            String tail = command.substring(rule.length()).trim();
+            if (tail.isEmpty()) return true;
+            if (!tail.matches("[A-Za-z0-9_./:=@%+,-]+(?:\\s+[A-Za-z0-9_./:=@%+,-]+)*")) continue;
+            return true;
+        }
+        return false;
     }
 
     private boolean isNetworkEgress(String baseCommand) {
@@ -889,6 +952,10 @@ public class CommandRiskEngine {
         return getAllLowCommands();
     }
 
+    public Set<String> getEffectiveLowCompoundCommands() {
+        return getAllLowCompoundCommands();
+    }
+
     public Set<String> getEffectiveHighCommands() {
         return getAllHighCommands();
     }
@@ -905,6 +972,10 @@ public class CommandRiskEngine {
         return FALLBACK_LOW_COMMANDS;
     }
 
+    public Set<String> getDefaultLowCompoundCommands() {
+        return FALLBACK_LOW_COMPOUND_COMMANDS;
+    }
+
     public List<String> getCustomBannedPatterns() {
         return configService.getStringList("ai.risk.banned-commands", Collections.emptyList());
     }
@@ -915,5 +986,9 @@ public class CommandRiskEngine {
 
     public List<String> getCustomLowCommands() {
         return configService.getStringList("ai.risk.low-commands", Collections.emptyList());
+    }
+
+    public List<String> getCustomLowCompoundCommands() {
+        return configService.getStringList("ai.risk.low-compound-commands", Collections.emptyList());
     }
 }

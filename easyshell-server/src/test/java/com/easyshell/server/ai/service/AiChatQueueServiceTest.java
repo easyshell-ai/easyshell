@@ -1,0 +1,138 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.model.dto.AiChatRequest;
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.security.LiteUserAccess;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@DisplayName("AiChatQueueService")
+class AiChatQueueServiceTest {
+    @Mock private AiChatQueueRepository queue;
+    @Mock private AiChatSessionRepository sessions;
+    @Mock private LiteUserAccess users;
+    @Mock private AiChatSubmissionService submissions;
+
+    private final ObjectMapper json = new ObjectMapper();
+    private AiChatQueueService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new AiChatQueueService(queue, sessions, users, json, submissions);
+    }
+
+    @Test
+    void enqueueRejectsChildSessionsAndFullQueues() {
+        AiChatSession child = session("chat_child", 9L);
+        child.setParentSessionId("chat_parent");
+        when(sessions.findById("chat_child")).thenReturn(Optional.of(child));
+        assertThatThrownBy(() -> service.enqueue(request("chat_child", "hello"), 9L, "127.0.0.1"))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("子 Agent");
+
+        AiChatSession main = session("chat_main", 9L);
+        when(sessions.findById("chat_main")).thenReturn(Optional.of(main));
+        when(queue.pendingCount("chat_main", 9L)).thenReturn(20);
+        assertThatThrownBy(() -> service.enqueue(request("chat_main", "hello"), 9L, "127.0.0.1"))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("上限");
+        verify(queue, never()).insert(anyString(), anyLong(), any(), anyString(), any());
+    }
+
+    @Test
+    void dispatcherCompletesAssociatedSubmission() {
+        var row = row(7L, "chat_main", 9L);
+        when(queue.due(any(), eq(20))).thenReturn(List.of(row));
+        when(queue.hasActiveRun("chat_main")).thenReturn(false);
+        when(queue.claim(7L)).thenReturn(true);
+        when(submissions.submit(any(), eq(9L), eq("chat-queue-0000000000000000007"), anyString()))
+                .thenReturn(new AiChatSubmissionService.Result("ASSOCIATED", false, "run_1", "chat_main", null));
+
+        service.dispatchDue();
+
+        verify(queue).complete(7L);
+        verify(queue, never()).fail(eq(7L), anyString());
+    }
+
+    @Test
+    void dispatcherRetriesBusySessionWithBackoff() {
+        var row = row(8L, "chat_main", 9L);
+        when(queue.due(any(), eq(20))).thenReturn(List.of(row));
+        when(queue.hasActiveRun("chat_main")).thenReturn(false);
+        when(queue.claim(8L)).thenReturn(true);
+        when(submissions.submit(any(), eq(9L), anyString(), anyString()))
+                .thenThrow(new BusinessException(409, "session busy"));
+
+        service.dispatchDue();
+
+        verify(queue).release(eq(8L), any(Instant.class), contains("busy"));
+        verify(queue, never()).fail(eq(8L), anyString());
+    }
+
+    @Test
+    void dispatcherNeverRetriesUnknownSubmission() {
+        var row = row(9L, "chat_main", 9L);
+        when(queue.due(any(), eq(20))).thenReturn(List.of(row));
+        when(queue.hasActiveRun("chat_main")).thenReturn(false);
+        when(queue.claim(9L)).thenReturn(true);
+        when(submissions.submit(any(), eq(9L), anyString(), anyString()))
+                .thenReturn(new AiChatSubmissionService.Result("UNKNOWN", false, null, null, null));
+
+        service.dispatchDue();
+
+        verify(queue).fail(eq(9L), contains("未知"));
+        verify(queue, never()).complete(9L);
+    }
+
+    @Test
+    void dispatcherSkipsSessionsWithAnActiveRun() {
+        when(queue.due(any(), eq(20))).thenReturn(List.of(row(10L, "chat_main", 9L)));
+        when(queue.hasActiveRun("chat_main")).thenReturn(true);
+
+        service.dispatchDue();
+
+        verify(queue, never()).claim(anyLong());
+        verifyNoInteractions(submissions);
+    }
+
+    private AiChatSession session(String id, long userId) {
+        AiChatSession session = new AiChatSession();
+        session.setId(id);
+        session.setUserId(userId);
+        session.setTitle("test");
+        return session;
+    }
+
+    private AiChatRequest request(String sessionId, String message) {
+        AiChatRequest request = new AiChatRequest();
+        request.setSessionId(sessionId);
+        request.setMessage(message);
+        return request;
+    }
+
+    private AiChatQueueRepository.Row row(long id, String sessionId, long userId) {
+        AiChatRequest request = request(sessionId, "queued hello");
+        try {
+            return new AiChatQueueRepository.Row(id, sessionId, userId, "127.0.0.1",
+                    json.writeValueAsString(request), "PENDING", 0, Instant.now(), null,
+                    Instant.now(), Instant.now());
+        } catch (Exception impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+}

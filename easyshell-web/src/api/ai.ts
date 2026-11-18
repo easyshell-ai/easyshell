@@ -40,6 +40,22 @@ export function testAiConnection(data: AiTestRequest): Promise<ApiResponse<AiTes
   return request.post('/v1/ai/config/test', data);
 }
 
+export interface AiReadiness {
+  aiEnabled: boolean;
+  chatProvider: string;
+  chatModel: string;
+  chatReady: boolean;
+  embeddingProvider: string;
+  embeddingModel: string;
+  embeddingReady: boolean;
+  sopReady: boolean;
+  missing: string[];
+}
+
+export function getAiReadiness(): Promise<ApiResponse<AiReadiness>> {
+  return request.get('/v1/ai/config/readiness');
+}
+
 export function getRiskRules(): Promise<ApiResponse<AiRiskRulesVO>> {
   return request.get('/v1/ai/risk/rules');
 }
@@ -72,6 +88,48 @@ export function getChatMessages(sessionId: string): Promise<ApiResponse<AiChatMe
 
 export function steerChat(sessionId: string, message: string): Promise<ApiResponse<void>> {
   return request.post(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/steer`, { message });
+}
+
+export interface AiChatQueueItem {
+  id: number;
+  sessionId: string;
+  message: string;
+  state: 'PENDING' | 'SENDING' | 'FAILED';
+  attempts: number;
+  lastError?: string | null;
+  createdAt?: string;
+}
+
+export function getChatQueue(sessionId?: string): Promise<ApiResponse<AiChatQueueItem[]>> {
+  return request.get('/v1/ai/chat/queue', { params: sessionId ? { sessionId } : undefined });
+}
+
+export function enqueueChatQueue(data: AiChatRequest): Promise<ApiResponse<AiChatQueueItem>> {
+  return request.post('/v1/ai/chat/queue', data);
+}
+
+export function editChatQueue(id: number, message: string): Promise<ApiResponse<AiChatQueueItem>> {
+  return request.patch(`/v1/ai/chat/queue/${id}`, { message });
+}
+
+export function deleteChatQueue(id: number): Promise<ApiResponse<void>> {
+  return request.delete(`/v1/ai/chat/queue/${id}`);
+}
+
+export function takeChatQueue(id: number): Promise<ApiResponse<AiChatRequest>> {
+  return request.post(`/v1/ai/chat/queue/${id}/take`);
+}
+
+export function completeChatQueue(id: number): Promise<ApiResponse<void>> {
+  return request.post(`/v1/ai/chat/queue/${id}/complete`);
+}
+
+export function releaseChatQueue(id: number): Promise<ApiResponse<void>> {
+  return request.post(`/v1/ai/chat/queue/${id}/release`);
+}
+
+export function retryChatQueue(id: number): Promise<ApiResponse<void>> {
+  return request.post(`/v1/ai/chat/queue/${id}/retry`);
 }
 
 export function getChatTrace(sessionId: string): Promise<ApiResponse<import('../types').ChatTraceEntry[]>> {

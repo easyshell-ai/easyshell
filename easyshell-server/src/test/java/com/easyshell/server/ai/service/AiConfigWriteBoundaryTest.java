@@ -135,6 +135,7 @@ class AiConfigWriteBoundaryTest {
                                          ChatModelFactory models, CopilotAuthService copilot) {
         var writer = new com.easyshell.server.ai.config.AiCredentialWriter(repository, crypto);
         return new AiConfigController(repository, crypto, models, mock(AuditLogService.class),
-                mock(AiConfigRefreshService.class), new ObjectMapper(), mock(ChannelMessageRouter.class), copilot, writer);
+                mock(AiConfigRefreshService.class), new ObjectMapper(), mock(ChannelMessageRouter.class), copilot,
+                mock(com.easyshell.server.ai.service.ProviderModelDiscoveryService.class), writer);
     }
 }

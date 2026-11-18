@@ -6,6 +6,26 @@ web UI and is served by `GET /api/v1/system/version`.
 
 ## [Unreleased]
 
+### Settings ownership, provider discovery and durable chat queue
+
+- **Settings are catalog-driven and single-owner.** `SettingDefinitionVO` now carries owner page,
+  section, visibility, scope and search metadata; the generic page only edits its own keys and
+  unsupported/credential entries move to a read-only diagnostic section. The dialog is reduced to
+  nine categories with search, URL state and a unified system/advanced split.
+- **AI providers are a connection list with detail pages.** The old five-tab full-page PUT remains
+  compatible, but the UI now selects a connection, discovers models with normalized base URLs
+  (including existing `/v1` and Gemini compatible paths), and uses Anthropic's real `/v1/models`
+  endpoint with pagination and bounded responses.
+- **Execution safety reflects the real engine.** Built-in rules are visible read-only, custom LOW
+  rules can no longer lower an explicit built-in HIGH/MEDIUM, custom compounds cannot authorise
+  arbitrary trailing arguments, and conflicts are explained. `TaskManageTool` now converts a 449
+  into the same confirmation object instead of only reporting failure.
+- **Chat follow-ups are durable.** A server-side queue persists text, model/agent/target/attachment
+  context across refresh and devices, dispatches background sessions only when idle, retries with
+  backoff, and never re-dispatches an UNKNOWN submission. Immediate sends still use steer.
+- **SOP readiness is factual.** The SOP page asks the server for the effective chat/embedding
+  state instead of checking the retired `embedding.apiKey` field.
+
 ### Workflow 2.0 — editor and node contract redesign (unreleased)
 
 - **Start / End are real nodes.** New workflows open with an explicit input contract

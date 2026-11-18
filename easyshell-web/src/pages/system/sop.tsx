@@ -24,7 +24,7 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { getAiConfig } from '../../api/ai';
+import { getAiReadiness } from '../../api/ai';
 import { getSopList, updateSop, deleteSop, triggerSopExtraction } from '../../api/sop';
 import type { AiSopTemplate, AiSopTemplateRequest } from '../../types';
 
@@ -36,6 +36,8 @@ const SopManagement: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [embeddingConfigured, setEmbeddingConfigured] = useState(true);
+  const [sopReady, setSopReady] = useState(true);
+  const [readinessMissing, setReadinessMissing] = useState<string[]>([]);
   const [data, setData] = useState<AiSopTemplate[]>([]);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
@@ -63,15 +65,15 @@ const SopManagement: React.FC = () => {
   }, [fetchData]);
   
   useEffect(() => {
-    getAiConfig().then((res) => {
-      if (res.data?.embedding?.apiKey) {
-        setEmbeddingConfigured(res.data.embedding.apiKey.trim() !== "");
-      } else {
-        setEmbeddingConfigured(false);
+    getAiReadiness().then((res) => {
+      if (res.data) {
+        setSopReady(res.data.sopReady);
+        setEmbeddingConfigured(res.data.embeddingReady);
+        setReadinessMissing(res.data.missing || []);
       }
     }).catch(() => {
-      // fallback to true if config fetch fails
-      setEmbeddingConfigured(true);
+      // Keep the page usable if readiness is temporarily unavailable; do not claim ready.
+      setSopReady(false);
     });
   }, []);
 
@@ -247,12 +249,15 @@ const SopManagement: React.FC = () => {
         </Button>
       </div>
 
-      {!embeddingConfigured && (
+      {(!sopReady || !embeddingConfigured) && (
         <Alert
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
           message={t('sop.embeddingWarning')}
+          description={readinessMissing.length
+            ? t('sop.readinessMissing', { defaultValue: '缺少可用配置：{{keys}}', keys: readinessMissing.join(', ') })
+            : undefined}
           action={
             <Button size="small" type="link" onClick={() => navigate('/system/ai')}>
               {t('sop.goToSettings')}

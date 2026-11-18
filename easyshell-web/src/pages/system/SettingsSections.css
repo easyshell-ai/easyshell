@@ -10,3 +10,5 @@
   .settings-row { flex-direction: column; gap: 12px; }
   .settings-row-control { flex: auto; width: 100%; }
 }
+.settings-row-diagnostic { opacity: 0.78; }
+.settings-row-focus { background: var(--es-color-primary-bg, rgba(22, 119, 255, 0.08)); border-radius: 8px; }

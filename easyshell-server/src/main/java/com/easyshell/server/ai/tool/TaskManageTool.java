@@ -1,5 +1,8 @@
 package com.easyshell.server.ai.tool;
 
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.Job;
@@ -36,30 +39,44 @@ public class TaskManageTool {
     private com.easyshell.server.security.LiteUserAccess users;
 
     private final Long currentUserId;
+    private final String currentSourceIp;
+    private final String currentSessionId;
 
     public TaskManageTool(TaskService taskService, AgentRepository agentRepository, SystemConfigRepository systemConfigRepository) {
-        this(taskService, agentRepository, systemConfigRepository, null, null, null);
+        this(taskService, agentRepository, systemConfigRepository, null, null, null, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public TaskManageTool(TaskService taskService, AgentRepository agentRepository, SystemConfigRepository systemConfigRepository,
                           TaskTargetSnapshotRepository targetSnapshots, HostAclService hostAclService) {
-        this(taskService, agentRepository, systemConfigRepository, targetSnapshots, hostAclService, null);
+        this(taskService, agentRepository, systemConfigRepository, targetSnapshots, hostAclService, null, null, null);
     }
 
     private TaskManageTool(TaskService taskService, AgentRepository agentRepository, SystemConfigRepository systemConfigRepository,
-                           TaskTargetSnapshotRepository targetSnapshots, HostAclService hostAclService, Long userId) {
+                           TaskTargetSnapshotRepository targetSnapshots, HostAclService hostAclService,
+                           Long userId, String sourceIp, String sessionId) {
         this.taskService = taskService;
         this.agentRepository = agentRepository;
         this.systemConfigRepository = systemConfigRepository;
         this.targetSnapshots = targetSnapshots;
         this.hostAclService = hostAclService;
         this.currentUserId = userId;
+        this.currentSourceIp = sourceIp;
+        this.currentSessionId = sessionId;
     }
 
     public TaskManageTool forUser(Long userId, String sourceIp) {
-        var bound=new TaskManageTool(taskService, agentRepository, systemConfigRepository, targetSnapshots, hostAclService, userId);
-        bound.users=users;
+        var bound = new TaskManageTool(taskService, agentRepository, systemConfigRepository, targetSnapshots,
+                hostAclService, userId, sourceIp, null);
+        bound.users = users;
+        return bound;
+    }
+
+    public TaskManageTool forContext(AiToolContext context) {
+        if (context == null) return this;
+        var bound = new TaskManageTool(taskService, agentRepository, systemConfigRepository, targetSnapshots,
+                hostAclService, context.userId(), context.sourceIp(), context.sessionId());
+        bound.users = users;
         return bound;
     }
 
@@ -171,7 +188,7 @@ public class TaskManageTool {
     }
 
 
-    @Tool(description = "创建并下发一个新的脚本执行任务到指定主机")
+    @Tool(description = "创建并下发一个新的脚本执行任务到指定主机。脚本命中中/高风险时会创建待本人确认记录而不是立即执行；封禁命令直接拒绝。")
     public String createTask(
             @ToolParam(description = "脚本内容") String scriptContent,
             @ToolParam(description = "目标主机 ID 列表，用逗号分隔。必须是真实存在的主机 Agent ID，如果上下文中用户已指定目标主机则直接使用其 ID，否则请先调用 listHosts 工具获取可用主机列表及其 ID，不要猜测或编造 ID") String agentIds,
@@ -203,9 +220,40 @@ public class TaskManageTool {
             Task task = taskService.createAndDispatch(request, currentUserId);
             return String.format("任务创建成功！任务ID: %s, 名称: %s, 目标主机数: %d",
                     task.getId(), task.getName(), request.getAgentIds().size());
+        } catch (BusinessException blocked) {
+            if (blocked.getCode() != 449) return "创建任务失败: " + blocked.getMessage();
+            if (blocked.getMessage() != null && (blocked.getMessage().contains("blocked")
+                    || blocked.getMessage().contains("封禁"))) {
+                return "任务被拒绝：脚本命中封禁规则，不能通过确认解除。";
+            }
+            try {
+                String sourceIp = currentSourceIp == null || currentSourceIp.isBlank() ? "ai-chat" : currentSourceIp;
+                Task pending = currentSessionId == null || currentSessionId.isBlank()
+                        ? taskService.submitForConfirmation(requestForConfirmation(agentIds, scriptContent, name, timeoutSeconds),
+                            currentUserId, "ai-chat", sourceIp)
+                        : taskService.submitForConfirmation(requestForConfirmation(agentIds, scriptContent, name, timeoutSeconds),
+                            currentUserId, "ai-chat", sourceIp,
+                            DispatchSource.chatSession(currentSessionId, sourceIp), null);
+                return "脚本需要人工确认，已生成待确认记录。任务ID: " + pending.getId()
+                        + "\n请在聊天输入框上方的确认卡或任务中心由本人确认；确认后不会重复创建任务。";
+            } catch (BusinessException rejected) {
+                return "任务未创建：" + rejected.getMessage();
+            }
         } catch (Exception e) {
             return "创建任务失败: " + e.getMessage();
         }
+    }
+
+    private TaskCreateRequest requestForConfirmation(String agentIds, String scriptContent,
+                                                      String name, int timeoutSeconds) {
+        List<String> agentIdList = List.of(agentIds.split(",")).stream()
+                .map(String::trim).filter(s -> !s.isEmpty()).toList();
+        TaskCreateRequest request = new TaskCreateRequest();
+        request.setName(name);
+        request.setScriptContent(scriptContent);
+        request.setAgentIds(agentIdList);
+        request.setTimeoutSeconds(timeoutSeconds > 0 ? timeoutSeconds : 3600);
+        return request;
     }
 
     private String formatTaskStatus(Integer status) {

@@ -826,7 +826,8 @@ public class OrchestratorEngine {
         register(result, context, Origin.HOST_TAGS, ToolCallbacks.from(hostTagTool.forUser(user, ip)));
         register(result, context, Origin.MONITORING, ToolCallbacks.from(monitoringTool.forUser(user, ip)));
         register(result, context, Origin.AUDIT, ToolCallbacks.from(auditQueryTool.forUser(user, ip)));
-        register(result, context, Origin.TASKS, ToolCallbacks.from(taskManageTool.forUser(user, ip)));
+        register(result, context, Origin.TASKS, ToolCallbacks.from(
+                context == null ? taskManageTool.forUser(user, ip) : taskManageTool.forContext(context)));
         register(result, context, Origin.SCRIPTS, ToolCallbacks.from(scriptManageTool.forUser(user, ip)));
         register(result, context, Origin.CLUSTERS, ToolCallbacks.from(clusterManageTool.forUser(user, ip)));
         register(result, context, Origin.SCHEDULES, ToolCallbacks.from(scheduledTaskTool.forUser(user, ip)));
@@ -878,7 +879,8 @@ public class OrchestratorEngine {
     private Object[] getAllTools(Long userId, String sourceIp, AiToolContext context) {
         List<Object> tools = new java.util.ArrayList<>(List.of(
                 hostListTool.forUser(userId, sourceIp), hostTagTool.forUser(userId, sourceIp), context == null ? scriptExecuteTool.forUser(userId, sourceIp) : scriptExecuteTool.forContext(context), softwareDetectTool.forUser(userId, sourceIp),
-                taskManageTool.forUser(userId, sourceIp), scriptManageTool.forUser(userId, sourceIp), clusterManageTool.forUser(userId, sourceIp),
+                context == null ? taskManageTool.forUser(userId, sourceIp) : taskManageTool.forContext(context),
+                scriptManageTool.forUser(userId, sourceIp), clusterManageTool.forUser(userId, sourceIp),
                 monitoringTool.forUser(userId, sourceIp), auditQueryTool.forUser(userId, sourceIp), scheduledTaskTool.forUser(userId, sourceIp),
                 context == null ? delegateTaskTool.forUser(userId, sourceIp) : delegateTaskTool.forContext(context),
                 context == null ? getTaskResultTool.forUser(userId, sourceIp) : getTaskResultTool.forContext(context),

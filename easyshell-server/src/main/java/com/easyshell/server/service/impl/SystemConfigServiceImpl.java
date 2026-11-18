@@ -27,9 +27,28 @@ public class SystemConfigServiceImpl implements SystemConfigService {
 
     @Override
     public List<SystemConfigVO> findAll() {
-        return systemConfigRepository.findAll().stream()
+        List<SystemConfigVO> rows = systemConfigRepository.findAll().stream()
                 .map(this::toVO)
-                .toList();
+                .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
+        java.util.Set<String> present = rows.stream().map(SystemConfigVO::getConfigKey)
+                .collect(java.util.stream.Collectors.toSet());
+        // The catalog, not the accident of an existing database row, decides what is editable.
+        // Defaults are materialised only for the generic/advanced owners; AI, channels and
+        // security keep their own dedicated pages and contracts.
+        for (var definition : SettingCatalog.definitions()) {
+            if (present.contains(definition.key()) || definition.secret()
+                    || !"SUPPORTED".equals(definition.supportStatus())
+                    || definition.defaultValue() == null
+                    || !java.util.Set.of("system", "advanced").contains(definition.ownerPage())) continue;
+            rows.add(SystemConfigVO.builder()
+                    .id(0L)
+                    .configKey(definition.key())
+                    .configValue(definition.defaultValue())
+                    .description(definition.descriptionKey())
+                    .configGroup(definition.ownerPage())
+                    .build());
+        }
+        return rows;
     }
 
     @Override

@@ -97,17 +97,38 @@ class TaskManageToolTest {
     }
 
     @Test
-    @DisplayName("咽喉要道门禁拦下的高危脚本：错误原因透传给模型，不静默成功")
-    void createTask_blockedByRiskGate_surfacesReason() {
+    @DisplayName("咽喉要道门禁拦下的高危脚本：转为同一确认对象，不静默成功")
+    void createTask_blockedByRiskGate_convertsToConfirmation() {
         when(agentRepository.existsById("ag_1")).thenReturn(true);
         when(taskService.createAndDispatch(any(TaskCreateRequest.class), eq(42L)))
                 .thenThrow(new BusinessException(449, "包含高危命令，需管理员审批后执行"));
+        when(taskService.submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"), eq("10.0.0.1")))
+                .thenReturn(task("task_confirm", 42L));
 
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.createTask("rm -rf /tmp/x", "ag_1", "cleanup", 60);
 
-        assertThat(result).contains("创建任务失败");
-        assertThat(result).contains("高危命令");
+        assertThat(result).contains("待确认记录");
+        assertThat(result).contains("task_confirm");
+        verify(taskService).submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"), eq("10.0.0.1"));
+    }
+
+    @Test
+    @DisplayName("带聊天会话上下文时，449 使用同一 chat provenance 确认")
+    void createTask_blockedInChatContext_usesChatConfirmation() {
+        when(agentRepository.existsById("ag_1")).thenReturn(true);
+        when(taskService.createAndDispatch(any(TaskCreateRequest.class), eq(42L)))
+                .thenThrow(new BusinessException(449, "需人工确认"));
+        when(taskService.submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"),
+                eq("10.0.0.1"), any(), org.mockito.ArgumentMatchers.isNull())).thenReturn(task("task_chat_confirm", 42L));
+
+        var context = new com.easyshell.server.ai.tool.scope.AiToolContext(
+                42L, "10.0.0.1", "chat_1", new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+        String result = tool.forContext(context).createTask("rm -rf build", "ag_1", "cleanup", 60);
+
+        assertThat(result).contains("task_chat_confirm");
+        verify(taskService).submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"),
+                eq("10.0.0.1"), any(), org.mockito.ArgumentMatchers.isNull());
     }
 
     @Test

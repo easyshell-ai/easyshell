@@ -100,6 +100,7 @@ public final class SettingCatalog {
         live("ai.dag.max-concurrent-steps", "integer", 1., 100., List.of(), "DagExecutor constructor", "SERVER_RESTART", "GENERIC");
         readOnly("ai.dag.enabled", "boolean", "true", "No verified runtime consumer", "NOT_APPLIED");
         readOnly("ai.memory.max-results", "integer", "5", "Runtime uses ai.memory.retrieval-top-k", "NOT_APPLIED");
+        live("ai.memory.retrieval-top-k", "integer", 1., 100., List.of(), "MemoryRetriever runtime retrieval", "NEXT_READ", "GENERIC");
         for (String key : List.of("ai.adaptive.enabled", "ai.adaptive.classifier-use-llm")) {
             live(key, "boolean", null, null, List.of(), "Adaptive classifier/prompt/tool selection", "NEXT_READ", "GENERIC");
         }
@@ -119,17 +120,27 @@ public final class SettingCatalog {
     private static List<String> sorted(Set<String> values) { return values.stream().sorted().toList(); }
     private static void live(String key, String type, Double min, Double max, List<String> choices,
                              String consumer, String timing, String... surfaces) {
-        ENTRIES.put(key, new Entry(new SettingDefinitionVO(key, type, min, max, choices, consumer, timing,
-                "SUPPORTED", List.of(surfaces), false, applicability(key)), null));
+        var definition = new SettingDefinitionVO(key, type, min, max, choices, consumer, timing,
+                "SUPPORTED", List.of(surfaces), false, applicability(key), null, null, null, null,
+                null, null, List.of(), null);
+        ENTRIES.put(key, new Entry(present(definition), null));
     }
     private static void credential(String key, String surface, boolean supported) {
-        ENTRIES.put(key, new Entry(new SettingDefinitionVO(key, "secret", null, null, List.of(),
+        var definition = new SettingDefinitionVO(key, "secret", null, null, List.of(),
                 "Dedicated encrypted credential owner", "NEXT_MODEL_OR_CHANNEL_REFRESH_AFTER_COMMIT",
-                supported ? "SUPPORTED" : "UNSUPPORTED", List.of(surface), true, null), ""));
+                supported ? "SUPPORTED" : "UNSUPPORTED", List.of(surface), true, null, null, null, null,
+                null, null, null, List.of(), null);
+        ENTRIES.put(key, new Entry(present(definition), ""));
     }
     private static void readOnly(String key, String type, String fallback, String reason, String timing) {
-        ENTRIES.put(key, new Entry(new SettingDefinitionVO(key, type, null, null, List.of(), reason, timing,
-                "UNSUPPORTED", List.of(), type.equals("secret"), null), fallback));
+        var definition = new SettingDefinitionVO(key, type, null, null, List.of(), reason, timing,
+                "UNSUPPORTED", List.of(), type.equals("secret"), null, null, null, null,
+                null, null, null, List.of(), null);
+        ENTRIES.put(key, new Entry(present(definition), fallback));
+    }
+    private static SettingDefinitionVO present(SettingDefinitionVO definition) {
+        return definition.withPresentation(SettingPresentation.of(definition.key(), definition.type(),
+                definition.supportStatus(), definition.secret()));
     }
     private static SettingDefinitionVO.Applicability applicability(String key) {
         if (!Set.of("ai.github-copilot.temperature", "ai.github-copilot.top-p").contains(key)) return null;

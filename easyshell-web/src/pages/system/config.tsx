@@ -5,9 +5,15 @@ import { getSettingCatalog, getSystemConfigList, saveSystemConfig } from '../../
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import type { SettingDefinitionVO, SystemConfigVO } from '../../types';
 import { settingEditable } from './settingMetadata';
-import SettingsSections, { settingsCopy, retiredSetting } from './SettingsSections';
+import SettingsSections, { settingsCopy } from './SettingsSections';
 
-const SystemConfig: React.FC = () => {
+interface Props {
+  ownerPage?: 'system' | 'advanced' | 'all';
+  highlightKey?: string;
+}
+
+/** Catalog-driven settings page. A persisted row is not needed for a supported default. */
+const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey }) => {
   const { t, i18n } = useTranslation();
   const copy = settingsCopy(i18n?.language);
   const [configs, setConfigs] = useState<SystemConfigVO[]>([]);
@@ -54,10 +60,27 @@ const SystemConfig: React.FC = () => {
   }, [fetchConfigs, invalidate]);
 
   const values = Object.fromEntries(configs.map(item => [item.configKey, item.configValue]));
+  const ownedCatalog = catalog.filter(definition => ownerPage === 'all'
+    ? ['system', 'advanced'].includes(definition.ownerPage || 'advanced')
+    : (definition.ownerPage || 'advanced') === ownerPage);
+  const ownedConfigs: SystemConfigVO[] = ownedCatalog.map(definition => {
+    const stored = configs.find(item => item.configKey === definition.key);
+    if (stored) return stored;
+    return {
+      id: 0,
+      configKey: definition.key,
+      configValue: definition.defaultValue ?? '',
+      configGroup: definition.ownerPage || ownerPage,
+      description: definition.descriptionKey,
+    } as SystemConfigVO;
+  });
+
   const writable = (key: string) => {
     const definition = catalog.find(item => item.key === key);
     const modelKey = definition?.applicability?.modelKey;
-    return !loading && !fetchError && !retiredSetting(key) && Boolean(definition && !definition.secret
+    return !loading && !fetchError && Boolean(definition && !definition.secret
+      && (ownerPage === 'all' ? ['system', 'advanced'].includes(definition.ownerPage || 'advanced')
+        : (definition.ownerPage || 'advanced') === ownerPage)
       && ['boolean', 'enum', 'integer', 'number', 'string', 'url', 'cron'].includes(definition.type)
       && (!modelKey || Object.hasOwn(values, modelKey))
       && settingEditable(catalog, key, 'GENERIC', modelKey ? values[modelKey] : ''));
@@ -88,7 +111,11 @@ const SystemConfig: React.FC = () => {
       const result = await saveSystemConfig({ configKey: key, configValue: value, configGroup: config.configGroup, description: config.description });
       if (!current()) return;
       if (result.code !== 200) { message.error(t('config.saveError', { defaultValue: copy.saveError })); return; }
-      setConfigs(previous => previous.map(item => item.configKey === key ? { ...item, configValue: value } : item));
+      setConfigs(previous => {
+        const exists = previous.some(item => item.configKey === key);
+        return exists ? previous.map(item => item.configKey === key ? { ...item, configValue: value } : item)
+          : [...previous, { ...config, id: result.data?.id ?? 0, configValue: value }];
+      });
       setDrafts(previous => { const next = { ...previous }; delete next[key]; return next; });
       message.success(t('config.saveSuccess', { defaultValue: copy.saved }));
     } catch {
@@ -98,13 +125,18 @@ const SystemConfig: React.FC = () => {
     }
   };
 
+  const title = ownerPage === 'system'
+    ? t('config.systemTitle', { defaultValue: copy.systemTitle })
+    : t('config.title', { defaultValue: copy.title });
+
   return <div>
-    <Typography.Title level={4}>{t('config.title', { defaultValue: copy.title })}</Typography.Title>
+    <Typography.Title level={4}>{title}</Typography.Title>
     <Typography.Paragraph type="secondary">{t('config.sections.intro', { defaultValue: copy.intro })}</Typography.Paragraph>
     {fetchError && <Alert type="error" title={t('config.catalogFailed', { defaultValue: copy.catalogFailed })}
       action={<Button disabled={!!savingKey} onClick={fetchConfigs}>{t('common.retry', { defaultValue: copy.retry })}</Button>} />}
     <Spin spinning={loading}>
-      <SettingsSections configs={configs} catalog={catalog} drafts={drafts} writable={writable} savingKey={savingKey}
+      <SettingsSections configs={ownedConfigs} catalog={ownedCatalog} drafts={drafts} writable={writable}
+        savingKey={savingKey} highlightKey={highlightKey}
         onChange={(key, value) => setDrafts(previous => ({ ...previous, [key]: value }))} onSave={save} />
     </Spin>
   </div>;

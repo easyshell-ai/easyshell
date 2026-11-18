@@ -891,4 +891,66 @@ class CommandRiskEngineTest {
             assertLow("bash -c \"awk '{print $1}' /etc/passwd\"");
         }
     }
+
+    @Nested
+    @DisplayName("custom rule precedence")
+    class CustomRulePrecedence {
+
+        private void rules(String key, String... values) {
+            lenient().when(configService.getStringList(eq(key), org.mockito.ArgumentMatchers.anyList()))
+                    .thenReturn(java.util.List.of(values));
+        }
+
+        @Test
+        void customLowCannotLowerBuiltInHigh() {
+            rules("ai.risk.low-commands", "reboot");
+            assertThat(engine.classifyCommand("reboot")).isEqualTo(RiskLevel.HIGH);
+        }
+
+        @Test
+        void customLowCannotLowerBuiltInMedium() {
+            rules("ai.risk.low-commands", "rm");
+            assertThat(engine.classifyCommand("rm -rf build")).isEqualTo(RiskLevel.MEDIUM);
+        }
+
+        @Test
+        void customHighTightensBuiltInLow() {
+            rules("ai.risk.high-commands", "ls");
+            assertThat(engine.classifyCommand("ls -la")).isEqualTo(RiskLevel.HIGH);
+        }
+
+        @Test
+        void customLowStillRecognisesUnknownReadOnlyTool() {
+            rules("ai.risk.low-commands", "mytool");
+            assertThat(engine.classifyCommand("mytool --version")).isEqualTo(RiskLevel.LOW);
+        }
+
+        @Test
+        void singleWordCompoundOnlyMatchesExactCommand() {
+            rules("ai.risk.low-compound-commands", "mytool");
+            assertThat(engine.classifyCommand("mytool")).isEqualTo(RiskLevel.LOW);
+            assertThat(engine.classifyCommand("mytool --danger")).isEqualTo(RiskLevel.MEDIUM);
+        }
+
+        @Test
+        void compoundPrefixAllowsOnlyInertArguments() {
+            rules("ai.risk.low-compound-commands", "mytool read");
+            assertThat(engine.classifyCommand("mytool read file.txt")).isEqualTo(RiskLevel.LOW);
+            assertThat(engine.classifyCommand("mytool read; rm -rf /")).isNotEqualTo(RiskLevel.LOW);
+            assertThat(engine.classifyCommand("mytool read $(reboot)")).isNotEqualTo(RiskLevel.LOW);
+        }
+
+        @Test
+        void highWinsWhenLowAndHighBothMatch() {
+            rules("ai.risk.low-commands", "mytool");
+            rules("ai.risk.high-commands", "mytool");
+            assertThat(engine.classifyCommand("mytool --version")).isEqualTo(RiskLevel.HIGH);
+        }
+
+        @Test
+        void broadLowRuleCannotDisableRedirectionGuard() {
+            rules("ai.risk.low-commands", "echo");
+            assertThat(engine.classifyCommand("echo hello > /tmp/out")).isEqualTo(RiskLevel.HIGH);
+        }
+    }
 }

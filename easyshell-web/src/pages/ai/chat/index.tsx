@@ -1,7 +1,7 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Alert, Drawer, Button, Modal, Tooltip } from 'antd';
+import { Alert, Drawer, Button, Modal, Tooltip, message } from 'antd';
 import { AppstoreOutlined, ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, EyeOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
@@ -25,6 +25,10 @@ import { useChatWork } from '../../../hooks/useChatWork';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatTrace } from '../../../api/ai';
+import {
+  completeChatQueue, deleteChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue, takeChatQueue,
+} from '../../../api/ai';
+import type { AiChatQueueItem } from '../../../api/ai';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
 import type { ProcessData } from './types';
@@ -47,7 +51,6 @@ const AiChat: React.FC = () => {
   const chatQuestions = useChatQuestions(chat.currentSessionId, chat.isStreaming);
   const chatWork = useChatWork();
   useEffect(() => { if (chat.isStreaming) void chatWork.refresh(); }, [chat.isStreaming, chatWork.refresh]);
-  useEffect(() => { setTraceProcess(null); }, [chat.currentSessionId]);
   const childAnchorAt = useMemo(() => {
     if (!chat.currentSessionId) return null;
     return chat.sessions.filter(session => session.parentSessionId === chat.currentSessionId
@@ -81,6 +84,7 @@ const AiChat: React.FC = () => {
     epoch: number; state: 'loading' | 'ready' | 'error'; snapshot?: WorkspaceStatusSnapshot;
   }>(() => ({ epoch: renderEpoch, state: 'loading' }));
   const [traceProcess, setTraceProcess] = useState<ProcessData | null>(null);
+  useEffect(() => { setTraceProcess(null); }, [chat.currentSessionId]);
   const [traceLoading, setTraceLoading] = useState(false);
   const [leftWidth, setLeftWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-left-width')) || 280, 220, 420));
   const [rightWidth, setRightWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-right-width')) || 340, 300, 560));
@@ -192,7 +196,8 @@ const AiChat: React.FC = () => {
   useEffect(() => {
     try { localStorage.setItem('easyshell-followup-mode', followUpMode); } catch { /* preference remains optional */ }
   }, [followUpMode]);
-  const [queuedMessages, setQueuedMessages] = useState<Array<{ id: number; sessionId: string; text: string }>>([]);
+  const [queuedMessages, setQueuedMessages] = useState<AiChatQueueItem[]>([]);
+  const queueRequestInFlight = useRef(false);
   const sendTextRef = useRef<((text: string) => void) | null>(chat.handleSendText ?? null);
   useEffect(() => { sendTextRef.current = chat.handleSendText ?? null; }, [chat.handleSendText]);
   const [rightMode, setRightMode] = useState<'info' | 'shell' | 'knowledge' | 'process'>('info');
@@ -478,28 +483,103 @@ const AiChat: React.FC = () => {
   };
 
   const currentQueuedMessages = queuedMessages.filter(item => item.sessionId === chat.currentSessionId);
-  const enqueueMessage = (text: string) => {
+  const queueSessionId = chat.currentSessionId;
+  const refreshQueue = useCallback(async (sessionId: string) => {
+    if (!sessionId) { setQueuedMessages([]); return; }
+    try {
+      const response = await getChatQueue(sessionId);
+      if (response.code === 200 && Array.isArray(response.data)) {
+        setQueuedMessages(previous => [
+          ...previous.filter(item => item.sessionId !== sessionId),
+          ...response.data!,
+        ]);
+      }
+    } catch {
+      // Keep the last known queue; the strip is not the source of truth.
+    }
+  }, []);
+  useEffect(() => {
+    let active = true;
+    if (!queueSessionId) { setQueuedMessages([]); return; }
+    const load = () => { if (active) void refreshQueue(queueSessionId); };
+    load();
+    const timer = window.setInterval(load, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [queueSessionId, refreshQueue]);
+
+  const buildQueueRequest = (text: string) => {
+    const actualTargetIds = chat.selectedTargetIds.filter(id => !id.startsWith('cluster_') && id !== 'ungrouped');
+    const readyAttachments = chat.attachments.filter(item => item.status === 'ready' && item.attachment?.id)
+      .map(item => item.attachment!.id);
+    return {
+      executionMode: chat.executionMode,
+      sessionId: chat.currentSessionId || undefined,
+      message: text,
+      ...(readyAttachments.length ? { attachmentIds: readyAttachments } : {}),
+      ...(chat.agentKey ? { agentKey: chat.agentKey } : {}),
+      provider: chat.provider === 'default' ? undefined : chat.provider,
+      model: chat.model || undefined,
+      enableTools: chat.executionMode === 'PLAN' ? true : chat.enableTools,
+      ...(admission.status === 'bound' ? {} : { targetAgentIds: actualTargetIds }),
+    };
+  };
+  const enqueueMessage = async (text: string) => {
     const value = text.trim();
     const sessionId = chat.currentSessionId;
-    if (!value || !sessionId) return;
+    if (!value || !sessionId || queueRequestInFlight.current) return false;
+    if (currentQueuedMessages.length >= 20) {
+      message.warning(t('workspace.queue.full', { defaultValue: '单会话排队上限为 20 条' }));
+      return false;
+    }
+    queueRequestInFlight.current = true;
+    const previousInput = chat.inputValue;
     chat.setInputValue('');
-    setQueuedMessages(previous => {
-      const forSession = previous.filter(item => item.sessionId === sessionId);
-      if (forSession.length >= 20) return previous;
-      return [...previous, { id: Date.now() + Math.floor(Math.random() * 1000), sessionId, text: value }];
-    });
+    try {
+      const response = await enqueueChatQueue(buildQueueRequest(value));
+      if (response.code !== 200 || !response.data) {
+        chat.setInputValue(previousInput);
+        message.error(t('workspace.queue.failed', { defaultValue: '加入队列失败，请重试' }));
+        return false;
+      }
+      setQueuedMessages(previous => [...previous.filter(item => item.id !== response.data!.id), response.data!]);
+      return true;
+    } catch {
+      chat.setInputValue(previousInput);
+      message.error(t('workspace.queue.failed', { defaultValue: '加入队列失败，请重试' }));
+      return false;
+    } finally {
+      queueRequestInFlight.current = false;
+    }
   };
-  const removeQueuedMessage = (id: number) =>
+  const removeQueuedMessage = (id: number) => {
     setQueuedMessages(previous => previous.filter(item => item.id !== id));
-  const sendQueuedNow = (item: { id: number; sessionId: string; text: string }) => {
-    if (item.sessionId !== chat.currentSessionId) return;
-    setQueuedMessages(previous => previous.filter(entry => entry.id !== item.id));
+    void deleteChatQueue(id).catch(() => { if (queueSessionId) void refreshQueue(queueSessionId); });
+  };
+  const sendQueuedNow = async (item: AiChatQueueItem) => {
+    if (item.sessionId !== chat.currentSessionId || queueRequestInFlight.current) return;
     if (chat.isStreaming) {
-      void chat.handleSteer(item.text).then(sent => {
-        if (!sent) setQueuedMessages(previous => [...previous, item]);
-      });
-    } else {
-      sendTextRef.current?.(item.text);
+      const sent = await chat.handleSteer(item.message);
+      if (sent) {
+        setQueuedMessages(previous => previous.filter(entry => entry.id !== item.id));
+        void completeChatQueue(item.id).catch(() => {});
+      }
+      return;
+    }
+    queueRequestInFlight.current = true;
+    try {
+      const response = await takeChatQueue(item.id);
+      if (response.code !== 200 || !response.data) {
+        if (queueSessionId) await refreshQueue(queueSessionId);
+        return;
+      }
+      setQueuedMessages(previous => previous.filter(entry => entry.id !== item.id));
+      sendTextRef.current?.(response.data.message || item.message);
+      void completeChatQueue(item.id).catch(() => {});
+    } catch {
+      if (queueSessionId) await refreshQueue(queueSessionId);
+      message.error(t('workspace.queue.sendFailed', { defaultValue: '发送排队消息失败，请重试' }));
+    } finally {
+      queueRequestInFlight.current = false;
     }
   };
   const sendOrQueue = () => {
@@ -514,21 +594,27 @@ const AiChat: React.FC = () => {
       return;
     }
     if (followUpMode === 'steer') {
-      void chat.handleSteer(text).then(sent => { if (!sent) enqueueMessage(text); });
+      void chat.handleSteer(text).then(sent => { if (!sent) void enqueueMessage(text); });
       return;
     }
-    enqueueMessage(text);
+    void enqueueMessage(text);
   };
+  const previousQueueSize = useRef(0);
+  useEffect(() => {
+    const wasNotEmpty = previousQueueSize.current > 0;
+    previousQueueSize.current = currentQueuedMessages.length;
+    if (wasNotEmpty && !currentQueuedMessages.length && !chat.isStreaming && !chat.loading && chat.currentSessionId) {
+      // The server may have dispatched a background-safe item after the grace window.
+      void chat.reloadCurrentSessionHistory();
+    }
+  }, [currentQueuedMessages.length, chat.isStreaming, chat.loading, chat.currentSessionId]);
   useEffect(() => {
     if (chat.isStreaming || chat.loading || !chat.currentSessionId) return;
-    const next = queuedMessages.find(item => item.sessionId === chat.currentSessionId);
+    const next = currentQueuedMessages.find(item => item.state === 'PENDING');
     if (!next) return;
-    const timer = window.setTimeout(() => {
-      setQueuedMessages(previous => previous.filter(item => item.id !== next.id));
-      sendTextRef.current?.(next.text);
-    }, 500);
+    const timer = window.setTimeout(() => { void sendQueuedNow(next); }, 500);
     return () => window.clearTimeout(timer);
-  }, [chat.isStreaming, chat.loading, chat.currentSessionId, queuedMessages]);
+  }, [chat.isStreaming, chat.loading, chat.currentSessionId, currentQueuedMessages]);
 
   const canChangeContext = () => canSend() && !!chat.currentSessionId && !chat.loading && !chat.isStreaming && !sessionExecutionActive && !!activeContext;
   const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming
@@ -796,8 +882,13 @@ const AiChat: React.FC = () => {
                 <span>{t('workspace.queuedHint', { defaultValue: '当前任务结束后自动发送；也可以立即发送。' })}</span>
               </div>
               {currentQueuedMessages.map(item => <div className="workspace-queued-item" key={item.id}>
-                <span className="workspace-queued-text">{maskChatSecrets(item.text)}</span>
-                <Button type="text" size="small" onClick={() => sendQueuedNow(item)}>
+                <span className="workspace-queued-text">{maskChatSecrets(item.message)}</span>
+                {item.state === 'FAILED' && <span className="workspace-queued-state">{t('workspace.queue.failedState', { defaultValue: '发送失败' })}</span>}
+                {item.state === 'FAILED' && <Button type="text" size="small"
+                  onClick={() => { void retryChatQueue(item.id).then(() => { if (queueSessionId) void refreshQueue(queueSessionId); }); }}>
+                  {t('common.retry', { defaultValue: '重试' })}
+                </Button>}
+                <Button type="text" size="small" onClick={() => void sendQueuedNow(item)} disabled={item.state !== 'PENDING'}>
                   {t('workspace.sendNow', { defaultValue: '立即发送' })}
                 </Button>
                 <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t('workspace.removeQueued', { defaultValue: '移除排队消息' })}

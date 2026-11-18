@@ -356,6 +356,14 @@ export interface SettingDefinitionVO {
   writeSurfaces: string[];
   secret: boolean;
   applicability: { modelKey: string; excludedModels: string[]; excludedModelPrefixes: string[]; whenExcluded: string } | null;
+  ownerPage?: string;
+  section?: string;
+  visibility?: 'normal' | 'advanced' | 'diagnostic';
+  scope?: string;
+  labelKey?: string;
+  descriptionKey?: string;
+  aliases?: string[];
+  defaultValue?: string | null;
 }
 
 export interface AiProviderConfig {
@@ -450,12 +458,18 @@ export interface AiRiskRulesVO {
   bannedCommands: string[];
   highCommands: string[];
   lowCommands: string[];
+  lowCompoundCommands?: string[];
+  defaultBannedCommands?: string[];
+  defaultHighCommands?: string[];
+  defaultLowCommands?: string[];
+  defaultLowCompoundCommands?: string[];
 }
 
 export interface AiRiskRulesSaveRequest {
   bannedCommands?: string[];
   highCommands?: string[];
   lowCommands?: string[];
+  lowCompoundCommands?: string[];
 }
 
 export interface AiRiskAssessRequest {

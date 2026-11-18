@@ -6,23 +6,17 @@ import {
   Switch,
   Select,
   Input,
-  InputNumber,
   Tabs,
   Form,
   message,
   Typography,
   Spin,
   theme,
-  Row,
-  Col,
-  Divider,
-  Collapse,
   Alert,
 } from 'antd';
 import {
   SaveOutlined,
   ApiOutlined,
-  SettingOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useResponsive } from '../../hooks/useResponsive';
@@ -110,11 +104,6 @@ const BotConfig: React.FC = () => {
     setCatalog(response.data);
   }).catch(() => { if (active) { setCatalog([]); setCatalogError(true); } }).finally(() => { if (active) setCatalogLoading(false); }); return () => { active = false; }; }, [catalogAttempt]);
   const [channelForms, setChannelForms] = useState<Record<string, { enabled: boolean; settings: Record<string, string> }>>({});
-  const [channelContextMode, setChannelContextMode] = useState<string>('persistent');
-  const [channelSessionTimeout, setChannelSessionTimeout] = useState<number>(30);
-  const [channelDefaultProvider, setChannelDefaultProvider] = useState<string>('');
-  const [channelDefaultModel, setChannelDefaultModel] = useState<string>('');
-  const [providers, setProviders] = useState<{ key: string; label: string }[]>([]);
 
   const fetchConfig = useCallback(() => {
     const request = ++fetchGeneration.current;
@@ -139,19 +128,6 @@ const BotConfig: React.FC = () => {
           });
           setChannelForms(channels);
 
-          if (data.channelContext) {
-            setChannelContextMode(data.channelContext.contextMode || 'persistent');
-            setChannelSessionTimeout(data.channelContext.sessionTimeout ?? 30);
-            setChannelDefaultProvider(data.channelContext.defaultProvider || '');
-            setChannelDefaultModel(data.channelContext.defaultModel || '');
-          }
-
-          // Build provider list from API data
-          const providerList: { key: string; label: string }[] = [];
-          Object.entries(data.providers || {}).forEach(([key]) => {
-            providerList.push({ key, label: key });
-          });
-          setProviders(providerList);
         } else throw new Error('config');
       })
       .catch(() => { if (request === fetchGeneration.current) setFetchError(true); })
@@ -310,28 +286,6 @@ const BotConfig: React.FC = () => {
               </Form.Item>
             );
           })}
-          <Divider dashed />
-          <Form.Item label={t('aiConfig.channel.channelProvider')} extra={t('aiConfig.channel.channelProviderHint')}>
-            <Select
-              disabled={!settingEditable(catalog, `ai.channel.${channel}.provider`, 'AI_CONFIG')}
-              value={form.settings?.['provider'] || ''}
-              onChange={(v) => updateChannelSetting(channel, 'provider', v)}
-              allowClear
-              placeholder={t('aiConfig.channel.channelProviderPlaceholder')}
-              options={[
-                { label: t('aiConfig.channel.useDefault'), value: '' },
-                ...providers.map(({ key, label }) => ({ label, value: key })),
-              ]}
-            />
-          </Form.Item>
-          <Form.Item label={t('aiConfig.channel.channelModel')} extra={t('aiConfig.channel.channelModelHint')}>
-            <Input
-              disabled={!settingEditable(catalog, `ai.channel.${channel}.model`, 'AI_CONFIG')}
-              value={form.settings?.['model'] || ''}
-              onChange={(e) => updateChannelSetting(channel, 'model', e.target.value)}
-              placeholder={t('aiConfig.channel.channelModelPlaceholder')}
-            />
-          </Form.Item>
         </Form>
       </div>
     );
@@ -362,86 +316,6 @@ const BotConfig: React.FC = () => {
             <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
               {t('aiConfig.channel.description')}
             </Text>
-            <Collapse
-              ghost
-              style={{ marginBottom: 16 }}
-              items={[
-                {
-                  key: 'context',
-                  label: (
-                    <Space>
-                      <SettingOutlined />
-                      <span>{t('aiConfig.channel.contextTitle')}</span>
-                    </Space>
-                  ),
-                  children: (
-                    <Form disabled={saving} layout="vertical" style={{ maxWidth: 600 }}>
-                      <Row gutter={16}>
-                        <Col xs={24} sm={12}>
-                          <Form.Item label={t('aiConfig.channel.contextMode')} extra={t('aiConfig.channel.contextModeHint')}>
-                            <Select
-                              value={channelContextMode}
-                              disabled
-                              onChange={value => { dirty.current = true; setChannelContextMode(value); }}
-                              options={[
-                                { label: t('aiConfig.channel.contextModePersistent'), value: 'persistent' },
-                                { label: t('aiConfig.channel.contextModeStateless'), value: 'stateless' },
-                              ]}
-                            />
-                          </Form.Item>
-                        </Col>
-                        <Col xs={24} sm={12}>
-                          <Form.Item label={t('aiConfig.channel.sessionTimeout')} extra={t('aiConfig.channel.sessionTimeoutHint')}>
-                            <InputNumber
-                              value={channelSessionTimeout}
-                              disabled
-                              onChange={(v) => setChannelSessionTimeout(v ?? 30)}
-                              min={0}
-                              max={1440}
-                              addonAfter={t('common.minutes')}
-                              style={{ width: '100%' }}
-                            />
-                          </Form.Item>
-                        </Col>
-                      </Row>
-                      <Row gutter={16}>
-                        <Col xs={24} sm={12}>
-                          <Form.Item label={t('aiConfig.channel.defaultProvider')} extra={t('aiConfig.channel.defaultProviderHint')}>
-                            <Select
-                              value={channelDefaultProvider}
-                              disabled
-                              onChange={value => { dirty.current = true; setChannelDefaultProvider(value); }}
-                              allowClear
-                              placeholder={t('aiConfig.channel.defaultProviderPlaceholder')}
-                              options={[
-                                { label: t('aiConfig.channel.useSystemDefault'), value: '' },
-                                ...providers.map(({ key, label }) => ({ label, value: key })),
-                              ]}
-                            />
-                          </Form.Item>
-                        </Col>
-                        <Col xs={24} sm={12}>
-                          <Form.Item label={t('aiConfig.channel.defaultModel')} extra={t('aiConfig.channel.defaultModelHint')}>
-                            <Input
-                              value={channelDefaultModel}
-                              disabled
-                              onChange={(e) => setChannelDefaultModel(e.target.value)}
-                              placeholder={t('aiConfig.channel.defaultModelPlaceholder')}
-                            />
-                          </Form.Item>
-                        </Col>
-                      </Row>
-                      <Alert
-                        type="info"
-                        showIcon
-                        message={t('aiConfig.channel.newCommandHint')}
-                        style={{ marginTop: 8 }}
-                      />
-                    </Form>
-                  ),
-                },
-              ]}
-            />
             <Tabs
               items={Object.keys(CHANNEL_LABELS).map((key) => ({
                 key,

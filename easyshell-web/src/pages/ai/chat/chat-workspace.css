@@ -393,6 +393,7 @@
 .workspace-queued-head span:last-child { color: var(--es-color-text-tertiary); font-size: 0.68rem; }
 .workspace-queued-item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--es-color-border-secondary); border-radius: 8px; background: var(--es-color-bg-container); }
 .workspace-queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--es-color-text-secondary); font-size: 0.78rem; }
+.workspace-queued-state { flex: 0 0 auto; color: var(--es-color-error); font-size: 0.72rem; }
 .workspace-queued-item .ant-btn { color: var(--es-color-text-tertiary); }
 .workspace-queued-item .ant-btn:hover { color: var(--es-color-text); }
 @media (max-width: 600px) { .workspace-queued-strip { max-width: none; padding-inline: 12px; } }

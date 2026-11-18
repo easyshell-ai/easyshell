@@ -78,14 +78,13 @@ describe('sectioned system settings', () => {
   });
 
   it('keeps secrets on dedicated pages, unknown keys uneditable, and legacy limits hidden', async () => {
-    setup([config('api.token', 'RAW_SECRET_CANARY'), config('unknown.key', 'unknown'), config('ai.orchestrator.max-iterations', '10'), config('ai.memory.token-budget-ratio', '0.3')],
-      [definition('api.token', { type: 'secret', secret: true, writeSurfaces: ['AI_CONFIG'] }), definition('ai.orchestrator.max-iterations', { type: 'integer' })]);
+    setup([config('api.token', 'RAW_SECRET_CANARY'), config('unknown.key', 'unknown'), config('ai.memory.token-budget-ratio', '0.3')],
+      [definition('api.token', { type: 'secret', secret: true, writeSurfaces: ['AI_CONFIG'] }), definition('ai.memory.token-budget-ratio', { type: 'number', minimum: 0, maximum: 1 })]);
     expect(await screen.findByRole('link', { name: 'Open dedicated settings' })).toBeTruthy();
     expect(screen.queryByDisplayValue('RAW_SECRET_CANARY')).toBeNull();
     expect(screen.queryByText('RAW_SECRET_CANARY')).toBeNull();
-    expect(screen.queryByRole('textbox')).toBeNull();
-    expect(screen.queryByText('ai.orchestrator.max-iterations')).toBeNull();
-    expect(screen.queryByText('ai.memory.token-budget-ratio')).toBeNull();
+    expect(screen.getByRole('spinbutton', { name: 'memory · token budget ratio' })).toBeTruthy();
+    expect(screen.queryByDisplayValue('unknown')).toBeNull();
   });
 
   it.each(['missing', 'excluded'])('fails closed for %s applicability models and unsupported settings', async model => {

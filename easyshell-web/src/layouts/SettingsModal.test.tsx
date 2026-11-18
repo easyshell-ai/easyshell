@@ -5,6 +5,7 @@ import SettingsModal from './SettingsModal';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }),
 }));
+vi.mock('../api/system', () => ({ getSettingCatalog: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
 vi.mock('../pages/system/AppearanceSettings', () => ({ default: () => <div>appearance pane</div> }));
 vi.mock('../pages/system/UsageSettings', () => ({ default: () => <div>usage pane</div> }));
 vi.mock('../pages/system/config', () => ({ default: () => <div>config pane</div> }));
@@ -21,9 +22,9 @@ describe('settings dialog', () => {
   it('shows categories on the left and the selected page on the right', async () => {
     render(<SettingsModal open onClose={() => {}} />);
     expect(await screen.findByText('appearance pane')).toBeTruthy();
-    expect(screen.getByText('外观')).toBeTruthy();
-    expect(screen.getByText('用户与权限')).toBeTruthy();
-    fireEvent.click(screen.getByText('系统配置'));
+    expect(screen.getByText('通用与外观')).toBeTruthy();
+    expect(screen.getByText('系统与账号')).toBeTruthy();
+    fireEvent.click(screen.getByText('高级设置'));
     expect(await screen.findByText('config pane')).toBeTruthy();
   });
 });
