@@ -9,8 +9,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import {
   archiveProviderConnection, createProviderConnection, deleteProviderModel, getConnectionModels,
-  getModelDefaults, getProviderConnections, patchProviderModel, saveModelDefaults, syncProviderModels,
-  testProviderConnection, updateProviderConnection,
+  getModelDefaults, getProviderConnections, importLegacyConnections, patchProviderModel, saveModelDefaults,
+  syncProviderModels, testProviderConnection, updateProviderConnection,
 } from '../../api/ai';
 import type {
   AiModelDefaults, AiProviderConnection, AiProviderDraft, AiProviderModel,
@@ -182,6 +182,11 @@ export default function ProviderConnections() {
     title={<Space><ApiOutlined />{t('aiConfig.connections.title', { defaultValue: '额外模型连接' })}</Space>}
     extra={<Space>
       <Typography.Text type="secondary">{t('aiConfig.connections.hint', { defaultValue: '同一协议可添加多个地址与凭据；旧版五个供应商仍保留。' })}</Typography.Text>
+      <Button onClick={async () => {
+        const response = await importLegacyConnections();
+        if (response.code !== 200) message.error(response.message || t('aiConfig.connections.importFailed', { defaultValue: '导入旧配置失败' }));
+        else { message.success(t('aiConfig.connections.imported', { defaultValue: '旧版供应商已导入为连接' })); await load(); }
+      }}>{t('aiConfig.connections.importLegacy', { defaultValue: '导入旧版供应商' })}</Button>
       <Button icon={<PlusOutlined />} onClick={openAdd}>{t('aiConfig.connections.add', { defaultValue: '添加连接' })}</Button>
     </Space>}
   >

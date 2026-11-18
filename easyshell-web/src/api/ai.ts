@@ -169,6 +169,10 @@ export function previewProviderModels(data: { protocol: string; baseUrl?: string
   return request.post('/v1/ai/providers/preview', data);
 }
 
+export function importLegacyConnections(): Promise<ApiResponse<AiProviderConnection[]>> {
+  return request.post('/v1/ai/providers/import-legacy');
+}
+
 export function testProviderConnection(id: string, model?: string): Promise<ApiResponse<AiTestResult>> {
   return request.post(`/v1/ai/providers/${encodeURIComponent(id)}/test`, null, { params: model ? { model } : undefined });
 }

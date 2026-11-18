@@ -18,6 +18,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -106,6 +107,42 @@ class ProviderConnectionServiceTest {
         service.requireProviderReference("conn_a", "model-a");
         assertThatThrownBy(() -> service.requireProviderReference("conn_a", "other"))
                 .hasMessageContaining("目录");
+    }
+
+    @Test
+    void importLegacyCopiesConfiguredProviderAsStableConnection() {
+        when(repository.findConnection("conn_legacy_openai"))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(connection("conn_legacy_openai", "OpenAI", 1, true)));
+        when(repository.findConnection(org.mockito.ArgumentMatchers.argThat(id -> !"conn_legacy_openai".equals(id))))
+                .thenReturn(Optional.empty());
+        when(repository.findModel(anyString(), anyString())).thenReturn(Optional.empty());
+        when(systemConfigRepository.findByConfigKey(anyString())).thenAnswer(invocation -> {
+            String key = invocation.getArgument(0);
+            return Optional.ofNullable(switch (key) {
+                case "ai.openai.api-key" -> config(key, "cipher-openai");
+                case "ai.openai.model" -> config(key, "legacy-model");
+                case "ai.openai.base-url" -> config(key, "https://legacy.example/v1");
+                case "ai.openai.temperature" -> config(key, "0.4");
+                case "ai.default.provider" -> config(key, "openai");
+                case "ai.model-defaults.chat", "ai.model-defaults.embedding" -> null;
+                default -> null;
+            });
+        });
+        when(systemConfigRepository.save(org.mockito.ArgumentMatchers.any())).thenAnswer(i -> i.getArgument(0));
+
+        service.importLegacy(9L);
+
+        verify(repository).insertConnection(org.mockito.ArgumentMatchers.eq("conn_legacy_openai"),
+                org.mockito.ArgumentMatchers.contains("OpenAI"), org.mockito.ArgumentMatchers.eq("openai"),
+                org.mockito.ArgumentMatchers.eq("OPENAI_CHAT_COMPATIBLE"), org.mockito.ArgumentMatchers.eq("API_KEY"),
+                org.mockito.ArgumentMatchers.eq("https://legacy.example/v1"),
+                org.mockito.ArgumentMatchers.eq("cipher-openai"), org.mockito.ArgumentMatchers.eq(9L));
+        verify(repository).addModel(org.mockito.ArgumentMatchers.eq("conn_legacy_openai"),
+                org.mockito.ArgumentMatchers.eq("legacy-model"), org.mockito.ArgumentMatchers.eq("legacy-model"),
+                org.mockito.ArgumentMatchers.eq("MANUAL"), org.mockito.ArgumentMatchers.eq(true),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.contains("0.4"));
     }
 
     private ProviderConnectionRepository.ConnectionRow connection(String id, String name, long revision, boolean enabled) {

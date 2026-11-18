@@ -228,6 +228,141 @@ public class ProviderConnectionService {
         repository.deleteModel(modelRecordId);
     }
 
+    /**
+     * Explicit, idempotent import of the legacy five-provider slots into stable connections.
+     * It copies the existing encrypted credential verbatim and does not contact any provider.
+     */
+    @Transactional
+    public List<ConnectionView> importLegacy(Long userId) {
+        List<String> imported = new ArrayList<>();
+        for (String provider : List.of("openai", "anthropic", "gemini", "ollama", "github-copilot")) {
+            String id = "conn_legacy_" + provider;
+            if (repository.findConnection(id).isPresent()) {
+                imported.add(id);
+                continue;
+            }
+            String apiKeyEncrypted = configRaw("ai." + provider + ".api-key");
+            String baseUrl = configRaw("ai." + provider + ".base-url");
+            String model = configRaw("ai." + provider + ".model");
+            boolean configured = "ollama".equals(provider)
+                    ? baseUrl != null && !baseUrl.isBlank()
+                    : "github-copilot".equals(provider)
+                    ? model != null && !model.isBlank()
+                    : apiKeyEncrypted != null;
+            if (!configured) continue;
+            String protocol = switch (provider) {
+                case "anthropic" -> "ANTHROPIC_MESSAGES";
+                case "ollama" -> "OLLAMA";
+                case "gemini" -> "GEMINI_COMPATIBLE";
+                case "github-copilot" -> "GITHUB_COPILOT";
+                default -> "OPENAI_CHAT_COMPATIBLE";
+            };
+            String auth = "ollama".equals(provider) ? "NONE"
+                    : "github-copilot".equals(provider) ? "COPILOT_OAUTH" : "API_KEY";
+            String effectiveBase = baseUrl == null || baseUrl.isBlank() ? switch (protocol) {
+                case "OPENAI_CHAT_COMPATIBLE" -> "https://api.openai.com";
+                case "GEMINI_COMPATIBLE" -> "https://generativelanguage.googleapis.com/v1beta/openai";
+                case "ANTHROPIC_MESSAGES" -> "https://api.anthropic.com";
+                case "OLLAMA" -> "http://localhost:11434";
+                default -> null;
+            } : baseUrl;
+            repository.insertConnection(id, legacyLabel(provider), provider, protocol, auth,
+                    effectiveBase, apiKeyEncrypted, userId);
+            String effectiveModel = model == null || model.isBlank() ? legacyDefaultModel(provider) : model;
+            if (!repository.findModel(id, effectiveModel).isPresent()) {
+                Map<String, Object> params = new LinkedHashMap<>();
+                putParam(params, "temperature", configRaw("ai." + provider + ".temperature"));
+                putParam(params, "topP", configRaw("ai." + provider + ".top-p"));
+                putParam(params, "maxTokens", configRaw("ai." + provider + ".max-tokens"));
+                putParam(params, "contextWindow", configRaw("ai." + provider + ".context-window"));
+                repository.addModel(id, effectiveModel, effectiveModel, "MANUAL", true,
+                        null, integerValue(params.get("contextWindow")), integerValue(params.get("maxTokens")),
+                        params.isEmpty() ? null : writeJson(params, "旧模型参数无效"));
+            }
+            imported.add(id);
+        }
+        if (defaultRef(DEFAULT_CHAT_KEY) == null) {
+            String provider = configRaw("ai.default.provider");
+            if (provider != null && imported.contains("conn_legacy_" + provider)) {
+                String model = configRaw("ai." + provider + ".model");
+                saveConfig(DEFAULT_CHAT_KEY, "conn_legacy_" + provider + "|"
+                        + (model == null || model.isBlank() ? legacyDefaultModel(provider) : model));
+            }
+        }
+        if (defaultRef(DEFAULT_EMBEDDING_KEY) == null) {
+            String provider = configRaw("ai.memory.embedding-provider");
+            String model = configRaw("ai.memory.embedding-model");
+            String connectionId = switch (provider == null ? "" : provider) {
+                case "openai" -> "conn_legacy_openai";
+                case "gemini" -> "conn_legacy_gemini";
+                case "ollama" -> "conn_legacy_ollama";
+                case "dashscope", "aliyun", "qwen" -> importDashScope(userId);
+                default -> null;
+            };
+            if (connectionId != null) {
+                String embeddingModel = model == null || model.isBlank()
+                        ? (connectionId.contains("dashscope") ? "text-embedding-v3" : "text-embedding-3-small") : model;
+                if (repository.findModel(connectionId, embeddingModel).isEmpty()) {
+                    repository.addModel(connectionId, embeddingModel, embeddingModel, "MANUAL", true,
+                            null, null, null, null);
+                }
+                saveConfig(DEFAULT_EMBEDDING_KEY, connectionId + "|" + embeddingModel);
+            }
+        }
+        return imported.stream().map(id -> view(requireConnection(id))).toList();
+    }
+
+    private String importDashScope(Long userId) {
+        String id = "conn_legacy_dashscope";
+        if (repository.findConnection(id).isEmpty()) {
+            String ciphertext = configRaw("ai.openai.api-key");
+            String baseUrl = configRaw("ai.openai.base-url");
+            repository.insertConnection(id, "DashScope (legacy import)", "dashscope",
+                    "OPENAI_CHAT_COMPATIBLE", "API_KEY",
+                    baseUrl == null || baseUrl.isBlank() ? "https://dashscope.aliyuncs.com/compatible-mode" : baseUrl,
+                    ciphertext, userId);
+        }
+        return id;
+    }
+
+    private String legacyLabel(String provider) {
+        return switch (provider) {
+            case "openai" -> "OpenAI (legacy import)";
+            case "anthropic" -> "Anthropic (legacy import)";
+            case "gemini" -> "Gemini (legacy import)";
+            case "ollama" -> "Ollama (legacy import)";
+            default -> "GitHub Copilot (legacy import)";
+        };
+    }
+
+    private String legacyDefaultModel(String provider) {
+        return switch (provider) {
+            case "openai" -> "gpt-4o";
+            case "anthropic" -> "claude-sonnet-4-20250514";
+            case "ollama" -> "llama3";
+            case "gemini" -> "gemini-2.0-flash";
+            default -> "gpt-4o";
+        };
+    }
+
+    private String configRaw(String key) {
+        return systemConfigRepository.findByConfigKey(key).map(SystemConfig::getConfigValue)
+                .filter(value -> !value.isBlank()).orElse(null);
+    }
+
+    private void putParam(Map<String, Object> params, String key, String raw) {
+        if (raw == null || raw.isBlank()) return;
+        try {
+            params.put(key, json.readValue(raw, Object.class));
+        } catch (Exception ignored) {
+            // Invalid legacy values are left out instead of failing the whole import.
+        }
+    }
+
+    private Integer integerValue(Object value) {
+        return value instanceof Number number ? number.intValue() : null;
+    }
+
     public ModelDefault modelDefaults() {
         return new ModelDefault(refString(DEFAULT_CHAT_KEY), refString(DEFAULT_EMBEDDING_KEY));
     }

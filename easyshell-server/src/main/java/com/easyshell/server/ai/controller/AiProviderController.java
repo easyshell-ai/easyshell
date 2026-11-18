@@ -98,6 +98,13 @@ public class AiProviderController {
         return R.ok();
     }
 
+    @PostMapping("/import-legacy")
+    public R<List<ProviderConnectionService.ConnectionView>> importLegacy(Authentication auth) {
+        var imported = connections.importLegacy(userId(auth));
+        refreshService.invalidateAllCaches();
+        return R.ok(imported);
+    }
+
     @PostMapping("/preview")
     public R<List<Map<String, Object>>> preview(@Valid @RequestBody PreviewRequest request) {
         return R.ok(connections.preview(request.protocol(), request.baseUrl(), request.apiKey()));
