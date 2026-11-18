@@ -26,7 +26,7 @@ const PROTOCOLS = [
 
 const protocolLabel = (value: string) => PROTOCOLS.find(item => item.value === value)?.label || value;
 
-export default function ProviderConnections() {
+export default function ProviderConnections({ highlightKey }: { highlightKey?: string } = {}) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -63,6 +63,16 @@ export default function ProviderConnections() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!highlightKey) return;
+    const node = document.querySelector<HTMLElement>(`[data-connection-id="${highlightKey.replace(/["\\]/g, '')}"]`);
+    if (!node) return;
+    node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    node.classList.add('settings-row-focus');
+    const timer = window.setTimeout(() => node.classList.remove('settings-row-focus'), 2400);
+    return () => { window.clearTimeout(timer); node.classList.remove('settings-row-focus'); };
+  }, [highlightKey]);
 
   const openAdd = () => {
     addForm.resetFields();
@@ -201,7 +211,7 @@ export default function ProviderConnections() {
       <div style={{ display: 'grid', gap: 12 }}>
         {activeConnections.map(connection => {
           const modelList = models[connection.id] || [];
-          return <Card key={connection.id} size="small">
+          return <Card key={connection.id} size="small" data-connection-id={connection.id}>
             <Space direction="vertical" size={10} style={{ width: '100%' }}>
               <Space wrap>
                 <Typography.Text strong>{connection.displayName}</Typography.Text>
