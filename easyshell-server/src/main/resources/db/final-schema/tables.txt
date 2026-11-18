@@ -23,6 +23,7 @@ ai_multirun_group
 ai_multirun_lane
 ai_chat_source_context
 ai_chat_session_todo
+ai_chat_run_stats
 ai_chat_message
 ai_chat_run_snapshot
 ai_chat_session

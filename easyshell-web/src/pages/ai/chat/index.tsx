@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Alert, Drawer, Button, Dropdown, Modal } from 'antd';
-import { AimOutlined, AppstoreOutlined, ArrowLeftOutlined, BookOutlined, BranchesOutlined, CheckSquareOutlined, CodeOutlined, EyeOutlined, FileSearchOutlined, HistoryOutlined } from '@ant-design/icons';
+import { Alert, Drawer, Button, Modal, Tooltip } from 'antd';
+import { ArrowLeftOutlined, BarChartOutlined, BookOutlined, CheckSquareOutlined, CodeOutlined, EyeOutlined, HistoryOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
@@ -15,11 +15,9 @@ import { useResourceSessionAdmission } from './useResourceSessionAdmission';
 import { useSessionApprovals } from '../../../hooks/useSessionApprovals';
 import SessionInfoPanel from './SessionInfoPanel';
 import ProjectKnowledgePanel from './ProjectKnowledgePanel';
-import SessionGoalPanel from './SessionGoalPanel';
-import ChatReviewPanel from './ChatReviewPanel';
-import MultiRunPanel from './MultiRunPanel';
 import SessionShellPanel from './SessionShellPanel';
 import SessionTodosPanel from './SessionTodosPanel';
+import TurnStatsPanel from './TurnStatsPanel';
 import ChatQuestionsDock from './ChatQuestionsDock';
 import { useChatQuestions } from '../../../hooks/useChatQuestions';
 import { useChatWork } from '../../../hooks/useChatWork';
@@ -182,11 +180,9 @@ const AiChat: React.FC = () => {
   const { isMobile } = useResponsive();
   const [sidebarVisible, setSidebarVisible] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
-  const [goalOpen, setGoalOpen] = useState(false);
-  const [reviewOpen, setReviewOpen] = useState(false);
-  const [multiRunOpen, setMultiRunOpen] = useState(false);
   const [shellOpen, setShellOpen] = useState(false);
   const [todosOpen, setTodosOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
   const [targetContext, setTargetContext] = useState<{
     epoch: number; status: 'loading' | 'ready' | 'invalid' | 'error'; label: string;
   } | null>(null);
@@ -609,40 +605,29 @@ const AiChat: React.FC = () => {
               <div className="workspace-context-title" style={{ color: chat.token.colorTextSecondary }}>{workspaceTitle}</div>
               <h1 className="workspace-conversation-title">{sessionTitle}</h1>
             </div>
-            <Dropdown trigger={['click']} placement="bottomRight" menu={{
-              items: [
-                { key: 'process', icon: <EyeOutlined />, disabled: !chat.currentSessionId || traceLoading,
-                  label: <span className="workspace-menu-label"><strong>{t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}</strong><small>工具调用、思考与执行记录</small></span> },
-                { type: 'divider' as const },
-                { key: 'todos', icon: <CheckSquareOutlined />, disabled: !chat.currentSessionId,
-                  label: <span className="workspace-menu-label"><strong>{t('workspace.sessionTodos.title', { defaultValue: '本会话任务' })}</strong><small>AI 当前这轮工作的短清单</small></span> },
-                { key: 'shell', icon: <CodeOutlined />, disabled: !chat.currentSessionId,
-                  label: <span className="workspace-menu-label"><strong>{t('workspace.shellHistory.title', { defaultValue: 'Shell 执行记录' })}</strong><small>本轮 AI 实际执行过的命令与结果</small></span> },
-                { key: 'knowledge', icon: <BookOutlined />,
-                  label: <span className="workspace-menu-label"><strong>{t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}</strong><small>AI 自动记录笔记、计划和待办；用户只读</small></span> },
-                { key: 'goal', icon: <AimOutlined />,
-                  label: <span className="workspace-menu-label"><strong>{t('workspace.goal.title', { defaultValue: '会话目标' })}</strong><small>持续推进与完成/受阻状态</small></span> },
-                { key: 'review', icon: <FileSearchOutlined />,
-                  label: <span className="workspace-menu-label"><strong>{t('workspace.review.title', { defaultValue: '核对结果' })}</strong><small>完成执行后核对证据与任务状态；普通聊天不需要</small></span> },
-                { key: 'multirun', icon: <BranchesOutlined />,
-                  label: <span className="workspace-menu-label"><strong>{t('workspace.multirun.title', { defaultValue: '多模型分析' })}</strong><small>多 lane 对照与 Fusion</small></span> },
-              ],
-              onClick: ({ key }) => {
-                if (key === 'process') void openSessionTrace();
-                else if (key === 'todos') setTodosOpen(true);
-                else if (key === 'shell') setShellOpen(true);
-                else if (key === 'knowledge') setKnowledgeOpen(true);
-                else if (key === 'goal') setGoalOpen(true);
-                else if (key === 'review') setReviewOpen(true);
-                else if (key === 'multirun') setMultiRunOpen(true);
-              },
-            }}>
-              <Button type="text" icon={<AppstoreOutlined />} style={{ marginInlineStart: 'auto' }}
-                aria-label={t('workspace.workspaceMenu', { defaultValue: '工作台' })}
-                title={t('workspace.workspaceMenu', { defaultValue: '工作台' })}>
-                {!isMobile && t('workspace.workspaceMenu', { defaultValue: '工作台' })}
-              </Button>
-            </Dropdown>
+
+            <div className="workspace-side-rail">
+              <Tooltip title={t('workspace.turnStats.title', { defaultValue: '轮次统计' })} placement="left">
+                <Button type="text" icon={<BarChartOutlined />} aria-label={t('workspace.turnStats.title', { defaultValue: '轮次统计' })}
+                  onClick={() => setStatsOpen(true)} />
+              </Tooltip>
+              <Tooltip title={t('workspace.sessionTodos.title', { defaultValue: '本会话任务' })} placement="left">
+                <Button type="text" icon={<CheckSquareOutlined />} aria-label={t('workspace.sessionTodos.title', { defaultValue: '本会话任务' })}
+                  disabled={!chat.currentSessionId} onClick={() => setTodosOpen(true)} />
+              </Tooltip>
+              <Tooltip title={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })} placement="left">
+                <Button type="text" icon={<BookOutlined />} aria-label={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}
+                  onClick={() => setKnowledgeOpen(true)} />
+              </Tooltip>
+              <Tooltip title={t('workspace.shellHistory.title', { defaultValue: 'Shell 执行记录' })} placement="left">
+                <Button type="text" icon={<CodeOutlined />} aria-label={t('workspace.shellHistory.title', { defaultValue: 'Shell 执行记录' })}
+                  disabled={!chat.currentSessionId} onClick={() => setShellOpen(true)} />
+              </Tooltip>
+              <Tooltip title={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })} placement="left">
+                <Button type="text" icon={<EyeOutlined />} aria-label={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}
+                  disabled={!chat.currentSessionId || traceLoading} onClick={() => { void openSessionTrace(); }} />
+              </Tooltip>
+            </div>
           </header>
         {(hasTargetQuery || activeTargetContext) && targetBlocked && (
           <Alert
@@ -808,14 +793,9 @@ const AiChat: React.FC = () => {
 
       <ProjectKnowledgePanel open={knowledgeOpen} onClose={() => setKnowledgeOpen(false)}
         workspaceClusterId={chat.activeWorkspaceClusterId ?? 0} />
-      <SessionGoalPanel open={goalOpen} onClose={() => setGoalOpen(false)} sessionId={chat.currentSessionId}
-        onRunStarted={() => { if (chat.currentSessionId) chat.handleSelectSession(chat.currentSessionId); }} />
-      <ChatReviewPanel open={reviewOpen} onClose={() => setReviewOpen(false)} sessionId={chat.currentSessionId} />
       <SessionShellPanel open={shellOpen} onClose={() => setShellOpen(false)} sessionId={chat.currentSessionId} />
       <SessionTodosPanel open={todosOpen} onClose={() => setTodosOpen(false)} sessionId={chat.currentSessionId} />
-      <MultiRunPanel open={multiRunOpen} onClose={() => setMultiRunOpen(false)}
-        workspaceClusterId={chat.activeWorkspaceClusterId}
-        onOpenSession={sessionId => { setMultiRunOpen(false); selectSessionFromUi(sessionId); }} />
+      <TurnStatsPanel open={statsOpen} onClose={() => setStatsOpen(false)} sessionId={chat.currentSessionId} />
 
       <ProcessModal
         visible={chat.processModalVisible}

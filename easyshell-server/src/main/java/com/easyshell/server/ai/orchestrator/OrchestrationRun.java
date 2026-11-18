@@ -23,6 +23,7 @@ public final class OrchestrationRun {
     private boolean failed;
     private boolean quiescent;
     private String response = "";
+    private long modelTimeMs;
     private final java.util.Map<String, TrustedWorkflowDraftResult> trustedToolResults = new java.util.LinkedHashMap<>();
 
     /** Application invocation identity; provider call IDs belong only to the model protocol. */
@@ -50,6 +51,8 @@ public final class OrchestrationRun {
     public synchronized String response() { return response; }
     public synchronized void response(String value) { if (!cancelled) response = value == null ? "" : value; }
     public synchronized void append(String value) { if (!cancelled) response += value; }
+    public synchronized void addModelTime(long elapsedMs) { if (elapsedMs > 0 && !cancelled) modelTimeMs += elapsedMs; }
+    public synchronized long modelTimeMs() { return modelTimeMs; }
     public synchronized boolean accept(Runnable update) {
         if (cancelled) return false;
         update.run();

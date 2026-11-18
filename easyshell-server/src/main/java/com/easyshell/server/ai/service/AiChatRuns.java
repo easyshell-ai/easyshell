@@ -29,9 +29,13 @@ public class AiChatRuns {
     private final ChatRunStore store;
     private final com.easyshell.server.ai.security.SensitiveDataFilter filter = new com.easyshell.server.ai.security.SensitiveDataFilter();
     private ChatNotificationService notifications;
+    private ChatRunStatsService stats;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setNotifications(ChatNotificationService notifications) { this.notifications = notifications; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setStats(ChatRunStatsService stats) { this.stats = stats; }
 
     /** Compatibility for isolated legacy unit tests only; Spring must use the required store constructor. */
     public AiChatRuns() { this.store = null; }
@@ -262,6 +266,12 @@ public class AiChatRuns {
         boolean dirty = true;
         boolean sourceSettled;
         Long assistantMessageId;
+        final long startedAtMs = System.currentTimeMillis();
+        Long firstTokenAtMs;
+        long finishedAtMs;
+        long toolTimeMs;
+        int steps;
+        final java.util.Map<String, Long> toolStarts = new java.util.HashMap<>();
 
         Run(String sessionId, Supplier<OrchestrationRun> lifetime) {
             this.id = UUID.randomUUID().toString();
@@ -297,6 +307,18 @@ public class AiChatRuns {
 
         synchronized void append(AgentEvent event) {
             if (finished) return;
+            if (event.getType() == AgentEvent.Type.CONTENT && event.getContent() != null
+                    && !event.getContent().isEmpty() && firstTokenAtMs == null) {
+                firstTokenAtMs = System.currentTimeMillis();
+            }
+            if (event.getType() == AgentEvent.Type.ITERATION_START) steps++;
+            String toolKey = event.getCallId() != null ? event.getCallId() : event.getToolName();
+            if (event.getType() == AgentEvent.Type.TOOL_CALL && toolKey != null) {
+                toolStarts.put(toolKey, System.currentTimeMillis());
+            } else if (event.getType() == AgentEvent.Type.TOOL_RESULT && toolKey != null) {
+                Long start = toolStarts.remove(toolKey);
+                if (start != null) toolTimeMs += Math.max(0, System.currentTimeMillis() - start);
+            }
             JsonNode frozen = json.valueToTree(filter.filterJson(json.convertValue(event, Object.class)));
             int size = frozen.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             long next = ++sequence;
@@ -360,11 +382,21 @@ public class AiChatRuns {
             status = "FAILED".equals(status) || "UNKNOWN".equals(status) ? status : terminal;
             if ("FAILED".equals(status) && error == null) error = "AI chat failed";
             finished = true;
+            finishedAtMs = System.currentTimeMillis();
             dirty = true;
             persistSafely();
             if (notifications != null) {
                 try { notifications.runFinished(sessionId, id, status); }
                 catch (RuntimeException ignored) { }
+            }
+            if (stats != null) {
+                try {
+                    OrchestrationRun execution = lifetime.get();
+                    Long firstTokenMs = firstTokenAtMs == null ? null : firstTokenAtMs - startedAtMs;
+                    Long modelTimeMs = execution == null ? null : execution.modelTimeMs();
+                    stats.record(id, sessionId, status, startedAtMs, finishedAtMs, firstTokenMs,
+                            modelTimeMs, toolTimeMs, steps);
+                } catch (RuntimeException ignored) { }
             }
         }
 

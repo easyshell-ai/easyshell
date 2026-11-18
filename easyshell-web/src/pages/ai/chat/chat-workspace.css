@@ -411,3 +411,17 @@
 .session-todo-row.is-done { opacity: .65; }
 .session-todo-icon { margin-top: 2px; flex-shrink: 0; color: var(--es-color-text-secondary); }
 .workspace-attachment-hint { width: 100%; color: var(--es-color-text-tertiary); font-size: 0.72rem; line-height: 1.4; }
+.turn-stats-head { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--es-color-text-secondary); font-size: 0.75rem; }
+.turn-stats-grid { display: flex; flex-direction: column; }
+.turn-stat-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--es-color-border-secondary); font-size: 0.82rem; }
+.turn-stat-row span { color: var(--es-color-text-secondary); }
+.turn-stat-row strong { font-variant-numeric: tabular-nums; font-weight: 600; }
+.workspace-side-rail { position: absolute; z-index: 12; top: 76px; right: 8px; display: flex; flex-direction: column; gap: 4px; padding: 5px; border: 1px solid var(--es-color-border-secondary); border-radius: 10px; background: var(--es-color-bg-container); box-shadow: 0 4px 16px rgba(0,0,0,.08); }
+.workspace-side-rail .ant-btn { width: 32px; min-width: 32px; height: 32px; padding: 0; }
+.workspace-messages-shell .ai-chat-messages { padding-right: 52px; }
+@media (max-width: 767px) {
+  .workspace-side-rail { top: 66px; right: 4px; padding: 3px; gap: 2px; }
+  .workspace-side-rail .ant-btn { width: 34px; min-width: 34px; height: 34px; }
+  .workspace-messages-shell .ai-chat-messages { padding-right: 46px; }
+}
+.ai-chat-main { position: relative; }

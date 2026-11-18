@@ -1330,12 +1330,16 @@ public class OrchestratorEngine {
                     throw storageFailure;
                 }
             };
+            long callStarted = System.currentTimeMillis();
             return runStream(() -> model.stream(prompt)).doOnNext(chunk -> {
                 var usage = chunk.getMetadata() == null ? null : chunk.getMetadata().getUsage();
                 if (usage != null && usage.getNativeUsage() != null) latest.set(usage);
             }).doOnComplete(() -> settle.accept(true))
                     .doOnError(error -> settle.accept(false))
-                    .doOnCancel(() -> settle.accept(false));
+                    .doOnCancel(() -> settle.accept(false))
+                    .doFinally(signal -> {
+                        if (lifetime != null) lifetime.addModelTime(System.currentTimeMillis() - callStarted);
+                    });
         });
     }
 
