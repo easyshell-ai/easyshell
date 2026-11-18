@@ -1305,8 +1305,8 @@ public class OrchestratorEngine {
     /** One compatibility retry after a provider returns a normal finish with no text/tool call. */
     private static Prompt emptyResponseRetryPrompt(Prompt prompt) {
         List<Message> messages = new ArrayList<>(prompt.getInstructions());
-        messages.add(new SystemMessage("The previous provider response was empty. Return a concise answer or a tool call now. "
-                + "Do not return empty text or an empty tool-call list."));
+        messages.add(new UserMessage("Compatibility retry: the previous provider response was empty. "
+                + "Return a concise answer or a tool call now. Do not return empty text or an empty tool-call list."));
         return new Prompt(messages, prompt.getOptions());
     }
 
