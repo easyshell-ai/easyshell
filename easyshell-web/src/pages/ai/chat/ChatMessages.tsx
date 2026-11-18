@@ -15,7 +15,7 @@ import type { AiToolCall, ExecutionPlan } from '../../../types';
 import type { MenuProps } from 'antd';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
-import type { ApprovalRequest, ProcessData } from './types';
+import type { ApprovalRequest, ProcessData, StreamSegment } from './types';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ChatQuestion } from '../../../api/questions';
 import { ChatQuestionsHistory } from './ChatQuestionsDock';
@@ -36,6 +36,7 @@ interface ChatMessagesProps {
   onRevertMessage?: (messageId: number) => void;
   onBranchMessage?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
   messages: ChatContextMessage[];
+  childSessions?: React.ReactNode;
   loading: boolean;
   processDataMap: Record<number, ProcessData>;
   streamingContent: string;
@@ -45,6 +46,7 @@ interface ChatMessagesProps {
   streamingAgent: string;
   streamingStepDescription: string;
   streamingToolCalls: AiToolCall[];
+  streamingSegments: StreamSegment[];
   isStreaming: boolean;
   pendingApprovals: ApprovalRequest[];
   approvalLoading: boolean;
@@ -107,10 +109,19 @@ const StreamingToolGroup: React.FC<{
 
 const actionIcon = (icon: React.ReactNode) => <span aria-hidden="true">{icon}</span>;
 
+const StreamingSegments: React.FC<{ segments: StreamSegment[]; results: Map<string, unknown> }> = ({ segments, results }) => <>
+  {segments.map((segment, index) => segment.kind === 'text'
+    ? segment.text.trim() ? <MarkdownContent key={`text-${index}`} content={maskChatSecrets(segment.text)} /> : null
+    : <ToolCallView key={`tool-${segment.call.toolCallId || index}`} active={segment.call.toolResult === undefined}
+        toolName={segment.call.toolName} toolArgs={maskChatSecrets(segment.call.toolArgs)}
+        toolResult={segment.call.toolResult === undefined ? undefined : maskChatSecrets(segment.call.toolResult)}
+        trustedWorkflowDraftResult={segment.call.toolCallId ? results.get(segment.call.toolCallId) : undefined} />)}
+</>;
+
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
-  messages, loading, streamingContent, streamingPlan, streamingStepIndex,
-  streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls,
+  messages, childSessions, loading, streamingContent, streamingPlan, streamingStepIndex,
+  streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls, streamingSegments,
   pendingApprovals, approvalLoading, planConfirmationStatus, reviewResult, parallelProgress,
   planConfirmLoading, currentSessionId, questionHistory = [], messagesEndRef, userScrolledUp,
   onMessagesScroll, onForceScrollToBottom, onCopyMessage, onSuggestedPrompt,
@@ -225,6 +236,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   </article>;
               return <Dropdown key={msg.id} menu={menu} trigger={['contextMenu']} placement="bottomLeft">{article}</Dropdown>;
             })}
+            {childSessions}
             {!!questionHistory.length && <ChatQuestionsHistory questions={questionHistory} currentSessionId={currentSessionId} />}
             {loading && (
               <div className="workspace-message workspace-message-body" aria-busy="true">
@@ -233,18 +245,22 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   <PlanCard plan={streamingPlan} currentStepIndex={streamingStepIndex} sessionId={currentSessionId} confirmationStatus={planConfirmationStatus} onConfirm={onConfirmPlan} onReject={onRejectPlan} confirmLoading={planConfirmLoading} checkpointSteps={checkpointSteps} onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint} checkpointLoading={checkpointLoading} />
                 ) : <ExecutionPlanView plan={streamingPlan} currentStepIndex={streamingStepIndex} />)}
                 <AgentStatusHeader agent={streamingAgent} stepDescription={maskChatSecrets(streamingStepDescription)} />
-                 <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} />
                 {parallelProgress.length > 0 && <ParallelTaskPanel groups={parallelProgress} />}
                 {reviewResult && <ReviewResultCard content={maskChatSecrets(reviewResult)} />}
                 {pendingApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval} onApprove={onApprove} onReject={onReject} loading={approvalLoading} />)}
-                {streamingContent ? <MarkdownContent content={maskChatSecrets(streamingContent)} /> : (
-                  !streamingPlan && streamingThinkingLog.length === 0 && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: token.colorTextSecondary }}>
-                      <span>{t('ai.chat.thinking')}</span>
-                      <div className="typing-dots" aria-hidden="true"><span /><span /><span /></div>
-                    </div>
-                  )
-                )}
+                {streamingSegments.length > 0
+                  ? <StreamingSegments segments={streamingSegments} results={streamingResults} />
+                  : <>
+                    <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} />
+                    {streamingContent ? <MarkdownContent content={maskChatSecrets(streamingContent)} /> : (
+                      !streamingPlan && streamingThinkingLog.length === 0 && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: token.colorTextSecondary }}>
+                          <span>{t('ai.chat.thinking')}</span>
+                          <div className="typing-dots" aria-hidden="true"><span /><span /><span /></div>
+                        </div>
+                      )
+                    )}
+                  </>}
               </div>
             )}
             {!loading && pendingApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval} onApprove={onApprove} onReject={onReject} loading={approvalLoading} />)}

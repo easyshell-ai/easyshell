@@ -654,6 +654,9 @@ const AiChat: React.FC = () => {
           onRevertMessage={messageId => prepareContextAction('revert', messageId)}
           onBranchMessage={(messageId, boundary) => prepareContextAction('fork', messageId, boundary)}
           messages={!chat.loading && !chat.isStreaming && activeContext ? activeContext.activeMessages : chat.messages}
+          childSessions={<ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId}
+            running={chat.isStreaming} workspaceStatus={currentWorkspaceStatus?.snapshot}
+            onOpenSession={selectSessionFromUi} />}
           loading={chat.loading}
           processDataMap={chat.processDataMap}
           streamingContent={chat.streamingContent}
@@ -663,6 +666,7 @@ const AiChat: React.FC = () => {
           streamingAgent={chat.streamingAgent}
           streamingStepDescription={chat.streamingStepDescription}
           streamingToolCalls={chat.streamingToolCalls}
+          streamingSegments={chat.streamingSegments}
           isStreaming={chat.isStreaming}
           pendingApprovals={mergedApprovals}
           approvalLoading={chat.approvalLoading || sessionApprovals.loading}
@@ -697,12 +701,6 @@ const AiChat: React.FC = () => {
           onRejectCheckpoint={(...args) => { if (canUseLegacyActions()) chat.handleRejectCheckpoint(...args); }}
           checkpointLoading={chat.checkpointLoading}
         />
-        <div style={{ padding: '0 16px 8px' }}>
-          <ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId}
-            running={chat.isStreaming} workspaceStatus={currentWorkspaceStatus?.snapshot}
-            onOpenSession={selectSessionFromUi} />
-        </div>
-
         <ChatQuestionsDock questions={chatQuestions.questions} currentSessionId={chat.currentSessionId}
           answering={chatQuestions.answering} onDecide={chatQuestions.decide} />
         {childReadOnly ? <div className="workspace-input" style={{ padding: 16 }}>

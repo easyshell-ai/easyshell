@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Spin, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { getChatTrace } from '../../../api/ai';
+import { getChatTrace, getChildChatSessions } from '../../../api/ai';
 import { getSessionApprovalHistory, type ApprovalHistoryItem } from '../../../api/sessionApprovals';
 import { getSessionEpoch } from '../../../api/request';
 import type { SessionApproval } from '../../../api/ai';
 import type { ChatTraceEntry } from '../../../types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
-interface ShellRow { id: number; command: string; status: string; taskId?: string; }
+interface ShellRow { id: number; command: string; status: string; taskId?: string; source?: string; }
 
 function parseCommand(value?: string): string {
   if (!value) return '';
@@ -49,38 +49,51 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
   const { t } = useTranslation();
   const [rows, setRows] = useState<ShellRow[]>([]);
   const [history, setHistory] = useState<ApprovalHistoryItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
-    if (!sessionId) { setRows([]); setHistory([]); return; }
-    setLoading(true);
+    if (!sessionId) { setRows([]); setHistory([]); setLoading(false); return; }
     const epoch = getSessionEpoch();
     try {
-      const [trace, approvalHistory] = await Promise.all([
-        getChatTrace(sessionId), getSessionApprovalHistory(sessionId),
+      const [children, approvalHistory] = await Promise.all([
+        getChildChatSessions(sessionId), getSessionApprovalHistory(sessionId),
       ]);
       if (epoch !== getSessionEpoch()) return;
-      const entries: ChatTraceEntry[] = trace.code === 200 ? (trace.data || []) : [];
-      const results = new Map<string, string>();
-      for (const entry of entries) {
-        if (entry.toolResult && entry.iteration != null) results.set(`${entry.iteration}:${entry.toolName}`, entry.toolResult);
+      const childSessions = children.code === 200 ? (children.data || []) : [];
+      const traces = await Promise.all([
+        { sessionId, label: '' },
+        ...childSessions.map(child => ({ sessionId: child.id, label: child.agentName || child.title || child.id })),
+      ].map(async source => ({ ...source, response: await getChatTrace(source.sessionId) })));
+      if (epoch !== getSessionEpoch()) return;
+      const allRows: ShellRow[] = [];
+      for (const trace of traces) {
+        const entries: ChatTraceEntry[] = trace.response.code === 200 ? (trace.response.data || []) : [];
+        const results = new Map<string, string>();
+        for (const entry of entries) {
+          if (entry.toolResult && entry.iteration != null) results.set(`${entry.iteration}:${entry.toolName}`, entry.toolResult);
+        }
+        const source = trace.label || entries.find(entry => entry.agentName)?.agentName || '';
+        allRows.push(...entries.flatMap(entry => {
+          if (entry.role !== 'tool_call' || entry.toolName !== 'executeScript') return [];
+          const command = parseCommand(entry.toolArgs);
+          if (!command) return [];
+          const parsed = parseStatus(results.get(`${entry.iteration}:${entry.toolName}`));
+          return [{ id: entry.id, command, status: parsed.status, taskId: parsed.taskId, source }];
+        }));
       }
-      setRows(entries.flatMap(entry => {
-        if (entry.role !== 'tool_call' || entry.toolName !== 'executeScript') return [];
-        const command = parseCommand(entry.toolArgs);
-        if (!command) return [];
-        const parsed = parseStatus(results.get(`${entry.iteration}:${entry.toolName}`));
-        return [{ id: entry.id, command, status: parsed.status, taskId: parsed.taskId }];
-      }).slice(-100).reverse());
+      setRows(allRows.sort((a, b) => a.id - b.id).slice(-100).reverse());
       setHistory(approvalHistory.code === 200 ? (approvalHistory.data || []) : []);
-      setFailed(trace.code !== 200 || approvalHistory.code !== 200);
+      setFailed(children.code !== 200 || approvalHistory.code !== 200 || traces.some(trace => trace.response.code !== 200));
     } catch {
-      if (epoch === getSessionEpoch()) { setRows([]); setHistory([]); setFailed(true); }
+      if (epoch === getSessionEpoch()) setFailed(true);
     } finally { if (epoch === getSessionEpoch()) setLoading(false); }
   }, [sessionId]);
 
   useEffect(() => {
+    setLoading(true);
+    setRows([]);
+    setHistory([]);
     void load();
     const timer = window.setInterval(() => { void load(); }, 8000);
     return () => window.clearInterval(timer);
@@ -135,6 +148,7 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
             <div className="workspace-shell-meta">
               <span className="workspace-shell-status" data-state={row.status === 'SUCCESS' ? 'done' : row.status === 'FAILED' ? 'failed' : 'pending'} />
               <span>{row.status}</span>
+              {row.source && <span className="workspace-shell-source">{maskChatSecrets(row.source)}</span>}
             </div>
             <pre className="workspace-shell-command">{maskChatSecrets(row.command)}</pre>
           </div>)}</div>}

@@ -15,7 +15,7 @@ function props(): React.ComponentProps<typeof ChatMessages> {
       { id: 2, sessionId: 'source', role: 'assistant', content: 'done', createdAt: '' },
     ], loading: false, processDataMap: {}, streamingContent: '', streamingPlan: null,
     streamingStepIndex: 0, streamingThinkingLog: [], streamingAgent: '', streamingStepDescription: '',
-    streamingToolCalls: [], isStreaming: false, pendingApprovals: [], approvalLoading: false,
+    streamingToolCalls: [], streamingSegments: [], isStreaming: false, pendingApprovals: [], approvalLoading: false,
     parallelProgress: [], currentSessionId: 'source', messagesEndRef: React.createRef(), userScrolledUp: false,
     onMessagesScroll: vi.fn(), onForceScrollToBottom: vi.fn(), onCopyMessage: vi.fn(), onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),

@@ -1033,6 +1033,10 @@ public class OrchestratorEngine {
                     .toolCalls(toolCalls)
                     .build();
             messages.add(assistantMsg);
+            if (context != null) {
+                persistIterationMessage(context.sessionId(), iteration, "assistant",
+                        iterText.toString(), null, null, null, agent.getName(), null);
+            }
 
             List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
             for (AssistantMessage.ToolCall tc : toolCalls) {
@@ -1048,11 +1052,20 @@ public class OrchestratorEngine {
 
                 String invocationId = run == null ? java.util.UUID.randomUUID().toString() : run.newToolInvocationId();
                 events.accept(AgentEvent.toolCall(tc.name(), tc.arguments(), agent.getName(), invocationId));
+                if (context != null) {
+                    persistIterationMessage(context.sessionId(), iteration, "tool_call",
+                            null, tc.name(), tc.arguments(), null, agent.getName(), null);
+                }
+                long toolStarted = System.currentTimeMillis();
                 try {
                     String toolResult = run == null ? com.easyshell.server.ai.tool.scope.ServerToolInvocation.call(invocationId, () -> callback.call(tc.arguments()))
                             : run.call(() -> com.easyshell.server.ai.tool.scope.ServerToolInvocation.call(invocationId, () -> callback.call(tc.arguments())));
                     if (isRunCancelled()) break;
                     events.accept(AgentEvent.toolResult(callback, toolResult, invocationId, agent.getName()));
+                    if (context != null) {
+                        persistIterationMessage(context.sessionId(), iteration, "tool_result",
+                                null, tc.name(), null, toolResult, agent.getName(), System.currentTimeMillis() - toolStarted);
+                    }
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), toolResult != null ? toolResult : ""));
                     consecutiveErrors = 0;
                 } catch (Exception e) {
@@ -1060,6 +1073,11 @@ public class OrchestratorEngine {
                     AgentEvent failed = AgentEvent.toolResult(tc.name(), "Delegated tool failed", agent.getName());
                     failed.setCallId(invocationId);
                     events.accept(failed);
+                    if (context != null) {
+                        persistIterationMessage(context.sessionId(), iteration, "tool_result",
+                                null, tc.name(), null, "Delegated tool failed", agent.getName(),
+                                System.currentTimeMillis() - toolStarted);
+                    }
                     toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), "Error: " + e.getMessage()));
                     consecutiveErrors++;
                 }

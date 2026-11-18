@@ -16,11 +16,10 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
 }) {
   const { t } = useTranslation();
   const [items, setItems] = useState<KnowledgeItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
     if (!sessionId) { setItems([]); return; }
-    setLoading(true);
     try {
       const response = await getSessionProjectKnowledge(sessionId);
       if (response.code === 200) setItems(response.data || []);
@@ -31,6 +30,7 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
 
   useEffect(() => {
     if (!active || !sessionId) return;
+    setLoading(true);
     void refresh();
     const timer = window.setInterval(() => { void refresh(); }, 10000);
     return () => window.clearInterval(timer);

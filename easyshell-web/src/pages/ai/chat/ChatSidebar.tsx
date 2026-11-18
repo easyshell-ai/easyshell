@@ -47,6 +47,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const [searchResults, setSearchResults] = useState<ChatSessionSearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchFailed, setSearchFailed] = useState(false);
+  const [expandedChildren, setExpandedChildren] = useState<Set<string>>(() => new Set());
   const [renameTarget, setRenameTarget] = useState<AiChatSession | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -116,9 +117,19 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
       message.error(t('workspace.exportFailed'));
     }
   };
-  const matches = (session: AiChatSession) => maskChatSecrets(session.title).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase());
   const statuses = new Map(workspaceStatus?.sessions.map(status => [status.sessionId, status]));
   const isChild = (session: AiChatSession) => !!(session.parentSessionId || statuses.get(session.id)?.parentSessionId);
+  const childrenByParent = new Map<string, AiChatSession[]>();
+  for (const session of sessions) {
+    const parentId = session.parentSessionId || statuses.get(session.id)?.parentSessionId;
+    if (!session.archivedAt && parentId) childrenByParent.set(parentId, [...(childrenByParent.get(parentId) || []), session]);
+  }
+  const toggleChildren = (sessionId: string) => setExpandedChildren(previous => {
+    const next = new Set(previous);
+    if (next.has(sessionId)) next.delete(sessionId); else next.add(sessionId);
+    return next;
+  });
+
   const roots = sessions.filter(session => !isChild(session));
   const activeRoots = roots.filter(session => !session.archivedAt);
   const archivedRoots = roots.filter(session => !!session.archivedAt);
@@ -138,12 +149,12 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     return status ? status.active === true : runningSessionIds.includes(session.id);
   };
   // Children stay reachable from the transcript's child panel, never as ordinary project roots.
-  const visibleRecentSessions = recentSessions.filter(matches);
-  const runningSessions = activeRoots.filter(isRunning).filter(matches);
+  const visibleRecentSessions = recentSessions;
+  const runningSessions = activeRoots.filter(isRunning);
   const runningSet = new Set(runningSessions.map(session => session.id));
   const idleRecentSessions = visibleRecentSessions.filter(session => !isRunning(session));
   const recentPage = limited('recent', idleRecentSessions);
-  const renderSession = (session: AiChatSession, archived = false) => {
+  const renderSession = (session: AiChatSession, archived = false, depth = 0): React.ReactNode => {
     const status = statuses.get(session.id);
     const work = workStates?.[session.id];
     const running = isRunning(session);
@@ -152,8 +163,17 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const unread = session.id === currentSessionId ? 0 : (work?.aggregateUnreadCount ?? 0);
     const failed = session.id === currentSessionId ? 0 : (work?.aggregateFailedRunCount ?? 0);
     const hasUpdate = unread > 0 || failed > 0;
-    return (
-    <div key={session.id} className="workspace-session" style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius }}>
+    const childSessions = childrenByParent.get(session.id) || [];
+    const expanded = expandedChildren.has(session.id);
+    return <React.Fragment key={session.id}>
+    <div className={`workspace-session${depth > 0 ? ' is-child' : ''}`} style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius, marginLeft: depth > 0 ? 12 : undefined }}>
+      {childSessions.length > 0
+        ? <button type="button" className="workspace-child-toggle" aria-expanded={expanded}
+            aria-label={t('workspace.toggleChildSessions', { defaultValue: '展开子会话' })}
+            onClick={() => toggleChildren(session.id)}>
+            <CaretRightOutlined rotate={expanded ? 90 : 0} />
+          </button>
+        : <span className="workspace-child-toggle-spacer" aria-hidden="true" />}
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
         <span className="workspace-session-title">{maskChatSecrets(session.title)}</span>{' '}
         {running && <span className="workspace-session-running" title={t('workspace.runStatus.RUNNING')}>
@@ -162,6 +182,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </span>}
         {hasUpdate && <span className="workspace-update-dot" role="img"
           aria-label={t('workspace.recentUpdate', { defaultValue: '最近有更新' })} />}
+        {depth > 0 && session.agentName && <span className="workspace-session-child-agent">{maskChatSecrets(session.agentName)}</span>}
       </button>
       <Dropdown trigger={['click']} menu={{ items: archived ? [
         { key: 'restore', label: t('workspace.restoreArchived'), onClick: () => onUpdateSession?.(session.id, { archived: false }) },
@@ -179,19 +200,20 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         <Tooltip title={t('common.delete')}><Button type="text" size="small" aria-label={t('common.delete')} icon={<DeleteOutlined />} className="workspace-session-delete" style={{ color: token.colorTextTertiary }} /></Tooltip>
       </Popconfirm>
     </div>
-  );
+    {expanded && childSessions.map(child => renderSession(child, archived, depth + 1))}
+  </React.Fragment>;
   };
   const sessionGroups = (groups ?? [{ key: 'global', title: t('workspace.globalSessions'), sessions: roots }])
     .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt
       && !recentSet.has(session.id) && !runningSet.has(session.id)) }));
   const allProjects = sessionGroups.filter(group => group.key !== 'global');
-  const projects = allProjects.map(group => ({ ...group, filtered: group.sessions.filter(matches) }))
-    .filter(group => !search.trim() || group.filtered.length > 0 || !!group.onSelect);
+  const projects = allProjects.map(group => ({ ...group, filtered: group.sessions }))
+    .filter(group => group.filtered.length > 0 || !!group.onSelect);
   const globalGroup = sessionGroups.find(group => group.key === 'global');
-  const globalFiltered = (globalGroup?.sessions || []).filter(matches);
-  const projectCount = allProjects.reduce((sum, group) => sum + group.sessions.filter(matches).length, 0);
+  const globalFiltered = globalGroup?.sessions || [];
+  const projectCount = allProjects.reduce((sum, group) => sum + group.sessions.length, 0);
   const renderGroup = (group: typeof allProjects[number] & { filtered?: typeof roots }) => {
-    const filtered = group.filtered ?? group.sessions.filter(matches);
+    const filtered = group.filtered ?? group.sessions;
     const page = limited(group.key, filtered);
     return <section key={group.key} className="workspace-project" aria-label={group.title}>
       {group.onSelect && <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
@@ -204,9 +226,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, [group.key]: (prev[group.key] ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
           {t('workspace.loadMore')}
         </Button>}
-        {filtered.length === 0 && search.trim() && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
-          {t('workspace.noMatchingSessions')}
-        </div>}
+
       </div>
     </section>;
   };
@@ -235,13 +255,13 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           </div>
         </section>}
         {idleRecentSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.inProgress')}>
-          <button type="button" className="workspace-section-toggle" aria-expanded={sections.recent || !!search.trim()}
+          <button type="button" className="workspace-section-toggle" aria-expanded={sections.recent}
             onClick={() => toggleSection('recent')}>
-            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.recent || !!search.trim() ? 90 : 0} />
+            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.recent ? 90 : 0} />
             <span>{t('workspace.inProgress')}</span>
             <Tag>{idleRecentSessions.length}</Tag>
           </button>
-          {(sections.recent || !!search.trim()) && <div className="workspace-sidebar-section-body">
+          {sections.recent && <div className="workspace-sidebar-section-body">
             {recentPage.visible.map(session => renderSession(session))}
             {recentPage.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, recent: (prev.recent ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
               {t('workspace.loadMore')}
@@ -249,13 +269,13 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           </div>}
         </section>}
         {(projects.length > 0 || !!children) && <section className="workspace-sidebar-section" aria-label={t('workspace.projects', { defaultValue: '项目' })}>
-          <button type="button" className="workspace-section-toggle" aria-expanded={sections.projects || !!search.trim()}
+          <button type="button" className="workspace-section-toggle" aria-expanded={sections.projects}
             onClick={() => toggleSection('projects')}>
-            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.projects || !!search.trim() ? 90 : 0} />
+            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.projects ? 90 : 0} />
             <span>{t('workspace.projects', { defaultValue: '项目' })}</span>
             <Tag>{projectCount}</Tag>
           </button>
-          {(sections.projects || !!search.trim()) && <div className="workspace-sidebar-section-body">
+          {sections.projects && <div className="workspace-sidebar-section-body">
             {children}
             {workspaceStatusState === 'error' && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}
             {loadingSessions ? (
@@ -263,14 +283,14 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
             ) : projects.map(group => renderGroup(group))}
           </div>}
         </section>}
-        {globalGroup && (globalFiltered.length > 0 || !!search.trim()) && <section className="workspace-sidebar-section" aria-label={t('workspace.globalSessions', { defaultValue: '全局会话' })}>
-          <button type="button" className="workspace-section-toggle" aria-expanded={sections.global || !!search.trim()}
+        {globalGroup && globalFiltered.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.globalSessions', { defaultValue: '全局会话' })}>
+          <button type="button" className="workspace-section-toggle" aria-expanded={sections.global}
             onClick={() => toggleSection('global')}>
-            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.global || !!search.trim() ? 90 : 0} />
+            <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.global ? 90 : 0} />
             <span>{t('workspace.globalSessions', { defaultValue: '全局会话' })}</span>
             <Tag>{globalFiltered.length}</Tag>
           </button>
-          {(sections.global || !!search.trim()) && <div className="workspace-sidebar-section-body">
+          {sections.global && <div className="workspace-sidebar-section-body">
             {loadingSessions ? (
               <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
             ) : <>
@@ -279,15 +299,15 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
                 {t('workspace.loadMore')}
               </Button>}
               {globalFiltered.length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
-                {search.trim() ? t('workspace.noMatchingSessions') : t('chat.noConversations')}
+                {t('chat.noConversations')}
               </div>}
             </>}
           </div>}
         </section>}
-        {archivedRoots.filter(matches).length > 0 && <section className="workspace-project" aria-label={t('workspace.archived')}>
+        {archivedRoots.length > 0 && <section className="workspace-project" aria-label={t('workspace.archived')}>
           <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.archived')}</div>
           {(() => {
-            const filtered = archivedRoots.filter(matches);
+            const filtered = archivedRoots;
             const page = limited('archived', filtered);
             return <>
               {page.visible.map(session => renderSession(session, true))}
@@ -297,7 +317,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
             </>;
           })()}
         </section>}
-        {!loadingSessions && search.trim() && !roots.some(matches) && <Empty description={t('workspace.noMatchingSessions')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+
       </div>
       <Modal open={searchOpen} title={t('workspace.searchTitle', { defaultValue: '搜索会话' })}
         footer={null} width={620} onCancel={closeSearch} destroyOnHidden>

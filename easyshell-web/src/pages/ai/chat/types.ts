@@ -16,6 +16,10 @@ export interface ProcessData {
   toolResults?: WorkflowDraftResultEnvelope[];
 }
 
+export type StreamSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'tool'; call: AiToolCall };
+
 export interface ActiveStreamState {
   runId?: string;
   assistantMessageId?: number | null;
@@ -25,6 +29,7 @@ export interface ActiveStreamState {
   plan: ExecutionPlan | null;
   thinkingLog: string[];
   toolCalls: AiToolCall[];
+  segments: StreamSegment[];
   agent: string;
   stepDescription: string;
   stepIndex: number;

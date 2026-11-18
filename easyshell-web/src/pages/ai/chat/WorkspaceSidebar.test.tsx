@@ -116,6 +116,15 @@ it('expands the recent conversation list beyond the first five', () => {
   expect(within(recent).getAllByRole('button', { name: /Recent \d/ })).toHaveLength(7);
 });
 
+it('expands a delegated child session under its parent in the sidebar', () => {
+  const input = props();
+  input.sessions.push({ ...input.sessions[1], id: 'child', parentSessionId: 'direct', title: 'Delegated task', agentName: 'operations' });
+  render(<WorkspaceSidebar {...input} />);
+  expect(screen.queryByRole('button', { name: 'Delegated task' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '展开子会话' }));
+  expect(screen.getByRole('button', { name: /Delegated task/ })).toBeTruthy();
+});
+
 it('allows an empty cluster to be selected as a workspace', () => {
   const input = props();
   input.targetTreeData[0].children = [];

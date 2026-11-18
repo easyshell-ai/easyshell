@@ -14,7 +14,7 @@ import { getClusterList, getClusterDetail } from '../api/cluster';
 import { getHostList } from '../api/host';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import type { AiChatSession, AiChatMessage, AiToolCall, ClusterDetailVO, Agent, AgentEvent, ExecutionPlan } from '../types';
-import type { ApprovalRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot } from '../pages/ai/chat/types';
+import type { ApprovalRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot, StreamSegment } from '../pages/ai/chat/types';
 import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/ai/chat/workflowToolResult';
 
 // Client-written processData is presentation only: explicitly project legacy fields.
@@ -245,6 +245,7 @@ export function useAiChat(options?: {
   const [streamingAgent, setStreamingAgent] = useState('');
   const [streamingStepDescription, setStreamingStepDescription] = useState('');
   const [streamingToolCalls, setStreamingToolCalls] = useState<AiToolCall[]>([]);
+  const [streamingSegments, setStreamingSegments] = useState<StreamSegment[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalLoading, setApprovalLoading] = useState(false);
@@ -396,6 +397,7 @@ export function useAiChat(options?: {
     setStreamingAgent(activeStream.agent);
     setStreamingStepDescription(activeStream.stepDescription);
     setStreamingToolCalls([...activeStream.toolCalls]);
+    setStreamingSegments([...activeStream.segments]);
     setIsStreaming(true);
     setLoading(true);
     setPendingApprovals([...activeStream.pendingApprovals]);
@@ -422,6 +424,7 @@ export function useAiChat(options?: {
         setStreamingPlan(null);
         setStreamingThinkingLog([]);
         setStreamingToolCalls([]);
+        setStreamingSegments([]);
         setPendingApprovals([]);
         setCheckpointSteps(new Set());
         setApprovalLoading(false);
@@ -440,6 +443,7 @@ export function useAiChat(options?: {
       setStreamingPlan(activeStream.plan);
       setStreamingStepIndex(activeStream.stepIndex);
       setStreamingThinkingLog([...activeStream.thinkingLog]);
+      setStreamingSegments([...activeStream.segments]);
       setStreamingAgent(activeStream.agent);
       setStreamingStepDescription(activeStream.stepDescription);
       setStreamingToolCalls([...activeStream.toolCalls]);
@@ -717,6 +721,7 @@ export function useAiChat(options?: {
     setStreamingAgent('');
     setStreamingStepDescription('');
     setStreamingToolCalls([]);
+    setStreamingSegments([]);
     setPendingApprovals([]);
     setApprovalLoading(false);
     userScrolledUpRef.current = false;
@@ -1025,6 +1030,7 @@ export function useAiChat(options?: {
     setStreamingAgent('');
     setStreamingStepDescription('');
     setStreamingToolCalls([]);
+    setStreamingSegments([]);
     setPendingApprovals([]);
 
     setPlanId(undefined);
@@ -1063,6 +1069,7 @@ export function useAiChat(options?: {
       plan: null,
       thinkingLog: [],
       toolCalls: [],
+      segments: [],
       agent: '',
       stepDescription: '',
       stepIndex: -1,
@@ -1094,6 +1101,14 @@ export function useAiChat(options?: {
         // Finalization may have persisted the assistant while the run still owns
         // cleanup. Observe its terminal waterline without replaying presentation/actions.
         if (event.type !== 'SESSION' && hasPersistedRunMessage(singletonState)) return;
+        const appendTextSegment = (value?: string) => {
+          if (!value) return;
+          const segments = singletonState.segments;
+          const last = segments[segments.length - 1];
+          singletonState.segments = last?.kind === 'text'
+            ? [...segments.slice(0, -1), { kind: 'text', text: last.text + value }]
+            : [...segments, { kind: 'text', text: value }];
+        };
         switch (event.type) {
           case 'SESSION':
             if (event.sessionId) {
@@ -1140,7 +1155,7 @@ export function useAiChat(options?: {
             const toolCallId = event.callId ?? event.toolCallId ?? event.metadata?.callId;
             const newCall: AiToolCall = { toolCallId, toolName: event.toolName || '', toolArgs: event.toolArgs || '' };
             singletonState.toolCalls = [...singletonState.toolCalls, newCall];
-
+            singletonState.segments = [...singletonState.segments, { kind: 'tool', call: newCall }];
             break;
           }
           case 'TOOL_RESULT': {
@@ -1161,11 +1176,21 @@ export function useAiChat(options?: {
               const realIdx = singletonState.toolCalls.length - 1 - ridx;
               singletonState.toolCalls = singletonState.toolCalls.map((tc, i) => i === realIdx ? { ...tc, toolResult: event.toolResult } : tc);
             }
+            singletonState.segments = singletonState.segments.map(segment => {
+              if (segment.kind !== 'tool') return segment;
+              const match = toolCallId !== undefined
+                ? segment.call.toolCallId === toolCallId
+                : segment.call.toolCallId === undefined && segment.call.toolName === event.toolName
+                  && segment.call.toolResult === undefined;
+              return match ? { ...segment, call: { ...segment.call, toolResult: event.toolResult } } : segment;
+            });
             break;
           }
           case 'CONTENT':
-            if (!hasPersistedRunMessage(singletonState)) singletonState.content += (event.content || '');
-
+            if (!hasPersistedRunMessage(singletonState)) {
+              singletonState.content += (event.content || '');
+              appendTextSegment(event.content);
+            }
             break;
           case 'STEP_COMPLETE':
             singletonState.agent = '';
@@ -1256,7 +1281,7 @@ export function useAiChat(options?: {
           case 'PLAN_SUMMARY':
             if (event.content && !hasPersistedRunMessage(singletonState)) {
               singletonState.content += event.content;
-
+              appendTextSegment(event.content);
             }
             if (event.plan) {
               singletonState.plan = event.plan;
@@ -1768,7 +1793,7 @@ export function useAiChat(options?: {
     targetPreferencesLoading: !!currentSessionId && !targetPreferencesLoaded,
     streamingContent, streamingPlan, streamingStepIndex,
     streamingThinkingLog, streamingAgent, streamingStepDescription,
-    streamingToolCalls, isStreaming, pendingApprovals, approvalLoading,
+    streamingToolCalls, streamingSegments, isStreaming, pendingApprovals, approvalLoading,
     planConfirmationStatus, reviewResult, parallelProgress, planConfirmLoading,
     processDataMap, processModalVisible, setProcessModalVisible,
     viewingProcessMsgId, setViewingProcessMsgId,

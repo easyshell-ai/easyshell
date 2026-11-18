@@ -71,7 +71,7 @@ public class DelegateTaskTool {
         return scoped;
     }
 
-    @Tool(description = "按需委派任务给 expert（分析协调）、operations（资源运维）或 security（安全审查）。三个槽位能力相同，均可主可子，子任务可继续委派。继承当前资源范围与风险门禁；简单查询直接处理。异步返回 childSessionId/runId，使用 getTaskResult(runId) 读取结果。")
+    @Tool(description = "按需委派任务给 expert（分析协调）、operations（资源运维）或 security（安全审查）。三个槽位能力相同，均可主可子，子任务可继续委派。继承当前资源范围与风险门禁；简单查询直接处理。异步返回 childSessionId/runId，使用 getTaskResult(runId) 读取结果。返回 JSON 的 status/content 是最终权威结果；只有 FAILED/CANCELLED 才表示失败，不要把中间进度或部分文本描述为失败或中断。")
     public String delegateTask(
             @ToolParam(description = "正式Agent槽位：expert / operations / security") String agentType,
             @ToolParam(description = "任务描述（简要说明）") String description,

@@ -50,13 +50,11 @@ describe('child session list boundaries', () => {
     expect(calls.map(call => [call.method, call.url])).toEqual([['get', '/v1/ai/chat/sessions']]);
   });
 
-  it('keeps children in a collapsed section and opens the main conversation on click', async () => {
+  it('shows children in one line and opens the main conversation on click', async () => {
     const open = vi.fn();
     render(view(open));
-    const heading = await screen.findByText('子 Agent 任务');
-    expect(screen.queryByRole('button', { name: /Task child/ })).toBeNull();
-    fireEvent.click(heading);
-    const child = await screen.findByRole('button', { name: /Task child.*Agent child/ });
+    expect(await screen.findByText('子 Agent 任务')).toBeTruthy();
+    const child = await screen.findByRole('button', { name: /Agent child.*Working/ });
     expect(screen.queryByRole('button', { name: /Task other/ })).toBeNull();
     expect(screen.getAllByText('Working').length).toBeGreaterThan(0);
     fireEvent.click(child);
@@ -64,14 +62,14 @@ describe('child session list boundaries', () => {
     expect(calls.every(call => call.method === 'get')).toBe(true);
   });
 
-  it('hides completed children while their parent message keeps the delegation result', async () => {
+  it('shows completed children with their final status', async () => {
     const completed = { ...workspaceStatus, sessions: [status('child'), status('late-child')]
       .map(item => ({ ...item, active: false, finalized: true, runStatus: 'COMPLETED' as const, aggregateRunStatus: 'COMPLETED' as const })) };
     render(<ConfigProvider theme={{ token: { motion: false } }}>
       <ChildSessionsPanel parentSessionId="parent" workspaceStatus={completed} onOpenSession={vi.fn()} />
     </ConfigProvider>);
-    await act(async () => {});
-    expect(screen.queryByText('子 Agent 任务')).toBeNull();
+    expect(await screen.findByText('子 Agent 任务')).toBeTruthy();
+    expect(screen.getAllByText('Completed').length).toBeGreaterThan(0);
   });
 
   it('renders nothing without a parent or children', async () => {
@@ -94,8 +92,7 @@ describe('child session list boundaries', () => {
     added = true;
     await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
     expect(screen.getByText('子 Agent 任务')).toBeTruthy();
-    fireEvent.click(screen.getByText('子 Agent 任务'));
-    expect(screen.getByRole('button', { name: /Task late-child.*Agent late-child/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Agent late-child/ })).toBeTruthy();
     expect(calls.filter(call => call.url === '/v1/ai/chat/sessions')).toHaveLength(2);
     expect(calls.every(call => call.method === 'get')).toBe(true);
   });

@@ -22,7 +22,7 @@
 .workspace-input.ai-chat-input-wrapper { padding: 14px 28px 18px; transition: none; }
 .workspace-input.ai-chat-input-wrapper::before { display: none; }
 .workspace-composer {
-  max-width: 820px;
+  max-width: 800px;
   margin: 0 auto;
   padding: 8px 10px 7px 14px;
   border: 0;
@@ -297,6 +297,16 @@
   overflow-wrap: anywhere;
 }
 .workspace-child-sessions { margin: 2px 0 4px; }
+.workspace-child-line { display: flex; align-items: center; gap: 8px; margin: 8px 0 14px; min-height: 28px; padding: 3px 8px; border-radius: 8px; background: var(--es-color-fill-quaternary, var(--es-color-fill-tertiary)); overflow: hidden; }
+.workspace-child-line-label { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; color: var(--es-color-text-secondary); font-size: 0.72rem; font-weight: 600; }
+.workspace-child-line-items { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.workspace-child-line-items::-webkit-scrollbar { display: none; }
+.workspace-child-line-item { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; padding: 3px 7px; border: 0; border-radius: 6px; background: transparent; color: var(--es-color-text-secondary); font: inherit; font-size: 0.7rem; cursor: pointer; white-space: nowrap; }
+.workspace-child-line-item:hover { background: var(--es-color-fill-tertiary); color: var(--es-color-text); }
+.workspace-child-line-item span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.workspace-child-line-status { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; background: var(--es-color-text-tertiary); }
+.workspace-child-line-status[data-state="RUNNING"] { background: var(--es-color-success, var(--es-color-primary)); animation: workspace-pulse 1.6s ease-in-out infinite; }
+.workspace-child-line-status[data-state="FAILED"], .workspace-child-line-status[data-state="INTERRUPTED"] { background: var(--es-color-error, #cf1322); }
 .workspace-child-list { padding: 4px 8px 8px 26px; }
 
 /* Sidebar sections and recent-work identifiers. */
@@ -326,6 +336,12 @@
 .workspace-sidebar-label { margin: 12px 10px 4px; font-size: 0.72rem; }
 .workspace-running-label { display: flex; align-items: center; gap: 7px; margin: 8px 10px 4px; font-weight: 600; color: var(--es-color-text-secondary); }
 .workspace-running-label .ant-tag { margin-inline-start: auto; font-size: 0.65rem; line-height: 16px; padding: 0 5px; }
+.workspace-child-toggle, .workspace-child-toggle-spacer { width: 16px; min-width: 16px; height: 28px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--es-color-text-tertiary); cursor: pointer; font-size: 10px; }
+.workspace-child-toggle:hover { background: var(--es-color-fill-tertiary); color: var(--es-color-text); }
+.workspace-child-toggle:focus-visible { outline: 2px solid var(--es-color-primary); outline-offset: -2px; }
+.workspace-session.is-child { position: relative; }
+.workspace-session.is-child::before { content: ''; position: absolute; left: -7px; top: 5px; bottom: 5px; width: 1px; background: var(--es-color-border-secondary); }
+.workspace-session-child-agent { margin-inline-start: 6px; color: var(--es-color-text-tertiary); font-size: 0.68rem; white-space: nowrap; }
 .workspace-session-select { padding: 8px 10px; }
 .workspace-session { margin-bottom: 2px; }
 .workspace-session-delete, .workspace-session-more { min-width: 28px; padding-inline: 4px; }
@@ -344,6 +360,7 @@
 .workspace-message-label { font-size: 0.7rem; letter-spacing: 0.02em; margin-bottom: 8px; }
 .workspace-message { margin-bottom: 26px; }
 .workspace-shell-meta { justify-content: flex-start; gap: 6px; }
+.workspace-shell-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--es-color-text-tertiary); font-size: 0.68rem; }
 .workspace-shell-status { width: 6px; height: 6px; border-radius: 50%; background: var(--es-color-text-tertiary); flex-shrink: 0; }
 .workspace-shell-status[data-state="running"] { background: var(--es-color-primary); animation: workspace-pulse 1.6s ease-in-out infinite; }
 .workspace-shell-status[data-state="pending"] { background: var(--es-color-warning, #d48806); }

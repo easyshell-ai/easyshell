@@ -39,7 +39,7 @@ function messageProps(): React.ComponentProps<typeof ChatMessages> {
   return {
     messages: [], loading: false, processDataMap: {}, streamingContent: '', streamingPlan: null,
     streamingStepIndex: 0, streamingThinkingLog: [], streamingAgent: '', streamingStepDescription: '',
-    streamingToolCalls: [], isStreaming: false, pendingApprovals: [], approvalLoading: false,
+    streamingToolCalls: [], streamingSegments: [], isStreaming: false, pendingApprovals: [], approvalLoading: false,
     parallelProgress: [], currentSessionId: 'session', messagesEndRef: React.createRef(), userScrolledUp: false,
     onMessagesScroll: vi.fn(), onForceScrollToBottom: vi.fn(), onCopyMessage: vi.fn(), onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),

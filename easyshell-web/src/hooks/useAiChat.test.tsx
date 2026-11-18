@@ -302,6 +302,27 @@ describe('trusted workflow draft results', () => {
   });
 });
 
+describe('stream segment order', () => {
+  it('keeps assistant text and tool calls in event order', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'ordered' });
+      event({ type: 'CONTENT', content: 'first words' });
+      event({ type: 'TOOL_CALL', callId: 'tool-1', toolName: 'listHosts', toolArgs: '{}' });
+      event({ type: 'TOOL_RESULT', callId: 'tool-1', toolName: 'listHosts', toolResult: 'hosts' });
+      event({ type: 'CONTENT', content: 'second words' });
+    });
+    expect(hook.result.current.streamingSegments.map(segment => segment.kind)).toEqual(['text', 'tool', 'text']);
+    expect(hook.result.current.streamingSegments[0]).toEqual({ kind: 'text', text: 'first words' });
+    expect(hook.result.current.streamingSegments[1]).toMatchObject({ kind: 'tool', call: { toolName: 'listHosts', toolResult: 'hosts' } });
+    expect(hook.result.current.streamingSegments[2]).toEqual({ kind: 'text', text: 'second words' });
+    await act(async () => {});
+  });
+});
+
 describe('tool call correlation', () => {
   it('matches same-name calls by ID when results arrive out of order and prefers the top-level ID', async () => {
     mocks.send.mockReturnValue(new AbortController());

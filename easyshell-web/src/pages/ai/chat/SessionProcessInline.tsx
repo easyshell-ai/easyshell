@@ -29,17 +29,21 @@ export default function SessionProcessInline({ active, sessionId, isStreaming }:
 }) {
   const { t } = useTranslation();
   const [data, setData] = useState<ProcessData | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
-    if (!sessionId) { setData(null); return; }
-    setLoading(true);
+    if (!sessionId) { setData(null); setLoading(false); return; }
     try {
       const response = await getChatTrace(sessionId);
       setData(response.code === 200 ? fromTrace(response.data || []) : null);
     } catch {
       setData(null);
     } finally { setLoading(false); }
+  }, [sessionId]);
+
+  useEffect(() => {
+    setData(null);
+    setLoading(!!sessionId);
   }, [sessionId]);
 
   useEffect(() => {
