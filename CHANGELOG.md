@@ -6,6 +6,21 @@ web UI and is served by `GET /api/v1/system/version`.
 
 ## [Unreleased]
 
+### Provider registry automatic migration and rollback rehearsal
+
+- **Legacy provider slots migrate once at startup.** Configured OpenAI/Anthropic/Gemini/
+  Ollama/Copilot legacy slots are copied into stable `conn_legacy_*` connections; encrypted
+  credentials are copied verbatim, no provider network probe runs, and default chat/embedding
+  refs are only set when empty. The migration marker prevents duplicate imports and recreating
+  archived connections.
+- **Normal settings no longer edits the legacy page.** AI settings now defaults to the connection
+  registry; `/system/ai` remains a compatibility page with an explicit warning.
+- **Rollback rehearsal passed.** The previous r18 backend/frontend were switched back on the
+  V1.2.43 database, served health/entry 200 and kept provider APIs/readiness working, then r19 was
+  restored. Additive schema is compatible with r18; earlier releases require the documented
+  frozen-write/ignore-missing-migration procedure or a backup restore.
+- **Visual baseline added** for the AI provider connection list and default model controls.
+
 ### Provider connections, model catalog and confirmation states
 
 - **Additive provider connections.** New `ai_provider_connection` / `ai_provider_model` tables and
