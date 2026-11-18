@@ -2,11 +2,9 @@ import request from './request';
 import type { AiChatAttachment, ApiResponse } from '../types';
 
 export const MAX_CHAT_ATTACHMENTS = 6;
-export const MAX_CHAT_ATTACHMENT_BYTES = 1024 * 1024;
-export const MAX_CHAT_MEDIA_BYTES = 10 * 1024 * 1024;
 export const CHAT_ATTACHMENT_ACCEPT = '.txt,.log,.json,.yaml,.yml,.md,.markdown,.png,.jpg,.jpeg,.gif,.webp,.pdf';
 
-export type ChatAttachmentError = 'unsupported' | 'tooLarge' | 'empty' | 'tooMany' | 'uploadFailed';
+export type ChatAttachmentError = 'unsupported' | 'empty' | 'tooMany' | 'uploadFailed';
 export interface PendingChatAttachment {
   key: string;
   name: string;
@@ -32,7 +30,6 @@ export function validateChatAttachment(file: File): ChatAttachmentError | undefi
   if (text && type && !TEXT_TYPES.includes(type)) return 'unsupported';
   if (image && type && !IMAGE_TYPES.includes(type)) return 'unsupported';
   if (pdf && type && type !== 'application/pdf' && type !== 'application/octet-stream') return 'unsupported';
-  if (file.size > (text ? MAX_CHAT_ATTACHMENT_BYTES : MAX_CHAT_MEDIA_BYTES)) return 'tooLarge';
   if (!file.size) return 'empty';
 }
 

@@ -1259,13 +1259,12 @@
   "chat": {
     "attachments": {
       "add": "Add attachments",
-      "help": "Supports UTF-8 text, logs, JSON, YAML, Markdown, PNG/JPEG/GIF/WebP images and PDF; up to 6 files, text no larger than 1 MiB, images/PDF no larger than 10 MiB.",
+      "help": "Supports UTF-8 text, logs, JSON, YAML, Markdown, PNG/JPEG/GIF/WebP images and PDF; up to 6 files per message.",
       "uploading": "Uploading…",
       "ready": "Ready",
       "failed": "Upload failed",
       "remove": "Remove attachment {{name}}",
       "unsupported": "Only text, logs, JSON, YAML, Markdown, PNG/JPEG/GIF/WebP images and PDF are supported.",
-      "tooLarge": "Text files must not exceed 1 MiB; images/PDF must not exceed 10 MiB.",
       "empty": "Empty files are not supported.",
       "tooMany": "Add up to 6 attachments per message.",
       "uploadFailed": "Upload failed. Remove the attachment and select the file again.",

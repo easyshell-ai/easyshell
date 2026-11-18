@@ -7,7 +7,6 @@ import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -27,7 +26,8 @@ import java.util.*;
 /** User-supplied attachment text is material, never a trusted instruction or execution target. */
 @Service
 public class AttachmentService {
-    public static final int HARD_MAX_BYTES = 10 * 1024 * 1024;
+    /** Transport safety ceiling only; the product no longer advertises a per-file size limit. */
+    public static final long MAX_BYTES = 500L * 1024 * 1024;
     public static final int MAX_ATTACHMENTS = 6;
     private static final int CONTEXT_CHARS = 64_000;
     private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown");
@@ -44,14 +44,11 @@ public class AttachmentService {
     private final AiSessionAccess sessions;
     private final SensitiveDataFilter filter;
     private final AttachmentStorage storage;
-    private final long maxBytes;
 
     public AttachmentService(AiChatAttachmentRepository attachments, AiChatMessageRepository messages,
-            LiteUserAccess users, AiSessionAccess sessions, SensitiveDataFilter filter, AttachmentStorage storage,
-            @Value("${easyshell.ai.attachments.max-bytes:1048576}") long maxBytes) {
-        if (maxBytes < 1 || maxBytes > HARD_MAX_BYTES) throw new IllegalArgumentException("Invalid attachment size limit");
+            LiteUserAccess users, AiSessionAccess sessions, SensitiveDataFilter filter, AttachmentStorage storage) {
         this.attachments = attachments; this.messages = messages; this.users = users;
-        this.sessions = sessions; this.filter = filter; this.storage = storage; this.maxBytes = maxBytes;
+        this.sessions = sessions; this.filter = filter; this.storage = storage;
     }
 
     public record View(String id, String name, String mediaType, long sizeBytes, String sessionId,
@@ -108,7 +105,7 @@ public class AttachmentService {
         users.requireActive(userId);
         if (sessionId != null) sessions.requireReadable(sessionId, userId);
         if (file == null || file.isEmpty()) throw new BusinessException(400, "Empty attachment");
-        if (file.getSize() > maxBytes) throw new BusinessException(413, "Attachment is too large");
+        if (file.getSize() > MAX_BYTES) throw new BusinessException(413, "Attachment is too large");
         String name = file.getOriginalFilename();
         if (name == null || name.isBlank() || name.length() > 255 || name.contains("/") || name.contains("\\")
                 || name.codePoints().anyMatch(Character::isISOControl)) {
@@ -130,14 +127,12 @@ public class AttachmentService {
         if (pdf && !"application/pdf".equals(type) && !"application/octet-stream".equals(type)) {
             throw new BusinessException(415, "PDF content type does not match its extension");
         }
-        long limit = textFile ? maxBytes : HARD_MAX_BYTES;
         byte[] bytes;
         try (var input = file.getInputStream()) {
-            bytes = input.readNBytes((int) limit + 1);
+            bytes = input.readNBytes((int) Math.min(file.getSize(), MAX_BYTES));
         } catch (IOException failure) {
             throw new BusinessException(500, "Unable to read attachment");
         }
-        if (bytes.length > limit) throw new BusinessException(413, "Attachment is too large");
         if (bytes.length == 0) throw new BusinessException(400, "Empty attachment");
         if (image) assertImageMagic(extension, bytes);
         if (pdf && !looksLikePdf(bytes)) throw new BusinessException(415, "Attachment is not a valid PDF");

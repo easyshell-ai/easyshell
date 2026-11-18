@@ -155,7 +155,7 @@ describe('chat attachments', () => {
     expect(vi.mocked(uploadChatAttachment).mock.calls[0][2]?.aborted).toBe(true);
   });
 
-  it('accepts images/PDF/oversize rules, limits count and retains upload failures until removed', async () => {
+  it('accepts images/PDF, limits count and retains upload failures until removed', async () => {
     vi.mocked(uploadChatAttachment).mockRejectedValue(new Error('offline'));
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
@@ -166,8 +166,8 @@ describe('chat attachments', () => {
       ...Array.from({ length: 5 }, (_, i) => new File(['log'], `${i}.log`)),
     ]));
     expect(hook.result.current.attachments).toHaveLength(6);
-    expect(uploadChatAttachment).toHaveBeenCalledTimes(5);
-    expect(hook.result.current.attachments.map(item => item.error)).toEqual(['uploadFailed', 'uploadFailed', 'tooLarge', 'uploadFailed', 'uploadFailed', 'uploadFailed']);
+    expect(uploadChatAttachment).toHaveBeenCalledTimes(6);
+    expect(hook.result.current.attachments.map(item => item.error)).toEqual(['uploadFailed', 'uploadFailed', 'uploadFailed', 'uploadFailed', 'uploadFailed', 'uploadFailed']);
     act(() => hook.result.current.handleSuggestedPrompt('review'));
     expect(mocks.send).not.toHaveBeenCalled();
     expect(mocks.warning).toHaveBeenCalledWith('chat.attachments.tooMany');

@@ -35,7 +35,7 @@ class AttachmentServiceTest {
         }
         var users = new LiteUserAccess(accounts);
         service = new AttachmentService(attachments, messages, users, new AiSessionAccess(sessions, users),
-                new SensitiveDataFilter(), new AttachmentStorage(directory.toString()), 1024 * 1024);
+                new SensitiveDataFilter(), new AttachmentStorage(directory.toString()));
         when(attachments.saveAndFlush(any())).thenAnswer(call -> {
             AiChatAttachment item = call.getArgument(0); stored.put(item.getId(), item); return item;
         });
@@ -113,8 +113,11 @@ class AttachmentServiceTest {
         }
     }
 
-    @Test void rejectsOversizeEmptySpoofedTypesAndUnsafeNamesBeforeWriting() throws Exception {
-        assertThatThrownBy(() -> upload("large.log", "text/plain", new byte[1024 * 1024 + 1]))
+    @Test void rejectsEmptySpoofedTypesAndUnsafeNamesBeforeWriting() throws Exception {
+        var huge = mock(org.springframework.web.multipart.MultipartFile.class);
+        when(huge.isEmpty()).thenReturn(false);
+        when(huge.getSize()).thenReturn(AttachmentService.MAX_BYTES + 1);
+        assertThatThrownBy(() -> service.upload(huge, null, 1L))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(413));
         assertThatThrownBy(() -> upload("empty.txt", "text/plain", new byte[0])).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> upload("image.txt", "image/png", "hello".getBytes())).isInstanceOf(BusinessException.class);

@@ -47,7 +47,7 @@ public class AttachmentStorage {
     }
 
     public byte[] read(String id, long expectedSize) throws IOException {
-        if (expectedSize < 1 || expectedSize > AttachmentService.HARD_MAX_BYTES) throw new IOException("Invalid size");
+        if (expectedSize < 1 || expectedSize > AttachmentService.MAX_BYTES) throw new IOException("Invalid size");
         Path target = file(id);
         if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Attachment is not a regular file");
         try (SeekableByteChannel channel = Files.newByteChannel(target,
