@@ -304,15 +304,18 @@ public class AiMessageContextService {
 
     /** Ordered tool/text presentation is display-only and comes from durable server-owned run events. */
     private List<ContextMessage> attachSegments(String sessionId, List<ContextMessage> views) {
-        if (chatRuns == null || views.isEmpty()) return views;
+        // System prompts are model input, never conversation history.
+        List<ContextMessage> visible = views.stream()
+                .filter(view -> !"system".equals(view.getRole())).toList();
+        if (chatRuns == null || visible.isEmpty()) return visible;
         try {
-            List<Long> ids = views.stream()
+            List<Long> ids = visible.stream()
                     .filter(view -> "assistant".equals(view.getRole()) && view.getId() != null)
                     .map(AiChatMessageVO::getId).toList();
-            if (ids.isEmpty()) return views;
+            if (ids.isEmpty()) return visible;
             var segments = ChatRunSegments.byMessage(chatRuns.finalized(sessionId, ids));
-            if (segments.isEmpty()) return views;
-            for (ContextMessage view : views) {
+            if (segments.isEmpty()) return visible;
+            for (ContextMessage view : visible) {
                 if (!"assistant".equals(view.getRole()) || view.getId() == null) continue;
                 var ordered = segments.get(view.getId());
                 if (ordered != null) view.setSegments(ordered);
@@ -320,7 +323,7 @@ public class AiMessageContextService {
         } catch (RuntimeException unavailable) {
             // Presentation never blocks the authorized message list.
         }
-        return views;
+        return visible;
     }
 
     private ContextMessage display(AiChatMessage message, String contextSessionId, Long userId) {

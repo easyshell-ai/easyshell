@@ -45,6 +45,8 @@ interface ChatInputProps {
   onSelectedTargetIdsChange: (ids: string[]) => void;
   onSend: () => void;
   onStop: () => void;
+  followUpMode?: 'queue' | 'steer';
+  onFollowUpModeChange?: (mode: 'queue' | 'steer') => void;
   onKeyDown: (e: React.KeyboardEvent) => void;
 }
 
@@ -59,6 +61,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   onResetTargetSelection,
   onProviderChange, onModelChange,
   onInputChange, onSelectedTargetIdsChange, onSend, onStop, onKeyDown,
+  followUpMode = 'queue', onFollowUpModeChange,
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
@@ -193,17 +196,42 @@ const ChatInput: React.FC<ChatInputProps> = ({
               <Button type="text" size="small" className="workspace-info-button" icon={<InfoCircleOutlined />} aria-label={t('workspace.displayMaskHint', { defaultValue: '常见凭据仅在消息展示中遮罩；输入与发送内容保持原样。' })} />
             </Tooltip>
           </div>
-          {isStreaming ? (
-            <Button aria-label={t('ai.chat.stop')} title={t('ai.chat.stop')} icon={<StopOutlined />} onClick={onStop} shape="circle" />
-          ) : (
-            <Button
-              aria-label={t('workspace.sendMessage', { defaultValue: '发送消息' })}
-              title={t('workspace.sendMessage', { defaultValue: '发送消息' })}
-              icon={<ArrowUpOutlined />} onClick={onSend} disabled={sendDisabled} shape="circle"
-              className="workspace-send-button"
-              style={sendDisabled ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}
-            />
-          )}
+          <div className="workspace-composer-actions">
+            {isStreaming && onFollowUpModeChange && (
+              <Segmented className="workspace-followup-mode" size="small" value={followUpMode}
+                aria-label={t('workspace.followUpMode', { defaultValue: '消息发送方式' })}
+                options={[
+                  { value: 'queue', label: t('workspace.followUpQueue', { defaultValue: '排队' }) },
+                  { value: 'steer', label: t('workspace.followUpSteer', { defaultValue: '立即' }) },
+                ]}
+                onChange={value => onFollowUpModeChange(value as 'queue' | 'steer')} />
+            )}
+            {isStreaming ? (
+              <>
+                <Tooltip title={followUpMode === 'steer'
+                  ? t('workspace.steerMessageHint', { defaultValue: '立即发送到当前任务，在下一轮模型调用时生效' })
+                  : t('workspace.queueMessageHint', { defaultValue: '排队发送，当前任务结束后自动发送' })}>
+                  <Button
+                    aria-label={followUpMode === 'steer'
+                      ? t('workspace.steerMessage', { defaultValue: '立即发送' })
+                      : t('workspace.queueMessage', { defaultValue: '排队发送' })}
+                    icon={<ArrowUpOutlined />} onClick={onSend} disabled={sendDisabled} shape="circle"
+                    className="workspace-send-button"
+                    style={sendDisabled ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}
+                  />
+                </Tooltip>
+                <Button aria-label={t('ai.chat.stop')} title={t('ai.chat.stop')} icon={<StopOutlined />} onClick={onStop} shape="circle" />
+              </>
+            ) : (
+              <Button
+                aria-label={t('workspace.sendMessage', { defaultValue: '发送消息' })}
+                title={t('workspace.sendMessage', { defaultValue: '发送消息' })}
+                icon={<ArrowUpOutlined />} onClick={onSend} disabled={sendDisabled} shape="circle"
+                className="workspace-send-button"
+                style={sendDisabled ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}
+              />
+            )}
+          </div>
         </div>
       </div>
       <AttachmentPreview attachment={previewAttachment} onClose={() => setPreview(null)} />

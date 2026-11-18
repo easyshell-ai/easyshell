@@ -70,6 +70,10 @@ export function getChatMessages(sessionId: string): Promise<ApiResponse<AiChatMe
   return request.get(`/v1/ai/chat/sessions/${sessionId}/messages`);
 }
 
+export function steerChat(sessionId: string, message: string): Promise<ApiResponse<void>> {
+  return request.post(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/steer`, { message });
+}
+
 export function getChatTrace(sessionId: string): Promise<ApiResponse<import('../types').ChatTraceEntry[]>> {
   return request.get(`/v1/ai/chat/sessions/${sessionId}/trace`);
 }

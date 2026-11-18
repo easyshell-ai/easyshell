@@ -7,6 +7,7 @@ import type { TreeNode } from './types';
 import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
 
 vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null }));
+vi.mock('./components', () => ({ ApprovalCard: () => null }));
 
 const state = vi.hoisted(() => ({
   epoch: 0, listeners: new Set<() => void>(), mobile: false,

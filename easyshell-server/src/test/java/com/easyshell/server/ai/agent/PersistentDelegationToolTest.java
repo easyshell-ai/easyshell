@@ -37,13 +37,13 @@ class PersistentDelegationToolTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void bothModesUseSamePersistentServiceAndReturnChildIdentity(boolean async) {
+    void bothModesUseSamePersistentServiceAndAlwaysReturnChildIdentity(boolean async) {
         var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Global());
-        when(service.delegate(eq(context), any(), eq("task"), eq("prompt"), eq(async)))
+        when(service.delegate(eq(context), any(), eq("task"), eq("prompt"), eq(true)))
                 .thenReturn(new AiDelegatedSessionService.Result("child", "run", "RUNNING", ""));
         assertThat(tool().forContext(context).delegateTask("expert", "task", "prompt", async))
                 .contains("\"childSessionId\":\"child\"", "\"runId\":\"run\"");
-        verify(service).delegate(eq(context), any(), eq("task"), eq("prompt"), eq(async));
+        verify(service).delegate(eq(context), any(), eq("task"), eq("prompt"), eq(true));
         verifyNoInteractions(background, engine);
     }
 

@@ -5,7 +5,7 @@
 .workspace-message { margin-bottom: 24px; min-width: 0; }
 .workspace-message-label { font-size: 0.75rem; font-weight: 600; margin-bottom: 10px; }
 .workspace-message-body { font-size: 1rem; line-height: 1.7; overflow-wrap: anywhere; min-width: 0; }
-.workspace-assistant-message .workspace-message-body { font-size: 0.9rem; line-height: 1.58; }
+.workspace-assistant-message .workspace-message-body { font-size: 0.9rem; line-height: 1.58; color: var(--es-color-text-secondary); }
 .workspace-assistant-message .workspace-message-body .markdown-container { font-size: inherit; line-height: inherit; }
 .workspace-assistant-message .workspace-message-body li { margin-bottom: 1px; }
 .workspace-user-message { padding: 0; border-radius: 0; background: transparent !important; display: flex; flex-direction: column; align-items: stretch; }
@@ -42,6 +42,9 @@
 .workspace-composer .workspace-textarea:focus,
 .workspace-composer .workspace-textarea:focus-visible { box-shadow: none !important; border: 0; outline: none !important; }
 .workspace-composer-toolbar { display: flex; align-items: flex-end; gap: 6px; padding-top: 2px; }
+.workspace-composer-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.workspace-followup-mode.ant-segmented { background: var(--es-color-fill-secondary); border-radius: 8px; padding: 1px; }
+.workspace-followup-mode .ant-segmented-item-label { min-height: 24px; line-height: 24px; padding-inline: 8px; font-size: 0.7rem; }
 .workspace-composer-options { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; }
 .workspace-mode-switch-wrap { display: inline-flex; align-items: center; gap: 2px; }
 .workspace-mode-switch.ant-segmented { background: var(--es-color-fill-secondary); border-radius: 10px; padding: 2px; }
@@ -260,7 +263,7 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--es-color-text);
+  color: var(--es-color-text-secondary);
   font: inherit;
   font-size: 0.8rem;
   text-align: start;
@@ -282,7 +285,7 @@
 .workspace-tool-list { margin: 2px 0 4px 16px; padding-left: 8px; border-left: 1px solid var(--es-color-border-secondary); }
 .tool-call { margin: 1px 0; }
 .tool-call-header { padding-block: 4px; }
-.tool-call-header code { font-family: var(--es-font-mono, monospace); font-size: 0.72rem; font-weight: 500; }
+.tool-call-header code { color: var(--es-color-text); font-family: var(--es-font-mono, monospace); font-size: 0.72rem; font-weight: 500; }
 .tool-call-status { margin-inline-start: auto; color: var(--es-color-text-tertiary); font-size: 0.68rem; white-space: nowrap; }
 .tool-call-body { padding: 2px 8px 6px 26px; }
 .tool-call-label { color: var(--es-color-text-tertiary); font-size: 0.68rem; margin-bottom: 2px; }
@@ -293,7 +296,7 @@
   overflow: auto;
   border-radius: 4px;
   background: var(--es-color-fill-tertiary);
-  color: var(--es-color-text);
+  color: var(--es-color-text-secondary);
   font-family: var(--es-font-mono, monospace);
   font-size: 0.7rem;
   line-height: 1.5;
@@ -378,16 +381,45 @@
 .workspace-info-block > .ant-typography { font-size: 0.72rem; letter-spacing: 0.01em; }
 .workspace-info-block > div { font-size: 0.8rem; }
 
+/* Child sessions keep one compact pointer back to the parent conversation. */
+.workspace-child-context { width: 100%; max-width: 856px; margin: 10px auto 0; padding: 7px 28px; box-sizing: border-box; display: flex; align-items: baseline; gap: 8px; color: var(--es-color-text-tertiary); font-size: 0.72rem; }
+.workspace-child-context > span:first-child { color: var(--es-color-text-secondary); font-weight: 600; }
+.workspace-child-context .ant-btn { padding: 0; height: auto; font-size: 0.72rem; }
+@media (max-width: 600px) { .workspace-child-context { padding-inline: 12px; } }
+
+/* Queued follow-ups wait above the composer and send after the current turn. */
+.workspace-queued-strip { width: 100%; max-width: 856px; margin: 0 auto; padding: 0 28px 8px; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; }
+.workspace-queued-head { display: flex; align-items: baseline; gap: 8px; color: var(--es-color-text-secondary); font-size: 0.72rem; }
+.workspace-queued-head span:last-child { color: var(--es-color-text-tertiary); font-size: 0.68rem; }
+.workspace-queued-item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--es-color-border-secondary); border-radius: 8px; background: var(--es-color-bg-container); }
+.workspace-queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--es-color-text-secondary); font-size: 0.78rem; }
+.workspace-queued-item .ant-btn { color: var(--es-color-text-tertiary); }
+.workspace-queued-item .ant-btn:hover { color: var(--es-color-text); }
+@media (max-width: 600px) { .workspace-queued-strip { max-width: none; padding-inline: 12px; } }
+
+/* Pinned approvals sit above the composer, never in the transcript. */
+.workspace-approval-dock { width: 100%; max-width: 856px; margin: 0 auto; padding: 0 28px 8px; box-sizing: border-box; max-height: 42vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+@media (max-width: 600px) { .workspace-approval-dock { max-width: none; padding-inline: 12px; } }
+
+/* Shell execution section disclosure. */
+.workspace-shell-section { margin-bottom: 16px; }
+.workspace-shell-section-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 3px 0; border: 0; background: transparent; color: var(--es-color-text); font: inherit; text-align: start; cursor: pointer; }
+.workspace-shell-section-toggle:hover { color: var(--es-color-text); }
+.workspace-shell-section-caret { color: var(--es-color-text-tertiary); font-size: 10px; flex-shrink: 0; }
+.workspace-shell-section-title { font-size: 0.72rem; font-weight: 600; letter-spacing: 0.01em; }
+.workspace-shell-section-count { margin-inline-start: auto; color: var(--es-color-text-tertiary); font-size: 0.7rem; font-variant-numeric: tabular-nums; }
+.workspace-shell-section-body { display: grid; gap: 4px; padding-top: 4px; font-size: 0.78rem; }
+
 /* Structured questions above the composer. */
-.workspace-questions-dock { padding: 0 28px 8px; display: flex; flex-direction: column; gap: 8px; max-height: 42vh; overflow-y: auto; }
+.workspace-questions-dock { width: 100%; max-width: 856px; margin: 0 auto; padding: 0 28px 8px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; max-height: 42vh; overflow-y: auto; }
 .workspace-question-card { border: 1px solid var(--es-color-border); border-left: 3px solid var(--es-color-primary); border-radius: 8px; padding: 10px 12px; background: var(--es-color-bg-container); }
-.workspace-question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; font-size: 0.82rem; margin-bottom: 6px; }
-.workspace-question-text { font-size: 0.9rem; line-height: 1.55; margin-bottom: 8px; overflow-wrap: anywhere; }
+.workspace-question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; font-size: 0.82rem; margin-bottom: 6px; color: var(--es-color-text); }
+.workspace-question-text { font-size: 0.9rem; line-height: 1.55; margin-bottom: 8px; overflow-wrap: anywhere; color: var(--es-color-text-secondary); }
 .workspace-question-options { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.workspace-question-option { border: 1px solid var(--es-color-border); background: transparent; color: var(--es-color-text); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 0.8rem; cursor: pointer; }
-.workspace-question-option.is-selected { border-color: var(--es-color-primary); background: var(--es-color-primary-bg, var(--es-color-fill-tertiary)); }
+.workspace-question-option { border: 1px solid var(--es-color-border); background: transparent; color: var(--es-color-text-secondary); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 0.8rem; cursor: pointer; }
+.workspace-question-option.is-selected { border-color: var(--es-color-primary); background: var(--es-color-primary-bg, var(--es-color-fill-tertiary)); color: var(--es-color-text); }
 .workspace-question-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-@media (max-width: 600px) { .workspace-questions-dock { padding-inline: 12px; } }
+@media (max-width: 600px) { .workspace-questions-dock { max-width: none; padding-inline: 12px; } }
 
 .workspace-session-select { position: relative; }
 .workspace-unread-badge, .workspace-failure-badge {

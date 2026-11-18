@@ -15,6 +15,7 @@ import com.easyshell.server.ai.learning.SopRetriever;
 import com.easyshell.server.ai.memory.MemoryRetriever;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
+import com.easyshell.server.ai.service.SessionSteerService;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.service.CopilotAuthService;
 import com.easyshell.server.ai.tool.*;
@@ -94,6 +95,7 @@ public class OrchestratorEngine {
     private final PlanExecutor planExecutor;
     private final PlanConfirmationManager planConfirmationManager;
     private final AiIterationMessageRepository aiIterationMessageRepository;
+    private final SessionSteerService steerQueue;
     private final MemoryRetriever memoryRetriever;
     private final SopRetriever sopRetriever;
     private final TaskClassifier taskClassifier;
@@ -199,6 +201,7 @@ public class OrchestratorEngine {
             @Lazy PlanExecutor planExecutor,
             PlanConfirmationManager planConfirmationManager,
             AiIterationMessageRepository aiIterationMessageRepository,
+            SessionSteerService steerQueue,
             MemoryRetriever memoryRetriever,
             SopRetriever sopRetriever,
             TaskClassifier taskClassifier,
@@ -240,6 +243,7 @@ public class OrchestratorEngine {
         this.planExecutor = planExecutor;
         this.planConfirmationManager = planConfirmationManager;
         this.aiIterationMessageRepository = aiIterationMessageRepository;
+        this.steerQueue = steerQueue;
         this.memoryRetriever = memoryRetriever;
         this.sopRetriever = sopRetriever;
         this.taskClassifier = taskClassifier;
@@ -557,6 +561,7 @@ public class OrchestratorEngine {
             requireResourceScope(request.getToolContext());
             iteration++;
             sink.next(iterationEvent(iteration, "Agent execution"));
+            injectPendingSteers(request.getSessionId(), messages);
 
             Prompt prompt = new Prompt(messages, chatOptions);
 
@@ -621,6 +626,7 @@ public class OrchestratorEngine {
                 }
                 persistIterationMessage(request.getSessionId(), iteration, "assistant",
                         iterationText.toString(), null, null, null, "assistant", null);
+                if (steerQueue != null && steerQueue.hasPending(request.getSessionId())) continue;
                 break;
             }
 
@@ -1491,6 +1497,13 @@ public class OrchestratorEngine {
         return event;
     }
     private static boolean isRunCancelled(OrchestrationRun run) { return run != null && run.isCancelled(); }
+
+    private void injectPendingSteers(String sessionId, List<Message> messages) {
+        if (steerQueue == null || sessionId == null) return;
+        for (String text : steerQueue.drain(sessionId)) {
+            messages.add(new UserMessage(text));
+        }
+    }
 
     private String extractLastUserMessage(List<Message> messages) {
         for (int i = messages.size() - 1; i >= 0; i--) {

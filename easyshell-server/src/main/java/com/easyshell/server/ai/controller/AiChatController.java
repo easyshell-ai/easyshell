@@ -158,6 +158,14 @@ public class AiChatController {
         return R.ok(aiChatService.listSessions(userId));
     }
 
+    public record SteerRequest(String message) {}
+
+    @PostMapping("/sessions/{sessionId}/steer")
+    public R<Void> steer(@PathVariable String sessionId, @RequestBody SteerRequest body, Authentication auth) {
+        aiChatService.steer(sessionId, (Long) auth.getPrincipal(), body == null ? null : body.message());
+        return R.ok();
+    }
+
     @GetMapping("/sessions/{sessionId}/messages")
     public R<List<AiChatMessageVO>> getSessionMessages(@PathVariable String sessionId,
                                                          Authentication auth) {

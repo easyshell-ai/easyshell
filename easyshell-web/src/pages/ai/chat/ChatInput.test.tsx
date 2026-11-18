@@ -106,6 +106,22 @@ describe('configured model composer', () => {
   });
 });
 
+describe('follow-up composer', () => {
+  it('keeps a send action beside stop and switches between queue and steer', () => {
+    const callbacks = props();
+    const change = vi.fn();
+    render(<ChatInput {...callbacks} isStreaming followUpMode="queue" onFollowUpModeChange={change} />);
+    expect(screen.getByRole('radio', { name: 'workspace.followUpQueue' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'workspace.followUpSteer' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'workspace.queueMessage' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'ai.chat.stop' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.queueMessage' }));
+    expect(callbacks.onSend).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('radio', { name: 'workspace.followUpSteer' }));
+    expect(change).toHaveBeenCalledWith('steer');
+  });
+});
+
 describe('execution mode composer', () => {
   it('defaults to Build and exposes a separate accessible mode group', async () => {
     render(<ChatInput {...props()} onExecutionModeChange={vi.fn()}

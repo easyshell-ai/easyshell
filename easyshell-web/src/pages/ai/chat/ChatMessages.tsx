@@ -6,7 +6,7 @@ import MarkdownContent from '../../../components/MarkdownContent';
 import MessageAttachments from '../../../components/conversation/MessageAttachments';
 import MessageTargetRefs from '../../../components/conversation/MessageTargetRefs';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
-import { ExecutionPlanView, ToolCallView, AgentStatusHeader, ApprovalCard } from './components';
+import { ExecutionPlanView, ToolCallView, AgentStatusHeader } from './components';
 import PlanCard from './PlanCard';
 import ParallelTaskPanel from './ParallelTaskPanel';
 import ReviewResultCard from './ReviewResultCard';
@@ -186,10 +186,10 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
   messages, childSessions, childAnchorAt, loading, streamingContent, streamingPlan, streamingStepIndex,
   streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls, streamingSegments,
-  pendingApprovals, approvalLoading, planConfirmationStatus, reviewResult, parallelProgress,
+  planConfirmationStatus, reviewResult, parallelProgress,
   planConfirmLoading, currentSessionId, questionHistory = [], messagesEndRef, userScrolledUp,
   onMessagesScroll, onForceScrollToBottom, onCopyMessage, onSuggestedPrompt,
-  onViewProcess, onApprove, onReject, onConfirmPlan, onRejectPlan,
+  onViewProcess, onConfirmPlan, onRejectPlan,
   checkpointSteps, onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
 }) => {
   const { token } = theme.useToken();
@@ -231,7 +231,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   return (
     <div className="workspace-messages-shell" style={{ color: token.colorText }}>
       <div className="ai-chat-messages" onScroll={onMessagesScroll}>
-        {messages.length === 0 && !loading && pendingApprovals.length === 0 ? (
+        {messages.length === 0 && !loading ? (
           <div className="workspace-reading-column workspace-empty">
             <div className="workspace-empty-eyebrow" style={{ color: token.colorTextSecondary }}>EasyShell</div>
             <h2>{t('workspace.welcomeTitle', { defaultValue: '今天，想一起解决什么？' })}</h2>
@@ -311,7 +311,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                     {actions}
                   </article>
                 : <article className="workspace-message workspace-assistant-message">
-                    <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>EasyShell</div>
+                    <div className="workspace-message-label" style={{ color: token.colorTextTertiary }}>EasyShell</div>
                     <div className="workspace-message-body">
                       {storedSegments
                         ? <StreamingSegments segments={storedSegments} results={storedResults}
@@ -330,14 +330,13 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             {!!questionHistory.length && <ChatQuestionsHistory questions={questionHistory} currentSessionId={currentSessionId} />}
             {loading && (
               <div className="workspace-message workspace-message-body" aria-busy="true">
-                <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>EasyShell</div>
+                <div className="workspace-message-label" style={{ color: token.colorTextTertiary }}>EasyShell</div>
                 {streamingPlan && (streamingPlan.requiresConfirmation ? (
                   <PlanCard plan={streamingPlan} currentStepIndex={streamingStepIndex} sessionId={currentSessionId} confirmationStatus={planConfirmationStatus} onConfirm={onConfirmPlan} onReject={onRejectPlan} confirmLoading={planConfirmLoading} checkpointSteps={checkpointSteps} onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint} checkpointLoading={checkpointLoading} />
                 ) : <ExecutionPlanView plan={streamingPlan} currentStepIndex={streamingStepIndex} />)}
                 <AgentStatusHeader agent={streamingAgent} stepDescription={maskChatSecrets(streamingStepDescription)} />
                 {parallelProgress.length > 0 && <ParallelTaskPanel groups={parallelProgress} />}
                 {reviewResult && <ReviewResultCard content={maskChatSecrets(reviewResult)} />}
-                {pendingApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval} onApprove={onApprove} onReject={onReject} loading={approvalLoading} />)}
                 {streamingSegments.length > 0
                   ? <StreamingSegments segments={streamingSegments} results={streamingResults} childSessions={childSessions} />
                   : <>
@@ -353,7 +352,6 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   </>}
               </div>
             )}
-            {!loading && pendingApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval} onApprove={onApprove} onReject={onReject} loading={approvalLoading} />)}
             {!loading && !messages.some(message => message.role === 'assistant') && childSessions}
             <div ref={messagesEndRef} />
           </div>

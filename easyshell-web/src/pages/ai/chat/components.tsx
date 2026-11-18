@@ -372,7 +372,7 @@ export const ApprovalCard: React.FC<{
         <span style={{ fontWeight: 600, fontSize: 14, color: token.colorText }}>{t('components.approval.needConfirm')}</span>
       </div>
       <div style={{ fontSize: 13, color: token.colorTextSecondary, marginBottom: 12 }}>
-        {maskChatSecrets(approval.description)}
+        {maskChatSecrets(approval.description || '')}
       </div>
       <div style={{ fontSize: 12, color: token.colorTextTertiary, marginBottom: 12 }}>
         {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>

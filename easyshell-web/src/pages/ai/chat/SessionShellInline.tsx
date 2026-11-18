@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Spin, Tag, Typography } from 'antd';
+import { CaretRightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { getChatTrace, getChildChatSessions } from '../../../api/ai';
 import { getSessionApprovalHistory, type ApprovalHistoryItem } from '../../../api/sessionApprovals';
@@ -34,6 +35,19 @@ function parseStatus(value?: string): { status: string; taskId?: string } {
   } catch { return { status: 'RECORDED' }; }
 }
 
+function ShellSection({ title, count, open, onToggle, children }: {
+  title: string; count: number; open: boolean; onToggle: () => void; children: React.ReactNode;
+}) {
+  return <section className="workspace-shell-section">
+    <button type="button" className="workspace-shell-section-toggle" aria-expanded={open} onClick={onToggle}>
+      <CaretRightOutlined className="workspace-shell-section-caret" rotate={open ? 90 : 0} />
+      <span className="workspace-shell-section-title">{title}</span>
+      <span className="workspace-shell-section-count">{count}</span>
+    </button>
+    {open && <div className="workspace-shell-section-body">{children}</div>}
+  </section>;
+}
+
 function stateTone(state?: string | null) {
   if (state === 'SUCCESS' || state === 'approved' || state === 'COMPLETED') return 'green';
   if (state === 'FAILED' || state === 'rejected') return 'red';
@@ -55,6 +69,11 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
   const [childRows, setChildRows] = useState<ChildRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [openSections, setOpenSections] = useState({
+    pending: true, approved: false, tools: false, children: false, commands: false,
+  });
+  const toggleSection = (key: keyof typeof openSections) =>
+    setOpenSections(previous => ({ ...previous, [key]: !previous[key] }));
 
   const load = useCallback(async () => {
     if (!sessionId) { setRows([]); setHistory([]); setToolRows([]); setChildRows([]); setLoading(false); return; }
@@ -120,8 +139,8 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
     </div>
     <Spin spinning={loading}>
       {failed && <Alert type="warning" showIcon title={t('workspace.shellHistoryFailed', { defaultValue: 'Shell 记录加载失败' })} />}
-      <div className="workspace-info-block">
-        <Typography.Text strong>{t('workspace.pendingApprovalsTitle', { defaultValue: '待审批' })} ({approvals.length})</Typography.Text>
+      <ShellSection title={t('workspace.pendingApprovalsTitle', { defaultValue: '待审批' })}
+        count={approvals.length} open={openSections.pending} onToggle={() => toggleSection('pending')}>
         {!approvals.length ? <Typography.Text type="secondary">{t('workspace.noPendingApprovals', { defaultValue: '暂无待审批事项' })}</Typography.Text>
           : <div className="workspace-approval-list workspace-shell-scroll">{approvals.map(approval => <div key={approval.id} className="workspace-approval-card">
             <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{maskChatSecrets(approval.name)}</div>
@@ -138,9 +157,9 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
               </Button>
             </div>
           </div>)}</div>}
-      </div>
-      <div className="workspace-info-block">
-        <Typography.Text strong>{t('workspace.approved', { defaultValue: '已审批' })} ({approved.length})</Typography.Text>
+      </ShellSection>
+      <ShellSection title={t('workspace.approved', { defaultValue: '已审批' })}
+        count={approved.length} open={openSections.approved} onToggle={() => toggleSection('approved')}>
         {!approved.length ? <Typography.Text type="secondary">{t('workspace.noApproved', { defaultValue: '暂无已审批记录' })}</Typography.Text>
           : <div className="workspace-approval-list workspace-shell-scroll">{approved.map(item => <div key={item.taskId} className="workspace-shell-item">
             <div className="workspace-shell-meta">
@@ -149,26 +168,26 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
             </div>
             <div style={{ marginTop: 3, overflowWrap: 'anywhere' }}>{maskChatSecrets(item.name || item.taskId)}</div>
           </div>)}</div>}
-      </div>
-      <div className="workspace-info-block">
-        <Typography.Text strong>{t('workspace.toolCalls', { defaultValue: '工具调用' })} ({toolRows.length})</Typography.Text>
+      </ShellSection>
+      <ShellSection title={t('workspace.toolCalls', { defaultValue: '工具调用' })}
+        count={toolRows.length} open={openSections.tools} onToggle={() => toggleSection('tools')}>
         {!toolRows.length ? <Typography.Text type="secondary">{t('workspace.noToolCalls', { defaultValue: '暂无工具调用' })}</Typography.Text>
           : <div className="workspace-shell-tool-list workspace-shell-scroll">{toolRows.map(row => <div className="workspace-shell-tool" key={`${row.id}-${row.name}`}>
             <code>{maskChatSecrets(row.name)}</code>
             {row.source && <span className="workspace-shell-source">{maskChatSecrets(row.source)}</span>}
           </div>)}</div>}
-      </div>
-      <div className="workspace-info-block">
-        <Typography.Text strong>{t('workspace.childAgents', { defaultValue: '子 Agent' })} ({childRows.length})</Typography.Text>
+      </ShellSection>
+      <ShellSection title={t('workspace.childAgents', { defaultValue: '子 Agent' })}
+        count={childRows.length} open={openSections.children} onToggle={() => toggleSection('children')}>
         {!childRows.length ? <Typography.Text type="secondary">{t('workspace.noChildAgents', { defaultValue: '暂无子 Agent' })}</Typography.Text>
           : <div className="workspace-shell-tool-list workspace-shell-scroll">{childRows.map(row => <div className="workspace-shell-tool" key={row.id}>
             <span className="workspace-shell-status" data-state="done" />
             <span>{maskChatSecrets(row.title)}</span>
             {row.agentName && <span className="workspace-shell-source">{maskChatSecrets(row.agentName)}</span>}
           </div>)}</div>}
-      </div>
-      <div className="workspace-info-block">
-        <Typography.Text strong>{t('workspace.shellCommands', { defaultValue: '执行过的命令' })} ({rows.length})</Typography.Text>
+      </ShellSection>
+      <ShellSection title={t('workspace.shellCommands', { defaultValue: '执行过的命令' })}
+        count={rows.length} open={openSections.commands} onToggle={() => toggleSection('commands')}>
         {!rows.length ? <Typography.Text type="secondary">{t('workspace.noShellHistory', { defaultValue: '暂无 Shell 记录' })}</Typography.Text>
           : <div className="workspace-shell-list workspace-shell-scroll">{rows.map(row => <div className="workspace-shell-item" key={`${row.id}-${row.command}`}>
             <div className="workspace-shell-meta">
@@ -178,7 +197,7 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
             </div>
             <pre className="workspace-shell-command">{maskChatSecrets(row.command)}</pre>
           </div>)}</div>}
-      </div>
+      </ShellSection>
     </Spin>
   </aside>;
 }

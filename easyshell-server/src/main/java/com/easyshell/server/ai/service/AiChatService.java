@@ -75,6 +75,7 @@ public class AiChatService {
     private final com.easyshell.server.ai.resourcechat.BoundResourceChatRunner boundChatRunner;
     private final com.easyshell.server.ai.security.AiLegacySessionWriter legacyWriter;
     private final AiChatRuns chatRuns;
+    private final SessionSteerService steerQueue;
     private final com.easyshell.server.ai.attachment.AttachmentService attachments;
     private final AiSessionWorkspaceService sessionWorkspaces;
     private final WorkspaceTargetResolver workspaceTargets;
@@ -510,6 +511,17 @@ public class AiChatService {
             }
         }
         return toSessionVO(sessionRepository.saveAndFlush(session));
+    }
+
+    /** Attach a follow-up user message to the active turn; it is delivered at the next model iteration. */
+    public void steer(String sessionId, Long userId, String message) {
+        requireSessionRunnable(sessionId, userId);
+        if (message == null || message.isBlank()) throw new BusinessException(400, "Message is required");
+        if (message.length() > 20_000) throw new BusinessException(400, "Message is too long");
+        var latest = chatRuns.latest(sessionId);
+        if (latest == null || latest.finalized()) throw new BusinessException(409, "No active response to steer");
+        legacyWriter.saveUserMessage(sessionId, message.trim(), List.of(), userId, null);
+        steerQueue.enqueue(sessionId, message);
     }
 
     public List<AiChatMessageVO> getSessionMessages(String sessionId, Long userId) {

@@ -8,6 +8,7 @@ import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import WorkspaceSidebar from './WorkspaceSidebar';
 import ChatMessages from './ChatMessages';
+import { ApprovalCard } from './components';
 import ChatInput from './ChatInput';
 import ProcessModal from './ProcessModal';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
@@ -185,6 +186,15 @@ const AiChat: React.FC = () => {
   const resource = admission.detail?.resourceAgent;
   const { isMobile } = useResponsive();
   const [sidebarVisible, setSidebarVisible] = useState(false);
+  const [followUpMode, setFollowUpMode] = useState<'queue' | 'steer'>(() => {
+    try { return localStorage.getItem('easyshell-followup-mode') === 'steer' ? 'steer' : 'queue'; } catch { return 'queue'; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('easyshell-followup-mode', followUpMode); } catch { /* preference remains optional */ }
+  }, [followUpMode]);
+  const [queuedMessages, setQueuedMessages] = useState<Array<{ id: number; sessionId: string; text: string }>>([]);
+  const sendTextRef = useRef<((text: string) => void) | null>(chat.handleSendText ?? null);
+  useEffect(() => { sendTextRef.current = chat.handleSendText ?? null; }, [chat.handleSendText]);
   const [rightMode, setRightMode] = useState<'info' | 'shell' | 'knowledge' | 'process'>('info');
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [targetContext, setTargetContext] = useState<{
@@ -467,6 +477,59 @@ const AiChat: React.FC = () => {
     setTargetContext(null);
   };
 
+  const currentQueuedMessages = queuedMessages.filter(item => item.sessionId === chat.currentSessionId);
+  const enqueueMessage = (text: string) => {
+    const value = text.trim();
+    const sessionId = chat.currentSessionId;
+    if (!value || !sessionId) return;
+    chat.setInputValue('');
+    setQueuedMessages(previous => {
+      const forSession = previous.filter(item => item.sessionId === sessionId);
+      if (forSession.length >= 20) return previous;
+      return [...previous, { id: Date.now() + Math.floor(Math.random() * 1000), sessionId, text: value }];
+    });
+  };
+  const removeQueuedMessage = (id: number) =>
+    setQueuedMessages(previous => previous.filter(item => item.id !== id));
+  const sendQueuedNow = (item: { id: number; sessionId: string; text: string }) => {
+    if (item.sessionId !== chat.currentSessionId) return;
+    setQueuedMessages(previous => previous.filter(entry => entry.id !== item.id));
+    if (chat.isStreaming) {
+      void chat.handleSteer(item.text).then(sent => {
+        if (!sent) setQueuedMessages(previous => [...previous, item]);
+      });
+    } else {
+      sendTextRef.current?.(item.text);
+    }
+  };
+  const sendOrQueue = () => {
+    if (!canSend()) return;
+    const text = (chat.inputValue || '').trim();
+    if (!text) {
+      if (!chat.isStreaming) chat.handleSend();
+      return;
+    }
+    if (!chat.isStreaming) {
+      chat.handleSend();
+      return;
+    }
+    if (followUpMode === 'steer') {
+      void chat.handleSteer(text).then(sent => { if (!sent) enqueueMessage(text); });
+      return;
+    }
+    enqueueMessage(text);
+  };
+  useEffect(() => {
+    if (chat.isStreaming || chat.loading || !chat.currentSessionId) return;
+    const next = queuedMessages.find(item => item.sessionId === chat.currentSessionId);
+    if (!next) return;
+    const timer = window.setTimeout(() => {
+      setQueuedMessages(previous => previous.filter(item => item.id !== next.id));
+      sendTextRef.current?.(next.text);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [chat.isStreaming, chat.loading, chat.currentSessionId, queuedMessages]);
+
   const canChangeContext = () => canSend() && !!chat.currentSessionId && !chat.loading && !chat.isStreaming && !sessionExecutionActive && !!activeContext;
   const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming
     || sessionExecutionActive || targetBlocked || resourceBlocked || !activeContext || activeContextError === 'unavailable'
@@ -614,6 +677,15 @@ const AiChat: React.FC = () => {
               aria-label={t('workspace.togglePanel', { defaultValue: '打开工作台面板' })}
               onClick={() => setMobilePanelOpen(true)} />
           </header>
+        {currentSession?.parentSessionId && (
+          <div className="workspace-child-context">
+            <span>{t('workspace.childContextTitle', { defaultValue: '子 Agent 会话（只读）' })}</span>
+            <span>{t('workspace.childContextHint', { defaultValue: '主 Agent 的完整对话保留在父会话；返回后可继续查看。' })}</span>
+            <Button type="link" size="small" onClick={() => handleSelectSession(currentSession.parentSessionId!)}>
+              {t('workspace.openParent', { defaultValue: '查看主 Agent' })}
+            </Button>
+          </div>
+        )}
         {(hasTargetQuery || activeTargetContext) && targetBlocked && (
           <Alert
             showIcon
@@ -626,7 +698,7 @@ const AiChat: React.FC = () => {
                 : t('workspace.targetContext', { target: maskChatSecrets(activeTargetContext?.label || ''), count: chat.selectedTargetIds.length })}
           />
         )}
-        {resourceScopeLocked && (admission.status !== 'bound' || resourceBlocked || !resource?.qualification.executionAvailable) && (
+        {resourceScopeLocked && !currentSession?.parentSessionId && (admission.status !== 'bound' || resourceBlocked || !resource?.qualification.executionAvailable) && (
           <Alert
             showIcon
             type={resourceBlocked && admission.status !== 'loading' ? 'warning' : 'info'}
@@ -717,6 +789,29 @@ const AiChat: React.FC = () => {
           </Button>
         </div> : <>
           <SessionTodoStrip sessionId={chat.currentSessionId} isStreaming={chat.isStreaming} />
+          {!!currentQueuedMessages.length && (
+            <div className="workspace-queued-strip" aria-label={t('workspace.queuedTitle', { defaultValue: '排队发送' })}>
+              <div className="workspace-queued-head">
+                <span>{t('workspace.queuedTitle', { defaultValue: '排队发送' })} ({currentQueuedMessages.length})</span>
+                <span>{t('workspace.queuedHint', { defaultValue: '当前任务结束后自动发送；也可以立即发送。' })}</span>
+              </div>
+              {currentQueuedMessages.map(item => <div className="workspace-queued-item" key={item.id}>
+                <span className="workspace-queued-text">{maskChatSecrets(item.text)}</span>
+                <Button type="text" size="small" onClick={() => sendQueuedNow(item)}>
+                  {t('workspace.sendNow', { defaultValue: '立即发送' })}
+                </Button>
+                <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t('workspace.removeQueued', { defaultValue: '移除排队消息' })}
+                  onClick={() => removeQueuedMessage(item.id)} />
+              </div>)}
+            </div>
+          )}
+          {!!mergedApprovals.length && (
+            <div className="workspace-approval-dock" aria-label={t('workspace.pendingApprovalsTitle', { defaultValue: '待审批' })}>
+              {mergedApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval}
+                onApprove={handleApproveTask} onReject={handleRejectTask}
+                loading={chat.approvalLoading || sessionApprovals.loading} />)}
+            </div>
+          )}
           <ChatInput
           executionMode={chat.executionMode}
           onExecutionModeChange={mode => {
@@ -737,8 +832,10 @@ const AiChat: React.FC = () => {
           model={chat.model}
           enableTools={chat.enableTools}
           inputValue={chat.inputValue}
-          loading={chat.loading || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked}
+          loading={(!chat.isStreaming && chat.loading) || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked}
           isStreaming={chat.isStreaming}
+          followUpMode={followUpMode}
+          onFollowUpModeChange={setFollowUpMode}
           targetTreeData={resourceScopeLocked ? [] : chat.targetTreeData}
           selectedTargetIds={resourceScopeLocked ? [] : chat.selectedTargetIds}
           targetSelectionMode={chat.targetSelectionMode}
@@ -755,9 +852,14 @@ const AiChat: React.FC = () => {
           onEnableToolsChange={(enabled) => { if (!resourceScopeLocked) chat.setEnableTools(enabled); }}
           onInputChange={chat.setInputValue}
           onSelectedTargetIdsChange={handleTargetChange}
-          onSend={() => { if (canSend()) chat.handleSend(); }}
+          onSend={sendOrQueue}
           onStop={chat.handleStop}
           onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey && chat.isStreaming) {
+              event.preventDefault();
+              sendOrQueue();
+              return;
+            }
             if (canSend()) chat.handleKeyDown(event);
             else if (event.key === 'Enter' && !event.shiftKey) event.preventDefault();
           }}

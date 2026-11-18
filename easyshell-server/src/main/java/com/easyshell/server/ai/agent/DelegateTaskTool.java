@@ -71,12 +71,12 @@ public class DelegateTaskTool {
         return scoped;
     }
 
-    @Tool(description = "按需委派任务给 expert（分析协调）、operations（资源运维）或 security（安全审查）。三个槽位能力相同，均可主可子，子任务可继续委派。继承当前资源范围与风险门禁；简单查询直接处理。异步返回 childSessionId/runId，使用 getTaskResult(runId) 读取结果。返回 JSON 的 status/content 是最终权威结果；只有 FAILED/CANCELLED 才表示失败，不要把中间进度或部分文本描述为失败或中断。")
+    @Tool(description = "按需委派任务给 expert（分析协调）、operations（资源运维）或 security（安全审查）。三个槽位能力相同，均可主可子，子任务可继续委派。继承当前资源范围与风险门禁；简单查询直接处理。委派总是异步立即返回 childSessionId/runId，不要等待；可以连续委派多个子任务，需要结果时再用 getTaskResult(runId) 读取。返回 JSON 的 status/content 是最终权威结果；只有 FAILED/CANCELLED 才表示失败，不要把中间进度或部分文本描述为失败或中断。")
     public String delegateTask(
             @ToolParam(description = "正式Agent槽位：expert / operations / security") String agentType,
             @ToolParam(description = "任务描述（简要说明）") String description,
             @ToolParam(description = "详细任务提示词，提供足够的上下文和具体要求") String prompt,
-            @ToolParam(description = "是否异步执行: true=后台执行并立即返回childSessionId与runId, false=等待结果；子会话可下钻读取") boolean async) {
+            @ToolParam(description = "兼容参数；当前始终异步执行并立即返回 childSessionId 与 runId，无需等待") boolean async) {
 
         if (userId == null || userId <= 0) return "错误：无法确定当前用户身份，已拒绝委派。";
         if (agentType == null || agentType.isBlank()) return "错误: 请选择Agent类型: " + String.join(", ", AgentDefinitionCatalog.KEYS);
@@ -101,7 +101,7 @@ public class DelegateTaskTool {
         try {
             if (delegatedSessions != null) {
                 if (context == null) return "错误：缺少父会话上下文，已拒绝委派。";
-                var delegated = delegatedSessions.delegate(context, agentDef, description, prompt, async);
+                var delegated = delegatedSessions.delegate(context, agentDef, description, prompt, true);
                 return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(delegated);
             }
             return "错误：持久委派服务不可用，已拒绝委派。";

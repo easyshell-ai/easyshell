@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint } from '../api/ai';
+import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint } from '../api/ai';
 import * as aiApi from '../api/ai';
 import * as agentApi from '../api/agent';
 import { getMe } from '../api/auth';
@@ -1616,6 +1616,39 @@ export function useAiChat(options?: {
     doSend(text || t('chat.attachments.defaultPrompt', { defaultValue: '请读取并分析附件内容。' }));
   }, [inputValue, doSend, t]);
 
+  /** Send a captured composer text without waiting for the controlled input to re-render. */
+  const handleSendText = useCallback((text: string) => {
+    const value = text.trim();
+    if (value) doSend(value);
+  }, [doSend]);
+
+  /** Deliver a follow-up into the running turn; the server injects it at the next iteration. */
+  const handleSteer = useCallback(async (text: string): Promise<boolean> => {
+    const value = text.trim();
+    const sessionId = currentSessionIdRef.current;
+    if (!value || !sessionId || !activeStream || activeStream.sessionId !== sessionId) return false;
+    const epoch = getSessionEpoch();
+    try {
+      const response = await steerChat(sessionId, value);
+      if (epoch !== getSessionEpoch()) return false;
+      if (response.code !== 200) {
+        message.error(t('workspace.steerFailed', { defaultValue: '立即发送失败，请改用排队发送。' }));
+        return false;
+      }
+      const userMessage: AiChatMessage = {
+        id: Date.now(), sessionId, role: 'user', content: value, createdAt: new Date().toISOString(),
+      };
+      setMessages([...messagesRef.current, userMessage]);
+      setInputValue('');
+      return true;
+    } catch {
+      if (epoch === getSessionEpoch()) {
+        message.error(t('workspace.steerFailed', { defaultValue: '立即发送失败，请改用排队发送。' }));
+      }
+      return false;
+    }
+  }, [t]);
+
   /** Explicit one-click continuation after a human approves a blocked shell action. */
   const handleContinueAfterApproval = useCallback(() => {
     if (!mountedRef.current || activeStream || loading || !currentSessionIdRef.current) return;
@@ -1801,7 +1834,7 @@ export function useAiChat(options?: {
     userScrolledUp, handleMessagesScroll, forceScrollToBottom,
     handleSelectSession, handleNewChat, handleDeleteSession, handleUpdateSession,
     reloadCurrentSessionHistory,
-    handleProviderChange, handleCopyMessage, handleSend, handleContinueAfterApproval, handleRetry,
+    handleProviderChange, handleCopyMessage, handleSend, handleSendText, handleSteer, handleContinueAfterApproval, handleRetry,
     handleStop, handleSuggestedPrompt, handleKeyDown,
     handleApprove, handleReject,
     handleConfirmPlan, handleRejectPlan,
