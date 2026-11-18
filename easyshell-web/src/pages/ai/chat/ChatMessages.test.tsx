@@ -5,7 +5,7 @@ import ChatMessages from './ChatMessages';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../components/MarkdownContent', () => ({ default: ({ content }: { content: string }) => <span>{content}</span> }));
-vi.mock('./components', () => ({ ExecutionPlanView: () => null, ToolCallView: () => null, AgentStatusHeader: () => null, ApprovalCard: () => null }));
+vi.mock('./components', () => ({ ExecutionPlanView: () => null, ToolCallView: ({ toolName }: { toolName: string }) => <div data-testid="tool-call">{toolName}</div>, AgentStatusHeader: () => null, ApprovalCard: () => null }));
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function props(): React.ComponentProps<typeof ChatMessages> {
@@ -81,6 +81,30 @@ it('opens the same actions from the message context menu', async () => {
   fireEvent.contextMenu(screen.getByText('password=***'));
   expect(await screen.findByRole('menuitem', { name: 'chat.copy' })).toBeTruthy();
   expect(screen.getByRole('menuitem', { name: 'workspace.context.revert' })).toBeTruthy();
+});
+
+it('folds only consecutive tool calls and places the child-agent line after delegation', () => {
+  const call = (toolCallId: string, toolName: string) => ({ toolCallId, toolName, toolArgs: '{}' });
+  const callbacks = props();
+  callbacks.loading = true;
+  callbacks.isStreaming = true;
+  callbacks.streamingSegments = [
+    { kind: 'text', text: 'start' },
+    { kind: 'tool', call: call('1', 'listHosts') },
+    { kind: 'tool', call: call('2', 'getTaskDetail') },
+    { kind: 'text', text: 'middle' },
+    { kind: 'tool', call: call('3', 'executeScript') },
+    { kind: 'tool', call: call('4', 'delegateTask') },
+  ];
+  const view = render(<ChatMessages {...callbacks} childSessions={<div data-testid="child-line" />} />);
+  expect(view.container.querySelectorAll('.workspace-tool-group')).toHaveLength(1);
+  expect(screen.getAllByTestId('tool-call').map(node => node.textContent)).toEqual(['executeScript']);
+  expect(screen.getByTestId('child-line')).toBeTruthy();
+  const text = view.container.textContent || '';
+  expect(text.indexOf('start')).toBeLessThan(text.indexOf('middle'));
+  expect(text.indexOf('middle')).toBeLessThan(text.indexOf('executeScript'));
+  const childLine = screen.getByTestId('child-line');
+  expect(screen.getByTestId('tool-call').compareDocumentPosition(childLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 it('shows a hover timestamp for each message', () => {

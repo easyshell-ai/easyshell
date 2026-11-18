@@ -109,21 +109,46 @@ const StreamingToolGroup: React.FC<{
 
 const actionIcon = (icon: React.ReactNode) => <span aria-hidden="true">{icon}</span>;
 
+type SegmentGroup =
+  | { kind: 'text'; text: string }
+  | { kind: 'tools'; calls: AiToolCall[] }
+  | { kind: 'delegate' };
+
+function groupStreamSegments(segments: StreamSegment[]): SegmentGroup[] {
+  const groups: SegmentGroup[] = [];
+  for (const segment of segments) {
+    if (segment.kind === 'text') {
+      if (segment.text.trim()) groups.push({ kind: 'text', text: segment.text });
+      continue;
+    }
+    if (segment.call.toolName === 'delegateTask') {
+      groups.push({ kind: 'delegate' });
+      continue;
+    }
+    const last = groups[groups.length - 1];
+    if (last?.kind === 'tools') last.calls.push(segment.call);
+    else groups.push({ kind: 'tools', calls: [segment.call] });
+  }
+  return groups;
+}
+
 const StreamingSegments: React.FC<{
   segments: StreamSegment[];
   results: Map<string, unknown>;
   childSessions?: React.ReactNode;
 }> = ({ segments, results, childSessions }) => {
-  const lastDelegate = segments.reduce((last, segment, index) =>
-    segment.kind === 'tool' && segment.call.toolName === 'delegateTask' ? index : last, -1);
+  const groups = groupStreamSegments(segments);
+  const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
   return <>
-    {segments.map((segment, index) => <React.Fragment key={`${segment.kind}-${index}`}>
-      {segment.kind === 'text'
-        ? segment.text.trim() ? <MarkdownContent content={maskChatSecrets(segment.text)} /> : null
-        : <ToolCallView active={segment.call.toolResult === undefined}
-            toolName={segment.call.toolName} toolArgs={maskChatSecrets(segment.call.toolArgs)}
-            toolResult={segment.call.toolResult === undefined ? undefined : maskChatSecrets(segment.call.toolResult)}
-            trustedWorkflowDraftResult={segment.call.toolCallId ? results.get(segment.call.toolCallId) : undefined} />}
+    {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
+      {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} />
+        : group.kind === 'tools' ? (group.calls.length === 1
+          ? <ToolCallView active={group.calls[0].toolResult === undefined}
+              toolName={group.calls[0].toolName} toolArgs={maskChatSecrets(group.calls[0].toolArgs)}
+              toolResult={group.calls[0].toolResult === undefined ? undefined : maskChatSecrets(group.calls[0].toolResult)}
+              trustedWorkflowDraftResult={group.calls[0].toolCallId ? results.get(group.calls[0].toolCallId) : undefined} />
+          : <StreamingToolGroup calls={group.calls} results={results} />)
+        : null}
       {index === lastDelegate && childSessions}
     </React.Fragment>)}
   </>;
