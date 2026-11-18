@@ -1,6 +1,6 @@
 import { Avatar, Button, Dropdown, Space, Tooltip } from 'antd';
 import { useRef } from 'react';
-import { GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCircleOutlined, ReloadOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
+import { GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCircleOutlined, ReloadOutlined, SettingOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import TaskCenter from '../components/task-center/TaskCenter';
 import '../components/task-center/TaskCenter.css';
@@ -12,8 +12,9 @@ interface HeaderActionsProps {
   onToggleTheme: () => void;
   onResetTheme: () => void;
   onLogout: () => void;
+  onOpenSettings?: () => void;
 }
-export default function HeaderActions({ username, isMobile, isDark, onToggleTheme, onResetTheme, onLogout }: HeaderActionsProps) {
+export default function HeaderActions({ username, isMobile, isDark, onToggleTheme, onResetTheme, onLogout, onOpenSettings }: HeaderActionsProps) {
   const accountButtonRef = useRef<HTMLButtonElement>(null);
   const helpButtonRef = useRef<HTMLButtonElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
@@ -48,6 +49,7 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
     </Tooltip>
     <Dropdown autoFocus trigger={['click']} placement="bottomRight" popupRender={menu => <div ref={accountMenuRef}>{menu}</div>} onOpenChange={open => focusMenu(open, accountMenuRef, accountButtonRef)} menu={{ items: [
       ...(isMobile ? [{ key: 'language', label: languageLabel, icon: <GlobalOutlined />, onClick: switchLanguage }] : []),
+      ...(onOpenSettings ? [{ key: 'settings', label: t('settingsDialog.title', { defaultValue: 'Settings' }), icon: <SettingOutlined />, onClick: onOpenSettings }] : []),
       { key: 'reset-theme', label: t('header.reset_theme_default'), icon: <ReloadOutlined />, onClick: onResetTheme },
       { key: 'logout', label: t('header.logout'), icon: <LogoutOutlined />, onClick: onLogout },
     ] }}>

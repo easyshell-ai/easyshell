@@ -47,6 +47,11 @@ export function getProjectKnowledge(workspaceClusterId: number): Promise<ApiResp
   return request.get('/v1/ai/knowledge', { params: { workspaceClusterId } });
 }
 
+/** Cluster-wide when the session has a cluster, otherwise only this session's entries. */
+export function getSessionProjectKnowledge(sessionId: string): Promise<ApiResponse<KnowledgeItem[]>> {
+  return request.get(`/v1/ai/knowledge/session/${encodeURIComponent(sessionId)}/entries`);
+}
+
 export function createProjectKnowledge(data: KnowledgeCreate): Promise<ApiResponse<KnowledgeItem>> {
   return request.post('/v1/ai/knowledge', data);
 }

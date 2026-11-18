@@ -52,6 +52,13 @@ public class ProjectKnowledgeController {
         return R.ok(knowledge.pins(sessionId, users.requireActive(auth).getId()));
     }
 
+    /** Cluster-wide when the session is bound to a cluster, otherwise this session's own entries. */
+    @GetMapping("/session/{sessionId}/entries")
+    public R<List<ProjectKnowledgeService.KnowledgeView>> entries(@PathVariable String sessionId,
+            Authentication auth) {
+        return R.ok(knowledge.listForSession(sessionId, users.requireActive(auth).getId()));
+    }
+
     @GetMapping("/session/{sessionId}/sources")
     public R<List<ProjectKnowledgeService.SourceView>> sources(@PathVariable String sessionId,
             Authentication auth) {

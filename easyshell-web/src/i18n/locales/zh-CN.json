@@ -115,7 +115,68 @@
       "amber": "琥珀"
     }
   },
+  "settingsDialog": {
+    "title": "设置",
+    "categories": "设置分类",
+    "appearance": "外观",
+    "usage": "用量",
+    "config": "系统配置",
+    "ai": "AI 模型",
+    "bot": "消息通知",
+    "risk": "风险策略",
+    "agents": "Agent 配置",
+    "memory": "记忆与知识",
+    "sop": "SOP",
+    "users": "用户与权限"
+  },
   "workspace": {
+    "sessionTodos": {
+      "title": "待办",
+      "inProgress": "进行中",
+      "hint": "AI 为当前这一轮工作维护的短清单，只读；它不同于跨会话的项目待办。",
+      "empty": "AI 还没有创建待办",
+      "failed": "待办加载失败"
+    },
+    "turnStats": {
+      "title": "轮次统计",
+      "answerSpeed": "回答速度",
+      "requestSpeed": "整个请求",
+      "elapsed": "已用时间",
+      "modelTime": "模型耗时",
+      "toolTime": "工具耗时",
+      "firstToken": "平均首字延迟",
+      "steps": "步骤",
+      "tokens": "Token",
+      "cache": "缓存命中率",
+      "cost": "费用",
+      "hint": "最近一轮对话；缓存与费用仅在供应商返回时显示。",
+      "empty": "还没有可统计的轮次",
+      "failed": "统计暂不可用"
+    },
+    "knowledge": {
+      "title": "AI 项目笔记",
+      "notes": "笔记",
+      "todos": "待办",
+      "plansShort": "计划",
+      "noNotes": "AI 还没有记录笔记",
+      "noTodos": "AI 还没有创建待办",
+      "noPlans": "AI 还没有创建计划",
+      "fromSession": "来自会话",
+      "plan": "所属计划",
+      "loadFailed": "项目知识加载失败",
+      "aiReadOnly": "这里的内容由 AI 在对话中自动记录，用户只读。需要修改时直接告诉 AI。",
+      "clusterScope": "与当前集群内的会话共享；内容由 AI 维护，用户只读。",
+      "sessionScope": "当前会话未绑定集群，笔记只属于本会话；内容由 AI 维护，用户只读。",
+      "noSession": "选择会话后查看 AI 笔记。"
+    },
+    "shellExecution": "Shell 执行记录",
+    "shellHistoryFailed": "Shell 记录加载失败",
+    "shellCommands": "执行过的命令",
+    "pendingApprovalsTitle": "待审批",
+    "approved": "已审批",
+    "noApproved": "暂无已审批记录",
+    "togglePanel": "打开工作台面板",
+    "panelTools": "工作台面板",
     "targetRefs": {
       "title": "已接受的资源（{{count}}）",
       "description": "发送此消息时服务器接受的资源。此历史快照不代表执行授权。",

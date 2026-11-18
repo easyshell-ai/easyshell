@@ -1,0 +1,144 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Button, Spin, Tag, Typography } from 'antd';
+import { useTranslation } from 'react-i18next';
+import { getChatTrace } from '../../../api/ai';
+import { getSessionApprovalHistory, type ApprovalHistoryItem } from '../../../api/sessionApprovals';
+import { getSessionEpoch } from '../../../api/request';
+import type { SessionApproval } from '../../../api/ai';
+import type { ChatTraceEntry } from '../../../types';
+import { maskChatSecrets } from '../../../utils/chatDisplay';
+
+interface ShellRow { id: number; command: string; status: string; taskId?: string; }
+
+function parseCommand(value?: string): string {
+  if (!value) return '';
+  try {
+    const parsed = JSON.parse(value);
+    const command = parsed?.scriptContent ?? parsed?.command ?? parsed?.cmd;
+    return typeof command === 'string' ? command : '';
+  } catch { return ''; }
+}
+
+function parseStatus(value?: string): { status: string; taskId?: string } {
+  if (!value) return { status: 'unknown' };
+  try {
+    const parsed = JSON.parse(value);
+    const taskId = typeof parsed?.taskId === 'string' ? parsed.taskId : undefined;
+    if (typeof parsed?.status === 'string') return { status: parsed.status, taskId };
+    if (typeof parsed?.status === 'number') {
+      return { status: parsed.status === 2 ? 'SUCCESS' : [3, 4].includes(parsed.status) ? 'FAILED' : 'RUNNING', taskId };
+    }
+    return { status: 'RECORDED', taskId };
+  } catch { return { status: 'RECORDED' }; }
+}
+
+function stateTone(state?: string | null) {
+  if (state === 'SUCCESS' || state === 'approved' || state === 'COMPLETED') return 'green';
+  if (state === 'FAILED' || state === 'rejected') return 'red';
+  if (state === 'PENDING_CONFIRMATION' || state === 'pending' || state === 'expired' || state === 'PARTIAL') return 'orange';
+  return 'default';
+}
+
+export default function SessionShellInline({ sessionId, approvals, approvalLoading, onApprove, onReject }: {
+  sessionId: string | null;
+  approvals: SessionApproval[];
+  approvalLoading: boolean;
+  onApprove: (taskId: string) => void;
+  onReject: (taskId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [rows, setRows] = useState<ShellRow[]>([]);
+  const [history, setHistory] = useState<ApprovalHistoryItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!sessionId) { setRows([]); setHistory([]); return; }
+    setLoading(true);
+    const epoch = getSessionEpoch();
+    try {
+      const [trace, approvalHistory] = await Promise.all([
+        getChatTrace(sessionId), getSessionApprovalHistory(sessionId),
+      ]);
+      if (epoch !== getSessionEpoch()) return;
+      const entries: ChatTraceEntry[] = trace.code === 200 ? (trace.data || []) : [];
+      const results = new Map<string, string>();
+      for (const entry of entries) {
+        if (entry.toolResult && entry.iteration != null) results.set(`${entry.iteration}:${entry.toolName}`, entry.toolResult);
+      }
+      setRows(entries.flatMap(entry => {
+        if (entry.role !== 'tool_call' || entry.toolName !== 'executeScript') return [];
+        const command = parseCommand(entry.toolArgs);
+        if (!command) return [];
+        const parsed = parseStatus(results.get(`${entry.iteration}:${entry.toolName}`));
+        return [{ id: entry.id, command, status: parsed.status, taskId: parsed.taskId }];
+      }).slice(-100).reverse());
+      setHistory(approvalHistory.code === 200 ? (approvalHistory.data || []) : []);
+      setFailed(trace.code !== 200 || approvalHistory.code !== 200);
+    } catch {
+      if (epoch === getSessionEpoch()) { setRows([]); setHistory([]); setFailed(true); }
+    } finally { if (epoch === getSessionEpoch()) setLoading(false); }
+  }, [sessionId]);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 8000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  const approved = history.filter(item => {
+    const status = (item.approvalStatus || '').toLowerCase();
+    if (status) return status !== 'pending';
+    return !['PENDING', 'PENDING_CONFIRMATION', 'UNKNOWN'].includes(item.state);
+  });
+  return <aside className="workspace-info-panel workspace-shell-column" aria-label={t('workspace.shellExecution', { defaultValue: 'Shell 执行记录' })}>
+    <div className="workspace-info-heading">
+      <Typography.Text strong>{t('workspace.shellExecution', { defaultValue: 'Shell 执行记录' })}</Typography.Text>
+      <Tag>{rows.length + approvals.length}</Tag>
+    </div>
+    <Spin spinning={loading}>
+      {failed && <Alert type="warning" showIcon title={t('workspace.shellHistoryFailed', { defaultValue: 'Shell 记录加载失败' })} />}
+      <div className="workspace-info-block">
+        <Typography.Text strong>{t('workspace.pendingApprovalsTitle', { defaultValue: '待审批' })} ({approvals.length})</Typography.Text>
+        {!approvals.length ? <Typography.Text type="secondary">{t('workspace.noPendingApprovals', { defaultValue: '暂无待审批事项' })}</Typography.Text>
+          : <div className="workspace-approval-list workspace-shell-scroll">{approvals.map(approval => <div key={approval.id} className="workspace-approval-card">
+            <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{maskChatSecrets(approval.name)}</div>
+            <div className="workspace-shell-meta" style={{ marginTop: 4 }}>
+              {approval.riskLevel && <Tag color={approval.riskLevel === 'HIGH' ? 'error' : 'warning'}>{approval.riskLevel}</Tag>}
+              <span className="workspace-shell-status" data-state="pending" />
+            </div>
+            <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+              <Button size="small" type="primary" loading={approvalLoading} onClick={() => onApprove(approval.id)}>
+                {t('workspace.approveAndContinue', { defaultValue: '批准并继续' })}
+              </Button>
+              <Button size="small" danger loading={approvalLoading} onClick={() => onReject(approval.id)}>
+                {t('workspace.reject', { defaultValue: '拒绝' })}
+              </Button>
+            </div>
+          </div>)}</div>}
+      </div>
+      <div className="workspace-info-block">
+        <Typography.Text strong>{t('workspace.approved', { defaultValue: '已审批' })} ({approved.length})</Typography.Text>
+        {!approved.length ? <Typography.Text type="secondary">{t('workspace.noApproved', { defaultValue: '暂无已审批记录' })}</Typography.Text>
+          : <div className="workspace-approval-list workspace-shell-scroll">{approved.map(item => <div key={item.taskId} className="workspace-shell-item">
+            <div className="workspace-shell-meta">
+              <Tag color={stateTone(item.approvalStatus || item.state)}>{item.approvalStatus || item.state}</Tag>
+              {item.riskLevel && <Tag>{item.riskLevel}</Tag>}
+            </div>
+            <div style={{ marginTop: 3, overflowWrap: 'anywhere' }}>{maskChatSecrets(item.name || item.taskId)}</div>
+          </div>)}</div>}
+      </div>
+      <div className="workspace-info-block">
+        <Typography.Text strong>{t('workspace.shellCommands', { defaultValue: '执行过的命令' })} ({rows.length})</Typography.Text>
+        {!rows.length ? <Typography.Text type="secondary">{t('workspace.noShellHistory', { defaultValue: '暂无 Shell 记录' })}</Typography.Text>
+          : <div className="workspace-shell-list workspace-shell-scroll">{rows.map(row => <div className="workspace-shell-item" key={`${row.id}-${row.command}`}>
+            <div className="workspace-shell-meta">
+              <span className="workspace-shell-status" data-state={row.status === 'SUCCESS' ? 'done' : row.status === 'FAILED' ? 'failed' : 'pending'} />
+              <span>{row.status}</span>
+            </div>
+            <pre className="workspace-shell-command">{maskChatSecrets(row.command)}</pre>
+          </div>)}</div>}
+      </div>
+    </Spin>
+  </aside>;
+}

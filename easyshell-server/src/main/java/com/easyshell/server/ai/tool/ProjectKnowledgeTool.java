@@ -41,14 +41,14 @@ public class ProjectKnowledgeTool {
         catch (Exception impossible) { return "{\"status\":\"ERROR\"}"; }
     }
 
-    @Tool(description = "Read the project notes, plans and todos that persist across conversations. The user can only view these entries.")
+    @Tool(description = "Read the project notes, plans and todos for this conversation. Entries persist across conversations in the same cluster; without a cluster they belong to the current session. The user can only view these entries.")
     public String listProjectKnowledge() {
         if (!available()) return "{\"status\":\"ERROR\",\"message\":\"PROJECT_KNOWLEDGE_CONTEXT_UNAVAILABLE\"}";
         return result(Map.of("status", "OK", "items",
                 knowledge.listForSession(context.sessionId(), context.userId())));
     }
 
-    @Tool(description = "Save a durable project note when the user asks you to remember something, or when you learn a project fact worth keeping across conversations. The user cannot edit it; use clear, factual text.")
+    @Tool(description = "Save a durable project note when the user asks you to remember something, or when you learn a project fact worth keeping. Notes are shared by sessions in the same cluster; without a cluster they stay in this session. The user cannot edit the note; use clear, factual text.")
     public String saveProjectNote(
             @ToolParam(description = "Short note title") String title,
             @ToolParam(description = "Note body") String body) {

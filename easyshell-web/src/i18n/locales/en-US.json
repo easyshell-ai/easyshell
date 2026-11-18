@@ -115,7 +115,68 @@
       "amber": "Amber"
     }
   },
+  "settingsDialog": {
+    "title": "Settings",
+    "categories": "Settings categories",
+    "appearance": "Appearance",
+    "usage": "Usage",
+    "config": "System configuration",
+    "ai": "AI models",
+    "bot": "Messaging",
+    "risk": "Risk policy",
+    "agents": "Agents",
+    "memory": "Memory & knowledge",
+    "sop": "SOP",
+    "users": "Users & access"
+  },
   "workspace": {
+    "sessionTodos": {
+      "title": "Tasks",
+      "inProgress": "In progress",
+      "hint": "A short, read-only checklist the AI maintains for this turn; it is separate from durable project todos.",
+      "empty": "The AI has not created tasks yet",
+      "failed": "Unable to load tasks"
+    },
+    "turnStats": {
+      "title": "Turn stats",
+      "answerSpeed": "Answer speed",
+      "requestSpeed": "Whole request",
+      "elapsed": "Elapsed",
+      "modelTime": "Model time",
+      "toolTime": "Tool time",
+      "firstToken": "Avg first token",
+      "steps": "Steps",
+      "tokens": "Tokens",
+      "cache": "Cache hit rate",
+      "cost": "Cost",
+      "hint": "Latest turn; cache and cost appear only when the provider reports them.",
+      "empty": "No turn has been recorded yet",
+      "failed": "Stats are unavailable"
+    },
+    "knowledge": {
+      "title": "AI project notes",
+      "notes": "Notes",
+      "todos": "Todos",
+      "plansShort": "Plans",
+      "noNotes": "The AI has not recorded notes yet",
+      "noTodos": "The AI has not created todos yet",
+      "noPlans": "The AI has not created plans yet",
+      "fromSession": "From conversation",
+      "plan": "Plan",
+      "loadFailed": "Unable to load project knowledge",
+      "aiReadOnly": "The AI records these entries during conversations; they are read-only for you. Tell the AI when something should change.",
+      "clusterScope": "Shared with conversations in this cluster; maintained by the AI and read-only for you.",
+      "sessionScope": "This conversation has no cluster, so these notes belong only to it; maintained by the AI and read-only for you.",
+      "noSession": "Select a conversation to view AI notes."
+    },
+    "shellExecution": "Shell execution",
+    "shellHistoryFailed": "Unable to load shell records",
+    "shellCommands": "Executed commands",
+    "pendingApprovalsTitle": "Pending approval",
+    "approved": "Approved",
+    "noApproved": "No approved records",
+    "togglePanel": "Open workspace panel",
+    "panelTools": "Workspace panels",
     "targetRefs": {
       "title": "Accepted resources ({{count}})",
       "description": "Resources accepted when this message was sent. This historical snapshot does not authorize execution.",

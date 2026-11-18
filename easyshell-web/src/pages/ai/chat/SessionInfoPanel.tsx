@@ -1,51 +1,48 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, Spin, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getActualUsage, type UsageReport } from '../../../api/usage';
-import { getChatTrace } from '../../../api/ai';
-import type { SessionApproval } from '../../../api/ai';
-import type { ChatTraceEntry } from '../../../types';
-import type { AiChatSession, AiToolCall } from '../../../types';
+import { getTurnStats, type TurnStats } from '../../../api/turnStats';
+import type { AiChatSession } from '../../../types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
 const DAY_MS = 86_400_000;
-interface ShellRow { command: string; status: string; toolName: string; }
 
-function shellCommand(toolArgs: string): string {
-  try {
-    const parsed = JSON.parse(toolArgs);
-    const command = parsed?.scriptContent ?? parsed?.command ?? parsed?.cmd;
-    return typeof command === 'string' ? command : '';
-  } catch {
-    return '';
-  }
+function duration(ms?: number | null): string {
+  if (ms == null || ms < 0) return '—';
+  const seconds = ms / 1000;
+  if (seconds < 1) return `${Math.round(ms)}ms`;
+  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  if (minutes < 60) return `${minutes}m ${rest}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function toolResultStatus(result?: string): string {
-  if (!result) return 'running';
-  try {
-    const parsed = JSON.parse(result);
-    return typeof parsed?.status === 'string' ? parsed.status : 'done';
-  } catch {
-    return 'done';
-  }
+function tokens(value?: number | null): string {
+  if (value == null) return '—';
+  if (value < 1000) return String(value);
+  if (value < 1_000_000) return `${(value / 1000).toFixed(1)}K`;
+  return `${(value / 1_000_000).toFixed(2)}M`;
 }
 
-export default function SessionInfoPanel({ session, sessionId, isStreaming, toolCalls = [], approvals = [], approvalLoading,
-  onApprove, onReject }: {
+function speed(value?: number | null): string {
+  return value == null || !Number.isFinite(value) || value <= 0 ? '—'
+    : `~${value < 10 ? value.toFixed(1) : Math.round(value)} tok/s`;
+}
+
+export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
   session?: AiChatSession;
   sessionId: string | null;
   isStreaming: boolean;
-  toolCalls: AiToolCall[];
-  approvals: SessionApproval[];
-  approvalLoading: boolean;
-  onApprove: (taskId: string) => void;
-  onReject: (taskId: string) => void;
 }) {
   const { t } = useTranslation();
   const [report, setReport] = useState<UsageReport | null>(null);
   const [usageError, setUsageError] = useState(false);
-  const [traceShells, setTraceShells] = useState<ShellRow[]>([]);
+  const [stats, setStats] = useState<TurnStats | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [statsError, setStatsError] = useState(false);
+  const [usageLoading, setUsageLoading] = useState(false);
 
   useEffect(() => {
     if (!sessionId) { setReport(null); setUsageError(false); return; }
@@ -54,6 +51,7 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
     const load = async () => {
       if (busy || disposed) return;
       busy = true;
+      setUsageLoading(true);
       const to = new Date();
       const from = new Date(to.getTime() - 31 * DAY_MS);
       try {
@@ -67,7 +65,7 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
         }
       } catch {
         if (!disposed) { setReport(null); setUsageError(true); }
-      } finally { busy = false; }
+      } finally { busy = false; if (!disposed) setUsageLoading(false); }
     };
     void load();
     const timer = setInterval(() => { void load(); }, isStreaming ? 5000 : 15000);
@@ -75,60 +73,37 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
   }, [sessionId, isStreaming]);
 
   useEffect(() => {
-    if (!sessionId) { setTraceShells([]); return; }
+    if (!sessionId) { setStats(null); setStatsError(false); return; }
     let disposed = false;
     let busy = false;
     const load = async () => {
       if (busy || disposed) return;
       busy = true;
+      setStatsLoading(true);
       try {
-        const response = await getChatTrace(sessionId);
-        if (disposed || response.code !== 200) return;
-        const entries = response.data || [];
-        const results = new Map<string, string>();
-        const taskStates = new Map<string, string>();
-        for (const entry of entries) {
-          if (!entry.toolResult) continue;
-          try {
-            const parsed = JSON.parse(entry.toolResult);
-            if (typeof parsed?.taskId === 'string') {
-              if (typeof parsed.status === 'number') {
-                taskStates.set(parsed.taskId, parsed.status === 2 ? 'done' : [3, 4].includes(parsed.status) ? 'failed' : 'pending');
-              } else if (typeof parsed.status === 'string' && parsed.status === 'DISPATCHED') {
-                taskStates.set(parsed.taskId, 'pending');
-              }
-            }
-            if (entry.toolName && entry.iteration != null) results.set(`${entry.iteration}:${entry.toolName}`, entry.toolResult);
-          } catch { /* Non-JSON tool results are not shell task facts. */ }
-        }
-        const rows = entries.flatMap((entry: ChatTraceEntry) => {
-          if (entry.toolName !== 'executeScript' || entry.role !== 'tool_call') return [];
-          const command = shellCommand(entry.toolArgs || '');
-          if (!command) return [];
-          const result = results.get(`${entry.iteration}:${entry.toolName}`) || '';
-          let taskId = '';
-          try { taskId = JSON.parse(result)?.taskId || ''; } catch { /* optional */ }
-          const raw = taskStates.get(taskId) || toolResultStatus(result);
-          return [{ command, status: raw, toolName: entry.toolName }];
-        });
-        setTraceShells(rows.slice(-8));
+        const response = await getTurnStats(sessionId);
+        if (disposed) return;
+        if (response.code === 200) { setStats(response.data || null); setStatsError(false); }
+        else setStatsError(true);
       } catch {
-        // Shell history is supplementary; keep the live rows visible.
-      } finally { busy = false; }
+        if (!disposed) { setStats(null); setStatsError(true); }
+      } finally { busy = false; if (!disposed) setStatsLoading(false); }
     };
     void load();
-    const timer = setInterval(() => { void load(); }, isStreaming ? 5000 : 15000);
+    const timer = setInterval(() => { void load(); }, isStreaming ? 4000 : 12000);
     return () => { disposed = true; clearInterval(timer); };
   }, [sessionId, isStreaming]);
-
-  const liveShells = toolCalls
-    .map(call => ({ command: shellCommand(call.toolArgs), status: toolResultStatus(call.toolResult), toolName: call.toolName }))
-    .filter((row): row is ShellRow => !!row.command);
-  const shellRows = [...new Map([...traceShells, ...liveShells].map(row => [row.command, row])).values()].slice(-8);
 
   const number = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString();
   const known = report?.totals.complete ? report.totals.inputTokens : report?.totals.knownInputTokens;
   const knownOut = report?.totals.complete ? report.totals.outputTokens : report?.totals.knownOutputTokens;
+  const answerSpeed = stats?.outputTokens != null && stats?.modelTimeMs
+    ? stats.outputTokens / (stats.modelTimeMs / 1000) : null;
+  const requestSpeed = stats?.outputTokens != null && stats?.elapsedMs
+    ? stats.outputTokens / (stats.elapsedMs / 1000) : null;
+  const cacheRate = stats?.cachedTokens != null && stats?.inputTokens
+    ? stats.cachedTokens * 100 / stats.inputTokens : null;
+
   return <aside className="workspace-info-panel" aria-label={t('workspace.sessionInfo', { defaultValue: '会话信息' })}>
     <div className="workspace-info-heading">
       <Typography.Text strong>{t('workspace.sessionInfo', { defaultValue: '会话信息' })}</Typography.Text>
@@ -140,11 +115,37 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
       <Typography.Text type="secondary">{t('workspace.provider', { defaultValue: '供应商' })}</Typography.Text>
       <div>{maskChatSecrets(session?.provider || 'default')}</div>
     </div>
+
+    <div className="workspace-info-block">
+      <Typography.Text strong>{t('workspace.turnStats.title', { defaultValue: '轮次统计' })}</Typography.Text>
+      {!sessionId ? <Typography.Text type="secondary">{t('workspace.turnStats.empty', { defaultValue: '还没有可统计的轮次' })}</Typography.Text>
+        : statsError ? <Alert type="warning" showIcon title={t('workspace.turnStats.failed', { defaultValue: '统计暂不可用' })} />
+        : statsLoading ? <Spin size="small" />
+        : !stats ? <Typography.Text type="secondary">{t('workspace.turnStats.empty', { defaultValue: '还没有可统计的轮次' })}</Typography.Text> : <>
+          <div className="workspace-info-grid workspace-turn-stats">
+            <div><span>{t('workspace.turnStats.answerSpeed', { defaultValue: '回答速度' })}</span><strong>{speed(answerSpeed)}</strong></div>
+            <div><span>{t('workspace.turnStats.requestSpeed', { defaultValue: '整个请求' })}</span><strong>{speed(requestSpeed)}</strong></div>
+            <div><span>{t('workspace.turnStats.elapsed', { defaultValue: '已用时间' })}</span><strong>{duration(stats.elapsedMs)}</strong></div>
+            <div><span>{t('workspace.turnStats.modelTime', { defaultValue: '模型耗时' })}</span><strong>{duration(stats.modelTimeMs)}</strong></div>
+            <div><span>{t('workspace.turnStats.toolTime', { defaultValue: '工具耗时' })}</span><strong>{duration(stats.toolTimeMs)}</strong></div>
+            <div><span>{t('workspace.turnStats.firstToken', { defaultValue: '平均首字延迟' })}</span><strong>{duration(stats.firstTokenMs)}</strong></div>
+            <div><span>{t('workspace.turnStats.steps', { defaultValue: '步骤' })}</span><strong>{stats.steps}</strong></div>
+            <div><span>{t('workspace.turnStats.tokens', { defaultValue: 'Token' })}</span><strong>{tokens(stats.inputTokens)} ↑ · {tokens(stats.outputTokens)} ↓</strong></div>
+            <div><span>{t('workspace.turnStats.cache', { defaultValue: '缓存命中率' })}</span><strong>{cacheRate == null ? '—' : `${cacheRate.toFixed(0)}%`}</strong></div>
+            <div><span>{t('workspace.turnStats.cost', { defaultValue: '费用' })}</span><strong>{stats.costMicrousd == null ? '—' : `$${(stats.costMicrousd / 1_000_000).toFixed(4)}`}</strong></div>
+          </div>
+          <Typography.Text type="secondary" className="workspace-info-note">
+            {t('workspace.turnStats.hint', { defaultValue: '最近一轮对话；缓存与费用仅在供应商返回时显示。' })}
+          </Typography.Text>
+        </>}
+    </div>
+
     <div className="workspace-info-block">
       <Typography.Text strong>{t('workspace.usage', { defaultValue: '用量' })}</Typography.Text>
       {!sessionId ? <Typography.Text type="secondary">{t('workspace.usageNoSession', { defaultValue: '发送消息后显示用量' })}</Typography.Text>
         : usageError ? <Alert type="warning" showIcon title={t('workspace.usageUnavailable', { defaultValue: '用量暂不可用' })} />
-        : !report ? <Spin size="small" /> : <>
+        : usageLoading && !report ? <Spin size="small" />
+        : !report ? <Typography.Text type="secondary">{t('workspace.usageNoSession', { defaultValue: '发送消息后显示用量' })}</Typography.Text> : <>
           <div className="workspace-info-grid">
             <div><span>{t('workspace.usageCalls', { defaultValue: '调用' })}</span><strong>{number(report.totals.calls)}</strong></div>
             <div><span>{t('workspace.usageInput', { defaultValue: '输入' })}</span><strong>{number(known)}</strong></div>
@@ -153,42 +154,6 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, tool
           </div>
           {!report.totals.complete && <Typography.Text type="secondary">{t('workspace.usageIncomplete', { defaultValue: '部分调用缺少用量，显示已知小计。' })}</Typography.Text>}
         </>}
-    </div>
-    <div className="workspace-info-block">
-      <Typography.Text strong>{t('workspace.shellHistory', { defaultValue: 'Shell 历史' })}</Typography.Text>
-      {shellRows.length === 0 ? <Typography.Text type="secondary">{t('workspace.noShellHistory', { defaultValue: '暂无 Shell 记录' })}</Typography.Text>
-        : <div className="workspace-shell-list">
-          {shellRows.map((row, index) => <div key={`${row.command}-${index}`} className="workspace-shell-item">
-            <div className="workspace-shell-meta">
-              <span className="workspace-shell-status" data-state={row.status === 'running' ? 'running'
-                : row.status === 'pending' || row.status === 'DISPATCHED' ? 'pending'
-                  : row.status === 'failed' ? 'failed' : 'done'} />
-              <span>{row.status === 'running' ? t('workspace.toolRunning', { defaultValue: '执行中' })
-                : row.status === 'pending' || row.status === 'DISPATCHED' ? t('workspace.dispatched', { defaultValue: '已派发' })
-                  : row.status === 'failed' ? t('workspace.failed', { defaultValue: '失败' })
-                    : t('workspace.done', { defaultValue: '完成' })}</span>
-            </div>
-            <pre className="workspace-shell-command">{maskChatSecrets(row.command)}</pre>
-          </div>)}
-        </div>}
-    </div>
-    <div className="workspace-info-block">
-      <Typography.Text strong>{t('workspace.pendingApprovals', { defaultValue: '待审批' })}</Typography.Text>
-      {approvals.length === 0 ? <Typography.Text type="secondary">{t('workspace.noPendingApprovals', { defaultValue: '暂无待审批事项' })}</Typography.Text>
-        : <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-          {approvals.map(approval => <div key={approval.id} className="workspace-approval-card">
-            <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{maskChatSecrets(approval.name)}</div>
-            <Space wrap size={6} style={{ marginTop: 6 }}>
-              {approval.riskLevel && <Tag color={approval.riskLevel === 'HIGH' ? 'error' : 'warning'}>{approval.riskLevel}</Tag>}
-              <Button size="small" type="primary" loading={approvalLoading} onClick={() => onApprove(approval.id)}>
-                {t('workspace.approveAndContinue', { defaultValue: '批准并继续' })}
-              </Button>
-              <Button size="small" danger loading={approvalLoading} onClick={() => onReject(approval.id)}>
-                {t('workspace.reject', { defaultValue: '拒绝' })}
-              </Button>
-            </Space>
-          </div>)}
-        </Space>}
     </div>
   </aside>;
 }

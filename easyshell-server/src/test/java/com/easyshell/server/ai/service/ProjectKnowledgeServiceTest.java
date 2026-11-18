@@ -25,6 +25,9 @@ class ProjectKnowledgeServiceTest {
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE ai_chat_session(id varchar PRIMARY KEY, workspace_cluster_id bigint, user_id bigint)");
         jdbc.update("INSERT INTO ai_chat_session VALUES('s1',7,1)");
+        jdbc.update("INSERT INTO ai_chat_session VALUES('s2',0,1)");
+        jdbc.update("INSERT INTO ai_chat_session VALUES('s3',0,1)");
+        jdbc.update("INSERT INTO ai_chat_session VALUES('s4',7,1)");
         db.support.ProjectKnowledgeSchema.DDL.forEach(jdbc::execute);
         db.support.ChatSourceContextSchema.DDL.forEach(jdbc::execute);
         knowledge = new ProjectKnowledgeService(jdbc, new ObjectMapper(), mock(AiSessionAccess.class),
@@ -102,6 +105,23 @@ class ProjectKnowledgeServiceTest {
         assertThat(done.completed()).isTrue();
         assertThat(knowledge.listForSession("s1", 1L)).extracting(ProjectKnowledgeService.KnowledgeView::id)
                 .contains(plan.id(), todo.id());
+    }
+
+    @Test void projectKnowledgeIsClusterWideAndStaysInSessionWithoutACluster() {
+        var clusterNote = knowledge.createForSession("s1", 1L, "NOTE", "Cluster note", "shared", null, List.of());
+        assertThat(knowledge.listForSession("s4", 1L)).extracting(ProjectKnowledgeService.KnowledgeView::id)
+                .contains(clusterNote.id());
+
+        var privateNote = knowledge.createForSession("s2", 1L, "NOTE", "Private note", "session only", null, List.of());
+        var privateTodo = knowledge.createForSession("s2", 1L, "TODO", "Private todo", "", null, List.of());
+        assertThat(knowledge.listForSession("s2", 1L)).extracting(ProjectKnowledgeService.KnowledgeView::id)
+                .contains(privateNote.id(), privateTodo.id()).doesNotContain(clusterNote.id());
+        assertThat(knowledge.listForSession("s3", 1L)).isEmpty();
+        assertThat(knowledge.contextForSession("s3")).isNull();
+        assertThat(knowledge.contextForSession("s2")).contains("Private note").doesNotContain("Cluster note");
+        assertThatThrownBy(() -> knowledge.updateTodoForSession("s3", 1L, privateTodo.id(), null, true,
+                null, List.of())).isInstanceOf(BusinessException.class)
+                .extracting("code").isEqualTo(409);
     }
 
     @Test void externalSourceContextIsUserSuppliedAndNeverFetched() {

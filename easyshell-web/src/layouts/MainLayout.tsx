@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useSyncExternalStore, useRef } from 'react';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
-import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button, Dropdown } from 'antd';
+import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
 import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, ThunderboltFilled, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
@@ -13,6 +13,7 @@ import { useVersion } from '../hooks/useVersion';
 import { HEADER_HEIGHT, MOBILE_DRAWER_WIDTH } from './layoutConstants';
 import { navigationSections, primaryNavigationDestinations, resolveNavigation, getNavigationBreadcrumbs } from './navigation';
 import HeaderActions from './HeaderActions';
+import SettingsModal from './SettingsModal';
 import './MainLayout.css';
 
 const { Header, Sider, Content } = Layout;
@@ -29,6 +30,7 @@ const icons: Record<string, React.ReactNode> = {
 const MainLayout: React.FC = () => {
   const [collapsed, setCollapsed] = useState(() => window.location.pathname === '/ai/chat');
   const [drawerVisible, setDrawerVisible] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [openSections, setOpenSections] = useState<string[]>([]);
   const sidebarButtonRef = useRef<HTMLButtonElement>(null);
   const [verified, setVerified] = useState<{ epoch: number; username: string } | null>(null);
@@ -88,12 +90,8 @@ const MainLayout: React.FC = () => {
     </nav>
     {(isMobile || !collapsed) && <div className="sidebar-footer workspace-sidebar-footer" style={{ color: token.colorTextTertiary }}>
       <span>EasyShell {versionInfo ? `v${versionInfo.agentVersion}` : ''}</span>
-      <Dropdown trigger={['click']} placement="topRight" menu={{
-        items: navigationSections.find(section => section.key === 'settings')?.destinations.map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
-        onClick: ({ key }) => { navigate(key); setDrawerVisible(false); },
-      }}>
-        <Button type="text" className="workspace-settings-button" icon={<SettingOutlined />} aria-label={t('nav.system')} />
-      </Dropdown>
+      <Button type="text" className="workspace-settings-button" icon={<SettingOutlined />}
+        aria-label={t('nav.system')} onClick={() => { setSettingsOpen(true); setDrawerVisible(false); }} />
     </div>}
   </>;
   if (!verified || verified.epoch !== sessionEpoch || !getToken()) return null;
@@ -115,12 +113,13 @@ const MainLayout: React.FC = () => {
           {!isMobile && !isChat && <><Divider type="vertical" style={{ height: 20, margin: 0 }} /><Breadcrumb items={breadcrumbItems} style={{ margin: 0 }} /></>}
         </Space>
         <HeaderActions username={verified.username} isMobile={isMobile} isDark={isDark} onToggleTheme={toggleTheme} onResetTheme={resetTheme}
-          onLogout={() => { clearSession(); navigate('/login'); }} />
+          onLogout={() => { clearSession(); navigate('/login'); }} onOpenSettings={() => setSettingsOpen(true)} />
       </Header>
       <Content id="main-content" className={`main-layout-content${isChat ? ' workspace-chat-content' : ''}`} role="main" aria-label={t('header.main_content')}>
         <div className="es-content"><Outlet /></div>
       </Content>
     </Layout>
+    <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
   </Layout>;
 };
 export default MainLayout;

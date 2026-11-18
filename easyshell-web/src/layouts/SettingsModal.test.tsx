@@ -1,0 +1,29 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import SettingsModal from './SettingsModal';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }),
+}));
+vi.mock('../pages/system/AppearanceSettings', () => ({ default: () => <div>appearance pane</div> }));
+vi.mock('../pages/system/UsageSettings', () => ({ default: () => <div>usage pane</div> }));
+vi.mock('../pages/system/config', () => ({ default: () => <div>config pane</div> }));
+vi.mock('../pages/system/ai', () => ({ default: () => <div>ai pane</div> }));
+vi.mock('../pages/system/bot', () => ({ default: () => <div>bot pane</div> }));
+vi.mock('../pages/system/risk', () => ({ default: () => <div>risk pane</div> }));
+vi.mock('../pages/system/agents', () => ({ default: () => <div>agents pane</div> }));
+vi.mock('../pages/system/memory', () => ({ default: () => <div>memory pane</div> }));
+vi.mock('../pages/system/sop', () => ({ default: () => <div>sop pane</div> }));
+vi.mock('../pages/system/users', () => ({ default: () => <div>users pane</div> }));
+
+describe('settings dialog', () => {
+  afterEach(cleanup);
+  it('shows categories on the left and the selected page on the right', async () => {
+    render(<SettingsModal open onClose={() => {}} />);
+    expect(await screen.findByText('appearance pane')).toBeTruthy();
+    expect(screen.getByText('外观')).toBeTruthy();
+    expect(screen.getByText('用户与权限')).toBeTruthy();
+    fireEvent.click(screen.getByText('系统配置'));
+    expect(await screen.findByText('config pane')).toBeTruthy();
+  });
+});

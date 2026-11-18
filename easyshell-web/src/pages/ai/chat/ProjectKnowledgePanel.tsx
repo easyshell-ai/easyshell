@@ -1,38 +1,40 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Checkbox, Drawer, Empty, Progress, Spin, Tabs, Tag, Typography, message } from 'antd';
+import { Button, Checkbox, Empty, Progress, Spin, Tabs, Tag, Typography, message } from 'antd';
 import { ReloadOutlined, RobotOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { getProjectKnowledge, type KnowledgeItem } from '../../../api/knowledge';
+import { getSessionProjectKnowledge, type KnowledgeItem } from '../../../api/knowledge';
 
 function todoReadyLabel(item: KnowledgeItem) {
   return item.completed ? null : item.ready ? '可开始' : '等待依赖';
 }
 
-export default function ProjectKnowledgePanel({ open, onClose, workspaceClusterId }: {
-  open: boolean;
-  onClose: () => void;
-  workspaceClusterId: number;
+/** AI notebook: shared by a cluster, otherwise private to the current session. */
+export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: {
+  active: boolean;
+  sessionId: string | null;
+  clusterId: number | null;
 }) {
   const { t } = useTranslation();
   const [items, setItems] = useState<KnowledgeItem[]>([]);
   const [loading, setLoading] = useState(false);
 
   const refresh = useCallback(async () => {
+    if (!sessionId) { setItems([]); return; }
     setLoading(true);
     try {
-      const response = await getProjectKnowledge(workspaceClusterId);
+      const response = await getSessionProjectKnowledge(sessionId);
       if (response.code === 200) setItems(response.data || []);
     } catch {
       message.error(t('workspace.knowledge.loadFailed', { defaultValue: '项目知识加载失败' }));
     } finally { setLoading(false); }
-  }, [t, workspaceClusterId]);
+  }, [sessionId, t]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!active || !sessionId) return;
     void refresh();
     const timer = window.setInterval(() => { void refresh(); }, 10000);
     return () => window.clearInterval(timer);
-  }, [open, refresh]);
+  }, [active, sessionId, refresh]);
 
   const notes = useMemo(() => items.filter(item => item.kind === 'NOTE'), [items]);
   const plans = useMemo(() => items.filter(item => item.kind === 'PLAN'), [items]);
@@ -77,17 +79,21 @@ export default function ProjectKnowledgePanel({ open, onClose, workspaceClusterI
     </div>;
   };
 
-  return <Drawer title={<span><RobotOutlined /> {t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}</span>}
-    open={open} onClose={onClose} width="min(560px, 100vw)" destroyOnClose={false}
-    extra={<Button size="small" icon={<ReloadOutlined />} onClick={() => void refresh()}
-      aria-label={t('common.refresh')} />}>
+  return <aside className="workspace-info-panel workspace-knowledge-column"
+    aria-label={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}>
+    <div className="workspace-info-heading">
+      <Typography.Text strong><RobotOutlined /> {t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}</Typography.Text>
+      <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => void refresh()}
+        aria-label={t('common.refresh')} />
+    </div>
     <p className="knowledge-intro">
-      {t('workspace.knowledge.aiReadOnly', {
-        defaultValue: '这里的内容由 AI 在对话中自动记录，用户只读。需要修改时直接告诉 AI。',
-      })}
+      {!sessionId ? t('workspace.knowledge.noSession', { defaultValue: '选择会话后查看 AI 笔记。' })
+        : clusterId != null
+          ? t('workspace.knowledge.clusterScope', { defaultValue: '与当前集群内的会话共享；内容由 AI 维护，用户只读。' })
+          : t('workspace.knowledge.sessionScope', { defaultValue: '当前会话未绑定集群，笔记只属于本会话；内容由 AI 维护，用户只读。' })}
     </p>
     <Spin spinning={loading}>
-      <Tabs defaultActiveKey="notes" items={[
+      <Tabs size="small" defaultActiveKey="notes" items={[
         { key: 'notes', label: `${t('workspace.knowledge.notes', { defaultValue: '笔记' })} ${notes.length}`,
           children: notes.length ? <>{notes.map(noteRow)}</>
             : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noNotes', { defaultValue: 'AI 还没有记录笔记' })} /> },
@@ -99,5 +105,5 @@ export default function ProjectKnowledgePanel({ open, onClose, workspaceClusterI
             : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noPlans', { defaultValue: 'AI 还没有创建计划' })} /> },
       ]} />
     </Spin>
-  </Drawer>;
+  </aside>;
 }

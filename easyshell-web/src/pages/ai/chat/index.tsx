@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Alert, Drawer, Button, Modal, Tooltip } from 'antd';
-import { ArrowLeftOutlined, BarChartOutlined, BookOutlined, CheckSquareOutlined, CodeOutlined, EyeOutlined, HistoryOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, EyeOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
@@ -15,9 +15,9 @@ import { useResourceSessionAdmission } from './useResourceSessionAdmission';
 import { useSessionApprovals } from '../../../hooks/useSessionApprovals';
 import SessionInfoPanel from './SessionInfoPanel';
 import ProjectKnowledgePanel from './ProjectKnowledgePanel';
-import SessionShellPanel from './SessionShellPanel';
-import SessionTodosPanel from './SessionTodosPanel';
-import TurnStatsPanel from './TurnStatsPanel';
+import SessionShellInline from './SessionShellInline';
+import SessionProcessInline from './SessionProcessInline';
+import SessionTodoStrip from './SessionTodoStrip';
 import ChatQuestionsDock from './ChatQuestionsDock';
 import { useChatQuestions } from '../../../hooks/useChatQuestions';
 import { useChatWork } from '../../../hooks/useChatWork';
@@ -76,7 +76,7 @@ const AiChat: React.FC = () => {
   const [traceProcess, setTraceProcess] = useState<ProcessData | null>(null);
   const [traceLoading, setTraceLoading] = useState(false);
   const [leftWidth, setLeftWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-left-width')) || 280, 220, 420));
-  const [rightWidth, setRightWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-right-width')) || 300, 240, 460));
+  const [rightWidth, setRightWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-right-width')) || 340, 300, 560));
   useEffect(() => {
     localStorage.setItem('easyshell-left-width', String(leftWidth));
   }, [leftWidth]);
@@ -89,7 +89,7 @@ const AiChat: React.FC = () => {
     const move = (moveEvent: PointerEvent) => {
       const delta = side === 'left' ? moveEvent.clientX - startX : startX - moveEvent.clientX;
       if (side === 'left') setLeftWidth(clamp(startWidth + delta, 220, 420));
-      else setRightWidth(clamp(startWidth + delta, 240, 460));
+      else setRightWidth(clamp(startWidth + delta, 300, 560));
     };
     const stop = () => {
       document.body.style.cursor = '';
@@ -179,10 +179,8 @@ const AiChat: React.FC = () => {
   const resource = admission.detail?.resourceAgent;
   const { isMobile } = useResponsive();
   const [sidebarVisible, setSidebarVisible] = useState(false);
-  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
-  const [shellOpen, setShellOpen] = useState(false);
-  const [todosOpen, setTodosOpen] = useState(false);
-  const [statsOpen, setStatsOpen] = useState(false);
+  const [rightMode, setRightMode] = useState<'info' | 'shell' | 'knowledge' | 'process'>('info');
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [targetContext, setTargetContext] = useState<{
     epoch: number; status: 'loading' | 'ready' | 'invalid' | 'error'; label: string;
   } | null>(null);
@@ -606,28 +604,9 @@ const AiChat: React.FC = () => {
               <h1 className="workspace-conversation-title">{sessionTitle}</h1>
             </div>
 
-            <div className="workspace-side-rail">
-              <Tooltip title={t('workspace.turnStats.title', { defaultValue: '轮次统计' })} placement="left">
-                <Button type="text" icon={<BarChartOutlined />} aria-label={t('workspace.turnStats.title', { defaultValue: '轮次统计' })}
-                  onClick={() => setStatsOpen(true)} />
-              </Tooltip>
-              <Tooltip title={t('workspace.sessionTodos.title', { defaultValue: '本会话任务' })} placement="left">
-                <Button type="text" icon={<CheckSquareOutlined />} aria-label={t('workspace.sessionTodos.title', { defaultValue: '本会话任务' })}
-                  disabled={!chat.currentSessionId} onClick={() => setTodosOpen(true)} />
-              </Tooltip>
-              <Tooltip title={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })} placement="left">
-                <Button type="text" icon={<BookOutlined />} aria-label={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}
-                  onClick={() => setKnowledgeOpen(true)} />
-              </Tooltip>
-              <Tooltip title={t('workspace.shellHistory.title', { defaultValue: 'Shell 执行记录' })} placement="left">
-                <Button type="text" icon={<CodeOutlined />} aria-label={t('workspace.shellHistory.title', { defaultValue: 'Shell 执行记录' })}
-                  disabled={!chat.currentSessionId} onClick={() => setShellOpen(true)} />
-              </Tooltip>
-              <Tooltip title={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })} placement="left">
-                <Button type="text" icon={<EyeOutlined />} aria-label={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}
-                  disabled={!chat.currentSessionId || traceLoading} onClick={() => { void openSessionTrace(); }} />
-              </Tooltip>
-            </div>
+            <Button className="workspace-panel-toggle" type="text" icon={<AppstoreOutlined />}
+              aria-label={t('workspace.togglePanel', { defaultValue: '打开工作台面板' })}
+              onClick={() => setMobilePanelOpen(true)} />
           </header>
         {(hasTargetQuery || activeTargetContext) && targetBlocked && (
           <Alert
@@ -731,7 +710,9 @@ const AiChat: React.FC = () => {
           <Button danger disabled={!chat.isStreaming} onClick={chat.handleStop} style={{ marginInlineStart: 12 }}>
             {t('workspace.childStop', { defaultValue: '停止子任务' })}
           </Button>
-        </div> : <ChatInput
+        </div> : <>
+          <SessionTodoStrip sessionId={chat.currentSessionId} isStreaming={chat.isStreaming} />
+          <ChatInput
           executionMode={chat.executionMode}
           onExecutionModeChange={mode => {
             if (!canSend() || chat.loading || chat.isStreaming) return;
@@ -775,27 +756,61 @@ const AiChat: React.FC = () => {
             if (canSend()) chat.handleKeyDown(event);
             else if (event.key === 'Enter' && !event.shiftKey) event.preventDefault();
           }}
-        />}
+        />
+        </>}
       </div>
       <div className="workspace-resize-handle is-right" role="separator" aria-orientation="vertical"
         aria-label={t('workspace.resizeInfo', { defaultValue: '调整信息栏宽度' })}
         onPointerDown={startResize('right', rightWidth)} />
-      <SessionInfoPanel
-        session={currentSession}
-        sessionId={chat.currentSessionId}
-        isStreaming={chat.isStreaming}
-        toolCalls={chat.streamingToolCalls}
-        approvals={sessionApprovals.approvals}
-        approvalLoading={sessionApprovals.loading}
-        onApprove={handleApproveTask}
-        onReject={handleRejectTask}
-      />
-
-      <ProjectKnowledgePanel open={knowledgeOpen} onClose={() => setKnowledgeOpen(false)}
-        workspaceClusterId={chat.activeWorkspaceClusterId ?? 0} />
-      <SessionShellPanel open={shellOpen} onClose={() => setShellOpen(false)} sessionId={chat.currentSessionId} />
-      <SessionTodosPanel open={todosOpen} onClose={() => setTodosOpen(false)} sessionId={chat.currentSessionId} />
-      <TurnStatsPanel open={statsOpen} onClose={() => setStatsOpen(false)} sessionId={chat.currentSessionId} />
+      <div className={`workspace-right-dock${mobilePanelOpen ? ' is-mobile-open' : ''}`}>
+        <div className="workspace-right-content">
+          {rightMode === 'info' && <SessionInfoPanel
+            session={currentSession}
+            sessionId={chat.currentSessionId}
+            isStreaming={chat.isStreaming}
+          />}
+          {rightMode === 'shell' && <SessionShellInline
+            sessionId={chat.currentSessionId}
+            approvals={sessionApprovals.approvals}
+            approvalLoading={sessionApprovals.loading}
+            onApprove={handleApproveTask}
+            onReject={handleRejectTask}
+          />}
+          {rightMode === 'knowledge' && <ProjectKnowledgePanel active
+            sessionId={chat.currentSessionId}
+            clusterId={chat.activeWorkspaceClusterId} />}
+          {rightMode === 'process' && <SessionProcessInline active
+            sessionId={chat.currentSessionId}
+            isStreaming={chat.isStreaming} />}
+        </div>
+        <div className="workspace-right-rail" role="toolbar" aria-orientation="vertical"
+          aria-label={t('workspace.panelTools', { defaultValue: '工作台面板' })}>
+          <Button className="workspace-rail-close" type="text" icon={<CloseOutlined />}
+            aria-label={t('common.close', { defaultValue: '关闭' })}
+            onClick={() => setMobilePanelOpen(false)} />
+          <Tooltip title={t('workspace.sessionInfo', { defaultValue: '会话信息' })} placement="left">
+            <Button type="text" icon={<InfoCircleOutlined />} aria-pressed={rightMode === 'info'}
+              aria-label={t('workspace.sessionInfo', { defaultValue: '会话信息' })}
+              onClick={() => setRightMode('info')} />
+          </Tooltip>
+          <Tooltip title={t('workspace.shellExecution', { defaultValue: 'Shell 执行记录' })} placement="left">
+            <Button type="text" icon={<CodeOutlined />} aria-pressed={rightMode === 'shell'}
+              aria-label={t('workspace.shellExecution', { defaultValue: 'Shell 执行记录' })}
+              disabled={!chat.currentSessionId} onClick={() => setRightMode('shell')} />
+          </Tooltip>
+          <Tooltip title={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })} placement="left">
+            <Button type="text" icon={<BookOutlined />} aria-pressed={rightMode === 'knowledge'}
+              aria-label={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}
+              disabled={!chat.currentSessionId} onClick={() => setRightMode('knowledge')} />
+          </Tooltip>
+          <Tooltip title={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })} placement="left">
+            <Button type="text" icon={<EyeOutlined />} aria-pressed={rightMode === 'process'}
+              aria-label={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}
+              disabled={!chat.currentSessionId || traceLoading}
+              onClick={() => setRightMode('process')} />
+          </Tooltip>
+        </div>
+      </div>
 
       <ProcessModal
         visible={chat.processModalVisible}

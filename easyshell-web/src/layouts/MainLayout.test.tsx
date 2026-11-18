@@ -19,6 +19,8 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('../contexts/themeContext', () => ({ useTheme: () => ({ isDark: appearance.dark, toggleTheme: vi.fn(), resetTheme: vi.fn() }) }));
 vi.mock('../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: responsive.mobile }) }));
 vi.mock('../hooks/useVersion', () => ({ useVersion: () => undefined }));
+vi.mock('./SettingsModal', () => ({ default: ({ open }: { open: boolean }) =>
+  open ? <div role="dialog" aria-label="settings dialog">settings dialog</div> : null }));
 
 function TestOutlet() {
   useEffect(() => () => session.unmount(), []);
@@ -69,10 +71,9 @@ describe('MainLayout session epoch', () => {
     expect(screen.queryByRole('menuitem', { name: /nav.host/ })).toBeNull();
     fireEvent.click(screen.getByText('nav.group.infrastructure'));
     expect(await screen.findByRole('menuitem', { name: /nav.host/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'nav.system' }));
-    expect(await screen.findByRole('menuitem', { name: /nav.system_ai/ })).toBeTruthy();
+    expect(screen.queryByText('nav.system_ai')).toBeNull();
   });
-  it.each([false, true])('opens settings beside the version in the sidebar footer (mobile: %s)', async mobile => {
+  it.each([false, true])('opens the settings dialog beside the version in the sidebar footer (mobile: %s)', async mobile => {
     responsive.mobile = mobile;
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);
@@ -81,8 +82,7 @@ describe('MainLayout session epoch', () => {
     const settings = await screen.findByRole('button', { name: 'nav.system' });
     expect(settings.closest('.workspace-sidebar-footer')?.textContent).toContain('EasyShell');
     fireEvent.click(settings);
-    fireEvent.click(await screen.findByRole('menuitem', { name: /nav.system_config/ }));
-    expect(session.navigate).toHaveBeenCalledWith('/system/config');
+    expect(await screen.findByRole('dialog', { name: 'settings dialog' })).toBeTruthy();
   });
   it('uses a native collapse button and preserves its expanded state', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
