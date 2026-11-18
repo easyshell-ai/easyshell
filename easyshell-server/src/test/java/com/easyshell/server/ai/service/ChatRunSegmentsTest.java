@@ -1,0 +1,93 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class ChatRunSegmentsTest {
+    private final ObjectMapper json = new ObjectMapper();
+
+    private AiChatRuns.Event event(long sequence, String type, String field, String value) {
+        ObjectNode node = json.createObjectNode().put("type", type);
+        if (field != null) node.put(field, value);
+        return new AiChatRuns.Event(sequence, node);
+    }
+
+    private AiChatRuns.Snapshot snapshot(long oldest, boolean truncated, List<AiChatRuns.Event> events) {
+        return new AiChatRuns.Snapshot("run", "session", "COMPLETED", oldest, events.size(), "",
+                truncated, events, "PERSISTENT", 42L);
+    }
+
+    @Test
+    void keepsTextToolsAndDelegationInEventOrder() {
+        List<AiChatRuns.Event> events = new ArrayList<>();
+        events.add(event(1, "CONTENT", "content", "I will inspect. "));
+        events.add(event(2, "TOOL_CALL", "toolName", "listHosts"));
+        ((ObjectNode) events.get(1).event()).put("callId", "c1");
+        events.add(event(3, "TOOL_RESULT", "toolResult", "host-a"));
+        ((ObjectNode) events.get(2).event()).put("callId", "c1");
+        events.add(event(4, "CONTENT", "content", "Now delegate. "));
+        events.add(event(5, "TOOL_CALL", "toolName", "delegateTask"));
+        ((ObjectNode) events.get(4).event()).put("callId", "c2");
+        events.add(event(6, "TOOL_RESULT", "toolResult", "{\"childSessionId\":\"child\"}"));
+        ((ObjectNode) events.get(5).event()).put("callId", "c2");
+        events.add(event(7, "CONTENT", "content", "Done."));
+
+        List<AiChatSegmentVO> segments = ChatRunSegments.build(snapshot(1, false, events));
+
+        assertThat(segments).extracting(AiChatSegmentVO::getKind)
+                .containsExactly("text", "tool", "text", "tool", "text");
+        assertThat(segments).extracting(AiChatSegmentVO::getText)
+                .containsExactly("I will inspect. ", null, "Now delegate. ", null, "Done.");
+        assertThat(segments.get(1).getToolName()).isEqualTo("listHosts");
+        assertThat(segments.get(1).getToolResult()).isEqualTo("host-a");
+        assertThat(segments.get(3).getToolName()).isEqualTo("delegateTask");
+        assertThat(segments.get(3).getToolResult()).contains("childSessionId");
+    }
+
+    @Test
+    void matchesResultsWithoutCallIdsByToolName() {
+        List<AiChatRuns.Event> events = new ArrayList<>();
+        events.add(event(1, "CONTENT", "content", "Checking."));
+        events.add(event(2, "TOOL_CALL", "toolName", "getHostMetrics"));
+        events.add(event(3, "TOOL_RESULT", "toolResult", "cpu=1"));
+
+        List<AiChatSegmentVO> segments = ChatRunSegments.build(snapshot(1, false, events));
+
+        assertThat(segments).hasSize(2);
+        assertThat(segments.get(1).getToolName()).isEqualTo("getHostMetrics");
+        assertThat(segments.get(1).getToolResult()).isEqualTo("cpu=1");
+    }
+
+    @Test
+    void refusesPartialOrTruncatedRunsAndPlainText() {
+        List<AiChatRuns.Event> tools = List.of(
+                event(1, "TOOL_CALL", "toolName", "listHosts"),
+                event(2, "TOOL_RESULT", "toolResult", "ok"));
+
+        assertThat(ChatRunSegments.build(snapshot(2, false, tools))).isEmpty();
+        assertThat(ChatRunSegments.build(snapshot(1, true, tools))).isEmpty();
+        assertThat(ChatRunSegments.build(snapshot(1, false,
+                List.of(event(1, "CONTENT", "content", "only text"))))).isEmpty();
+    }
+
+    @Test
+    void mapsSegmentsToTheBoundAssistantMessage() {
+        List<AiChatRuns.Event> events = List.of(
+                event(1, "CONTENT", "content", "hi"),
+                event(2, "TOOL_CALL", "toolName", "listHosts"));
+
+        var byMessage = ChatRunSegments.byMessage(List.of(snapshot(1, false, events),
+                new AiChatRuns.Snapshot("run-2", "session", "COMPLETED", 1, 1, "", false,
+                        List.of(), "PERSISTENT", null)));
+
+        assertThat(byMessage).containsOnlyKeys(42L);
+        assertThat(byMessage.get(42L)).hasSize(2);
+    }
+}

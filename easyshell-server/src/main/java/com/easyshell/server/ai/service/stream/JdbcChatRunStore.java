@@ -48,6 +48,10 @@ public class JdbcChatRunStore implements ChatRunStore {
         return repository.latest(sessionId).stream().findFirst().map(this::decode);
     }
 
+    @Override public List<ChatRunRecord> finalized(String sessionId, List<Long> assistantMessageIds) {
+        return repository.finalized(sessionId, assistantMessageIds).stream().map(this::decode).toList();
+    }
+
     private ChatRunRecord decode(ChatRunRepository.Row row) {
         try {
             List<AiChatRuns.Event> events = json.readValue(row.events(), new TypeReference<>() {});

@@ -107,6 +107,53 @@ it('folds only consecutive tool calls and places the child-agent line after dele
   expect(screen.getByTestId('tool-call').compareDocumentPosition(childLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+it('renders completed turn segments in order and keeps the child line below delegation', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'inspect', createdAt: '2026-11-18T10:00:00Z' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'after', createdAt: '2026-11-18T10:01:00Z',
+      segments: [
+        { kind: 'text', text: 'start' },
+        { kind: 'tool', toolCallId: 't1', toolName: 'listHosts', toolArgs: '{}', toolResult: 'ok' },
+        { kind: 'tool', toolCallId: 't2', toolName: 'getHostMetrics', toolArgs: '{}', toolResult: 'ok' },
+        { kind: 'text', text: 'middle' },
+        { kind: 'tool', toolCallId: 't3', toolName: 'executeScript', toolArgs: '{}', toolResult: 'ok' },
+        { kind: 'tool', toolCallId: 't4', toolName: 'delegateTask', toolArgs: '{}', toolResult: '{"childSessionId":"child"}' },
+        { kind: 'text', text: 'after' },
+      ] },
+    { id: 3, sessionId: 'source', role: 'user', content: 'next request', createdAt: '2026-11-18T10:02:00Z' },
+    { id: 4, sessionId: 'source', role: 'assistant', content: 'new answer', createdAt: '2026-11-18T10:03:00Z' },
+  ];
+  const view = render(<ChatMessages {...callbacks} childSessions={<div data-testid="child-line" />} />);
+  expect(view.container.querySelectorAll('.workspace-tool-group')).toHaveLength(1);
+  expect(screen.getByTestId('tool-call').textContent).toBe('executeScript');
+  const text = view.container.textContent || '';
+  expect(text.indexOf('start')).toBeLessThan(text.indexOf('middle'));
+  expect(text.indexOf('middle')).toBeLessThan(text.indexOf('executeScript'));
+  const childLine = screen.getByTestId('child-line');
+  const execute = screen.getByTestId('tool-call');
+  const nextRequest = screen.getByText('next request');
+  expect(execute.compareDocumentPosition(childLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(childLine.compareDocumentPosition(nextRequest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(childLine.compareDocumentPosition(screen.getByText('after')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('anchors legacy child sessions at their creation turn instead of the transcript bottom', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'delegate please', createdAt: '2026-11-18T10:00:00Z' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'delegated', createdAt: '2026-11-18T10:01:00Z' },
+    { id: 3, sessionId: 'source', role: 'user', content: 'later question', createdAt: '2026-11-18T10:05:00Z' },
+    { id: 4, sessionId: 'source', role: 'assistant', content: 'later answer', createdAt: '2026-11-18T10:06:00Z' },
+  ];
+  render(<ChatMessages {...callbacks} childAnchorAt="2026-11-18T10:00:30Z" childSessions={<div data-testid="child-line" />} />);
+  const childLine = screen.getByTestId('child-line');
+  const delegated = screen.getByText('delegated');
+  const later = screen.getByText('later question');
+  expect(delegated.compareDocumentPosition(childLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(childLine.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it('shows a hover timestamp for each message', () => {
   const callbacks = props();
   callbacks.messages[0].createdAt = '2026-11-18T12:35:14';

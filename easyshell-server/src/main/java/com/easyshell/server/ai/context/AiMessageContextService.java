@@ -4,6 +4,8 @@ import com.easyshell.server.ai.attachment.AttachmentService;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.vo.AiChatMessageVO;
+import com.easyshell.server.ai.service.AiChatRuns;
+import com.easyshell.server.ai.service.ChatRunSegments;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.AiSessionAccess;
@@ -34,6 +36,10 @@ public class AiMessageContextService {
     private final AuditLogService audit;
     private final AttachmentService attachments;
     private final TransactionTemplate transaction;
+    private AiChatRuns chatRuns;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setChatRuns(AiChatRuns chatRuns) { this.chatRuns = chatRuns; }
 
     public AiMessageContextService(AiChatSessionRepository sessions, AiChatMessageRepository messages,
             AiSessionAccess access, AiMessageContextRepository store, SessionMutationLease leases,
@@ -68,17 +74,19 @@ public class AiMessageContextService {
     @Transactional(readOnly = true)
     public ContextView read(String sessionId, Long userId) {
         access.requireReadable(sessionId, userId);
-        return store.state(sessionId).map(state -> view(state, userId)).orElseGet(() ->
-                new ContextView(sessionId, 0, null, null, null, false,
-                        localHistory(sessionId).stream().map(message -> display(message, sessionId, userId)).toList(),
-                        List.of(), false));
+        return store.state(sessionId).map(state -> view(state, userId)).orElseGet(() -> {
+            List<ContextMessage> active = localHistory(sessionId).stream()
+                    .map(message -> display(message, sessionId, userId)).toList();
+            return new ContextView(sessionId, 0, null, null, null, false,
+                    attachSegments(sessionId, active), List.of(), false);
+        });
     }
 
     /** Use for default chat history/recovery so UI session filters retain inherited messages. */
     @Transactional(readOnly = true)
     public List<ContextMessage> activeMessageViews(String sessionId, Long userId) {
-        return activeMessages(sessionId, userId).stream()
-                .map(message -> display(message, sessionId, userId)).toList();
+        return attachSegments(sessionId, activeMessages(sessionId, userId).stream()
+                .map(message -> display(message, sessionId, userId)).toList());
     }
 
     /** Terminal run text without a surviving assistant identity cannot override a managed context. */
@@ -285,10 +293,34 @@ public class AiMessageContextService {
         List<Entry> excluded = state.restoreRevision() == null ? List.of()
                 : store.entries(state.sessionId(), state.restoreRevision()).stream()
                 .filter(entry -> !activeIds.contains(entry.sourceMessageId())).toList();
+        List<ContextMessage> activeViews = resolve(active, userId).stream()
+                .map(message -> display(message, state.sessionId(), userId)).toList();
+        List<ContextMessage> revertedViews = resolve(excluded, userId).stream()
+                .map(message -> display(message, state.sessionId(), userId)).toList();
         return new ContextView(state.sessionId(), state.revision(), state.branchSourceSessionId(), state.branchFromMessageId(),
                 state.branchBoundary(), state.restoreRevision() != null,
-                resolve(active, userId).stream().map(message -> display(message, state.sessionId(), userId)).toList(),
-                resolve(excluded, userId).stream().map(message -> display(message, state.sessionId(), userId)).toList(), false);
+                attachSegments(state.sessionId(), activeViews), attachSegments(state.sessionId(), revertedViews), false);
+    }
+
+    /** Ordered tool/text presentation is display-only and comes from durable server-owned run events. */
+    private List<ContextMessage> attachSegments(String sessionId, List<ContextMessage> views) {
+        if (chatRuns == null || views.isEmpty()) return views;
+        try {
+            List<Long> ids = views.stream()
+                    .filter(view -> "assistant".equals(view.getRole()) && view.getId() != null)
+                    .map(AiChatMessageVO::getId).toList();
+            if (ids.isEmpty()) return views;
+            var segments = ChatRunSegments.byMessage(chatRuns.finalized(sessionId, ids));
+            if (segments.isEmpty()) return views;
+            for (ContextMessage view : views) {
+                if (!"assistant".equals(view.getRole()) || view.getId() == null) continue;
+                var ordered = segments.get(view.getId());
+                if (ordered != null) view.setSegments(ordered);
+            }
+        } catch (RuntimeException unavailable) {
+            // Presentation never blocks the authorized message list.
+        }
+        return views;
     }
 
     private ContextMessage display(AiChatMessage message, String contextSessionId, Long userId) {

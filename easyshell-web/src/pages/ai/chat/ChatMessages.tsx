@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import { Button, Dropdown, Tag, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, MoreOutlined, UndoOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -37,6 +37,8 @@ interface ChatMessagesProps {
   onBranchMessage?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
   messages: ChatContextMessage[];
   childSessions?: React.ReactNode;
+  /** Creation time of the earliest visible child session; stable fallback for legacy turns. */
+  childAnchorAt?: string | null;
   loading: boolean;
   processDataMap: Record<number, ProcessData>;
   streamingContent: string;
@@ -114,6 +116,32 @@ type SegmentGroup =
   | { kind: 'tools'; calls: AiToolCall[] }
   | { kind: 'delegate' };
 
+function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null {
+  if (!msg.segments?.length) return null;
+  const segments: StreamSegment[] = [];
+  for (const segment of msg.segments) {
+    if (segment.kind === 'text') {
+      if (segment.text?.trim()) segments.push({ kind: 'text', text: segment.text });
+    } else if (segment.kind === 'tool' && segment.toolName) {
+      segments.push({ kind: 'tool', call: {
+        toolCallId: segment.toolCallId, toolName: segment.toolName,
+        toolArgs: segment.toolArgs || '', toolResult: segment.toolResult,
+      } });
+    }
+  }
+  return segments.some(segment => segment.kind === 'tool') ? segments : null;
+}
+
+function hasDelegate(segments: StreamSegment[] | undefined): boolean {
+  return !!segments?.some(segment => segment.kind === 'tool' && segment.call.toolName === 'delegateTask');
+}
+
+/** Server timestamps are local "YYYY-MM-DD HH:mm:ss"; normalize before parsing. */
+function timestamp(value?: string | null): number {
+  if (!value) return Number.NaN;
+  return Date.parse(value.replace(' ', 'T'));
+}
+
 function groupStreamSegments(segments: StreamSegment[]): SegmentGroup[] {
   const groups: SegmentGroup[] = [];
   for (const segment of segments) {
@@ -156,7 +184,7 @@ const StreamingSegments: React.FC<{
 
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
-  messages, childSessions, loading, streamingContent, streamingPlan, streamingStepIndex,
+  messages, childSessions, childAnchorAt, loading, streamingContent, streamingPlan, streamingStepIndex,
   streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls, streamingSegments,
   pendingApprovals, approvalLoading, planConfirmationStatus, reviewResult, parallelProgress,
   planConfirmLoading, currentSessionId, questionHistory = [], messagesEndRef, userScrolledUp,
@@ -184,6 +212,21 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     setCopiedMsgId(msgId);
     setTimeout(() => setCopiedMsgId(null), 2000);
   }, [onCopyMessage]);
+
+  const storedSegmentsByMessage = new Map<number, StreamSegment[]>();
+  for (const msg of messages) {
+    const segments = messageStreamSegments(msg);
+    if (segments) storedSegmentsByMessage.set(msg.id, segments);
+  }
+  const lastSegmentedDelegateId = [...messages].reverse()
+    .find(message => hasDelegate(storedSegmentsByMessage.get(message.id)))?.id;
+  const streamingHasDelegate = hasDelegate(streamingSegments);
+  const fallbackChildMessageId = useMemo(() => {
+    if (!childAnchorAt) return null;
+    const createdAt = timestamp(childAnchorAt);
+    if (!Number.isFinite(createdAt)) return null;
+    return messages.find(message => message.role === 'assistant' && timestamp(message.createdAt) >= createdAt)?.id ?? null;
+  }, [messages, childAnchorAt]);
 
   return (
     <div className="workspace-messages-shell" style={{ color: token.colorText }}>
@@ -247,6 +290,11 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                     title={t('workspace.messageMore', { defaultValue: '更多操作' })} icon={<MoreOutlined />} />
                 </Dropdown>
               </div>;
+              const storedSegments = storedSegmentsByMessage.get(msg.id);
+              const storedResults = new Map<string, unknown>(
+                (resultsByMessage.get(msg.id) || []).map(result => [result.callId, result]));
+              const showHistoricalChildren = !storedSegments && !lastSegmentedDelegateId
+                && (!loading || !streamingHasDelegate) && msg.id === fallbackChildMessageId;
               const article = isUser
                 ? <article className="workspace-message workspace-user-message">
                     <div className="workspace-user-row">
@@ -265,12 +313,19 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 : <article className="workspace-message workspace-assistant-message">
                     <div className="workspace-message-label" style={{ color: token.colorTextSecondary }}>EasyShell</div>
                     <div className="workspace-message-body">
-                      <MarkdownContent content={maskChatSecrets(msg.content)} />
+                      {storedSegments
+                        ? <StreamingSegments segments={storedSegments} results={storedResults}
+                            childSessions={msg.id === lastSegmentedDelegateId && (!loading || !streamingHasDelegate)
+                              ? childSessions : undefined} />
+                        : <MarkdownContent content={maskChatSecrets(msg.content)} />}
                     </div>
-                    {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
+                    {!storedSegments && resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
                     {actions}
                   </article>;
-              return <Dropdown key={msg.id} menu={menu} trigger={['contextMenu']} placement="bottomLeft">{article}</Dropdown>;
+              return <React.Fragment key={msg.id}>
+                <Dropdown menu={menu} trigger={['contextMenu']} placement="bottomLeft">{article}</Dropdown>
+                {showHistoricalChildren && childSessions}
+              </React.Fragment>;
             })}
             {!!questionHistory.length && <ChatQuestionsHistory questions={questionHistory} currentSessionId={currentSessionId} />}
             {loading && (
@@ -299,7 +354,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               </div>
             )}
             {!loading && pendingApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval} onApprove={onApprove} onReject={onReject} loading={approvalLoading} />)}
-            {!(loading && streamingSegments.some(segment => segment.kind === 'tool' && segment.call.toolName === 'delegateTask')) && childSessions}
+            {!loading && !messages.some(message => message.role === 'assistant') && childSessions}
             <div ref={messagesEndRef} />
           </div>
         )}

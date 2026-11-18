@@ -1,0 +1,23 @@
+package com.easyshell.server.ai.model.vo;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+/** Ordered presentation of one completed assistant turn. Server-owned from run events. */
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public class AiChatSegmentVO {
+    /** text or tool. */
+    private String kind;
+    private String text;
+    private String toolCallId;
+    private String toolName;
+    private String toolArgs;
+    private String toolResult;
+}

@@ -23,7 +23,7 @@ import { useChatQuestions } from '../../../hooks/useChatQuestions';
 import { useChatWork } from '../../../hooks/useChatWork';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
-import { getChatTrace } from '../../../api/ai';
+import { getChatTrace, getChildChatSessions } from '../../../api/ai';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
 import type { ProcessData } from './types';
@@ -47,6 +47,21 @@ const AiChat: React.FC = () => {
   const chatWork = useChatWork();
   useEffect(() => { if (chat.isStreaming) void chatWork.refresh(); }, [chat.isStreaming, chatWork.refresh]);
   useEffect(() => { setTraceProcess(null); }, [chat.currentSessionId]);
+  useEffect(() => {
+    const sessionId = chat.currentSessionId;
+    if (!sessionId) { setChildAnchorAt(null); return; }
+    let disposed = false;
+    const load = () => getChildChatSessions(sessionId).then(response => {
+      if (disposed) return;
+      const children = response.code === 200 ? response.data || [] : [];
+      setChildAnchorAt(children.filter(child => !child.archivedAt && child.createdAt)
+        .map(child => child.createdAt).sort()[0] ?? null);
+    }).catch(() => { if (!disposed) setChildAnchorAt(null); });
+    void load();
+    // A finished run may have added a child session; pick it up without blocking the transcript.
+    const timer = !chat.isStreaming ? window.setTimeout(load, 1200) : undefined;
+    return () => { disposed = true; if (timer) window.clearTimeout(timer); };
+  }, [chat.currentSessionId, chat.isStreaming]);
   const openSessionTrace = async () => {
     const sessionId = chat.currentSessionId;
     if (!sessionId || traceLoading) return;
@@ -75,6 +90,7 @@ const AiChat: React.FC = () => {
   }>(() => ({ epoch: renderEpoch, state: 'loading' }));
   const [traceProcess, setTraceProcess] = useState<ProcessData | null>(null);
   const [traceLoading, setTraceLoading] = useState(false);
+  const [childAnchorAt, setChildAnchorAt] = useState<string | null>(null);
   const [leftWidth, setLeftWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-left-width')) || 280, 220, 420));
   const [rightWidth, setRightWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-right-width')) || 340, 300, 560));
   useEffect(() => {
@@ -657,6 +673,7 @@ const AiChat: React.FC = () => {
           childSessions={<ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId}
             running={chat.isStreaming} workspaceStatus={currentWorkspaceStatus?.snapshot}
             onOpenSession={selectSessionFromUi} />}
+          childAnchorAt={childAnchorAt}
           loading={chat.loading}
           processDataMap={chat.processDataMap}
           streamingContent={chat.streamingContent}

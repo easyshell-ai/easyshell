@@ -522,6 +522,15 @@ export interface ChatTargetRef {
   membershipRevision: number | null;
 }
 
+export interface AiChatSegment {
+  kind: 'text' | 'tool';
+  text?: string;
+  toolCallId?: string;
+  toolName?: string;
+  toolArgs?: string;
+  toolResult?: string;
+}
+
 export interface AiChatMessage {
   id: number;
   sessionId: string;
@@ -531,6 +540,8 @@ export interface AiChatMessage {
   content: string;
   toolName?: string;
   processData?: string;
+  /** Ordered text/tool presentation for a completed assistant turn. */
+  segments?: AiChatSegment[];
   /** Server-owned history column; never derived from processData. */
   toolResults?: WorkflowDraftResultEnvelope[];
   attachments?: AiChatAttachment[];

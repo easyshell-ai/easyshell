@@ -41,6 +41,21 @@ public class ChatRunRepository {
         return query("SELECT * FROM ai_chat_run_snapshot WHERE session_id=? ORDER BY finished ASC, created_at DESC, run_order DESC LIMIT 1", sessionId);
     }
 
+    public List<Row> finalized(String sessionId, List<Long> assistantMessageIds) {
+        if (assistantMessageIds == null || assistantMessageIds.isEmpty()) return List.of();
+        String placeholders = String.join(",", java.util.Collections.nCopies(assistantMessageIds.size(), "?"));
+        List<Object> args = new java.util.ArrayList<>();
+        args.add(sessionId);
+        args.addAll(assistantMessageIds);
+        return jdbc.query("SELECT * FROM ai_chat_run_snapshot WHERE session_id=? AND finished=TRUE "
+                + "AND assistant_message_id IN (" + placeholders + ") ORDER BY run_order",
+                (rs, n) -> new Row(rs.getString("run_id"), rs.getString("session_id"),
+                        rs.getString("status"), rs.getLong("oldest_sequence"), rs.getLong("latest_sequence"),
+                        rs.getString("content"), rs.getBoolean("content_truncated"), rs.getString("events_json"),
+                        rs.getBoolean("finished"), rs.getObject("assistant_message_id", Long.class)),
+                args.toArray());
+    }
+
     private List<Row> query(String sql, String value) {
         return jdbc.query(sql, (rs, n) -> new Row(rs.getString("run_id"), rs.getString("session_id"),
                 rs.getString("status"), rs.getLong("oldest_sequence"), rs.getLong("latest_sequence"),

@@ -154,6 +154,13 @@ public class AiChatRuns {
 
     public synchronized String sessionId(String runId) { return require(runId).sessionId; }
     public synchronized Snapshot snapshot(String runId) { return require(runId).snapshot(); }
+    /** Terminal run projections keyed by their bound assistant message. */
+    public List<Snapshot> finalized(String sessionId, List<Long> assistantMessageIds) {
+        if (store == null || assistantMessageIds == null || assistantMessageIds.isEmpty()) return List.of();
+        var records = store.finalized(sessionId, assistantMessageIds);
+        return records == null ? List.of() : records.stream().map(ChatRunRecord::snapshot).toList();
+    }
+
     public synchronized Snapshot latest(String sessionId) {
         Run active = null;
         for (Run run : runs.values()) if (run.sessionId.equals(sessionId) && !run.finished) active = run;
