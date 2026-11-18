@@ -183,9 +183,13 @@ export default function ProviderConnections() {
     extra={<Space>
       <Typography.Text type="secondary">{t('aiConfig.connections.hint', { defaultValue: '同一协议可添加多个地址与凭据；旧版五个供应商仍保留。' })}</Typography.Text>
       <Button onClick={async () => {
-        const response = await importLegacyConnections();
-        if (response.code !== 200) message.error(response.message || t('aiConfig.connections.importFailed', { defaultValue: '导入旧配置失败' }));
-        else { message.success(t('aiConfig.connections.imported', { defaultValue: '旧版供应商已导入为连接' })); await load(); }
+        try {
+          const response = await importLegacyConnections();
+          if (response.code !== 200) message.error(response.message || t('aiConfig.connections.importFailed', { defaultValue: '导入旧配置失败' }));
+          else { message.success(t('aiConfig.connections.imported', { defaultValue: '旧版供应商已导入为连接' })); await load(); }
+        } catch {
+          message.error(t('aiConfig.connections.importFailed', { defaultValue: '导入旧配置失败' }));
+        }
       }}>{t('aiConfig.connections.importLegacy', { defaultValue: '导入旧版供应商' })}</Button>
       <Button icon={<PlusOutlined />} onClick={openAdd}>{t('aiConfig.connections.add', { defaultValue: '添加连接' })}</Button>
     </Space>}
