@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Alert, Drawer, Button, Dropdown, Modal } from 'antd';
-import { AimOutlined, AppstoreOutlined, ArrowLeftOutlined, BookOutlined, BranchesOutlined, CodeOutlined, EyeOutlined, FileSearchOutlined, HistoryOutlined } from '@ant-design/icons';
+import { AimOutlined, AppstoreOutlined, ArrowLeftOutlined, BookOutlined, BranchesOutlined, CheckSquareOutlined, CodeOutlined, EyeOutlined, FileSearchOutlined, HistoryOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
@@ -19,6 +19,7 @@ import SessionGoalPanel from './SessionGoalPanel';
 import ChatReviewPanel from './ChatReviewPanel';
 import MultiRunPanel from './MultiRunPanel';
 import SessionShellPanel from './SessionShellPanel';
+import SessionTodosPanel from './SessionTodosPanel';
 import ChatQuestionsDock from './ChatQuestionsDock';
 import { useChatQuestions } from '../../../hooks/useChatQuestions';
 import { useChatWork } from '../../../hooks/useChatWork';
@@ -185,6 +186,7 @@ const AiChat: React.FC = () => {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [multiRunOpen, setMultiRunOpen] = useState(false);
   const [shellOpen, setShellOpen] = useState(false);
+  const [todosOpen, setTodosOpen] = useState(false);
   const [targetContext, setTargetContext] = useState<{
     epoch: number; status: 'loading' | 'ready' | 'invalid' | 'error'; label: string;
   } | null>(null);
@@ -612,6 +614,8 @@ const AiChat: React.FC = () => {
                 { key: 'process', icon: <EyeOutlined />, disabled: !chat.currentSessionId || traceLoading,
                   label: <span className="workspace-menu-label"><strong>{t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}</strong><small>工具调用、思考与执行记录</small></span> },
                 { type: 'divider' as const },
+                { key: 'todos', icon: <CheckSquareOutlined />, disabled: !chat.currentSessionId,
+                  label: <span className="workspace-menu-label"><strong>{t('workspace.sessionTodos.title', { defaultValue: '本会话任务' })}</strong><small>AI 当前这轮工作的短清单</small></span> },
                 { key: 'shell', icon: <CodeOutlined />, disabled: !chat.currentSessionId,
                   label: <span className="workspace-menu-label"><strong>{t('workspace.shellHistory.title', { defaultValue: 'Shell 执行记录' })}</strong><small>本轮 AI 实际执行过的命令与结果</small></span> },
                 { key: 'knowledge', icon: <BookOutlined />,
@@ -625,6 +629,7 @@ const AiChat: React.FC = () => {
               ],
               onClick: ({ key }) => {
                 if (key === 'process') void openSessionTrace();
+                else if (key === 'todos') setTodosOpen(true);
                 else if (key === 'shell') setShellOpen(true);
                 else if (key === 'knowledge') setKnowledgeOpen(true);
                 else if (key === 'goal') setGoalOpen(true);
@@ -807,6 +812,7 @@ const AiChat: React.FC = () => {
         onRunStarted={() => { if (chat.currentSessionId) chat.handleSelectSession(chat.currentSessionId); }} />
       <ChatReviewPanel open={reviewOpen} onClose={() => setReviewOpen(false)} sessionId={chat.currentSessionId} />
       <SessionShellPanel open={shellOpen} onClose={() => setShellOpen(false)} sessionId={chat.currentSessionId} />
+      <SessionTodosPanel open={todosOpen} onClose={() => setTodosOpen(false)} sessionId={chat.currentSessionId} />
       <MultiRunPanel open={multiRunOpen} onClose={() => setMultiRunOpen(false)}
         workspaceClusterId={chat.activeWorkspaceClusterId}
         onOpenSession={sessionId => { setMultiRunOpen(false); selectSessionFromUi(sessionId); }} />

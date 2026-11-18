@@ -33,6 +33,7 @@ public class ToolSetSelector {
     // callbacks already registered by trusted server wiring.
     private static final Set<String> PROJECT_KNOWLEDGE_TOOLS = Set.of(
             "listProjectKnowledge", "saveProjectNote", "saveProjectPlan", "saveProjectTodo", "updateProjectTodo");
+    private static final Set<String> SESSION_TODO_TOOLS = Set.of("readSessionTodos", "writeSessionTodos");
 
     // Universal tools available to all task types (always included)
     private static final Set<String> UNIVERSAL_TOOLS = Set.of(
@@ -92,7 +93,7 @@ public class ToolSetSelector {
                     String name = t.getToolDefinition().name();
                     return whitelist.contains(name) || UNIVERSAL_TOOLS.contains(name)
                             || WORKFLOW_DRAFT_TOOLS.contains(name) || COORDINATION_TOOLS.contains(name)
-                            || PROJECT_KNOWLEDGE_TOOLS.contains(name);
+                            || PROJECT_KNOWLEDGE_TOOLS.contains(name) || SESSION_TODO_TOOLS.contains(name);
                 })
                 .toArray(ToolCallback[]::new);
 

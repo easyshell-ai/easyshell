@@ -44,7 +44,7 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
             "ai_chat_notification",
             "ai_project_knowledge", "ai_session_knowledge_pin", "ai_schedule_occurrence",
             "ai_session_goal", "ai_chat_review", "ai_multirun_group", "ai_multirun_lane",
-            "ai_chat_source_context");
+            "ai_chat_source_context", "ai_chat_session_todo");
     private static final String TASK_TARGET_SNAPSHOT_PREFIX = "task_target_snapshot";
 
     private static boolean isWorkflowTable(String name) {

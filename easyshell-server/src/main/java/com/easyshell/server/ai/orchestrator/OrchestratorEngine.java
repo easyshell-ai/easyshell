@@ -89,6 +89,7 @@ public class OrchestratorEngine {
     private final GetTaskResultTool getTaskResultTool;
     private final AskUserTool askUserTool;
     private final ProjectKnowledgeTool projectKnowledgeTool;
+    private final SessionTodoTool sessionTodoTool;
     private final WorkflowDraftTool workflowDraftTool;
     private final PlanExecutor planExecutor;
     private final PlanConfirmationManager planConfirmationManager;
@@ -193,6 +194,7 @@ public class OrchestratorEngine {
             GetTaskResultTool getTaskResultTool,
             AskUserTool askUserTool,
             ProjectKnowledgeTool projectKnowledgeTool,
+            SessionTodoTool sessionTodoTool,
             WorkflowDraftTool workflowDraftTool,
             @Lazy PlanExecutor planExecutor,
             PlanConfirmationManager planConfirmationManager,
@@ -233,6 +235,7 @@ public class OrchestratorEngine {
         this.getTaskResultTool = getTaskResultTool;
         this.askUserTool = askUserTool;
         this.projectKnowledgeTool = projectKnowledgeTool;
+        this.sessionTodoTool = sessionTodoTool;
         this.workflowDraftTool = workflowDraftTool;
         this.planExecutor = planExecutor;
         this.planConfirmationManager = planConfirmationManager;
@@ -371,7 +374,9 @@ public class OrchestratorEngine {
             }
             systemPrompt += "\n\nProject notebook: when the user asks you to remember a durable project fact, use saveProjectNote. "
                     + "For work spanning multiple steps, create saveProjectPlan and saveProjectTodo entries, then update todos "
-                    + "with updateProjectTodo as work completes. These entries are AI-maintained; the user can only view them.";
+                    + "with updateProjectTodo as work completes. These entries are AI-maintained; the user can only view them. "
+                    + "For the current turn's short checklist, use writeSessionTodos with the full JSON array and update states "
+                    + "as work progresses; readSessionTodos returns the current session list.";
             messages.set(0, new SystemMessage(systemPrompt));
             if (request.getExecutionMode() == ChatExecutionMode.PLAN) messages.add(0, new SystemMessage(
                     "PLAN mode: use the available read-only tools to verify current facts before answering. "
@@ -776,6 +781,10 @@ public class OrchestratorEngine {
             if (scopedKnowledge != null) {
                 register(callbacks, context, Origin.PROJECT_KNOWLEDGE, ToolCallbacks.from(scopedKnowledge));
             }
+            var scopedSessionTodo = sessionTodoTool == null ? null : sessionTodoTool.forContext(context);
+            if (scopedSessionTodo != null) {
+                register(callbacks, context, Origin.SESSION_TODO, ToolCallbacks.from(scopedSessionTodo));
+            }
             return callbacks.toArray(ToolCallback[]::new);
         }
         if (context.executionMode() == ChatExecutionMode.PLAN) return planCallbacks(context);
@@ -814,6 +823,10 @@ public class OrchestratorEngine {
         var scopedKnowledge = projectKnowledgeTool == null ? null : projectKnowledgeTool.forContext(context);
         if (scopedKnowledge != null) {
             register(result, context, Origin.PROJECT_KNOWLEDGE, ToolCallbacks.from(scopedKnowledge));
+        }
+        var scopedSessionTodo = sessionTodoTool == null ? null : sessionTodoTool.forContext(context);
+        if (scopedSessionTodo != null) {
+            register(result, context, Origin.SESSION_TODO, ToolCallbacks.from(scopedSessionTodo));
         }
         return result.toArray(ToolCallback[]::new);
     }
@@ -858,6 +871,8 @@ public class OrchestratorEngine {
             if (scopedAsk != null) tools.add(scopedAsk);
             var scopedKnowledge = projectKnowledgeTool == null ? null : projectKnowledgeTool.forContext(context);
             if (scopedKnowledge != null) tools.add(scopedKnowledge);
+            var scopedSessionTodo = sessionTodoTool == null ? null : sessionTodoTool.forContext(context);
+            if (scopedSessionTodo != null) tools.add(scopedSessionTodo);
         }
         return tools.toArray();
     }

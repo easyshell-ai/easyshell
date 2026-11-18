@@ -69,6 +69,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const [preview, setPreview] = useState<AiChatAttachment | null>(null);
   const previewAttachment = preview && attachments.some(item => item.attachment?.id === preview.id) ? preview : null;
   const sendDisabled = !inputValue.trim() || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
+  const hasImageAttachment = attachments.some(item => item.attachment?.mediaType?.startsWith('image/'));
   const workspaceModels = useWorkspaceModels();
 
   return (
@@ -97,6 +98,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
               onClick={() => onRemoveAttachment?.(item.key)} />
           </div>)}
           <div style={{ width: '100%', color: token.colorTextSecondary }}>{t('chat.attachments.taskRequired')}</div>
+          {hasImageAttachment && <div className="workspace-attachment-hint">
+            {t('chat.attachments.imageModelHint', { defaultValue: '图片会作为视觉输入发送，当前模型需要支持图像；PDF 和文本附件会提取文字内容。' })}
+          </div>}
         </div>}
         <TextArea
           ref={inputRef}

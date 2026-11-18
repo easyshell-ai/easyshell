@@ -405,3 +405,9 @@
 .review-audit > summary { cursor: pointer; color: var(--es-color-text-secondary); }
 .knowledge-read-row { padding: 8px 4px; border-bottom: 1px solid var(--es-color-border-secondary); }
 .knowledge-read-row .knowledge-item-body { margin-top: 4px; }
+.session-todo-list { display: flex; flex-direction: column; gap: 4px; }
+.session-todo-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--es-color-border-secondary); }
+.session-todo-row > .ant-typography { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.session-todo-row.is-done { opacity: .65; }
+.session-todo-icon { margin-top: 2px; flex-shrink: 0; color: var(--es-color-text-secondary); }
+.workspace-attachment-hint { width: 100%; color: var(--es-color-text-tertiary); font-size: 0.72rem; line-height: 1.4; }
