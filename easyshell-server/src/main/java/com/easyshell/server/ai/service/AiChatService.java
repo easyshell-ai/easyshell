@@ -520,8 +520,14 @@ public class AiChatService {
         if (message.length() > 20_000) throw new BusinessException(400, "Message is too long");
         var latest = chatRuns.latest(sessionId);
         if (latest == null || latest.finalized()) throw new BusinessException(409, "No active response to steer");
-        legacyWriter.saveUserMessage(sessionId, message.trim(), List.of(), userId, null);
-        steerQueue.enqueue(sessionId, message);
+        String steerId = steerQueue.accept(sessionId, message);
+        if (steerId == null) throw new BusinessException(409, "No active response to steer");
+        try {
+            legacyWriter.saveUserMessage(sessionId, message.trim(), List.of(), userId, null);
+        } catch (RuntimeException failure) {
+            steerQueue.remove(sessionId, steerId);
+            throw failure;
+        }
     }
 
     public List<AiChatMessageVO> getSessionMessages(String sessionId, Long userId) {

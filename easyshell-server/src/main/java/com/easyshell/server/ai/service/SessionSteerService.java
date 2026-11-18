@@ -5,6 +5,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
@@ -13,32 +14,90 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 public class SessionSteerService {
     private static final int MAX_PENDING = 20;
     private static final int MAX_MESSAGE_CHARS = 20_000;
-    private final Map<String, ConcurrentLinkedQueue<String>> pending = new ConcurrentHashMap<>();
+    private final Map<String, Gate> gates = new ConcurrentHashMap<>();
 
-    public void enqueue(String sessionId, String message) {
-        if (sessionId == null || message == null || message.isBlank()) return;
+    private static final class Gate {
+        boolean open;
+        final ConcurrentLinkedQueue<Steer> pending = new ConcurrentLinkedQueue<>();
+    }
+
+    public record Steer(String id, String text) {}
+
+    /** A run owns the inbox while it is executing; a closed gate rejects new steers. */
+    public void open(String sessionId) {
+        if (sessionId == null) return;
+        Gate gate = gates.computeIfAbsent(sessionId, ignored -> new Gate());
+        synchronized (gate) { gate.open = true; }
+    }
+
+    /** Accept only while the run is still able to drain the inbox at its next iteration. */
+    public String accept(String sessionId, String message) {
+        if (sessionId == null || message == null || message.isBlank()) return null;
         String text = message.trim();
         if (text.length() > MAX_MESSAGE_CHARS) text = text.substring(0, MAX_MESSAGE_CHARS);
-        ConcurrentLinkedQueue<String> queue = pending.computeIfAbsent(sessionId, ignored -> new ConcurrentLinkedQueue<>());
-        while (queue.size() >= MAX_PENDING) queue.poll();
-        queue.add(text);
+        Gate gate = gates.get(sessionId);
+        if (gate == null) return null;
+        synchronized (gate) {
+            if (!gate.open) return null;
+            while (gate.pending.size() >= MAX_PENDING) gate.pending.poll();
+            String id = UUID.randomUUID().toString();
+            gate.pending.add(new Steer(id, text));
+            return id;
+        }
+    }
+
+    public void remove(String sessionId, String id) {
+        Gate gate = sessionId == null ? null : gates.get(sessionId);
+        if (gate == null || id == null) return;
+        synchronized (gate) { gate.pending.removeIf(steer -> id.equals(steer.id())); }
     }
 
     public List<String> drain(String sessionId) {
-        ConcurrentLinkedQueue<String> queue = sessionId == null ? null : pending.get(sessionId);
-        if (queue == null) return List.of();
-        List<String> drained = new ArrayList<>();
-        for (String item = queue.poll(); item != null; item = queue.poll()) drained.add(item);
-        if (queue.isEmpty()) pending.remove(sessionId, queue);
-        return drained;
+        Gate gate = sessionId == null ? null : gates.get(sessionId);
+        if (gate == null) return List.of();
+        synchronized (gate) {
+            List<String> drained = new ArrayList<>();
+            for (Steer item = gate.pending.poll(); item != null; item = gate.pending.poll()) drained.add(item.text());
+            return drained;
+        }
+    }
+
+    /** Close the inbox and return anything accepted before the close, atomically. */
+    public List<String> closeAndDrain(String sessionId) {
+        Gate gate = sessionId == null ? null : gates.get(sessionId);
+        if (gate == null) return List.of();
+        synchronized (gate) {
+            gate.open = false;
+            List<String> drained = new ArrayList<>();
+            for (Steer item = gate.pending.poll(); item != null; item = gate.pending.poll()) drained.add(item.text());
+            if (gate.pending.isEmpty()) gates.remove(sessionId, gate);
+            return drained;
+        }
+    }
+
+    public void close(String sessionId) {
+        if (sessionId == null) return;
+        Gate gate = gates.get(sessionId);
+        if (gate == null) return;
+        synchronized (gate) {
+            // An abnormal end cannot deliver pending steers; drop them so the next
+            // run does not replay the already-persisted user message twice.
+            gate.open = false;
+            gate.pending.clear();
+            gates.remove(sessionId, gate);
+        }
     }
 
     public boolean hasPending(String sessionId) {
-        ConcurrentLinkedQueue<String> queue = sessionId == null ? null : pending.get(sessionId);
-        return queue != null && !queue.isEmpty();
+        Gate gate = sessionId == null ? null : gates.get(sessionId);
+        if (gate == null) return false;
+        synchronized (gate) { return !gate.pending.isEmpty(); }
     }
 
-    public void clear(String sessionId) {
-        if (sessionId != null) pending.remove(sessionId);
+    /** Test/helper path: forces a pending item regardless of the run gate. */
+    public void enqueue(String sessionId, String message) {
+        if (sessionId == null || message == null || message.isBlank()) return;
+        open(sessionId);
+        accept(sessionId, message);
     }
 }

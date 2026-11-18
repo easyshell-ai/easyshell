@@ -18,6 +18,15 @@ class SessionSteerServiceTest {
     }
 
     @Test
+    void rejectsAfterCloseAndReturnsAcceptedItemsAtomically() {
+        SessionSteerService service = new SessionSteerService();
+        service.open("s1");
+        assertThat(service.accept("s1", "first")).isNotNull();
+        assertThat(service.closeAndDrain("s1")).containsExactly("first");
+        assertThat(service.accept("s1", "late")).isNull();
+    }
+
+    @Test
     void ignoresBlankAndBoundsAQueue() {
         SessionSteerService service = new SessionSteerService();
         service.enqueue("s1", "  ");

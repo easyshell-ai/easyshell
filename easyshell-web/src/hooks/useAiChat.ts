@@ -1631,6 +1631,7 @@ export function useAiChat(options?: {
     try {
       const response = await steerChat(sessionId, value);
       if (epoch !== getSessionEpoch()) return false;
+      if (response.code === 409) return false;
       if (response.code !== 200) {
         message.error(t('workspace.steerFailed', { defaultValue: '立即发送失败，请改用排队发送。' }));
         return false;

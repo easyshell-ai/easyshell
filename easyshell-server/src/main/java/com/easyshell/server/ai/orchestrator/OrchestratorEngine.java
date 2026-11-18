@@ -304,6 +304,7 @@ public class OrchestratorEngine {
     }
 
     private void executeOrchestration(OrchestratorRequest request, FluxSink<AgentEvent> sink) {
+        if (steerQueue != null) steerQueue.open(request.getSessionId());
         AtomicBoolean cancelled = new AtomicBoolean(false);
         AtomicReference<CompletableFuture<Boolean>> pendingConfirmation = new AtomicReference<>();
         OrchestrationRun run = request.getRun();
@@ -527,6 +528,7 @@ public class OrchestratorEngine {
                 sink.complete();
             }
         } finally {
+            if (steerQueue != null) steerQueue.close(request.getSessionId());
             if (heartbeat != null) {
                 heartbeat.cancel(false);
             }
@@ -626,7 +628,13 @@ public class OrchestratorEngine {
                 }
                 persistIterationMessage(request.getSessionId(), iteration, "assistant",
                         iterationText.toString(), null, null, null, "assistant", null);
-                if (steerQueue != null && steerQueue.hasPending(request.getSessionId())) continue;
+                List<String> lateSteers = steerQueue == null ? List.of()
+                        : steerQueue.closeAndDrain(request.getSessionId());
+                if (!lateSteers.isEmpty()) {
+                    for (String text : lateSteers) messages.add(new UserMessage(text));
+                    steerQueue.open(request.getSessionId());
+                    continue;
+                }
                 break;
             }
 
