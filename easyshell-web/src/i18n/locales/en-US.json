@@ -139,6 +139,9 @@
   },
   "workspace": {
   "queue": {
+    "editTitle": "Edit queued message",
+    "editPlaceholder": "Update the queued message",
+    "editFailed": "Could not edit the queued message",
     "full": "A session can queue at most 20 messages",
     "failed": "Could not add to the queue; please retry",
     "sendFailed": "Could not send the queued message; please retry",
@@ -1296,6 +1299,7 @@
       "taskId": "Task ID:",
       "confirmExecute": "Confirm Execute",
       "cancelExecute": "Cancel Execute",
+      "expired": "This confirmation expired and will not dispatch; submit the operation again.",
       "approved": "Execution confirmed",
       "rejected": "Execution cancelled"
     }

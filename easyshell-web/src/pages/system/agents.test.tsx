@@ -2,10 +2,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { message } from 'antd';
 import AgentConfig from './agents';
-import { getAgentDefaults, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
+import { getAgentDefaults, getAvailableProviders, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
 import type { WorkspaceAgentSettings } from '../../api/agent';
 
-vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn(), resetAgentDefault: vi.fn(), saveAgentDefault: vi.fn(), selectDefaultAgent: vi.fn() }));
+vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn(), getAvailableProviders: vi.fn().mockResolvedValue({ code: 200, data: [] }), resetAgentDefault: vi.fn(), saveAgentDefault: vi.fn(), selectDefaultAgent: vi.fn() }));
 const translation = vi.hoisted(() => ({
   t: (_key: string, options: { defaultValue: string }) => options.defaultValue,
   i18n: { resolvedLanguage: 'en', language: 'en' },
@@ -23,6 +23,7 @@ beforeEach(() => {
   vi.spyOn(message, 'error').mockImplementation(() => undefined as never);
   vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
   vi.mocked(getAgentDefaults).mockResolvedValue({ code: 200, data: structuredClone(settings) } as never);
+  vi.mocked(getAvailableProviders).mockResolvedValue({ code: 200, data: [] } as never);
 });
 afterEach(() => {
   cleanup();

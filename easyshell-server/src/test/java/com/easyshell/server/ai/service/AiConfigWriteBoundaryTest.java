@@ -136,6 +136,7 @@ class AiConfigWriteBoundaryTest {
         var writer = new com.easyshell.server.ai.config.AiCredentialWriter(repository, crypto);
         return new AiConfigController(repository, crypto, models, mock(AuditLogService.class),
                 mock(AiConfigRefreshService.class), new ObjectMapper(), mock(ChannelMessageRouter.class), copilot,
-                mock(com.easyshell.server.ai.service.ProviderModelDiscoveryService.class), writer);
+                mock(com.easyshell.server.ai.service.ProviderModelDiscoveryService.class),
+                mock(com.easyshell.server.ai.service.ProviderConnectionService.class), writer);
     }
 }

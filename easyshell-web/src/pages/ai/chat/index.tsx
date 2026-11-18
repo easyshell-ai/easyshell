@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Alert, Drawer, Button, Modal, Tooltip, message } from 'antd';
+import { Alert, Drawer, Button, Input, Modal, Tooltip, message } from 'antd';
 import { AppstoreOutlined, ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, EyeOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
@@ -26,7 +26,7 @@ import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPa
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatTrace } from '../../../api/ai';
 import {
-  completeChatQueue, deleteChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue, takeChatQueue,
+  completeChatQueue, deleteChatQueue, editChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue, takeChatQueue,
 } from '../../../api/ai';
 import type { AiChatQueueItem } from '../../../api/ai';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
@@ -197,6 +197,8 @@ const AiChat: React.FC = () => {
     try { localStorage.setItem('easyshell-followup-mode', followUpMode); } catch { /* preference remains optional */ }
   }, [followUpMode]);
   const [queuedMessages, setQueuedMessages] = useState<AiChatQueueItem[]>([]);
+  const [editingQueue, setEditingQueue] = useState<AiChatQueueItem | null>(null);
+  const [queueDraft, setQueueDraft] = useState('');
   const queueRequestInFlight = useRef(false);
   const sendTextRef = useRef<((text: string) => void) | null>(chat.handleSendText ?? null);
   useEffect(() => { sendTextRef.current = chat.handleSendText ?? null; }, [chat.handleSendText]);
@@ -442,7 +444,10 @@ const AiChat: React.FC = () => {
     ...chat.pendingApprovals,
     ...sessionApprovals.approvals
       .filter(approval => !chat.pendingApprovals.some(pending => pending.taskId === approval.id))
-      .map(approval => ({ taskId: approval.id, description: approval.name, status: 'pending' as const })),
+      .map(approval => ({ taskId: approval.id, description: approval.name,
+        status: approval.approvalStatus === 'expired' || approval.confirmationStatus === 'expired' ? 'expired' as const : 'pending' as const,
+        confirmationStatus: approval.confirmationStatus, expiresAt: approval.expiresAt,
+        canConfirm: approval.canConfirm, dispatchedTaskId: approval.dispatchedTaskId })),
   ];
   const handleSelectCluster = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
@@ -549,6 +554,24 @@ const AiChat: React.FC = () => {
       return false;
     } finally {
       queueRequestInFlight.current = false;
+    }
+  };
+  const openQueueEdit = (item: AiChatQueueItem) => {
+    setEditingQueue(item);
+    setQueueDraft(item.message);
+  };
+  const saveQueueEdit = async () => {
+    if (!editingQueue || !queueDraft.trim()) return;
+    try {
+      const response = await editChatQueue(editingQueue.id, queueDraft.trim());
+      if (response.code === 200 && response.data) {
+        setQueuedMessages(previous => previous.map(item => item.id === response.data!.id ? response.data! : item));
+        setEditingQueue(null);
+      } else {
+        message.error(response.message || t('workspace.queue.editFailed', { defaultValue: '编辑排队消息失败' }));
+      }
+    } catch {
+      message.error(t('workspace.queue.editFailed', { defaultValue: '编辑排队消息失败' }));
     }
   };
   const removeQueuedMessage = (id: number) => {
@@ -888,6 +911,9 @@ const AiChat: React.FC = () => {
                   onClick={() => { void retryChatQueue(item.id).then(() => { if (queueSessionId) void refreshQueue(queueSessionId); }); }}>
                   {t('common.retry', { defaultValue: '重试' })}
                 </Button>}
+                <Button type="text" size="small" onClick={() => openQueueEdit(item)} disabled={item.state !== 'PENDING'}>
+                  {t('common.edit', { defaultValue: '编辑' })}
+                </Button>
                 <Button type="text" size="small" onClick={() => void sendQueuedNow(item)} disabled={item.state !== 'PENDING'}>
                   {t('workspace.sendNow', { defaultValue: '立即发送' })}
                 </Button>
@@ -946,6 +972,14 @@ const AiChat: React.FC = () => {
           onSend={sendOrQueue}
           onStop={chat.handleStop}
           onKeyDown={(event) => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault();
+              const text = (chat.inputValue || '').trim();
+              if (!text) return;
+              if (chat.isStreaming) void chat.handleSteer(text).then(sent => { if (!sent) void enqueueMessage(text); });
+              else if (canSend()) chat.handleSend();
+              return;
+            }
             if (event.key === 'Enter' && !event.shiftKey && chat.isStreaming) {
               event.preventDefault();
               sendOrQueue();
@@ -1027,6 +1061,12 @@ const AiChat: React.FC = () => {
         <p>{t(`workspace.context.${activeContextAction?.kind || 'revert'}Description`)}</p>
         <p>{t('workspace.context.externalNotice')}</p>
         {activeContextError && <Alert showIcon type="error" title={t(`workspace.context.${activeContextError}`)} />}
+      </Modal>
+      <Modal open={!!editingQueue} title={t('workspace.queue.editTitle', { defaultValue: '编辑排队消息' })}
+        onCancel={() => setEditingQueue(null)} onOk={() => void saveQueueEdit()}
+        okText={t('common.save', { defaultValue: '保存' })} cancelText={t('common.cancel', { defaultValue: '取消' })}>
+        <Input.TextArea value={queueDraft} onChange={event => setQueueDraft(event.target.value)} rows={4} maxLength={60000}
+          placeholder={t('workspace.queue.editPlaceholder', { defaultValue: '修改排队消息内容' })} />
       </Modal>
     </div>
   );

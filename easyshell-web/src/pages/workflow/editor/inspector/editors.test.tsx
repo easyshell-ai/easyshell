@@ -21,7 +21,7 @@ vi.mock('../../../../api/ai', () => ({
     message: 'ok',
     data: { providers: { openai: {}, anthropic: {} } },
   })),
-  getProviderModels: vi.fn(async () => ({
+  getProviderCatalog: vi.fn().mockResolvedValue({ code: 200, data: [] }), getProviderModels: vi.fn(async () => ({
     code: 200,
     message: 'ok',
     data: [

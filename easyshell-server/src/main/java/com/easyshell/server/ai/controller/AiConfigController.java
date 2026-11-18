@@ -57,6 +57,7 @@ public class AiConfigController {
     private final ChannelMessageRouter channelMessageRouter;
     private final CopilotAuthService copilotAuthService;
     private final ProviderModelDiscoveryService modelDiscoveryService;
+    private final com.easyshell.server.ai.service.ProviderConnectionService providerConnections;
     private final com.easyshell.server.ai.config.AiCredentialWriter credentialWriter;
 
     public AiConfigController(SystemConfigRepository systemConfigRepository,
@@ -68,6 +69,7 @@ public class AiConfigController {
                                ChannelMessageRouter channelMessageRouter,
                                 @Lazy CopilotAuthService copilotAuthService,
                                ProviderModelDiscoveryService modelDiscoveryService,
+                              com.easyshell.server.ai.service.ProviderConnectionService providerConnections,
                               com.easyshell.server.ai.config.AiCredentialWriter credentialWriter) {
         this.systemConfigRepository = systemConfigRepository;
         this.cryptoUtils = cryptoUtils;
@@ -78,6 +80,7 @@ public class AiConfigController {
         this.channelMessageRouter = channelMessageRouter;
         this.copilotAuthService = copilotAuthService;
         this.modelDiscoveryService = modelDiscoveryService;
+        this.providerConnections = providerConnections;
         this.credentialWriter = credentialWriter;
     }
 
@@ -307,19 +310,45 @@ public class AiConfigController {
         if (chatProvider == null || chatProvider.isBlank()) chatProvider = "openai";
         String chatModel = getConfigValue("ai." + chatProvider + ".model");
         List<String> missing = new java.util.ArrayList<>();
-        boolean chatReady = credentialPresent(chatProvider);
-        if (!chatReady) missing.add("ai." + chatProvider + ".api-key");
+        boolean chatReady;
+        try {
+            var connection = providerConnections.resolveRuntime(null, null);
+            if (connection != null) {
+                chatProvider = connection.connectionId();
+                chatModel = connection.modelId();
+                chatReady = true;
+            } else {
+                chatReady = credentialPresent(chatProvider);
+            }
+        } catch (BusinessException unavailable) {
+            chatReady = false;
+            missing.add("ai.model-defaults.chat");
+        }
+        if (!chatReady && missing.isEmpty()) missing.add("ai." + chatProvider + ".api-key");
 
         String embeddingProvider = getConfigValue("ai.memory.embedding-provider");
         if (embeddingProvider == null || embeddingProvider.isBlank()) embeddingProvider = "openai";
         String embeddingModel = getConfigValue("ai.memory.embedding-model");
         if (embeddingModel == null || embeddingModel.isBlank()) embeddingModel = "text-embedding-3-small";
-        boolean embeddingReady = switch (embeddingProvider) {
-            case "openai", "dashscope", "aliyun", "qwen" -> credentialPresent("openai");
-            case "gemini" -> credentialPresent("gemini");
-            case "ollama" -> true;
-            default -> false;
-        };
+        boolean embeddingReady;
+        try {
+            var connection = providerConnections.resolveEmbeddingRuntime(null, null);
+            if (connection != null) {
+                embeddingProvider = connection.connectionId();
+                embeddingModel = connection.modelId();
+                embeddingReady = true;
+            } else {
+                embeddingReady = switch (embeddingProvider) {
+                    case "openai", "dashscope", "aliyun", "qwen" -> credentialPresent("openai");
+                    case "gemini" -> credentialPresent("gemini");
+                    case "ollama" -> true;
+                    default -> false;
+                };
+            }
+        } catch (BusinessException unavailable) {
+            embeddingReady = false;
+            missing.add("ai.model-defaults.embedding");
+        }
         if (!embeddingReady && !"ollama".equals(embeddingProvider)) {
             missing.add("ai." + ("gemini".equals(embeddingProvider) ? "gemini" : "openai") + ".api-key");
         }

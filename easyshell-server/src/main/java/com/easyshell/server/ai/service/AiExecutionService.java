@@ -97,20 +97,40 @@ public class AiExecutionService {
         return taskRepository.findByApprovalStatusOrderByCreatedAtDesc("pending");
     }
 
-    /** Session-scoped pending approvals, derived from the frozen dispatch provenance. */
+    /** Session-scoped pending/expired approvals, derived from the frozen dispatch provenance. */
     public List<com.easyshell.server.ai.model.vo.PendingApprovalVO> getPendingApprovalsForSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) return List.of();
-        return getPendingApprovals().stream().filter(task -> {
-            try {
-                var provenance = provenanceCodec.decode(task.getProvenanceJson());
-                return sessionId.equals(provenance.sessionId())
-                        || (provenance.source() != null && sessionId.equals(provenance.source().id()));
-            } catch (RuntimeException invalidOrLegacy) {
-                return false;
-            }
-        }).map(task -> new com.easyshell.server.ai.model.vo.PendingApprovalVO(
-                task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
-                task.getCreatedAt() == null ? null : task.getCreatedAt().toString(), sessionId)).toList();
+        var cutoff = java.time.LocalDateTime.now().minusMinutes(15);
+        return taskRepository.findByApprovalStatusInOrderByCreatedAtDesc(List.of("pending", "expired")).stream()
+                .filter(task -> !"expired".equals(task.getApprovalStatus())
+                        || task.getCreatedAt() == null || task.getCreatedAt().isAfter(cutoff))
+                .filter(task -> {
+                    try {
+                        var provenance = provenanceCodec.decode(task.getProvenanceJson());
+                        return sessionId.equals(provenance.sessionId())
+                                || (provenance.source() != null && sessionId.equals(provenance.source().id()));
+                    } catch (RuntimeException invalidOrLegacy) {
+                        return false;
+                    }
+                }).map(task -> {
+                    var confirmation = confirmationSummary(task.getId());
+                    return new com.easyshell.server.ai.model.vo.PendingApprovalVO(
+                            task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
+                            task.getCreatedAt() == null ? null : task.getCreatedAt().toString(), sessionId,
+                            confirmation == null ? null : confirmation.id(),
+                            confirmation == null ? task.getApprovalStatus() : confirmation.status(),
+                            confirmation == null || confirmation.expiresAt() == null ? null : confirmation.expiresAt().toString(),
+                            confirmation != null && confirmation.confirmable(),
+                            confirmation == null ? null : confirmation.dispatchedTaskId());
+                }).toList();
+    }
+
+    private com.easyshell.server.model.vo.TaskDetailVO.Confirmation confirmationSummary(String taskId) {
+        try {
+            return taskService.confirmationSummary(taskId);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
     }
 
     @Transactional

@@ -1,7 +1,12 @@
 package com.easyshell.server.ai.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -46,5 +51,51 @@ class ProviderModelDiscoveryServiceTest {
     void missingBaseWithoutDefaultFailsClosed() {
         assertThatThrownBy(() -> ProviderModelDiscoveryService.modelsUrl(" ", null))
                 .hasMessageContaining("base-url");
+    }
+
+    @Test
+    void explicitConnectionDiscoverySendsItsOwnKeyAndParsesModels() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> {
+            String auth = exchange.getRequestHeaders().getFirst("Authorization");
+            String body = "{\"data\":[{\"id\":\"model-a\",\"name\":\"Model A\"},{\"id\":\"model-a\"},{\"id\":\"model-b\"}]}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders("Bearer expected-key".equals(auth) ? 200 : 401, bytes.length);
+            try (var out = exchange.getResponseBody()) { out.write(bytes); }
+        });
+        server.start();
+        try {
+            var service = new ProviderModelDiscoveryService(null, null, new ObjectMapper(), null);
+            var models = service.discover(new ProviderModelDiscoveryService.ConnectionSpec(
+                    "OPENAI_CHAT_COMPATIBLE", "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
+                    "expected-key"));
+            assertThat(models).extracting(ProviderModelDiscoveryService.DiscoveredModel::id)
+                    .containsExactly("model-a", "model-b");
+            assertThat(models.get(0).name()).isEqualTo("Model A");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void unauthorizedDiscoveryFailsWithStatusCodeOnly() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> {
+            byte[] bytes = "provider-secret-body".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(401, bytes.length);
+            try (var out = exchange.getResponseBody()) { out.write(bytes); }
+        });
+        server.start();
+        try {
+            var service = new ProviderModelDiscoveryService(null, null, new ObjectMapper(), null);
+            assertThatThrownBy(() -> service.discover(new ProviderModelDiscoveryService.ConnectionSpec(
+                    "OPENAI_CHAT_COMPATIBLE", "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
+                    "wrong-key")))
+                    .hasMessageContaining("HTTP 401")
+                    .hasMessageNotContaining("provider-secret-body");
+        } finally {
+            server.stop(0);
+        }
     }
 }

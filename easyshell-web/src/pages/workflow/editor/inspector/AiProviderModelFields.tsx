@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AutoComplete, Form, Input, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { getAiConfig, getProviderModels } from '../../../../api/ai';
+import { getAiConfig, getConnectionModels, getProviderCatalog, getProviderModels } from '../../../../api/ai';
 
 /**
  * LLM / classifier 共用的 provider + model 选择。
@@ -16,7 +16,7 @@ export interface AiProviderModelFieldsProps {
 }
 
 interface ProviderState {
-  providers: string[];
+  providers: Array<{ value: string; label: string }>;
   failed: boolean;
   loaded: boolean;
 }
@@ -27,18 +27,24 @@ export const AiProviderModelFields: React.FC<AiProviderModelFieldsProps> = ({ pr
 
   useEffect(() => {
     let cancelled = false;
-    getAiConfig()
-      .then((res) => {
-        if (cancelled) return;
-        if (res.code === 200 && res.data && res.data.providers) {
-          setState({ providers: Object.keys(res.data.providers), failed: false, loaded: true });
-        } else {
-          setState({ providers: [], failed: true, loaded: true });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setState({ providers: [], failed: true, loaded: true });
-      });
+    Promise.allSettled([getAiConfig(), getProviderCatalog()]).then(([configResult, catalogResult]) => {
+      if (cancelled) return;
+      const providers: Array<{ value: string; label: string }> = [];
+      if (configResult.status === 'fulfilled' && configResult.value.code === 200 && configResult.value.data?.providers) {
+        Object.keys(configResult.value.data.providers).forEach(value => providers.push({ value, label: value }));
+      }
+      if (catalogResult.status === 'fulfilled' && catalogResult.value.code === 200 && Array.isArray(catalogResult.value.data)) {
+        catalogResult.value.data.forEach(entry => providers.push({
+          value: entry.connection.id, label: entry.connection.displayName,
+        }));
+      }
+      const fallback = providers.length === 0
+        ? ['openai', 'anthropic', 'gemini', 'ollama', 'github-copilot'].map(value => ({ value, label: value }))
+        : providers;
+      setState({ providers: fallback, failed: providers.length === 0, loaded: true });
+    }).catch(() => {
+      if (!cancelled) setState({ providers: [], failed: true, loaded: true });
+    });
     return () => {
       cancelled = true;
     };
@@ -53,7 +59,7 @@ export const AiProviderModelFields: React.FC<AiProviderModelFieldsProps> = ({ pr
             showSearch
             optionFilterProp="label"
             placeholder={t('workflow.ai.defaultProvider')}
-            options={state.providers.map((provider) => ({ value: provider, label: provider }))}
+            options={state.providers}
           />
         ) : (
           <Input allowClear placeholder={t('workflow.ai.defaultProvider')} />
@@ -82,13 +88,18 @@ const ModelField: React.FC<{ provider: string; modelName: string }> = ({ provide
   useEffect(() => {
     let cancelled = false;
     if (!provider) return () => { cancelled = true; };
-    getProviderModels(provider)
+    const load = provider.startsWith('conn_') ? getConnectionModels(provider, false) : getProviderModels(provider);
+    load
       .then((res) => {
         if (cancelled) return;
         if (res.code === 200 && Array.isArray(res.data)) {
           setState({
             provider,
-            models: res.data.map((model) => ({ value: model.id, label: model.name || model.id })),
+            models: (res.data as Array<{ id?: string | number; modelId?: string; name?: string; displayName?: string }>)
+              .map((model) => {
+                const value = String(model.modelId ?? model.id ?? '');
+                return { value, label: model.displayName || model.name || value };
+              }).filter(model => model.value),
             failed: false,
           });
         } else {

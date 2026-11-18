@@ -337,8 +337,12 @@ public class OrchestratorEngine {
 
             // Keep this immutable value for the entire run, including post-plan synthesis.
             var slot = agentExecutionResolver == null ? null : agentExecutionResolver.primary(request.getAgentKey());
-            String provider = slot != null && slot.modelProvider() != null ? slot.modelProvider() : request.getProvider();
-            String model = slot != null && slot.modelProvider() != null ? slot.modelName() : request.getModel();
+            boolean explicitRequestModel = request.getProvider() != null && !request.getProvider().isBlank()
+                    && !"default".equals(request.getProvider());
+            String provider = explicitRequestModel ? request.getProvider()
+                    : slot != null && slot.modelProvider() != null ? slot.modelProvider() : request.getProvider();
+            String model = explicitRequestModel ? request.getModel()
+                    : slot != null && slot.modelProvider() != null ? slot.modelName() : request.getModel();
             var resolved = chatModelFactory.resolveModel(provider, model);
             ChatModel chatModel = resolved.chatModel();
             request.setProvider(resolved.provider());

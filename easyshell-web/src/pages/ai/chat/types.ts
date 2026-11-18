@@ -4,7 +4,11 @@ import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 export interface ApprovalRequest {
   taskId: string;
   description: string;
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  confirmationStatus?: string | null;
+  expiresAt?: string | null;
+  canConfirm?: boolean;
+  dispatchedTaskId?: string | null;
 }
 
 export interface ProcessData {

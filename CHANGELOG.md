@@ -6,6 +6,23 @@ web UI and is served by `GET /api/v1/system/version`.
 
 ## [Unreleased]
 
+### Provider connections, model catalog and confirmation states
+
+- **Additive provider connections.** New `ai_provider_connection` / `ai_provider_model` tables and
+  `/api/v1/ai/providers` APIs allow multiple OpenAI-compatible, Anthropic, Ollama, Gemini-compatible
+  or Copilot connections with independent names, URLs and encrypted credentials. Legacy five-provider
+  configuration remains a compatibility path.
+- **Model catalog and defaults.** Discovery is bounded per connection; models can be enabled,
+  manually added, given context/token overrides and selected as default chat or embedding refs.
+  Model caches include connection id, revision, model and parameters.
+- **Unified selectors.** Chat, Agent available-provider lists and workflow provider/model fields read
+  the same connection catalog; chat groups display connection names.
+- **Confirmation status is factual.** Session approvals expose confirmation id, status, expiry and
+  confirmability; expired items remain visible briefly, and a 300-second detached wait reports
+  `WAITING_DETACHED` instead of pretending the 15-minute confirmation expired.
+- **Queue editing and shortcut.** Pending queued messages can be edited, and Ctrl/Cmd+Enter performs
+  an immediate steer/send.
+
 ### Settings ownership, provider discovery and durable chat queue
 
 - **Settings are catalog-driven and single-owner.** `SettingDefinitionVO` now carries owner page,

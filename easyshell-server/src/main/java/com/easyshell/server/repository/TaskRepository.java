@@ -49,6 +49,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
 
     List<Task> findByApprovalStatusOrderByCreatedAtDesc(String approvalStatus);
 
+    List<Task> findByApprovalStatusInOrderByCreatedAtDesc(java.util.Collection<String> approvalStatuses);
+
     /**
      * 任务计数（success/failed/total）的只读投影。
      * 走数据库标量查询，绕开一级缓存里可能已过期的 Task 实体，

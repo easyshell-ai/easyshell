@@ -43,6 +43,7 @@ public class AgentDefinitionController {
     private final GetTaskResultTool getTaskResultTool;
     private final ChatModelFactory chatModelFactory;
     private final com.easyshell.server.ai.agent.AgentDefinitionSettingsService agentSettings;
+    private final com.easyshell.server.ai.service.ProviderConnectionService providerConnections;
 
     @GetMapping("/defaults")
     @PreAuthorize("hasRole('USER')")
@@ -120,6 +121,15 @@ public class AgentDefinitionController {
             m.put("key", prov);
             m.put("configured", configured);
             m.put("model", chatModelFactory.getConfigValue("ai." + prov + ".model", ""));
+            result.add(m);
+        }
+        for (var catalog : providerConnections.catalog()) {
+            var connection = catalog.connection();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("key", connection.id());
+            m.put("label", connection.displayName());
+            m.put("configured", true);
+            m.put("model", catalog.models().isEmpty() ? "" : catalog.models().get(0).modelId());
             result.add(m);
         }
         return R.ok(result);

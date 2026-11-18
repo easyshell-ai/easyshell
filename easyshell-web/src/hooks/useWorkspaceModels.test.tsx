@@ -2,10 +2,10 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useWorkspaceModels } from './useWorkspaceModels';
 
-const mocks = vi.hoisted(() => ({ available: vi.fn(), config: vi.fn(), models: vi.fn(), copilot: vi.fn(),
+const mocks = vi.hoisted(() => ({ available: vi.fn(), config: vi.fn(), models: vi.fn(), copilot: vi.fn(), catalog: vi.fn(),
   epoch: 0, listeners: new Set<() => void>() }));
 vi.mock('../api/agent', () => ({ getAvailableProviders: mocks.available }));
-vi.mock('../api/ai', () => ({ getAiConfig: mocks.config, getProviderModels: mocks.models, copilotGetStatus: mocks.copilot }));
+vi.mock('../api/ai', () => ({ getAiConfig: mocks.config, getProviderModels: mocks.models, getProviderCatalog: mocks.catalog, copilotGetStatus: mocks.copilot }));
 vi.mock('../api/request', () => ({ getSessionEpoch: () => mocks.epoch, subscribeSessionEpoch: (listener: () => void) => {
   mocks.listeners.add(listener); return () => mocks.listeners.delete(listener);
 } }));
@@ -22,6 +22,7 @@ beforeEach(() => {
     { id: 'connected-model', name: 'Connected model' }, { id: 'connected-model', name: 'Connected model' }, { id: '' },
   ] });
   mocks.copilot.mockReset().mockResolvedValue({ code: 200, data: { authenticated: false } });
+  mocks.catalog.mockReset().mockResolvedValue({ code: 200, data: [] });
 });
 afterEach(cleanup);
 
@@ -36,6 +37,23 @@ describe('workspace model configuration', () => {
       { provider: 'openai', model: 'connected-model', label: 'Connected model' },
     ] }]);
     expect(mocks.models).toHaveBeenCalledExactlyOnceWith('openai');
+  });
+
+  it('adds catalog connections as independent provider groups', async () => {
+    mocks.catalog.mockResolvedValue({ code: 200, data: [{
+      connection: { id: 'conn_a', displayName: 'Company gateway' },
+      models: [
+        { id: 1, connectionId: 'conn_a', modelId: 'model-a', displayName: 'Model A', enabled: true, missing: false },
+        { id: 2, connectionId: 'conn_a', modelId: 'model-b', displayName: null, enabled: false, missing: false },
+      ],
+    }] });
+    const { result } = renderHook(useWorkspaceModels);
+    await act(async () => {});
+    expect(result.current.groups).toContainEqual({
+      provider: 'conn_a', label: 'Company gateway', models: [
+        { provider: 'conn_a', model: 'model-a', label: 'Model A' },
+      ],
+    });
   });
 
   it.each(['network', 'business', 'invalid'])('keeps a real configured model with explicit %s discovery failure', async failure => {

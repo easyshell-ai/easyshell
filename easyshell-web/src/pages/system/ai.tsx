@@ -39,6 +39,7 @@ import { getSettingCatalog } from '../../api/system';
 import type { SettingDefinitionVO } from '../../types';
 import type { AiTestResult, AiConfigVO } from '../../types';
 import { replacementSecret, settingEditable } from './settingMetadata';
+import ProviderConnections from './ProviderConnections';
 
 const { Title, Text } = Typography;
 
@@ -753,6 +754,8 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
           </Space>
         </Card>
       )}
+
+      <ProviderConnections />
     </div>
   );
 };

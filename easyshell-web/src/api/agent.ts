@@ -59,6 +59,7 @@ export interface AvailableTool {
 
 export interface AvailableProvider {
   key: string;
+  label?: string;
   configured: boolean;
   model: string;
 }

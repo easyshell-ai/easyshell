@@ -346,7 +346,7 @@ export const ApprovalCard: React.FC<{
     let active = true;
     // Reset immediately when the card switches to another confirmation request.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setConfirmable(false);
+    setConfirmable(approval.canConfirm === true);
     setIntent(null);
     if (approval.status !== 'pending') return;
     const refresh = () => getTaskDetail(approval.taskId).then((res) => {
@@ -358,7 +358,7 @@ export const ApprovalCard: React.FC<{
     void refresh();
     const timer = window.setInterval(refresh, 10000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [approval.taskId, approval.status]);
+  }, [approval.taskId, approval.status, approval.canConfirm]);
   return (
     <div style={{
       border: `1px solid ${token.colorWarningBorder}`,
@@ -377,13 +377,13 @@ export const ApprovalCard: React.FC<{
       <div style={{ fontSize: 12, color: token.colorTextTertiary, marginBottom: 12 }}>
         {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
       </div>
-      {intent && <div style={{ marginBottom: 12, fontSize: 13 }}>
+      {(intent || approval.expiresAt) && <div style={{ marginBottom: 12, fontSize: 13 }}>
         <strong>{t('workspace.frozenIntent')}</strong>
         <div style={{ margin: '8px 0', color: token.colorTextSecondary }}>
-          {t('workspace.confirmationTargets')}: {intent.targets?.map(target => `${target.agentId} · ${target.generation}`).join(', ') || '—'}
+          {t('workspace.confirmationTargets')}: {intent?.targets?.map(target => `${target.agentId} · ${target.generation}`).join(', ') || '—'}
         </div>
-        <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {intent.expiresAt} · {t('workspace.confirmationTimeout')}: {intent.timeoutSeconds ?? '—'}s</div>
-        {intent.scriptPreview && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 220, overflow: 'auto', padding: 12, background: token.colorBgContainer, borderRadius: 6 }}>{maskChatSecrets(intent.scriptPreview)}</pre>}
+        <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {intent?.expiresAt || approval.expiresAt} · {t('workspace.confirmationTimeout')}: {intent?.timeoutSeconds ?? '—'}s</div>
+        {intent?.scriptPreview && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 220, overflow: 'auto', padding: 12, background: token.colorBgContainer, borderRadius: 6 }}>{maskChatSecrets(intent.scriptPreview)}</pre>}
       </div>}
       {approval.status === 'pending' ? (
         <div style={{ display: 'flex', gap: 8 }}>
@@ -413,7 +413,9 @@ export const ApprovalCard: React.FC<{
           fontWeight: 500,
           color: approval.status === 'approved' ? token.colorSuccess : token.colorError,
         }}>
-          {approval.status === 'approved' ? `✅ ${t('components.approval.approved')}` : `❌ ${t('components.approval.rejected')}`}
+          {approval.status === 'approved' ? `✅ ${t('components.approval.approved')}`
+            : approval.status === 'expired' ? `⌛ ${t('components.approval.expired', { defaultValue: '确认已过期，不会派发；请重新提交操作。' })}`
+              : `❌ ${t('components.approval.rejected')}`}
         </div>
       )}
     </div>

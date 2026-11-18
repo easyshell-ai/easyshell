@@ -1,0 +1,203 @@
+package com.easyshell.server.ai.service;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.stereotype.Repository;
+
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+/** JDBC repository for the Flyway-owned provider connection and model catalog. */
+@Repository
+public class ProviderConnectionRepository {
+    private final JdbcTemplate jdbc;
+
+    public ProviderConnectionRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+
+    public record ConnectionRow(String id, String displayName, String preset, String protocol,
+                                String authType, String baseUrl, String credentialCiphertext,
+                                boolean enabled, Instant archivedAt, long revision,
+                                String discoveryStatus, String discoveryError, Instant lastDiscoveryAt,
+                                Long createdBy, Instant createdAt, Instant updatedAt) { }
+
+    public record ModelRow(long id, String connectionId, String modelId, String displayName,
+                           String source, boolean enabled, boolean missing, String capabilitiesJson,
+                           Integer contextWindow, Integer maxOutputTokens, String paramsJson,
+                           Instant firstSeenAt, Instant lastSeenAt) { }
+
+    public List<ConnectionRow> listConnections(boolean includeArchived) {
+        String sql = "SELECT * FROM ai_provider_connection"
+                + (includeArchived ? "" : " WHERE archived_at IS NULL")
+                + " ORDER BY created_at, id";
+        return jdbc.query(sql, this::mapConnection);
+    }
+
+    public Optional<ConnectionRow> findConnection(String id) {
+        return jdbc.query("SELECT * FROM ai_provider_connection WHERE id=?", this::mapConnection, id)
+                .stream().findFirst();
+    }
+
+    public void insertConnection(String id, String displayName, String preset, String protocol,
+                                 String authType, String baseUrl, String credentialCiphertext, Long createdBy) {
+        jdbc.update("INSERT INTO ai_provider_connection(id,display_name,preset,protocol,auth_type,base_url,"
+                        + "credential_ciphertext,enabled,revision,created_by) VALUES(?,?,?,?,?,?,?,TRUE,1,?)",
+                id, displayName, preset, protocol, authType, baseUrl, credentialCiphertext, createdBy);
+    }
+
+    public int updateConnection(String id, long expectedRevision, String displayName, String baseUrl,
+                                String credentialCiphertext, Boolean enabled, boolean clearCredential) {
+        if (clearCredential) {
+            return jdbc.update("UPDATE ai_provider_connection SET display_name=?,base_url=?,"
+                            + "credential_ciphertext=NULL,enabled=COALESCE(?,enabled),revision=revision+1,"
+                            + "updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND revision=?",
+                    displayName, baseUrl, enabled, id, expectedRevision);
+        }
+        if (credentialCiphertext != null) {
+            return jdbc.update("UPDATE ai_provider_connection SET display_name=?,base_url=?,"
+                            + "credential_ciphertext=?,enabled=COALESCE(?,enabled),revision=revision+1,"
+                            + "updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND revision=?",
+                    displayName, baseUrl, credentialCiphertext, enabled, id, expectedRevision);
+        }
+        return jdbc.update("UPDATE ai_provider_connection SET display_name=?,base_url=?,"
+                        + "enabled=COALESCE(?,enabled),revision=revision+1,updated_at=CURRENT_TIMESTAMP(6) "
+                        + "WHERE id=? AND revision=?",
+                displayName, baseUrl, enabled, id, expectedRevision);
+    }
+
+    public int archiveConnection(String id, long expectedRevision) {
+        return jdbc.update("UPDATE ai_provider_connection SET enabled=FALSE,archived_at=CURRENT_TIMESTAMP(6),"
+                + "revision=revision+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND revision=?", id, expectedRevision);
+    }
+
+    public void setDiscovery(String id, String status, String error) {
+        jdbc.update("UPDATE ai_provider_connection SET discovery_status=?,discovery_error=?,"
+                        + "last_discovery_at=CURRENT_TIMESTAMP(6),updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
+                status, trim(error, 200), id);
+    }
+
+    public List<ModelRow> listModels(String connectionId, boolean includeDisabled) {
+        String sql = "SELECT * FROM ai_provider_model WHERE connection_id=?"
+                + (includeDisabled ? "" : " AND enabled=TRUE AND missing=FALSE")
+                + " ORDER BY model_id";
+        return jdbc.query(sql, this::mapModel, connectionId);
+    }
+
+    public Optional<ModelRow> findModel(String connectionId, String modelId) {
+        return jdbc.query("SELECT * FROM ai_provider_model WHERE connection_id=? AND model_id=?",
+                this::mapModel, connectionId, modelId).stream().findFirst();
+    }
+
+    public Optional<ModelRow> findModelById(long id) {
+        return jdbc.query("SELECT * FROM ai_provider_model WHERE id=?", this::mapModel, id).stream().findFirst();
+    }
+
+    public long addModel(String connectionId, String modelId, String displayName, String source,
+                         boolean enabled, String capabilitiesJson, Integer contextWindow,
+                         Integer maxOutputTokens, String paramsJson) {
+        KeyHolder key = new GeneratedKeyHolder();
+        jdbc.update((org.springframework.jdbc.core.PreparedStatementCreator) connection -> {
+            PreparedStatement ps = connection.prepareStatement(
+                    "INSERT INTO ai_provider_model(connection_id,model_id,display_name,source,enabled,missing,"
+                            + "capabilities_json,context_window,max_output_tokens,params_json) "
+                            + "VALUES(?,?,?,?,?,FALSE,?,?,?,?)", Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, connectionId);
+            ps.setString(2, modelId);
+            ps.setString(3, displayName);
+            ps.setString(4, source);
+            ps.setBoolean(5, enabled);
+            ps.setString(6, capabilitiesJson);
+            ps.setObject(7, contextWindow);
+            ps.setObject(8, maxOutputTokens);
+            ps.setString(9, paramsJson);
+            return ps;
+        }, key);
+        Number id = key.getKeys().entrySet().stream()
+                .filter(entry -> "id".equalsIgnoreCase(entry.getKey()))
+                .map(java.util.Map.Entry::getValue).filter(Number.class::isInstance)
+                .map(Number.class::cast).findFirst().orElse(null);
+        if (id == null) throw new IllegalStateException("Provider model insert did not return an id");
+        return id.longValue();
+    }
+
+    /** Discovery only touches provider-owned rows; manual fields and enabled state stay intact. */
+    public void upsertDiscoveredModel(String connectionId, String modelId, String displayName,
+                                      String capabilitiesJson, Integer contextWindow, Integer maxOutputTokens) {
+        int updated = jdbc.update("UPDATE ai_provider_model SET display_name=COALESCE(display_name,?),"
+                        + "missing=FALSE,last_seen_at=CURRENT_TIMESTAMP(6),"
+                        + "capabilities_json=COALESCE(capabilities_json,?),"
+                        + "context_window=COALESCE(context_window,?),max_output_tokens=COALESCE(max_output_tokens,?) "
+                        + "WHERE connection_id=? AND model_id=?",
+                displayName, capabilitiesJson, contextWindow, maxOutputTokens, connectionId, modelId);
+        if (updated == 0) {
+            addModel(connectionId, modelId, displayName, "PROVIDER", false,
+                    capabilitiesJson, contextWindow, maxOutputTokens, null);
+        }
+    }
+
+    public void markMissingExcept(String connectionId, List<String> seenModelIds) {
+        if (seenModelIds.isEmpty()) {
+            jdbc.update("UPDATE ai_provider_model SET missing=TRUE,last_seen_at=CURRENT_TIMESTAMP(6) "
+                    + "WHERE connection_id=? AND source='PROVIDER'", connectionId);
+            return;
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(seenModelIds.size(), "?"));
+        Object[] args = new Object[seenModelIds.size() + 1];
+        args[0] = connectionId;
+        for (int i = 0; i < seenModelIds.size(); i++) args[i + 1] = seenModelIds.get(i);
+        jdbc.update("UPDATE ai_provider_model SET missing=TRUE,last_seen_at=CURRENT_TIMESTAMP(6) "
+                + "WHERE connection_id=? AND source='PROVIDER' AND model_id NOT IN (" + placeholders + ")", args);
+    }
+
+    public int updateModel(long id, Boolean enabled, String displayName, Integer contextWindow,
+                           Integer maxOutputTokens, String paramsJson) {
+        return jdbc.update("UPDATE ai_provider_model SET enabled=COALESCE(?,enabled),"
+                        + "display_name=COALESCE(?,display_name),context_window=COALESCE(?,context_window),"
+                        + "max_output_tokens=COALESCE(?,max_output_tokens),params_json=COALESCE(?,params_json) "
+                        + "WHERE id=?",
+                enabled, displayName, contextWindow, maxOutputTokens, paramsJson, id);
+    }
+
+    public int deleteModel(long id) {
+        return jdbc.update("DELETE FROM ai_provider_model WHERE id=?", id);
+    }
+
+    public List<ModelRow> modelsForConnections(List<String> connectionIds) {
+        if (connectionIds.isEmpty()) return List.of();
+        String placeholders = String.join(",", java.util.Collections.nCopies(connectionIds.size(), "?"));
+        return jdbc.query("SELECT * FROM ai_provider_model WHERE enabled=TRUE AND missing=FALSE "
+                + "AND connection_id IN (" + placeholders + ") ORDER BY connection_id,model_id",
+                this::mapModel, connectionIds.toArray());
+    }
+
+    private ConnectionRow mapConnection(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        return new ConnectionRow(rs.getString("id"), rs.getString("display_name"), rs.getString("preset"),
+                rs.getString("protocol"), rs.getString("auth_type"), rs.getString("base_url"),
+                rs.getString("credential_ciphertext"), rs.getBoolean("enabled"),
+                instant(rs.getTimestamp("archived_at")), rs.getLong("revision"),
+                rs.getString("discovery_status"), rs.getString("discovery_error"),
+                instant(rs.getTimestamp("last_discovery_at")),
+                rs.getObject("created_by", Long.class), instant(rs.getTimestamp("created_at")),
+                instant(rs.getTimestamp("updated_at")));
+    }
+
+    private ModelRow mapModel(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        return new ModelRow(rs.getLong("id"), rs.getString("connection_id"), rs.getString("model_id"),
+                rs.getString("display_name"), rs.getString("source"), rs.getBoolean("enabled"),
+                rs.getBoolean("missing"), rs.getString("capabilities_json"),
+                rs.getObject("context_window", Integer.class), rs.getObject("max_output_tokens", Integer.class),
+                rs.getString("params_json"), instant(rs.getTimestamp("first_seen_at")),
+                instant(rs.getTimestamp("last_seen_at")));
+    }
+
+    private Instant instant(Timestamp value) { return value == null ? null : value.toInstant(); }
+
+    private String trim(String value, int max) {
+        if (value == null) return null;
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+}

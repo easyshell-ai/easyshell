@@ -25,7 +25,7 @@ export default function WorkspaceModelSelect({ provider, model, onChange, groups
       { value: JSON.stringify(['', '']), label: t('workspaceModels.inherit'), search: '', disabled: false },
     ] },
     ...groups.filter(group => group.models.length).map(group => ({
-      label: PROVIDER_LABELS[group.provider] || group.provider,
+      label: group.label || PROVIDER_LABELS[group.provider] || group.provider,
       options: group.models.map(item => ({ value: JSON.stringify([item.provider, item.model]),
         label: item.label, search: `${item.provider} ${item.model} ${item.label}`, disabled: false })),
     })),

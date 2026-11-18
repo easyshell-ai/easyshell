@@ -6,7 +6,7 @@ import AiConfig from './ai';
 import { getAiConfig, saveAiConfig, testAiConnection, copilotRequestDeviceCode } from '../../api/ai';
 import { getSettingCatalog } from '../../api/system';
 import type { AiConfigVO } from '../../types';
-vi.mock('../../api/ai', () => ({ getAiConfig: vi.fn(), saveAiConfig: vi.fn(), copilotGetStatus: vi.fn().mockResolvedValue({ code: 200, data: { authenticated: false } }), getProviderModels: vi.fn().mockResolvedValue({ code: 200, data: [] }), getCopilotModels: vi.fn().mockResolvedValue({ code: 200, data: [] }), testAiConnection: vi.fn(), copilotRequestDeviceCode: vi.fn(), copilotPollToken: vi.fn(), copilotLogout: vi.fn() }));
+vi.mock('../../api/ai', () => ({ getAiConfig: vi.fn(), saveAiConfig: vi.fn(), copilotGetStatus: vi.fn().mockResolvedValue({ code: 200, data: { authenticated: false } }), getProviderModels: vi.fn().mockResolvedValue({ code: 200, data: [] }), getProviderCatalog: vi.fn().mockResolvedValue({ code: 200, data: [] }), getProviderConnections: vi.fn().mockResolvedValue({ code: 200, data: [] }), getModelDefaults: vi.fn().mockResolvedValue({ code: 200, data: { chat: '', embedding: '' } }), getCopilotModels: vi.fn().mockResolvedValue({ code: 200, data: [] }), testAiConnection: vi.fn(), copilotRequestDeviceCode: vi.fn(), copilotPollToken: vi.fn(), copilotLogout: vi.fn() }));
 vi.mock('../../api/system', () => ({ getSettingCatalog: vi.fn() }));
 const translation = vi.hoisted(() => ({ t: (key: string) => key }));
 vi.mock('react-i18next', () => ({ useTranslation: () => translation }));

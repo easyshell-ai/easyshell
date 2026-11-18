@@ -1,0 +1,129 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.model.entity.SystemConfig;
+import com.easyshell.server.repository.SystemConfigRepository;
+import com.easyshell.server.util.CryptoUtils;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+@DisplayName("Provider connection resolution")
+class ProviderConnectionServiceTest {
+    @Mock private ProviderConnectionRepository repository;
+    @Mock private ProviderModelDiscoveryService discovery;
+    @Mock private SystemConfigRepository systemConfigRepository;
+    @Mock private CryptoUtils cryptoUtils;
+
+    private ProviderConnectionService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new ProviderConnectionService(repository, discovery, systemConfigRepository,
+                cryptoUtils, new ObjectMapper());
+    }
+
+    @Test
+    void connectionRuntimeUsesItsOwnKeyUrlRevisionAndModelParameters() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 2, true)));
+        when(cryptoUtils.decrypt("cipher-a")).thenReturn("key-a");
+        when(repository.findModel("conn_a", "model-a")).thenReturn(Optional.of(model(1, "conn_a", "model-a", 8000,
+                "{\"temperature\":0.2,\"topP\":0.8,\"maxTokens\":123}")));
+
+        var runtime = service.resolveRuntime("conn_a", "model-a");
+
+        assertThat(runtime).isNotNull();
+        assertThat(runtime.connectionId()).isEqualTo("conn_a");
+        assertThat(runtime.baseUrl()).isEqualTo("https://a.example/v1");
+        assertThat(runtime.apiKey()).isEqualTo("key-a");
+        assertThat(runtime.revision()).isEqualTo(2);
+        assertThat(runtime.modelId()).isEqualTo("model-a");
+        assertThat(runtime.temperature()).isEqualTo(0.2);
+        assertThat(runtime.topP()).isEqualTo(0.8);
+        assertThat(runtime.maxTokens()).isEqualTo(123);
+        assertThat(runtime.contextWindow()).isEqualTo(8000);
+    }
+
+    @Test
+    void twoSameProtocolConnectionsNeverShareIdentityOrCredentials() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findConnection("conn_b")).thenReturn(Optional.of(connection("conn_b", "B", 1, true)));
+        when(cryptoUtils.decrypt("cipher-a")).thenReturn("key-a");
+        when(cryptoUtils.decrypt("cipher-b")).thenReturn("key-b");
+        when(repository.findModel("conn_a", "same-model")).thenReturn(Optional.of(model(1, "conn_a", "same-model", null, null)));
+        when(repository.findModel("conn_b", "same-model")).thenReturn(Optional.of(model(2, "conn_b", "same-model", null, null)));
+
+        var a = service.resolveRuntime("conn_a", "same-model");
+        var b = service.resolveRuntime("conn_b", "same-model");
+
+        assertThat(a.connectionId()).isEqualTo("conn_a");
+        assertThat(a.apiKey()).isEqualTo("key-a");
+        assertThat(b.connectionId()).isEqualTo("conn_b");
+        assertThat(b.apiKey()).isEqualTo("key-b");
+        assertThat(a.baseUrl()).isNotEqualTo(b.baseUrl());
+    }
+
+    @Test
+    void defaultRefAppliesOnlyToInheritanceAndLegacyProvidersStayLegacy() {
+        when(systemConfigRepository.findByConfigKey("ai.model-defaults.chat"))
+                .thenReturn(Optional.of(config("ai.model-defaults.chat", "conn_a|model-a")));
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModel("conn_a", "model-a")).thenReturn(Optional.of(model(1, "conn_a", "model-a", null, null)));
+        when(cryptoUtils.decrypt(anyString())).thenReturn("key-a");
+
+        assertThat(service.resolveRuntime(null, null).connectionId()).isEqualTo("conn_a");
+        assertThat(service.resolveRuntime("default", null).connectionId()).isEqualTo("conn_a");
+        assertThat(service.resolveRuntime("openai", "gpt-4o")).isNull();
+    }
+
+    @Test
+    void disabledConnectionAndUnknownReferenceFailClosed() {
+        when(repository.findConnection("conn_off")).thenReturn(Optional.of(connection("conn_off", "Off", 1, false)));
+        assertThatThrownBy(() -> service.resolveRuntime("conn_off", "m")).hasMessageContaining("禁用");
+        assertThatThrownBy(() -> service.requireProviderReference("conn_missing", "m"))
+                .hasMessageContaining("不存在");
+        assertThatThrownBy(() -> service.resolveRuntime("random", "m")).hasMessageContaining("不支持");
+    }
+
+    @Test
+    void requireProviderReferenceAcceptsLegacyAndKnownConnectionModel() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModel("conn_a", "model-a")).thenReturn(Optional.of(model(1, "conn_a", "model-a", null, null)));
+        service.requireProviderReference("openai", "gpt-4o");
+        service.requireProviderReference("conn_a", "model-a");
+        assertThatThrownBy(() -> service.requireProviderReference("conn_a", "other"))
+                .hasMessageContaining("目录");
+    }
+
+    private ProviderConnectionRepository.ConnectionRow connection(String id, String name, long revision, boolean enabled) {
+        return new ProviderConnectionRepository.ConnectionRow(id, name, null, "OPENAI_CHAT_COMPATIBLE", "API_KEY",
+                "https://" + name.toLowerCase() + ".example/v1", "cipher-" + name.toLowerCase(), enabled, null,
+                revision, "SUCCESS", null, Instant.now(), 9L, Instant.now(), Instant.now());
+    }
+
+    private ProviderConnectionRepository.ModelRow model(long id, String connectionId, String modelId,
+                                                         Integer context, String params) {
+        return new ProviderConnectionRepository.ModelRow(id, connectionId, modelId, modelId, "PROVIDER",
+                true, false, null, context, null, params, Instant.now(), Instant.now());
+    }
+
+    private SystemConfig config(String key, String value) {
+        SystemConfig config = new SystemConfig();
+        config.setConfigKey(key);
+        config.setConfigValue(value);
+        return config;
+    }
+}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getAvailableProviders } from '../api/agent';
-import { copilotGetStatus, getAiConfig, getProviderModels } from '../api/ai';
+import { copilotGetStatus, getAiConfig, getProviderCatalog, getProviderModels } from '../api/ai';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 
 export interface WorkspaceModelOption {
@@ -11,6 +11,7 @@ export interface WorkspaceModelOption {
 
 export interface WorkspaceModelGroup {
   provider: string;
+  label?: string;
   models: WorkspaceModelOption[];
 }
 
@@ -46,13 +47,17 @@ export function useWorkspaceModels(enabled = true) {
       }
     });
     async function load() {
-      const [availableResult, configResult] = await Promise.allSettled([getAvailableProviders(), getAiConfig()]);
+      const [availableResult, configResult, catalogResult] = await Promise.allSettled([
+        getAvailableProviders(), getAiConfig(), getProviderCatalog(),
+      ]);
       if (!current()) return;
       const available = availableResult.status === 'fulfilled' && availableResult.value.code === 200
         && Array.isArray(availableResult.value.data) ? availableResult.value.data : undefined;
       const config = configResult.status === 'fulfilled' && configResult.value.code === 200
         && configResult.value.data?.providers && typeof configResult.value.data.providers === 'object'
         ? configResult.value.data : undefined;
+      const catalog = catalogResult.status === 'fulfilled' && catalogResult.value.code === 200
+        && Array.isArray(catalogResult.value.data) ? catalogResult.value.data : undefined;
       const configurationUnavailable = !available || !config;
       if (!available && !config) {
         setState({ ...initialState, status: 'error', configurationUnavailable: true });
@@ -111,7 +116,17 @@ export function useWorkspaceModels(enabled = true) {
         return { provider, models: [...models.values()] };
       }));
       if (!current()) return;
-      const visibleGroups = groups.filter(group => group.models.length > 0);
+      const connectionGroups: WorkspaceModelGroup[] = (catalog || []).map(entry => {
+        const connection = entry.connection;
+        return {
+          provider: connection.id,
+          label: connection.displayName,
+          models: (entry.models || []).filter(model => model.enabled && !model.missing)
+            .map(model => ({ provider: connection.id, model: model.modelId,
+              label: model.displayName || model.modelId })),
+        };
+      }).filter(group => group.models.length > 0);
+      const visibleGroups = [...groups, ...connectionGroups].filter(group => group.models.length > 0);
       const hasModels = visibleGroups.length > 0;
       setState({ groups: visibleGroups, failedProviders: failedProviders.sort(), configurationUnavailable,
         status: configurationUnavailable || failedProviders.length ? 'partial' : hasModels ? 'ready' : 'empty' });

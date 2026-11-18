@@ -25,6 +25,8 @@ ai_chat_source_context
 ai_chat_session_todo
 ai_chat_run_stats
 ai_chat_queued_message
+ai_provider_connection
+ai_provider_model
 ai_chat_message
 ai_chat_run_snapshot
 ai_chat_session

@@ -37,15 +37,27 @@ public class ChatModelFactory {
     private final CryptoUtils cryptoUtils;
     private final AgenticConfigService agenticConfigService;
     private final CopilotAuthService copilotAuthService;
+    private final ProviderConnectionService providerConnections;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ChatModelFactory(SystemConfigRepository systemConfigRepository,
                             CryptoUtils cryptoUtils,
                             AgenticConfigService agenticConfigService,
-                            @Lazy CopilotAuthService copilotAuthService) {
+                            @Lazy CopilotAuthService copilotAuthService,
+                            ProviderConnectionService providerConnections) {
         this.systemConfigRepository = systemConfigRepository;
         this.cryptoUtils = cryptoUtils;
         this.agenticConfigService = agenticConfigService;
         this.copilotAuthService = copilotAuthService;
+        this.providerConnections = providerConnections;
+    }
+
+    /** Compatibility constructor for isolated tests and legacy tooling. */
+    public ChatModelFactory(SystemConfigRepository systemConfigRepository,
+                            CryptoUtils cryptoUtils,
+                            AgenticConfigService agenticConfigService,
+                            @Lazy CopilotAuthService copilotAuthService) {
+        this(systemConfigRepository, cryptoUtils, agenticConfigService, copilotAuthService, null);
     }
 
     private final Map<String, ChatModel> modelCache = new ConcurrentHashMap<>();
@@ -55,6 +67,16 @@ public class ChatModelFactory {
     public record ResolvedModel(ChatModel chatModel, String provider, String model) { }
 
     public ResolvedModel resolveModel(@Nullable String provider, @Nullable String modelOverride) {
+        ProviderConnectionService.Runtime connection = providerConnections == null ? null : providerConnections.resolveRuntime(provider, modelOverride);
+        if (connection != null) {
+            String key = connectionKey(connection, null);
+            if ("GITHUB_COPILOT".equals(connection.protocol())) {
+                return new ResolvedModel(createConnectionChatModel(connection, null),
+                        connection.connectionId(), connection.modelId());
+            }
+            return resolvedModelCache.computeIfAbsent(key, ignored -> new ResolvedModel(
+                    createConnectionChatModel(connection, null), connection.connectionId(), connection.modelId()));
+        }
         String effectiveProvider = provider == null || provider.isBlank() || "default".equals(provider)
                 ? getConfigValue("ai.default.provider", "openai") : provider;
         String effectiveModel = modelOverride == null || modelOverride.isBlank()
@@ -86,6 +108,16 @@ public class ChatModelFactory {
     }
 
     public int getContextWindowSize(String provider) {
+        ProviderConnectionService.Runtime connection = providerConnections == null ? null : providerConnections.resolveRuntime(provider, null);
+        if (connection != null) {
+            if (connection.contextWindow() != null && connection.contextWindow() > 0) return connection.contextWindow();
+            return switch (connection.protocol()) {
+                case "ANTHROPIC_MESSAGES" -> 200_000;
+                case "OLLAMA" -> 8_000;
+                case "GEMINI_COMPATIBLE" -> 1_000_000;
+                default -> 128_000;
+            };
+        }
         if (provider == null || provider.isBlank() || "default".equals(provider)) {
             provider = getConfigValue("ai.default.provider", "openai");
         }
@@ -120,6 +152,14 @@ public class ChatModelFactory {
      */
     public ChatModel getChatModel(@Nullable String provider, @Nullable String modelOverride,
                                   @Nullable Double temperature) {
+        ProviderConnectionService.Runtime connection = providerConnections == null ? null : providerConnections.resolveRuntime(provider, modelOverride);
+        if (connection != null) {
+            if ("GITHUB_COPILOT".equals(connection.protocol())) {
+                return createConnectionChatModel(connection, temperature);
+            }
+            return modelCache.computeIfAbsent(connectionKey(connection, temperature),
+                    ignored -> createConnectionChatModel(connection, temperature));
+        }
         if (provider == null || provider.isBlank() || "default".equals(provider)) {
             provider = getConfigValue("ai.default.provider", "openai");
         }
@@ -159,6 +199,72 @@ public class ChatModelFactory {
             case "github-copilot" -> createGithubCopilotModel(modelOverride, temperature);
             default -> throw new BusinessException(400, "不支持的 AI Provider: " + provider);
         });
+    }
+
+    private String connectionKey(ProviderConnectionService.Runtime connection, Double temperature) {
+        return "conn:" + connection.connectionId() + ":rev:" + connection.revision() + ":"
+                + connection.modelId() + ":t=" + temperature + ":p=" + connection.temperature()
+                + ":" + connection.topP() + ":" + connection.maxTokens();
+    }
+
+    private ChatModel createConnectionChatModel(ProviderConnectionService.Runtime connection,
+                                                @Nullable Double temperature) {
+        if ("GITHUB_COPILOT".equals(connection.protocol())) {
+            return new AiCallAdmission(systemConfigRepository).guard(
+                    createGithubCopilotModel(connection.modelId(), temperature));
+        }
+        double resolvedTemperature = temperature != null ? temperature
+                : connection.temperature() != null ? connection.temperature() : 0.7;
+        Double topP = connection.topP();
+        Integer maxTokens = connection.maxTokens();
+        if ("ANTHROPIC_MESSAGES".equals(connection.protocol())) {
+            resolvedTemperature = Math.min(1.0, Math.max(0.0, resolvedTemperature));
+            String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
+                    ? "https://api.anthropic.com" : connection.baseUrl();
+            var api = AnthropicApi.builder()
+                    .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
+                    .baseUrl(baseUrl)
+                    .restClientBuilder(restClientWithTimeout())
+                    .build();
+            return new AiCallAdmission(systemConfigRepository).guard(
+                    AnthropicChatModel.builder()
+                            .anthropicApi(api)
+                            .defaultOptions(AnthropicChatOptions.builder()
+                                    .model(connection.modelId())
+                                    .temperature(resolvedTemperature).topP(topP).maxTokens(maxTokens)
+                                    .build())
+                            .build());
+        }
+        if ("OLLAMA".equals(connection.protocol())) {
+            String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
+                    ? "http://localhost:11434" : connection.baseUrl();
+            return new AiCallAdmission(systemConfigRepository).guard(
+                    OllamaChatModel.builder()
+                            .ollamaApi(OllamaApi.builder().baseUrl(baseUrl).build())
+                            .defaultOptions(OllamaChatOptions.builder()
+                                    .model(connection.modelId())
+                                    .temperature(resolvedTemperature).topP(topP).numPredict(maxTokens)
+                                    .build())
+                            .build());
+        }
+        String defaultBase = "GEMINI_COMPATIBLE".equals(connection.protocol())
+                ? "https://generativelanguage.googleapis.com/v1beta/openai/"
+                : "https://api.openai.com";
+        String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
+                ? defaultBase : connection.baseUrl();
+        var api = OpenAiApi.builder()
+                .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
+                .baseUrl(baseUrl)
+                .restClientBuilder(restClientWithTimeout())
+                .build();
+        return new AiCallAdmission(systemConfigRepository).guard(
+                OpenAiChatModel.builder()
+                        .openAiApi(api)
+                        .defaultOptions(OpenAiChatOptions.builder()
+                                .model(connection.modelId())
+                                .temperature(resolvedTemperature).topP(topP).maxTokens(maxTokens)
+                                .build())
+                        .build());
     }
 
     /** temperature 缺省 0.7，与既有各 Provider 默认值一致 */

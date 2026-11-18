@@ -1,0 +1,475 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.entity.SystemConfig;
+import com.easyshell.server.repository.SystemConfigRepository;
+import com.easyshell.server.util.CryptoUtils;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.net.URI;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Connection registry for additional provider instances. Legacy five-provider aliases remain
+ * readable by the existing factory, while new connections are addressed by stable ids.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ProviderConnectionService {
+    public static final String DEFAULT_CHAT_KEY = "ai.model-defaults.chat";
+    public static final String DEFAULT_EMBEDDING_KEY = "ai.model-defaults.embedding";
+    public static final Set<String> PROTOCOLS = Set.of(
+            "OPENAI_CHAT_COMPATIBLE", "ANTHROPIC_MESSAGES", "OLLAMA", "GEMINI_COMPATIBLE", "GITHUB_COPILOT");
+    public static final Set<String> AUTH_TYPES = Set.of("API_KEY", "NONE", "COPILOT_OAUTH");
+    private static final Set<String> LEGACY_PROVIDERS = Set.of(
+            "openai", "anthropic", "ollama", "gemini", "github-copilot");
+
+    private final ProviderConnectionRepository repository;
+    private final ProviderModelDiscoveryService discovery;
+    private final SystemConfigRepository systemConfigRepository;
+    private final CryptoUtils cryptoUtils;
+    private final ObjectMapper json;
+
+    public record ConnectionView(String id, String displayName, String preset, String protocol,
+                                 String authType, String baseUrl, boolean credentialPresent,
+                                 boolean enabled, boolean archived, long revision,
+                                 String discoveryStatus, String discoveryError, String lastDiscoveryAt,
+                                 String createdAt, String updatedAt) { }
+
+    public record ModelView(long id, String connectionId, String modelId, String displayName,
+                            String source, boolean enabled, boolean missing, String capabilitiesJson,
+                            Integer contextWindow, Integer maxOutputTokens, String paramsJson,
+                            String firstSeenAt, String lastSeenAt) { }
+
+    public record ConnectionCatalog(ConnectionView connection, List<ModelView> models) { }
+
+    public record ModelRef(String connectionId, String modelId) { }
+
+    public record Runtime(String connectionId, String displayName, String protocol, String authType,
+                          String baseUrl, String apiKey, long revision, String modelId,
+                          Double temperature, Double topP, Integer maxTokens, Integer contextWindow) { }
+
+    public record CreateConnection(String displayName, String preset, String protocol, String authType,
+                                   String baseUrl, String apiKey, String modelId, String modelDisplayName,
+                                   Boolean enabled) { }
+
+    public record UpdateConnection(String displayName, String baseUrl, String apiKey,
+                                   boolean replaceApiKey, boolean clearCredential, Boolean enabled,
+                                   long revision) { }
+
+    public record PatchModel(Boolean enabled, String displayName, Integer contextWindow,
+                             Integer maxOutputTokens, Map<String, Object> params) { }
+
+    public record ModelDefault(String connectionId, String modelId) { }
+
+    public List<ConnectionView> list(boolean includeArchived) {
+        return repository.listConnections(includeArchived).stream().map(this::view).toList();
+    }
+
+    public List<ModelView> models(String connectionId, boolean includeDisabled) {
+        requireConnection(connectionId);
+        return repository.listModels(connectionId, includeDisabled).stream().map(this::view).toList();
+    }
+
+    public List<ConnectionCatalog> catalog() {
+        var connections = repository.listConnections(false).stream()
+                .filter(connection -> connection.enabled())
+                .toList();
+        if (connections.isEmpty()) return List.of();
+        List<String> ids = connections.stream().map(ProviderConnectionRepository.ConnectionRow::id).toList();
+        Map<String, List<ProviderConnectionRepository.ModelRow>> models = new LinkedHashMap<>();
+        for (var model : repository.modelsForConnections(ids)) {
+            models.computeIfAbsent(model.connectionId(), ignored -> new ArrayList<>()).add(model);
+        }
+        return connections.stream()
+                .map(connection -> new ConnectionCatalog(view(connection),
+                        models.getOrDefault(connection.id(), List.of()).stream().map(this::view).toList()))
+                .toList();
+    }
+
+    @Transactional
+    public ConnectionView create(CreateConnection request, Long userId) {
+        if (request == null) throw new BusinessException(400, "连接配置不能为空");
+        String displayName = trim(request.displayName(), 128);
+        if (displayName.isBlank()) throw new BusinessException(400, "连接名称不能为空");
+        String protocol = normalizeProtocol(request.protocol());
+        String authType = normalizeAuthType(request.authType(), protocol);
+        String baseUrl = validateBaseUrl(request.baseUrl(), protocol);
+        String encrypted = encryptOrNull(request.apiKey());
+        String id = "conn_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String preset = trim(request.preset(), 32);
+        repository.insertConnection(id, displayName, preset.isBlank() ? null : preset, protocol, authType,
+                baseUrl, encrypted, userId);
+        if (request.modelId() != null && !request.modelId().isBlank()) {
+            String modelId = trim(request.modelId(), 256);
+            repository.addModel(id, modelId, trim(request.modelDisplayName(), 256).isBlank() ? modelId : trim(request.modelDisplayName(), 256),
+                    "MANUAL", true, null, null, null, null);
+        }
+        try {
+            syncModels(id, userId);
+        } catch (BusinessException discoveryFailure) {
+            repository.setDiscovery(id, "FAILED", discoveryFailure.getMessage());
+        }
+        if (Boolean.FALSE.equals(request.enabled())) {
+            repository.updateConnection(id, 1, displayName, baseUrl, null, false, false);
+        }
+        return view(requireConnection(id));
+    }
+
+    @Transactional
+    public ConnectionView update(String id, UpdateConnection request) {
+        var current = requireConnection(id);
+        if (request == null) throw new BusinessException(400, "连接配置不能为空");
+        if (request.revision() != current.revision()) throw new BusinessException(409, "连接配置已被其他会话修改，请刷新后重试");
+        String displayName = request.displayName() == null ? current.displayName() : trim(request.displayName(), 128);
+        if (displayName.isBlank()) throw new BusinessException(400, "连接名称不能为空");
+        String baseUrl = request.baseUrl() == null ? current.baseUrl() : validateBaseUrl(request.baseUrl(), current.protocol());
+        String encrypted = request.replaceApiKey() ? encryptOrNull(request.apiKey()) : null;
+        if (request.clearCredential()) encrypted = null;
+        int updated = repository.updateConnection(id, request.revision(), displayName, baseUrl, encrypted,
+                request.enabled(), request.clearCredential());
+        if (updated == 0) throw new BusinessException(409, "连接配置已被其他会话修改，请刷新后重试");
+        return view(requireConnection(id));
+    }
+
+    @Transactional
+    public void archive(String id, long revision) {
+        var connection = requireConnection(id);
+        if (defaultRef(DEFAULT_CHAT_KEY) != null && id.equals(defaultRef(DEFAULT_CHAT_KEY).connectionId())) {
+            throw new BusinessException(409, "该连接是默认聊天模型，请先切换默认模型");
+        }
+        if (defaultRef(DEFAULT_EMBEDDING_KEY) != null && id.equals(defaultRef(DEFAULT_EMBEDDING_KEY).connectionId())) {
+            throw new BusinessException(409, "该连接是默认 Embedding，请先切换默认 Embedding");
+        }
+        if (repository.archiveConnection(id, revision) == 0) {
+            throw new BusinessException(409, "连接配置已被其他会话修改，请刷新后重试");
+        }
+    }
+
+    @Transactional
+    public List<ModelView> syncModels(String id, Long userId) {
+        var connection = requireConnection(id);
+        if (!connection.enabled()) throw new BusinessException(409, "连接已禁用，不能同步模型");
+        String apiKey = decryptOrEmpty(connection.credentialCiphertext());
+        try {
+            var discovered = discovery.discover(new ProviderModelDiscoveryService.ConnectionSpec(
+                    connection.protocol(), connection.baseUrl(), apiKey));
+            List<String> seen = new ArrayList<>();
+            for (var model : discovered) {
+                seen.add(model.id());
+                repository.upsertDiscoveredModel(id, model.id(), model.name(), null, null, null);
+            }
+            repository.markMissingExcept(id, seen);
+            repository.setDiscovery(id, "SUCCESS", null);
+        } catch (BusinessException failure) {
+            repository.setDiscovery(id, "FAILED", failure.getMessage());
+            throw failure;
+        } catch (RuntimeException failure) {
+            repository.setDiscovery(id, "FAILED", "同步失败");
+            throw new BusinessException(502, "同步模型失败");
+        }
+        return repository.listModels(id, false).stream().map(this::view).toList();
+    }
+
+    public List<Map<String, Object>> preview(String protocol, String baseUrl, String apiKey) {
+        String normalized = normalizeProtocol(protocol);
+        String url = validateBaseUrl(baseUrl, normalized);
+        return discovery.discover(new ProviderModelDiscoveryService.ConnectionSpec(normalized, url, apiKey))
+                .stream().map(model -> {
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("id", model.id());
+                    out.put("name", model.name());
+                    return out;
+                }).toList();
+    }
+
+    @Transactional
+    public ModelView patchModel(String connectionId, long modelRecordId, PatchModel patch) {
+        requireConnection(connectionId);
+        var model = repository.findModelById(modelRecordId)
+                .orElseThrow(() -> new BusinessException(404, "模型不存在"));
+        if (!connectionId.equals(model.connectionId())) throw new BusinessException(404, "模型不属于该连接");
+        String params = patch.params() == null ? null : writeJson(patch.params(), "模型参数无效");
+        if (repository.updateModel(modelRecordId, patch.enabled(), trim(patch.displayName(), 256),
+                patch.contextWindow(), patch.maxOutputTokens(), params) == 0) {
+            throw new BusinessException(404, "模型不存在");
+        }
+        return view(repository.findModelById(modelRecordId).orElseThrow(() -> new BusinessException(404, "模型不存在")));
+    }
+
+    @Transactional
+    public void deleteModel(String connectionId, long modelRecordId) {
+        var model = repository.findModelById(modelRecordId)
+                .orElseThrow(() -> new BusinessException(404, "模型不存在"));
+        if (!connectionId.equals(model.connectionId())) throw new BusinessException(404, "模型不属于该连接");
+        ModelRef defaultChat = defaultRef(DEFAULT_CHAT_KEY);
+        if (defaultChat != null && connectionId.equals(defaultChat.connectionId())
+                && model.modelId().equals(defaultChat.modelId())) {
+            throw new BusinessException(409, "该模型是默认聊天模型，请先切换");
+        }
+        ModelRef defaultEmbedding = defaultRef(DEFAULT_EMBEDDING_KEY);
+        if (defaultEmbedding != null && connectionId.equals(defaultEmbedding.connectionId())
+                && model.modelId().equals(defaultEmbedding.modelId())) {
+            throw new BusinessException(409, "该模型是默认 Embedding，请先切换");
+        }
+        repository.deleteModel(modelRecordId);
+    }
+
+    public ModelDefault modelDefaults() {
+        return new ModelDefault(refString(DEFAULT_CHAT_KEY), refString(DEFAULT_EMBEDDING_KEY));
+    }
+
+    @Transactional
+    public ModelDefault setModelDefaults(String chat, String embedding) {
+        if (chat != null) {
+            ModelRef ref = parseRef(chat);
+            if (ref != null) requireUsableModel(ref);
+            saveConfig(DEFAULT_CHAT_KEY, ref == null ? "" : ref.connectionId() + "|" + ref.modelId());
+        }
+        if (embedding != null) {
+            ModelRef ref = parseRef(embedding);
+            if (ref != null) requireUsableModel(ref);
+            saveConfig(DEFAULT_EMBEDDING_KEY, ref == null ? "" : ref.connectionId() + "|" + ref.modelId());
+        }
+        return modelDefaults();
+    }
+
+    /** Returns null for a legacy provider alias, so existing factories keep working unchanged. */
+    public Runtime resolveRuntime(String provider, String modelOverride) {
+        String key = provider == null || provider.isBlank() || "default".equals(provider) ? null : provider.trim();
+        ModelRef defaultRef = defaultRef(DEFAULT_CHAT_KEY);
+        if (key == null) {
+            if (defaultRef == null) return null;
+            return runtime(defaultRef.connectionId(), modelOverride != null && !modelOverride.isBlank()
+                    ? modelOverride : defaultRef.modelId());
+        }
+        if (!key.startsWith("conn_")) {
+            if (LEGACY_PROVIDERS.contains(key)) return null;
+            throw new BusinessException(400, "不支持的模型连接: " + key);
+        }
+        return runtime(key, modelOverride);
+    }
+
+    public Runtime resolveEmbeddingRuntime(String provider, String modelOverride) {
+        ModelRef defaultRef = defaultRef(DEFAULT_EMBEDDING_KEY);
+        String key = provider == null || provider.isBlank() || "default".equals(provider) ? null : provider.trim();
+        if (key == null) {
+            if (defaultRef == null) return null;
+            return embeddingRuntime(defaultRef.connectionId(), modelOverride != null && !modelOverride.isBlank()
+                    ? modelOverride : defaultRef.modelId());
+        }
+        if (!key.startsWith("conn_")) {
+            // A configured connection default takes precedence over the legacy embedding keys.
+            if (defaultRef != null && LEGACY_PROVIDERS.contains(key)) {
+                return embeddingRuntime(defaultRef.connectionId(), defaultRef.modelId());
+            }
+            return null;
+        }
+        return embeddingRuntime(key, modelOverride);
+    }
+
+    public ModelRef defaultChatRef() { return defaultRef(DEFAULT_CHAT_KEY); }
+    public ModelRef defaultEmbeddingRef() { return defaultRef(DEFAULT_EMBEDDING_KEY); }
+
+    public boolean isConnectionId(String provider) {
+        return provider != null && provider.startsWith("conn_");
+    }
+
+    public void requireProviderReference(String provider, String model) {
+        if (provider == null || provider.isBlank()) return;
+        if (LEGACY_PROVIDERS.contains(provider)) return;
+        if (!isConnectionId(provider)) throw new BusinessException(400, "不支持的模型供应商: " + provider);
+        var connection = requireConnection(provider);
+        if (!connection.enabled()) throw new BusinessException(409, "模型连接已禁用");
+        if (model != null && !model.isBlank() && repository.findModel(provider, model.trim()).isEmpty()) {
+            throw new BusinessException(400, "模型不在该连接的目录中: " + model);
+        }
+    }
+
+    private Runtime runtime(String connectionId, String modelOverride) {
+        var connection = requireConnection(connectionId);
+        if (!connection.enabled()) throw new BusinessException(409, "模型连接已禁用");
+        String modelId = modelOverride == null ? "" : modelOverride.trim();
+        if (modelId.isBlank()) {
+            ModelRef defaultRef = defaultRef(DEFAULT_CHAT_KEY);
+            if (defaultRef != null && connectionId.equals(defaultRef.connectionId())) modelId = defaultRef.modelId();
+            else modelId = repository.listModels(connectionId, false).stream()
+                    .findFirst().map(ProviderConnectionRepository.ModelRow::modelId).orElse("");
+        }
+        if (modelId.isBlank()) throw new BusinessException(409, "该连接没有可用模型，请先同步并启用模型");
+        var model = repository.findModel(connectionId, modelId).orElse(null);
+        Map<String, Object> params = model == null ? Map.of() : readParams(model.paramsJson());
+        return new Runtime(connectionId, connection.displayName(), connection.protocol(), connection.authType(),
+                connection.baseUrl(), decryptOrEmpty(connection.credentialCiphertext()), connection.revision(),
+                modelId, number(params.get("temperature")), number(params.get("topP")),
+                integer(params.get("maxTokens")), model == null ? null : model.contextWindow());
+    }
+
+    private Runtime embeddingRuntime(String connectionId, String modelOverride) {
+        var connection = requireConnection(connectionId);
+        if (!connection.enabled()) throw new BusinessException(409, "Embedding 连接已禁用");
+        String modelId = modelOverride == null ? "" : modelOverride.trim();
+        if (modelId.isBlank()) {
+            ModelRef defaultRef = defaultRef(DEFAULT_EMBEDDING_KEY);
+            if (defaultRef != null && connectionId.equals(defaultRef.connectionId())) modelId = defaultRef.modelId();
+            else modelId = repository.listModels(connectionId, false).stream()
+                    .findFirst().map(ProviderConnectionRepository.ModelRow::modelId).orElse("");
+        }
+        if (modelId.isBlank()) throw new BusinessException(409, "该连接没有可用 Embedding 模型");
+        return new Runtime(connectionId, connection.displayName(), connection.protocol(), connection.authType(),
+                connection.baseUrl(), decryptOrEmpty(connection.credentialCiphertext()), connection.revision(),
+                modelId, null, null, null, null);
+    }
+
+    private void requireUsableModel(ModelRef ref) {
+        var connection = requireConnection(ref.connectionId());
+        if (!connection.enabled()) throw new BusinessException(409, "模型连接已禁用");
+        if (repository.findModel(ref.connectionId(), ref.modelId()).isEmpty()) {
+            throw new BusinessException(400, "模型不在该连接的目录中");
+        }
+    }
+
+    private ProviderConnectionRepository.ConnectionRow requireConnection(String id) {
+        if (id == null || id.isBlank()) throw new BusinessException(404, "模型连接不存在");
+        var connection = repository.findConnection(id).orElseThrow(() -> new BusinessException(404, "模型连接不存在"));
+        if (connection.archivedAt() != null) throw new BusinessException(409, "模型连接已归档");
+        return connection;
+    }
+
+    private ConnectionView view(ProviderConnectionRepository.ConnectionRow row) {
+        return new ConnectionView(row.id(), row.displayName(), row.preset(), row.protocol(), row.authType(),
+                row.baseUrl(), row.credentialCiphertext() != null && !row.credentialCiphertext().isBlank(),
+                row.enabled(), row.archivedAt() != null, row.revision(), row.discoveryStatus(), row.discoveryError(),
+                text(row.lastDiscoveryAt()), text(row.createdAt()), text(row.updatedAt()));
+    }
+
+    private ModelView view(ProviderConnectionRepository.ModelRow row) {
+        return new ModelView(row.id(), row.connectionId(), row.modelId(), row.displayName(), row.source(),
+                row.enabled(), row.missing(), row.capabilitiesJson(), row.contextWindow(), row.maxOutputTokens(),
+                row.paramsJson(), text(row.firstSeenAt()), text(row.lastSeenAt()));
+    }
+
+    private ModelRef defaultRef(String key) {
+        String value = systemConfigRepository.findByConfigKey(key).map(SystemConfig::getConfigValue).orElse("");
+        return parseRef(value);
+    }
+
+    private String refString(String key) {
+        ModelRef ref = defaultRef(key);
+        return ref == null ? "" : ref.connectionId() + "|" + ref.modelId();
+    }
+
+    private ModelRef parseRef(String value) {
+        if (value == null || value.isBlank()) return null;
+        int index = value.indexOf('|');
+        if (index <= 0 || index == value.length() - 1) throw new BusinessException(409, "模型默认引用无效");
+        return new ModelRef(value.substring(0, index), value.substring(index + 1));
+    }
+
+    private void saveConfig(String key, String value) {
+        SystemConfig config = systemConfigRepository.findByConfigKey(key).orElseGet(() -> {
+            SystemConfig fresh = new SystemConfig();
+            fresh.setConfigKey(key);
+            fresh.setConfigGroup("ai-models");
+            fresh.setDescription(key);
+            return fresh;
+        });
+        config.setConfigValue(value);
+        systemConfigRepository.save(config);
+    }
+
+    private String normalizeProtocol(String protocol) {
+        String value = protocol == null ? "" : protocol.trim().toUpperCase();
+        if (!PROTOCOLS.contains(value)) throw new BusinessException(400, "不支持的连接协议");
+        return value;
+    }
+
+    private String normalizeAuthType(String authType, String protocol) {
+        if ("GITHUB_COPILOT".equals(protocol)) return "COPILOT_OAUTH";
+        if ("OLLAMA".equals(protocol)) return "NONE";
+        String value = authType == null || authType.isBlank() ? "API_KEY" : authType.trim().toUpperCase();
+        if (!AUTH_TYPES.contains(value) || "COPILOT_OAUTH".equals(value) && !"GITHUB_COPILOT".equals(protocol)) {
+            throw new BusinessException(400, "不支持的认证方式");
+        }
+        return value;
+    }
+
+    private String validateBaseUrl(String baseUrl, String protocol) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return "OLLAMA".equals(protocol) ? "http://localhost:11434"
+                    : "GEMINI_COMPATIBLE".equals(protocol) ? "https://generativelanguage.googleapis.com/v1beta/openai"
+                    : "ANTHROPIC_MESSAGES".equals(protocol) ? "https://api.anthropic.com" : null;
+        }
+        String value = baseUrl.trim();
+        URI uri;
+        try {
+            uri = URI.create(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new BusinessException(400, "连接地址必须是 HTTP(S) URL");
+        }
+        if (!Set.of("http", "https").contains(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
+            throw new BusinessException(400, "连接地址必须是 HTTP(S) URL 且不能包含用户信息");
+        }
+        return value;
+    }
+
+    private String encryptOrNull(String value) {
+        if (value == null || value.isBlank()) return null;
+        return cryptoUtils.encrypt(value);
+    }
+
+    private String decryptOrEmpty(String ciphertext) {
+        if (ciphertext == null || ciphertext.isBlank()) return "";
+        try {
+            return cryptoUtils.decrypt(ciphertext);
+        } catch (Exception invalid) {
+            throw new BusinessException(409, "连接凭据无法解密，请重新保存");
+        }
+    }
+
+    private Map<String, Object> readParams(String raw) {
+        if (raw == null || raw.isBlank()) return Map.of();
+        try {
+            return json.readValue(raw, new TypeReference<>() {});
+        } catch (Exception invalid) {
+            return Map.of();
+        }
+    }
+
+    private String writeJson(Object value, String message) {
+        try {
+            return json.writeValueAsString(value);
+        } catch (Exception invalid) {
+            throw new BusinessException(400, message);
+        }
+    }
+
+    private Double number(Object value) {
+        return value instanceof Number number ? number.doubleValue() : null;
+    }
+
+    private Integer integer(Object value) {
+        return value instanceof Number number ? number.intValue() : null;
+    }
+
+    private String text(Instant instant) { return instant == null ? null : instant.toString(); }
+
+    private String trim(String value, int max) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        return trimmed.length() <= max ? trimmed : trimmed.substring(0, max);
+    }
+}

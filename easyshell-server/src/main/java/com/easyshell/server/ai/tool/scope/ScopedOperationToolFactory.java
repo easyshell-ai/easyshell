@@ -184,8 +184,14 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                 }
                 if (outcome.status() == ApprovalWaiter.Status.REJECTED)
                     return output.encode(Map.of("status", "REJECTED", "confirmationTaskId", pendingTaskId));
-                return output.encode(Map.of("status", "APPROVAL_TIMEOUT", "retryable", false,
-                        "confirmationTaskId", pendingTaskId));
+                // The confirmation stays valid for its own 15-minute window. The chat run must not
+                // pretend it expired just because the synchronous wait ended.
+                var confirmation = tasks.confirmationSummary(pendingTaskId);
+                return output.encode(Map.of("status", "WAITING_DETACHED", "retryable", false,
+                        "confirmationTaskId", pendingTaskId,
+                        "expiresAt", confirmation == null || confirmation.expiresAt() == null
+                                ? "" : confirmation.expiresAt().toString(),
+                        "message", "等待已脱离本次运行；确认记录仍有效，可在聊天确认卡或任务中心处理。"));
             } catch (RuntimeException | java.io.IOException failure) {
                 return result;
             }

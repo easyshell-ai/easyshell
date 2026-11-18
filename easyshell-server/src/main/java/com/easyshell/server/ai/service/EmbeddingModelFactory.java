@@ -34,6 +34,7 @@ public class EmbeddingModelFactory {
     private final SystemConfigRepository systemConfigRepository;
     private final CryptoUtils cryptoUtils;
     private final AgenticConfigService agenticConfigService;
+    private final ProviderConnectionService providerConnections;
 
     private final Map<String, EmbeddingModel> modelCache = new ConcurrentHashMap<>();
 
@@ -55,6 +56,15 @@ public class EmbeddingModelFactory {
             modelOverride = agenticConfigService.get("ai.memory.embedding-model", "text-embedding-3-small");
         }
 
+        ProviderConnectionService.Runtime connection =
+                providerConnections.resolveEmbeddingRuntime(provider, modelOverride);
+        if (connection != null) {
+            String connectionKey = "conn:" + connection.connectionId() + ":rev:" + connection.revision()
+                    + ":" + connection.modelId();
+            return modelCache.computeIfAbsent(connectionKey,
+                    ignored -> createConnectionEmbeddingModel(connection));
+        }
+
         String cacheKey = provider + ":" + modelOverride;
         final String resolvedProvider = provider;
         final String resolvedModel = modelOverride;
@@ -64,6 +74,35 @@ public class EmbeddingModelFactory {
     public void invalidateCache() {
         modelCache.clear();
         log.info("Embedding model cache invalidated");
+    }
+
+    private EmbeddingModel createConnectionEmbeddingModel(ProviderConnectionService.Runtime connection) {
+        String model = connection.modelId();
+        return new AiCallAdmission(systemConfigRepository).guard(switch (connection.protocol()) {
+            case "OLLAMA" -> {
+                String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
+                        ? "http://localhost:11434" : connection.baseUrl();
+                yield OllamaEmbeddingModel.builder()
+                        .ollamaApi(OllamaApi.builder().baseUrl(baseUrl).build())
+                        .defaultOptions(OllamaEmbeddingOptions.builder().model(model).build())
+                        .build();
+            }
+            case "OPENAI_CHAT_COMPATIBLE", "GEMINI_COMPATIBLE" -> {
+                String defaultBase = "GEMINI_COMPATIBLE".equals(connection.protocol())
+                        ? "https://generativelanguage.googleapis.com/v1beta/openai/"
+                        : "https://api.openai.com";
+                String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
+                        ? defaultBase : connection.baseUrl();
+                var api = OpenAiApi.builder()
+                        .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
+                        .baseUrl(baseUrl)
+                        .build();
+                yield new OpenAiEmbeddingModel(api, MetadataMode.EMBED,
+                        OpenAiEmbeddingOptions.builder().model(model).build(),
+                        RetryUtils.DEFAULT_RETRY_TEMPLATE);
+            }
+            default -> throw new BusinessException(400, "该连接协议不支持 Embedding: " + connection.protocol());
+        });
     }
 
     private EmbeddingModel createEmbeddingModel(String provider, String model) {

@@ -56,6 +56,131 @@ export function getAiReadiness(): Promise<ApiResponse<AiReadiness>> {
   return request.get('/v1/ai/config/readiness');
 }
 
+export interface AiProviderConnection {
+  id: string;
+  displayName: string;
+  preset: string | null;
+  protocol: string;
+  authType: string;
+  baseUrl: string | null;
+  credentialPresent: boolean;
+  enabled: boolean;
+  archived: boolean;
+  revision: number;
+  discoveryStatus: string | null;
+  discoveryError: string | null;
+  lastDiscoveryAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface AiProviderModel {
+  id: number;
+  connectionId: string;
+  modelId: string;
+  displayName: string | null;
+  source: string;
+  enabled: boolean;
+  missing: boolean;
+  capabilitiesJson: string | null;
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
+  paramsJson: string | null;
+  firstSeenAt: string | null;
+  lastSeenAt: string | null;
+}
+
+export interface AiProviderCatalog {
+  connection: AiProviderConnection;
+  models: AiProviderModel[];
+}
+
+export interface AiModelDefaults {
+  chat: string;
+  embedding: string;
+}
+
+export interface AiProviderDraft {
+  displayName: string;
+  preset?: string;
+  protocol: string;
+  authType?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  modelId?: string;
+  modelDisplayName?: string;
+  enabled?: boolean;
+}
+
+export interface AiProviderUpdate {
+  displayName?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  replaceApiKey?: boolean;
+  clearCredential?: boolean;
+  enabled?: boolean;
+  revision: number;
+}
+
+export function getProviderConnections(includeArchived = false): Promise<ApiResponse<AiProviderConnection[]>> {
+  return request.get('/v1/ai/providers', { params: { includeArchived } });
+}
+
+export function getProviderCatalog(): Promise<ApiResponse<AiProviderCatalog[]>> {
+  return request.get('/v1/ai/providers/catalog');
+}
+
+export function getProviderConnection(id: string): Promise<ApiResponse<AiProviderCatalog>> {
+  return request.get(`/v1/ai/providers/${encodeURIComponent(id)}`);
+}
+
+export function createProviderConnection(data: AiProviderDraft): Promise<ApiResponse<AiProviderConnection>> {
+  return request.post('/v1/ai/providers', data);
+}
+
+export function updateProviderConnection(id: string, data: AiProviderUpdate): Promise<ApiResponse<AiProviderConnection>> {
+  return request.patch(`/v1/ai/providers/${encodeURIComponent(id)}`, data);
+}
+
+export function archiveProviderConnection(id: string, revision: number): Promise<ApiResponse<void>> {
+  return request.delete(`/v1/ai/providers/${encodeURIComponent(id)}`, { params: { revision } });
+}
+
+export function syncProviderModels(id: string): Promise<ApiResponse<AiProviderModel[]>> {
+  return request.post(`/v1/ai/providers/${encodeURIComponent(id)}/sync-models`);
+}
+
+export function getConnectionModels(id: string, includeDisabled = true): Promise<ApiResponse<AiProviderModel[]>> {
+  return request.get(`/v1/ai/providers/${encodeURIComponent(id)}/models`, { params: { includeDisabled } });
+}
+
+export function patchProviderModel(id: string, modelRecordId: number, data: {
+  enabled?: boolean; displayName?: string; contextWindow?: number; maxOutputTokens?: number;
+  params?: Record<string, unknown>;
+}): Promise<ApiResponse<AiProviderModel>> {
+  return request.patch(`/v1/ai/providers/${encodeURIComponent(id)}/models/${modelRecordId}`, data);
+}
+
+export function deleteProviderModel(id: string, modelRecordId: number): Promise<ApiResponse<void>> {
+  return request.delete(`/v1/ai/providers/${encodeURIComponent(id)}/models/${modelRecordId}`);
+}
+
+export function previewProviderModels(data: { protocol: string; baseUrl?: string; apiKey?: string }): Promise<ApiResponse<{ id: string; name: string }[]>> {
+  return request.post('/v1/ai/providers/preview', data);
+}
+
+export function testProviderConnection(id: string, model?: string): Promise<ApiResponse<AiTestResult>> {
+  return request.post(`/v1/ai/providers/${encodeURIComponent(id)}/test`, null, { params: model ? { model } : undefined });
+}
+
+export function getModelDefaults(): Promise<ApiResponse<AiModelDefaults>> {
+  return request.get('/v1/ai/model-defaults');
+}
+
+export function saveModelDefaults(data: { chat?: string; embedding?: string }): Promise<ApiResponse<AiModelDefaults>> {
+  return request.patch('/v1/ai/model-defaults', data);
+}
+
 export function getRiskRules(): Promise<ApiResponse<AiRiskRulesVO>> {
   return request.get('/v1/ai/risk/rules');
 }
@@ -189,6 +314,11 @@ export interface SessionApproval {
   approvalStatus?: string | null;
   createdAt?: string | null;
   sessionId: string;
+  confirmationId?: string | null;
+  confirmationStatus?: string | null;
+  expiresAt?: string | null;
+  canConfirm?: boolean;
+  dispatchedTaskId?: string | null;
 }
 
 /** Session-scoped pending approvals; the server derives them from frozen provenance. */

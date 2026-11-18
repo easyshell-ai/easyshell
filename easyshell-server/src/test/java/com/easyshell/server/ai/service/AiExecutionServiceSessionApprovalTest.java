@@ -42,7 +42,7 @@ class AiExecutionServiceSessionApprovalTest {
     }
 
     @Test void sessionApprovalsUseFrozenProvenanceAndNeverLeakCommands() {
-        when(tasks.findByApprovalStatusOrderByCreatedAtDesc("pending")).thenReturn(List.of(
+        when(tasks.findByApprovalStatusInOrderByCreatedAtDesc(List.of("pending", "expired"))).thenReturn(List.of(
                 task("one", "chat_1", false), task("other", "chat_2", false), task("broken", "chat_1", true)));
         var result = service.getPendingApprovalsForSession("chat_1");
         assertThat(result).extracting(com.easyshell.server.ai.model.vo.PendingApprovalVO::id).containsExactly("one");

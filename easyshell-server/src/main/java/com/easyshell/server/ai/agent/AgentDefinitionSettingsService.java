@@ -19,6 +19,12 @@ public class AgentDefinitionSettingsService {
     public static final String SLOT_PREFIX = "ai.workspace.agent.";
     private final SystemConfigRepository configs;
     private final ObjectMapper json;
+    private com.easyshell.server.ai.service.ProviderConnectionService providerConnections;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setProviderConnections(com.easyshell.server.ai.service.ProviderConnectionService providerConnections) {
+        this.providerConnections = providerConnections;
+    }
 
     @Transactional(readOnly = true)
     public Settings settings() {
@@ -80,11 +86,14 @@ public class AgentDefinitionSettingsService {
         String provider = normalize(edit.modelProvider());
         String model = normalize(edit.modelName());
         if ((provider == null) != (model == null)
-                || (provider != null && (provider.length() > 50 || model.length() > 100))) {
+                || (provider != null && (provider.length() > 64 || model.length() > 256))) {
             throw new BusinessException(400, "Provide both modelProvider and modelName, or clear both to inherit the default model");
         }
-        if (provider != null && !com.easyshell.server.service.SettingCatalog.PROVIDERS.contains(provider)) {
-            throw new BusinessException(400, "Unsupported model provider");
+        if (provider != null) {
+            if (providerConnections != null) providerConnections.requireProviderReference(provider, model);
+            else if (!com.easyshell.server.service.SettingCatalog.PROVIDERS.contains(provider)) {
+                throw new BusinessException(400, "Unsupported model provider");
+            }
         }
         return new Slot(key, edit.displayName().trim(), edit.systemPrompt(), provider, model, true, true);
     }

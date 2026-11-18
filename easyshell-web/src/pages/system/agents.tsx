@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Drawer, Form, Input, Popconfirm, Select, Space, Spin, Tag, Typography, message, theme } from 'antd';
 import { EditOutlined, RobotOutlined, SafetyOutlined, ToolOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { getAgentDefaults, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
+import { getAgentDefaults, getAvailableProviders, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
 import type { WorkspaceAgentEdit, WorkspaceAgentKey, WorkspaceAgentSettings, WorkspaceAgentSlot } from '../../api/agent';
 
 const IDENTITIES = [
@@ -11,6 +11,7 @@ const IDENTITIES = [
   { key: 'security', zh: '安全员', en: 'Security officer', icon: <SafetyOutlined /> },
 ] as const;
 const PROVIDERS = ['openai', 'anthropic', 'gemini', 'ollama', 'github-copilot'];
+const PROVIDER_LABELS: Record<string, string> = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', ollama: 'Ollama', 'github-copilot': 'GitHub Copilot' };
 
 const AgentConfig: React.FC = () => {
   const { t, i18n } = useTranslation();
@@ -18,6 +19,7 @@ const AgentConfig: React.FC = () => {
   const text = useCallback((key: string, zh: string, en: string) =>
     t(`agent.workspace.${key}`, { defaultValue: (i18n.resolvedLanguage || i18n.language || 'zh').startsWith('zh') ? zh : en }), [t, i18n.resolvedLanguage, i18n.language]);
   const [settings, setSettings] = useState<WorkspaceAgentSettings | null>(null);
+  const [providerOptions, setProviderOptions] = useState(PROVIDERS.map(value => ({ value, label: PROVIDER_LABELS[value] })));
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [editing, setEditing] = useState<WorkspaceAgentSlot | null>(null);
@@ -40,6 +42,13 @@ const AgentConfig: React.FC = () => {
   // Loading only updates state after the settings request settles.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    getAvailableProviders().then(response => {
+      if (response.code !== 200 || !Array.isArray(response.data) || !response.data.length) return;
+      setProviderOptions(response.data.map(item => ({ value: item.key, label: item.label || PROVIDER_LABELS[item.key] || item.key })));
+    }).catch(() => {});
+  }, []);
 
   const updateSlot = (slot: WorkspaceAgentSlot) => {
     setSettings(current => current && ({ ...current, slots: current.slots.map(value => value.key === slot.key ? slot : value) }));
@@ -127,7 +136,7 @@ const AgentConfig: React.FC = () => {
           <Form.Item name="displayName" label={text('displayName', '名称', 'Name')} rules={[{ required: true, whitespace: true, message: text('nameRequired', '请输入名称', 'Enter a name') }, { max: 100 }]}><Input maxLength={100} /></Form.Item>
           <Form.Item name="systemPrompt" label={text('systemPrompt', '职责提示词', 'Responsibility prompt')} rules={[{ required: true, whitespace: true, message: text('promptRequired', '请输入职责提示词', 'Enter a responsibility prompt') }, { max: 100000 }]}><Input.TextArea rows={10} maxLength={100000} /></Form.Item>
           <Typography.Paragraph type="secondary">{text('modelHint', '供应商和模型同时留空时，继承系统默认模型。', 'Leave both provider and model empty to inherit the system default model.')}</Typography.Paragraph>
-          <Form.Item name="modelProvider" label={text('provider', '模型供应商', 'Model provider')} dependencies={['modelName']} rules={[pairRule]}><Select allowClear options={PROVIDERS.map(value => ({ value, label: value }))} /></Form.Item>
+          <Form.Item name="modelProvider" label={text('provider', '模型供应商', 'Model provider')} dependencies={['modelName']} rules={[pairRule]}><Select allowClear options={providerOptions} /></Form.Item>
           <Form.Item name="modelName" label={text('model', '模型', 'Model')} dependencies={['modelProvider']} rules={[pairRule, { max: 100 }]}><Input maxLength={100} allowClear /></Form.Item>
           <Space wrap>
             <Button type="primary" htmlType="submit" loading={busy}>{text('save', '保存', 'Save')}</Button>

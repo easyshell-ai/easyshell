@@ -139,6 +139,9 @@
   },
   "workspace": {
   "queue": {
+    "editTitle": "编辑排队消息",
+    "editPlaceholder": "修改排队消息内容",
+    "editFailed": "编辑排队消息失败",
     "full": "单会话排队上限为 20 条",
     "failed": "加入队列失败，请重试",
     "sendFailed": "发送排队消息失败，请重试",
@@ -1295,6 +1298,7 @@
       "taskId": "任务ID:",
       "confirmExecute": "确认执行",
       "cancelExecute": "取消执行",
+      "expired": "确认已过期，不会派发；请重新提交操作。",
       "approved": "已确认执行",
       "rejected": "已取消执行"
     }
