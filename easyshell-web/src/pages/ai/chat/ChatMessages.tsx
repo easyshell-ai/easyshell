@@ -236,7 +236,6 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   </article>;
               return <Dropdown key={msg.id} menu={menu} trigger={['contextMenu']} placement="bottomLeft">{article}</Dropdown>;
             })}
-            {childSessions}
             {!!questionHistory.length && <ChatQuestionsHistory questions={questionHistory} currentSessionId={currentSessionId} />}
             {loading && (
               <div className="workspace-message workspace-message-body" aria-busy="true">
@@ -264,6 +263,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               </div>
             )}
             {!loading && pendingApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval} onApprove={onApprove} onReject={onReject} loading={approvalLoading} />)}
+            {childSessions}
             <div ref={messagesEndRef} />
           </div>
         )}

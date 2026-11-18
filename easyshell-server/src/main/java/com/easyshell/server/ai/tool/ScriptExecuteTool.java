@@ -2,6 +2,7 @@ package com.easyshell.server.ai.tool;
 
 import com.easyshell.server.ai.model.dto.AiExecutionRequest;
 import com.easyshell.server.ai.model.vo.AiExecutionResult;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.service.AiExecutionService;
 import com.easyshell.server.repository.AgentRepository;
 import org.springframework.ai.tool.annotation.Tool;
@@ -19,21 +20,27 @@ public class ScriptExecuteTool {
 
     private final Long currentUserId;
     private final String currentSourceIp;
+    private final String currentSessionId;
 
     @org.springframework.beans.factory.annotation.Autowired
     public ScriptExecuteTool(AiExecutionService aiExecutionService, AgentRepository agentRepository) {
-        this(aiExecutionService, agentRepository, null, null);
+        this(aiExecutionService, agentRepository, null, null, null);
     }
 
-    private ScriptExecuteTool(AiExecutionService aiExecutionService, AgentRepository agentRepository, Long userId, String sourceIp) {
+    private ScriptExecuteTool(AiExecutionService aiExecutionService, AgentRepository agentRepository, Long userId, String sourceIp, String sessionId) {
         this.aiExecutionService = aiExecutionService;
         this.agentRepository = agentRepository;
         this.currentUserId = userId;
         this.currentSourceIp = sourceIp;
+        this.currentSessionId = sessionId;
     }
 
     public ScriptExecuteTool forUser(Long userId, String sourceIp) {
-        return new ScriptExecuteTool(aiExecutionService, agentRepository, userId, sourceIp);
+        return new ScriptExecuteTool(aiExecutionService, agentRepository, userId, sourceIp, null);
+    }
+
+    public ScriptExecuteTool forContext(AiToolContext context) {
+        return context == null ? this : new ScriptExecuteTool(aiExecutionService, agentRepository, context.userId(), context.sourceIp(), context.sessionId());
     }
 
     @Tool(description = "在指定主机上执行 Shell 脚本。脚本会经过风险评估：低风险自动执行，中/高风险和封禁命令均需人工审批（用户确认后请调用 approveTask 工具）。注意：脚本中可能包含 {{variable_name}} 格式的参数占位符，执行前必须检查并通过 parameters 传入对应的值。")
@@ -62,6 +69,7 @@ public class ScriptExecuteTool {
         request.setTimeoutSeconds(60);
         request.setUserId(currentUserId);
         request.setSourceIp(currentSourceIp != null ? currentSourceIp : "ai-chat");
+        request.setSessionId(currentSessionId);
         request.setParameters(parameters);
 
         AiExecutionResult result = aiExecutionService.execute(request);

@@ -863,7 +863,7 @@ public class OrchestratorEngine {
 
     private Object[] getAllTools(Long userId, String sourceIp, AiToolContext context) {
         List<Object> tools = new java.util.ArrayList<>(List.of(
-                hostListTool.forUser(userId, sourceIp), hostTagTool.forUser(userId, sourceIp), scriptExecuteTool.forUser(userId, sourceIp), softwareDetectTool.forUser(userId, sourceIp),
+                hostListTool.forUser(userId, sourceIp), hostTagTool.forUser(userId, sourceIp), context == null ? scriptExecuteTool.forUser(userId, sourceIp) : scriptExecuteTool.forContext(context), softwareDetectTool.forUser(userId, sourceIp),
                 taskManageTool.forUser(userId, sourceIp), scriptManageTool.forUser(userId, sourceIp), clusterManageTool.forUser(userId, sourceIp),
                 monitoringTool.forUser(userId, sourceIp), auditQueryTool.forUser(userId, sourceIp), scheduledTaskTool.forUser(userId, sourceIp),
                 context == null ? delegateTaskTool.forUser(userId, sourceIp) : delegateTaskTool.forContext(context),

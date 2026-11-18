@@ -7,6 +7,7 @@ import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.TaskService;
@@ -130,7 +131,10 @@ public class AiExecutionService {
         taskReq.setTimeoutSeconds(request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : 60);
         taskReq.setParameters(request.getParameters());
 
-        Task task = taskService.createAndDispatch(taskReq, request.getUserId());
+        Task task = request.getSessionId() == null
+                ? taskService.createAndDispatch(taskReq, request.getUserId())
+                : taskService.createAndDispatch(taskReq, request.getUserId(),
+                        DispatchSource.chatSession(request.getSessionId(), request.getSourceIp()), null);
         task.setSource("ai_auto");
         task.setRiskLevel("LOW");
         taskRepository.save(task);
@@ -143,7 +147,10 @@ public class AiExecutionService {
         task.setScriptContent(request.getScriptContent());
         task.setAgentIds(request.getAgentIds());
         task.setTimeoutSeconds(request.getTimeoutSeconds() == null ? 60 : request.getTimeoutSeconds());
-        return taskService.submitForConfirmation(task, request.getUserId(), "ai_auto", request.getSourceIp());
+        return request.getSessionId() == null
+                ? taskService.submitForConfirmation(task, request.getUserId(), "ai_auto", request.getSourceIp())
+                : taskService.submitForConfirmation(task, request.getUserId(), "ai_auto",
+                        request.getSourceIp(), DispatchSource.chatSession(request.getSessionId(), request.getSourceIp()), null);
     }
 
 }

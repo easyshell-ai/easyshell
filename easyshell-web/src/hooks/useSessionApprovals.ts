@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { approveExecution, getSessionApprovals, rejectExecution, type SessionApproval } from '../api/ai';
+import { approveExecution, getChildChatSessions, getSessionApprovals, rejectExecution, type SessionApproval } from '../api/ai';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 
 /** Poll the authoritative session approval projection; never infer it from chat bubbles. */
@@ -11,9 +11,21 @@ export function useSessionApprovals(sessionId: string | null, running: boolean) 
     if (!sessionId) { setApprovals([]); return; }
     const epoch = getSessionEpoch();
     try {
-      const response = await getSessionApprovals(sessionId);
+      const children = await getChildChatSessions(sessionId);
       if (epoch !== getSessionEpoch()) return;
-      setApprovals(response.code === 200 ? response.data || [] : []);
+      const childIds = (children.code === 200 ? children.data || [] : [])
+        .map(child => child.id);
+      const responses = await Promise.all([
+        getSessionApprovals(sessionId),
+        ...childIds.map(childId => getSessionApprovals(childId)),
+      ]);
+      if (epoch !== getSessionEpoch()) return;
+      const merged = new Map<string, SessionApproval>();
+      for (const response of responses) {
+        if (response.code !== 200) continue;
+        for (const approval of response.data || []) merged.set(approval.id, approval);
+      }
+      setApprovals([...merged.values()]);
     } catch {
       if (epoch === getSessionEpoch()) setApprovals([]);
     }
