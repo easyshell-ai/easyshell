@@ -59,9 +59,8 @@ export default function TurnStatsPanel({ open, onClose, sessionId }: {
 
   const input = stats?.inputTokens ?? null;
   const output = stats?.outputTokens ?? null;
-  const total = input != null && output != null ? input + output : null;
   const answerSpeed = output != null && stats?.modelTimeMs ? output / (stats.modelTimeMs / 1000) : null;
-  const requestSpeed = total != null && stats?.elapsedMs ? total / (stats.elapsedMs / 1000) : null;
+  const requestSpeed = output != null && stats?.elapsedMs ? output / (stats.elapsedMs / 1000) : null;
   const cacheRate = stats?.cachedTokens != null && input ? stats.cachedTokens * 100 / input : null;
 
   return <Drawer title={t('workspace.turnStats.title', { defaultValue: '轮次统计' })} open={open}
