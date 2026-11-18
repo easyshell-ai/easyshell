@@ -137,7 +137,7 @@ const AgentConfig: React.FC = () => {
           <Form.Item name="systemPrompt" label={text('systemPrompt', '职责提示词', 'Responsibility prompt')} rules={[{ required: true, whitespace: true, message: text('promptRequired', '请输入职责提示词', 'Enter a responsibility prompt') }, { max: 100000 }]}><Input.TextArea rows={10} maxLength={100000} /></Form.Item>
           <Typography.Paragraph type="secondary">{text('modelHint', '供应商和模型同时留空时，继承系统默认模型。', 'Leave both provider and model empty to inherit the system default model.')}</Typography.Paragraph>
           <Form.Item name="modelProvider" label={text('provider', '模型供应商', 'Model provider')} dependencies={['modelName']} rules={[pairRule]}><Select allowClear options={providerOptions} /></Form.Item>
-          <Form.Item name="modelName" label={text('model', '模型', 'Model')} dependencies={['modelProvider']} rules={[pairRule, { max: 100 }]}><Input maxLength={100} allowClear /></Form.Item>
+          <Form.Item name="modelName" label={text('model', '模型', 'Model')} dependencies={['modelProvider']} rules={[pairRule, { max: 256 }]}><Input maxLength={256} allowClear /></Form.Item>
           <Space wrap>
             <Button type="primary" htmlType="submit" loading={busy}>{text('save', '保存', 'Save')}</Button>
             <Button onClick={() => setEditing(null)}>{text('cancel', '取消', 'Cancel')}</Button>

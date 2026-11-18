@@ -42,6 +42,10 @@ public class ProviderConnectionService {
     private final SystemConfigRepository systemConfigRepository;
     private final CryptoUtils cryptoUtils;
     private final ObjectMapper json;
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setJdbc(org.springframework.jdbc.core.JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
     public record ConnectionView(String id, String displayName, String preset, String protocol,
                                  String authType, String baseUrl, boolean credentialPresent,
@@ -153,6 +157,12 @@ public class ProviderConnectionService {
         }
         if (defaultRef(DEFAULT_EMBEDDING_KEY) != null && id.equals(defaultRef(DEFAULT_EMBEDDING_KEY).connectionId())) {
             throw new BusinessException(409, "该连接是默认 Embedding，请先切换默认 Embedding");
+        }
+        if (referencedByAgentConfig(id)) {
+            throw new BusinessException(409, "该连接仍被 Agent 配置引用，请先修改对应 Agent 模型覆盖");
+        }
+        if (referencedByWorkflow(id)) {
+            throw new BusinessException(409, "该连接仍被工作流定义引用，请先修改对应节点");
         }
         if (repository.archiveConnection(id, revision) == 0) {
             throw new BusinessException(409, "连接配置已被其他会话修改，请刷新后重试");
@@ -467,6 +477,24 @@ public class ProviderConnectionService {
         return new Runtime(connectionId, connection.displayName(), connection.protocol(), connection.authType(),
                 connection.baseUrl(), decryptOrEmpty(connection.credentialCiphertext()), connection.revision(),
                 modelId, null, null, null, null);
+    }
+
+    private boolean referencedByWorkflow(String connectionId) {
+        if (jdbc == null) return false;
+        try {
+            Integer count = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM workflow_version WHERE definition_json LIKE ?",
+                    Integer.class, "%" + connectionId + "%");
+            return count != null && count > 0;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private boolean referencedByAgentConfig(String connectionId) {
+        return systemConfigRepository.findAll().stream().anyMatch(config ->
+                config.getConfigKey() != null && config.getConfigKey().startsWith("ai.workspace.agent.")
+                        && config.getConfigValue() != null && config.getConfigValue().contains(connectionId));
     }
 
     private void requireUsableModel(ModelRef ref) {
