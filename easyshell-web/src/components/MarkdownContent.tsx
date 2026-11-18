@@ -78,7 +78,7 @@ const markdownComponents: Components = {
   h2: ({ children }) => <h3 style={{ margin: '12px 0 4px' }}>{children}</h3>,
   h3: ({ children }) => <h4 style={{ margin: '12px 0 4px' }}>{children}</h4>,
   li: ({ children }) => <li style={{ marginLeft: 16 }}>{children}</li>,
-  p: ({ children }) => <p style={{ margin: '4px 0' }}>{children}</p>,
+  p: ({ children }) => <p style={{ margin: '3px 0' }}>{children}</p>,
 };
 
 const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content }) => (

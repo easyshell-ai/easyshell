@@ -9,6 +9,8 @@ import type { ChatTraceEntry } from '../../../types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
 interface ShellRow { id: number; command: string; status: string; taskId?: string; source?: string; }
+interface ToolRow { id: number; name: string; source?: string; }
+interface ChildRow { id: string; title: string; agentName?: string; }
 
 function parseCommand(value?: string): string {
   if (!value) return '';
@@ -49,11 +51,13 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
   const { t } = useTranslation();
   const [rows, setRows] = useState<ShellRow[]>([]);
   const [history, setHistory] = useState<ApprovalHistoryItem[]>([]);
+  const [toolRows, setToolRows] = useState<ToolRow[]>([]);
+  const [childRows, setChildRows] = useState<ChildRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
-    if (!sessionId) { setRows([]); setHistory([]); setLoading(false); return; }
+    if (!sessionId) { setRows([]); setHistory([]); setToolRows([]); setChildRows([]); setLoading(false); return; }
     const epoch = getSessionEpoch();
     try {
       const [children, approvalHistory] = await Promise.all([
@@ -67,6 +71,7 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
       ].map(async source => ({ ...source, response: await getChatTrace(source.sessionId) })));
       if (epoch !== getSessionEpoch()) return;
       const allRows: ShellRow[] = [];
+      const allTools: ToolRow[] = [];
       for (const trace of traces) {
         const entries: ChatTraceEntry[] = trace.response.code === 200 ? (trace.response.data || []) : [];
         const results = new Map<string, string>();
@@ -74,6 +79,8 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
           if (entry.toolResult && entry.iteration != null) results.set(`${entry.iteration}:${entry.toolName}`, entry.toolResult);
         }
         const source = trace.label || entries.find(entry => entry.agentName)?.agentName || '';
+        allTools.push(...entries.flatMap(entry => entry.role === 'tool_call' && entry.toolName
+          ? [{ id: entry.id, name: entry.toolName, source }] : []));
         allRows.push(...entries.flatMap(entry => {
           if (entry.role !== 'tool_call' || entry.toolName !== 'executeScript') return [];
           const command = parseCommand(entry.toolArgs);
@@ -83,6 +90,8 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
         }));
       }
       setRows(allRows.sort((a, b) => a.id - b.id).slice(-100).reverse());
+      setToolRows(allTools.sort((a, b) => a.id - b.id).slice(-100).reverse());
+      setChildRows(childSessions.map(child => ({ id: child.id, title: child.title || child.id, agentName: child.agentName || undefined })));
       setHistory(approvalHistory.code === 200 ? (approvalHistory.data || []) : []);
       setFailed(children.code !== 200 || approvalHistory.code !== 200 || traces.some(trace => trace.response.code !== 200));
     } catch {
@@ -139,6 +148,23 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
               {item.riskLevel && <Tag>{item.riskLevel}</Tag>}
             </div>
             <div style={{ marginTop: 3, overflowWrap: 'anywhere' }}>{maskChatSecrets(item.name || item.taskId)}</div>
+          </div>)}</div>}
+      </div>
+      <div className="workspace-info-block">
+        <Typography.Text strong>{t('workspace.toolCalls', { defaultValue: '工具调用' })} ({toolRows.length})</Typography.Text>
+        {!toolRows.length ? <Typography.Text type="secondary">{t('workspace.noToolCalls', { defaultValue: '暂无工具调用' })}</Typography.Text>
+          : <div className="workspace-shell-tool-list workspace-shell-scroll">{toolRows.map(row => <div className="workspace-shell-tool" key={`${row.id}-${row.name}`}>
+            <code>{maskChatSecrets(row.name)}</code>
+            {row.source && <span className="workspace-shell-source">{maskChatSecrets(row.source)}</span>}
+          </div>)}</div>}
+      </div>
+      <div className="workspace-info-block">
+        <Typography.Text strong>{t('workspace.childAgents', { defaultValue: '子 Agent' })} ({childRows.length})</Typography.Text>
+        {!childRows.length ? <Typography.Text type="secondary">{t('workspace.noChildAgents', { defaultValue: '暂无子 Agent' })}</Typography.Text>
+          : <div className="workspace-shell-tool-list workspace-shell-scroll">{childRows.map(row => <div className="workspace-shell-tool" key={row.id}>
+            <span className="workspace-shell-status" data-state="done" />
+            <span>{maskChatSecrets(row.title)}</span>
+            {row.agentName && <span className="workspace-shell-source">{maskChatSecrets(row.agentName)}</span>}
           </div>)}</div>}
       </div>
       <div className="workspace-info-block">
