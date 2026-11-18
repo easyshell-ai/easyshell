@@ -565,36 +565,42 @@ public class OrchestratorEngine {
 
             boolean llmSuccess = false;
             if (!request.getRun().isCancelled()) {
-                final ToolCallAccumulator currentAccumulator = accumulator;
-                try {
-                    Flux<ChatResponse> streamFlux = trackedModelStream(chatModel, prompt, request.getSessionId(),
-                            request.getAgentKey(), request.getProvider(), request.getModel());
-                    streamFlux.doOnNext(chunk -> {
-                        if (request.getRun().isCancelled()) return;
-                        if (chunk.getResult() == null || chunk.getResult().getOutput() == null) return;
+                int emptyAttempt = 0;
+                while (emptyAttempt <= 1) {
+                    final ToolCallAccumulator currentAccumulator = accumulator;
+                    try {
+                        Flux<ChatResponse> streamFlux = trackedModelStream(chatModel, prompt, request.getSessionId(),
+                                request.getAgentKey(), request.getProvider(), request.getModel());
+                        streamFlux.doOnNext(chunk -> {
+                            if (request.getRun().isCancelled()) return;
+                            AssistantMessage output = actionableOutput(chunk);
+                            if (output == null) return;
 
-                        AssistantMessage output = chunk.getResult().getOutput();
+                            if (output.getText() != null && !output.getText().isEmpty()) {
+                                requireResourceScope(request.getToolContext());
+                                if (!request.getRun().accept(() -> {
+                                    iterationText.append(output.getText());
+                                    request.getRun().append(output.getText());
+                                })) return;
+                                sink.next(AgentEvent.content(output.getText()));
+                            }
 
-                        if (output.getText() != null && !output.getText().isEmpty()) {
-                            requireResourceScope(request.getToolContext());
-                            if (!request.getRun().accept(() -> {
-                                iterationText.append(output.getText());
-                                request.getRun().append(output.getText());
-                            })) return;
-                            sink.next(AgentEvent.content(output.getText()));
+                            if (output.hasToolCalls()) {
+                                currentAccumulator.accumulate(output.getToolCalls());
+                            }
+                        }).blockLast();
+                        llmSuccess = true;
+                    } catch (Exception e) {
+                        if (!request.getRun().isCancelled()) {
+                            log.error("LLM streaming failed at iteration {} for session {}", iteration, request.getSessionId());
+                            request.getRun().fail();
+                            sink.next(AgentEvent.error(safeModelFailure(e, i18n("ai.error.llm_streaming", "Provider request failed"))));
                         }
-
-                        if (output.hasToolCalls()) {
-                            currentAccumulator.accumulate(output.getToolCalls());
-                        }
-                    }).blockLast();
-                    llmSuccess = true;
-                } catch (Exception e) {
-                    if (!request.getRun().isCancelled()) {
-                        log.error("LLM streaming failed at iteration {} for session {}", iteration, request.getSessionId());
-                        request.getRun().fail();
-                        sink.next(AgentEvent.error(safeModelFailure(e, i18n("ai.error.llm_streaming", "Provider request failed"))));
+                        break;
                     }
+                    if (!iterationText.toString().isBlank() || !accumulator.getCompleted().isEmpty()) break;
+                    if (emptyAttempt++ >= 1) break;
+                    prompt = emptyResponseRetryPrompt(prompt);
                 }
             }
             if (!llmSuccess) break;
@@ -609,7 +615,8 @@ public class OrchestratorEngine {
             if (toolCalls.isEmpty()) {
                 if (iterationText.toString().isBlank()) {
                     request.getRun().fail();
-                    sink.next(AgentEvent.error("Model returned neither a response nor an actionable tool call"));
+                    sink.next(AgentEvent.error(i18n("ai.error.empty_model_response",
+                            "The model returned an empty response after one compatibility retry. Retry the request or switch models.")));
                     break;
                 }
                 persistIterationMessage(request.getSessionId(), iteration, "assistant",
@@ -991,29 +998,34 @@ public class OrchestratorEngine {
 
             ToolCallAccumulator accumulator = new ToolCallAccumulator();
             StringBuilder iterText = new StringBuilder();
-
-            try {
-                trackedModelStream(chatModel, p, context == null ? null : context.sessionId(),
-                        agent.getName(), resolved.provider(), resolved.model()).doOnNext(chunk -> {
-                    if (isRunCancelled(run)) return;
-                    if (chunk.getResult() == null || chunk.getResult().getOutput() == null) return;
-                    AssistantMessage output = chunk.getResult().getOutput();
-                    if (output.getText() != null && !output.getText().isEmpty()) {
-                        requireResourceScope(context);
-                        iterText.append(output.getText());
-                        if (context != null && run != null) run.append(output.getText());
-                        events.accept(AgentEvent.content(output.getText()));
-                    }
-                    if (output.hasToolCalls()) {
-                        accumulator.accumulate(output.getToolCalls());
-                    }
-                }).blockLast();
-            } catch (Exception e) {
-                if (isRunCancelled()) break;
-                log.error("Sub-agent streaming failed at iteration {}", iteration);
-                if (run != null) run.fail();
-                events.accept(AgentEvent.error(safeModelFailure(e, "Delegated model request failed")));
-                break;
+            int emptyAttempt = 0;
+            while (emptyAttempt <= 1) {
+                try {
+                    trackedModelStream(chatModel, p, context == null ? null : context.sessionId(),
+                            agent.getName(), resolved.provider(), resolved.model()).doOnNext(chunk -> {
+                        if (isRunCancelled(run)) return;
+                        AssistantMessage output = actionableOutput(chunk);
+                        if (output == null) return;
+                        if (output.getText() != null && !output.getText().isEmpty()) {
+                            requireResourceScope(context);
+                            iterText.append(output.getText());
+                            if (context != null && run != null) run.append(output.getText());
+                            events.accept(AgentEvent.content(output.getText()));
+                        }
+                        if (output.hasToolCalls()) {
+                            accumulator.accumulate(output.getToolCalls());
+                        }
+                    }).blockLast();
+                } catch (Exception e) {
+                    if (isRunCancelled()) break;
+                    log.error("Sub-agent streaming failed at iteration {}", iteration);
+                    if (run != null) run.fail();
+                    events.accept(AgentEvent.error(safeModelFailure(e, "Delegated model request failed")));
+                    break;
+                }
+                if (!iterText.toString().isBlank() || !accumulator.getCompleted().isEmpty()) break;
+                if (emptyAttempt++ >= 1) break;
+                p = emptyResponseRetryPrompt(p);
             }
 
             List<AssistantMessage.ToolCall> toolCalls = accumulator.getCompleted();
@@ -1023,7 +1035,8 @@ public class OrchestratorEngine {
             if (toolCalls.isEmpty()) {
                 if (iterText.toString().isBlank()) {
                     if (run != null) run.fail();
-                    events.accept(AgentEvent.error("Model returned neither a response nor an actionable tool call"));
+                    events.accept(AgentEvent.error(i18n("ai.error.empty_model_response",
+                            "The model returned an empty response after one compatibility retry. Retry the request or switch models.")));
                 }
                 break;
             }
@@ -1277,6 +1290,26 @@ public class OrchestratorEngine {
         }
     }
 
+    /** Providers may return the usable candidate in a later generation; never discard it. */
+    static AssistantMessage actionableOutput(ChatResponse chunk) {
+        AssistantMessage fallback = null;
+        for (var generation : chunk.getResults()) {
+            var output = generation.getOutput();
+            if (output == null) continue;
+            if (fallback == null) fallback = output;
+            if ((output.getText() != null && !output.getText().isBlank()) || output.hasToolCalls()) return output;
+        }
+        return fallback;
+    }
+
+    /** One compatibility retry after a provider returns a normal finish with no text/tool call. */
+    private static Prompt emptyResponseRetryPrompt(Prompt prompt) {
+        List<Message> messages = new ArrayList<>(prompt.getInstructions());
+        messages.add(new SystemMessage("The previous provider response was empty. Return a concise answer or a tool call now. "
+                + "Do not return empty text or an empty tool-call list."));
+        return new Prompt(messages, prompt.getOptions());
+    }
+
     Flux<ChatResponse> trackedModelStream(ChatModel model, Prompt prompt, String sessionId,
                                          String agentId, String provider, String modelName) {
         return Flux.defer(() -> {
@@ -1285,7 +1318,6 @@ public class OrchestratorEngine {
                     .doOnNext(diagnostic::accept)
                     .concatWith(Flux.defer(() -> {
                         if (diagnostic.reasoningOnlyLength()) return Flux.error(new ReasoningOutputLimitException());
-                        if (diagnostic.unconsumedGenerationOutput()) return Flux.error(new UnconsumedGenerationException());
                         return Flux.empty();
                     }))
                     .doFinally(signal -> {

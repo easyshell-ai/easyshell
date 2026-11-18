@@ -59,14 +59,10 @@ class ModelStreamDiagnosticTest {
         } finally { logger.detachAppender(logs); logs.stop(); }
     }
 
-    @Test void otherGenerationOutputIsDistinctFromProviderEmpty() throws Exception {
-        var model = mock(ChatModel.class);
-        when(model.stream(any(Prompt.class))).thenReturn(Flux.just(new ChatResponse(List.of(
-                generation("", "", "stop"), generation("private-answer-marker", "", "stop")))));
-        assertThatThrownBy(() -> engine(mock(ActualUsageRecorder.class)).trackedModelStream(model, new Prompt("task"),
-                "session", "expert", "openai", "model").blockLast())
-                .isInstanceOf(OrchestratorEngine.UnconsumedGenerationException.class)
-                .hasMessageNotContaining("private-answer-marker");
+    @Test void otherGenerationOutputIsConsumedInsteadOfTreatedAsEmpty() {
+        var response = new ChatResponse(List.of(
+                generation("", "", "stop"), generation("private-answer-marker", "", "stop")));
+        assertThat(OrchestratorEngine.actionableOutput(response).getText()).isEqualTo("private-answer-marker");
     }
 
     @Test void lengthWithoutReasoningDoesNotInventReasoningExhaustion() {
