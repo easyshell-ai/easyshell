@@ -73,7 +73,7 @@ public class ProviderConnectionService {
     public record PatchModel(Boolean enabled, String displayName, Integer contextWindow,
                              Integer maxOutputTokens, Map<String, Object> params) { }
 
-    public record ModelDefault(String connectionId, String modelId) { }
+    public record ModelDefault(String chat, String embedding) { }
 
     public List<ConnectionView> list(boolean includeArchived) {
         return repository.listConnections(includeArchived).stream().map(this::view).toList();

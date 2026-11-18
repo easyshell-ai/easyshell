@@ -120,6 +120,10 @@ public class ProviderConnectionRepository {
                 .filter(entry -> "id".equalsIgnoreCase(entry.getKey()))
                 .map(java.util.Map.Entry::getValue).filter(Number.class::isInstance)
                 .map(Number.class::cast).findFirst().orElse(null);
+        if (id == null) {
+            id = key.getKeys().values().stream().filter(Number.class::isInstance)
+                    .map(Number.class::cast).findFirst().orElse(null);
+        }
         if (id == null) throw new IllegalStateException("Provider model insert did not return an id");
         return id.longValue();
     }
