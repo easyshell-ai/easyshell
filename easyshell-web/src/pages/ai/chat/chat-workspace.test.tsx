@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import ChatMessages from './ChatMessages';
 import ChatInput from './ChatInput';
 import ChatSidebar from './ChatSidebar';
+import { searchChatSessions } from '../../../api/sessionSearch';
 import { SUGGESTED_PROMPTS } from './constants';
 import type { AiChatAttachment } from '../../../types';
 
@@ -14,11 +15,12 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, opti
 vi.mock('../../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
   status: 'empty', groups: [], failedProviders: [], configurationUnavailable: false,
 }) }));
+vi.mock('../../../api/sessionSearch', () => ({ searchChatSessions: vi.fn() }));
 vi.mock('./components', () => ({
   ExecutionPlanView: () => null, ToolCallView: () => null, ThinkingLog: () => null,
   AgentStatusHeader: () => null, ApprovalCard: () => null,
 }));
-beforeEach(() => { localStorage.clear(); vi.stubGlobal('ResizeObserver', class {
+beforeEach(() => { localStorage.clear(); vi.mocked(searchChatSessions).mockResolvedValue({ code: 200, data: [] } as never); vi.stubGlobal('ResizeObserver', class {
   observe() {}
   unobserve() {}
   disconnect() {}
@@ -142,18 +144,23 @@ it('masks session titles and uses a keyboard-operable session button', () => {
   expect(document.body.innerHTML).not.toContain('title-secret');
 });
 
-it('searches visible session titles without changing or deleting the active conversation', () => {
+it('searches titles and message content without changing or deleting the active conversation', async () => {
   const onSelectSession = vi.fn();
   const onDeleteSession = vi.fn();
+  vi.mocked(searchChatSessions).mockResolvedValue({ code: 200, data: [{
+    sessionId: '1', title: 'Release review', snippet: 'release checklist content', archived: false,
+  }] } as never);
   const sessions = ['Disk inspection', 'Release review'].map((title, index) => ({
     id: String(index), title, provider: '', messageCount: 1, createdAt: '', updatedAt: 'today',
   }));
   render(<ChatSidebar sessions={sessions} currentSessionId="0" loadingSessions={false} onSelectSession={onSelectSession} onNewChat={vi.fn()} onDeleteSession={onDeleteSession} />);
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索会话' }), { target: { value: ' release ' } });
-  expect(screen.queryByRole('button', { name: 'Disk inspection' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Release review' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '搜索会话' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索会话' }), { target: { value: 'release' } });
+  expect(await screen.findByText('release checklist content')).toBeTruthy();
   expect(onSelectSession).not.toHaveBeenCalled();
   expect(onDeleteSession).not.toHaveBeenCalled();
+  fireEvent.click(document.querySelector(".workspace-search-result")!);
+  expect(onSelectSession).toHaveBeenCalledWith('1');
 });
 
 it('hides resource scope controls while retaining model selection and message composition', () => {

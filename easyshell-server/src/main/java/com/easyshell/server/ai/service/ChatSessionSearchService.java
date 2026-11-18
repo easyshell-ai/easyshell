@@ -1,0 +1,60 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.security.SensitiveDataFilter;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/** Searches the user's own conversation titles and visible AI/user message text. */
+@Service
+public class ChatSessionSearchService {
+    private static final int MAX_QUERY = 100;
+    private static final int MAX_RESULTS = 20;
+
+    private final JdbcTemplate jdbc;
+    private final SensitiveDataFilter filter;
+
+    public ChatSessionSearchService(JdbcTemplate jdbc, SensitiveDataFilter filter) {
+        this.jdbc = jdbc;
+        this.filter = filter;
+    }
+
+    public record Result(String sessionId, String title, String snippet, String updatedAt, boolean archived) { }
+
+    public List<Result> search(String query, Long userId) {
+        if (userId == null) return List.of();
+        String term = query == null ? "" : query.trim();
+        if (term.isEmpty()) return List.of();
+        if (term.length() > MAX_QUERY) term = term.substring(0, MAX_QUERY);
+        String like = "%" + term + "%";
+        return jdbc.query("""
+                SELECT s.id, s.title, s.updated_at, s.archived_at,
+                       (SELECT SUBSTRING(m.content, GREATEST(LOCATE(LOWER(?), LOWER(m.content)) - 60, 1), 220)
+                          FROM ai_chat_message m
+                         WHERE m.session_id = s.id
+                           AND m.role IN ('user','assistant')
+                           AND LOWER(m.content) LIKE LOWER(?)
+                         ORDER BY m.id DESC LIMIT 1) AS snippet
+                  FROM ai_chat_session s
+                 WHERE s.user_id = ?
+                   AND s.parent_session_id IS NULL
+                   AND (LOWER(s.title) LIKE LOWER(?)
+                        OR EXISTS (SELECT 1 FROM ai_chat_message m2
+                                    WHERE m2.session_id = s.id
+                                      AND m2.role IN ('user','assistant')
+                                      AND LOWER(m2.content) LIKE LOWER(?)))
+                 ORDER BY s.updated_at DESC
+                 LIMIT %d
+                """.formatted(MAX_RESULTS),
+                (rs, row) -> {
+                    String snippet = rs.getString("snippet");
+                    return new Result(rs.getString("id"), filter.filter(rs.getString("title")),
+                            snippet == null ? null : filter.filter(snippet.replaceAll("\\s+", " ").trim()),
+                            rs.getTimestamp("updated_at") == null ? null
+                                    : rs.getTimestamp("updated_at").toLocalDateTime().toString(),
+                            rs.getTimestamp("archived_at") != null);
+                }, term, like, userId, like, like);
+    }
+}

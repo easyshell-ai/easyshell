@@ -299,6 +299,12 @@
       "failed": "无法确认上下文操作结果，请重试原操作或取消。分支重试会使用同一请求标识。"
     },
     "searchSessions": "搜索会话",
+    "searchTitle": "搜索会话",
+    "searchHint": "搜索会话标题或 AI 对话内容",
+    "searchPrompt": "输入关键词，搜索标题和对话内容。",
+    "searchEmpty": "没有找到匹配的会话",
+    "searchFailed": "搜索暂不可用",
+    "recentUpdate": "最近有更新",
     "loadMore": "加载更多",
     "allSessions": "全部会话",
     "liveShell": "执行中的 Shell",

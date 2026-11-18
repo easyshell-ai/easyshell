@@ -1445,7 +1445,12 @@ export function useAiChat(options?: {
 
         activeStream = null;
         if (isViewingThisSession) attachedStreamRef.current = null;
-        if (mountedRef.current) loadSessions();
+        if (mountedRef.current) {
+          loadSessions();
+          // AI titles are generated just after the run finalizer commits; refresh once they settle.
+          window.setTimeout(() => { void loadSessions(); }, 5000);
+          window.setTimeout(() => { void loadSessions(); }, 11000);
+        }
 
         const finalizeVersion = viewVersionRef.current;
         const finalize = async () => {

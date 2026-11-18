@@ -45,13 +45,14 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
   const [usageLoading, setUsageLoading] = useState(false);
 
   useEffect(() => {
-    if (!sessionId) { setReport(null); setUsageError(false); return; }
+    if (!sessionId) { setReport(null); setUsageError(false); setUsageLoading(false); return; }
     let disposed = false;
     let busy = false;
+    let loaded = false;
+    setUsageLoading(true);
     const load = async () => {
       if (busy || disposed) return;
       busy = true;
-      setUsageLoading(true);
       const to = new Date();
       const from = new Date(to.getTime() - 31 * DAY_MS);
       try {
@@ -62,9 +63,10 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
         if (!disposed) {
           setReport(response.code === 200 ? response.data : null);
           setUsageError(response.code !== 200);
+          loaded = true;
         }
       } catch {
-        if (!disposed) { setReport(null); setUsageError(true); }
+        if (!disposed && !loaded) { setReport(null); setUsageError(true); }
       } finally { busy = false; if (!disposed) setUsageLoading(false); }
     };
     void load();
@@ -73,20 +75,21 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
   }, [sessionId, isStreaming]);
 
   useEffect(() => {
-    if (!sessionId) { setStats(null); setStatsError(false); return; }
+    if (!sessionId) { setStats(null); setStatsError(false); setStatsLoading(false); return; }
     let disposed = false;
     let busy = false;
+    let loaded = false;
+    setStatsLoading(true);
     const load = async () => {
       if (busy || disposed) return;
       busy = true;
-      setStatsLoading(true);
       try {
         const response = await getTurnStats(sessionId);
         if (disposed) return;
-        if (response.code === 200) { setStats(response.data || null); setStatsError(false); }
-        else setStatsError(true);
+        if (response.code === 200) { setStats(response.data || null); setStatsError(false); loaded = true; }
+        else if (!loaded) setStatsError(true);
       } catch {
-        if (!disposed) { setStats(null); setStatsError(true); }
+        if (!disposed && !loaded) { setStats(null); setStatsError(true); }
       } finally { busy = false; if (!disposed) setStatsLoading(false); }
     };
     void load();
@@ -119,9 +122,7 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
     <div className="workspace-info-block">
       <Typography.Text strong>{t('workspace.turnStats.title', { defaultValue: '轮次统计' })}</Typography.Text>
       {!sessionId ? <Typography.Text type="secondary">{t('workspace.turnStats.empty', { defaultValue: '还没有可统计的轮次' })}</Typography.Text>
-        : statsError ? <Alert type="warning" showIcon title={t('workspace.turnStats.failed', { defaultValue: '统计暂不可用' })} />
-        : statsLoading ? <Spin size="small" />
-        : !stats ? <Typography.Text type="secondary">{t('workspace.turnStats.empty', { defaultValue: '还没有可统计的轮次' })}</Typography.Text> : <>
+        : stats ? <>
           <div className="workspace-info-grid workspace-turn-stats">
             <div><span>{t('workspace.turnStats.answerSpeed', { defaultValue: '回答速度' })}</span><strong>{speed(answerSpeed)}</strong></div>
             <div><span>{t('workspace.turnStats.requestSpeed', { defaultValue: '整个请求' })}</span><strong>{speed(requestSpeed)}</strong></div>
@@ -137,15 +138,16 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
           <Typography.Text type="secondary" className="workspace-info-note">
             {t('workspace.turnStats.hint', { defaultValue: '最近一轮对话；缓存与费用仅在供应商返回时显示。' })}
           </Typography.Text>
-        </>}
+        </>
+        : statsLoading ? <Spin size="small" />
+        : statsError ? <Alert type="warning" showIcon title={t('workspace.turnStats.failed', { defaultValue: '统计暂不可用' })} />
+        : <Typography.Text type="secondary">{t('workspace.turnStats.empty', { defaultValue: '还没有可统计的轮次' })}</Typography.Text>}
     </div>
 
     <div className="workspace-info-block">
       <Typography.Text strong>{t('workspace.usage', { defaultValue: '用量' })}</Typography.Text>
       {!sessionId ? <Typography.Text type="secondary">{t('workspace.usageNoSession', { defaultValue: '发送消息后显示用量' })}</Typography.Text>
-        : usageError ? <Alert type="warning" showIcon title={t('workspace.usageUnavailable', { defaultValue: '用量暂不可用' })} />
-        : usageLoading && !report ? <Spin size="small" />
-        : !report ? <Typography.Text type="secondary">{t('workspace.usageNoSession', { defaultValue: '发送消息后显示用量' })}</Typography.Text> : <>
+        : report ? <>
           <div className="workspace-info-grid">
             <div><span>{t('workspace.usageCalls', { defaultValue: '调用' })}</span><strong>{number(report.totals.calls)}</strong></div>
             <div><span>{t('workspace.usageInput', { defaultValue: '输入' })}</span><strong>{number(known)}</strong></div>
@@ -153,7 +155,10 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
             <div><span>{t('workspace.usageChildren', { defaultValue: '子会话' })}</span><strong>{number(report.descendantSessionCount)}</strong></div>
           </div>
           {!report.totals.complete && <Typography.Text type="secondary">{t('workspace.usageIncomplete', { defaultValue: '部分调用缺少用量，显示已知小计。' })}</Typography.Text>}
-        </>}
+        </>
+        : usageLoading ? <Spin size="small" />
+        : usageError ? <Alert type="warning" showIcon title={t('workspace.usageUnavailable', { defaultValue: '用量暂不可用' })} />
+        : <Typography.Text type="secondary">{t('workspace.usageNoSession', { defaultValue: '发送消息后显示用量' })}</Typography.Text>}
     </div>
   </aside>;
 }

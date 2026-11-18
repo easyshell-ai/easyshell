@@ -14,10 +14,14 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.multipart.MultipartFile;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.rendering.PDFRenderer;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.util.MimeTypeUtils;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.awt.image.BufferedImage;
+import javax.imageio.ImageIO;
 import java.nio.ByteBuffer;
 import java.nio.charset.*;
 import java.time.LocalDateTime;
@@ -38,6 +42,8 @@ public class AttachmentService {
             "gif", "image/gif", "webp", "image/webp");
     private static final Set<String> IMAGE_MEDIA_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
     private static final int PDF_TEXT_CHARS = 200_000;
+    private static final int PDF_MEDIA_MAX_PAGES = 8;
+    private static final int PDF_MEDIA_DPI = 110;
     private final AiChatAttachmentRepository attachments;
     private final AiChatMessageRepository messages;
     private final LiteUserAccess users;
@@ -74,18 +80,47 @@ public class AttachmentService {
     public List<org.springframework.ai.content.Media> mediaForMessage(String sessionId, Long messageId, Long userId) {
         List<org.springframework.ai.content.Media> media = new ArrayList<>();
         for (var attachment : messageAttachments(sessionId, messageId, userId)) {
-            if (!IMAGE_MEDIA_TYPES.contains(attachment.getMediaType())) continue;
+            boolean image = IMAGE_MEDIA_TYPES.contains(attachment.getMediaType());
+            boolean pdf = "application/pdf".equals(attachment.getMediaType());
+            if (!image && !pdf) continue;
             try {
                 byte[] bytes = storage.read(attachment.getId(), attachment.getSizeBytes());
-                media.add(org.springframework.ai.content.Media.builder()
-                        .mimeType(MimeTypeUtils.parseMimeType(attachment.getMediaType()))
-                        .data(new ByteArrayResource(bytes))
-                        .name(filter.filter(attachment.getOriginalName()))
-                        .id(attachment.getId())
-                        .build());
+                if (image) {
+                    media.add(org.springframework.ai.content.Media.builder()
+                            .mimeType(MimeTypeUtils.parseMimeType(attachment.getMediaType()))
+                            .data(new ByteArrayResource(bytes))
+                            .name(filter.filter(attachment.getOriginalName()))
+                            .id(attachment.getId())
+                            .build());
+                } else {
+                    media.addAll(pdfPageMedia(attachment, bytes));
+                }
             } catch (IOException unavailable) {
                 // Text/material context remains available; a missing image is not a retry trigger.
             }
+        }
+        return media;
+    }
+
+    /** Providers that reject native PDF input still receive rendered pages as vision media. */
+    private List<org.springframework.ai.content.Media> pdfPageMedia(AiChatAttachment attachment, byte[] bytes) {
+        List<org.springframework.ai.content.Media> media = new ArrayList<>();
+        try (PDDocument document = PDDocument.load(bytes)) {
+            PDFRenderer renderer = new PDFRenderer(document);
+            int pages = Math.min(document.getNumberOfPages(), PDF_MEDIA_MAX_PAGES);
+            for (int page = 0; page < pages; page++) {
+                BufferedImage image = renderer.renderImageWithDPI(page, PDF_MEDIA_DPI);
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                ImageIO.write(image, "png", output);
+                media.add(org.springframework.ai.content.Media.builder()
+                        .mimeType(MimeTypeUtils.parseMimeType("image/png"))
+                        .data(new ByteArrayResource(output.toByteArray()))
+                        .name(filter.filter(attachment.getOriginalName() + " · page " + (page + 1)))
+                        .id(attachment.getId() + "-page-" + (page + 1))
+                        .build());
+            }
+        } catch (Exception unavailable) {
+            // Text extraction remains the fallback for malformed or unsupported PDFs.
         }
         return media;
     }

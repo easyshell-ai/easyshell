@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Input, Spin, Empty, Popconfirm, Tooltip, Dropdown, Modal, Tag, message, theme } from 'antd';
+import { Alert, Button, Input, Spin, Empty, Popconfirm, Tooltip, Dropdown, Modal, Tag, message, theme } from 'antd';
 import { PlusOutlined, DeleteOutlined, SearchOutlined, FolderOutlined, MoreOutlined, CaretRightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { AiChatSession } from '../../../types';
@@ -8,6 +8,7 @@ import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { readRecentSessions, subscribeRecentSessions } from '../../../utils/recentSessions';
 import type { ChatWorkAction, ChatWorkView } from '../../../api/work';
 import { exportSessionMarkdown } from '../../../utils/sessionExport';
+import { searchChatSessions, type ChatSessionSearchResult } from '../../../api/sessionSearch';
 import './chat-workspace.css';
 
 export interface SidebarSessionGroup {
@@ -42,6 +43,10 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchResults, setSearchResults] = useState<ChatSessionSearchResult[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [renameTarget, setRenameTarget] = useState<AiChatSession | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -60,6 +65,27 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [hasRunning]);
+  useEffect(() => {
+    if (!searchOpen || !search.trim()) {
+      setSearchResults([]);
+      setSearchLoading(false);
+      setSearchFailed(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setSearchLoading(true);
+      setSearchFailed(false);
+      void searchChatSessions(search.trim(), controller.signal).then(response => {
+        if (controller.signal.aborted) return;
+        if (response.code === 200) setSearchResults(response.data || []);
+        else setSearchFailed(true);
+      }).catch(() => { if (!controller.signal.aborted) setSearchFailed(true); })
+        .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [searchOpen, search]);
+  const closeSearch = () => { setSearchOpen(false); setSearch(''); setSearchResults([]); };
   const toggleSection = (key: 'recent' | 'projects' | 'global') => {
     setSections(previous => {
       const next = { ...previous, [key]: !previous[key] };
@@ -125,6 +151,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const elapsed = running ? formatElapsed(status?.startedAtEpochMs ?? started ?? recentStartedAt.get(session.id)) : '';
     const unread = session.id === currentSessionId ? 0 : (work?.aggregateUnreadCount ?? 0);
     const failed = session.id === currentSessionId ? 0 : (work?.aggregateFailedRunCount ?? 0);
+    const hasUpdate = unread > 0 || failed > 0;
     return (
     <div key={session.id} className="workspace-session" style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius }}>
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
@@ -133,8 +160,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           <span className="workspace-running-dot" aria-hidden="true" />
           {elapsed}
         </span>}
-        {unread > 0 && <span className="workspace-unread-badge" aria-label={t('workspace.unread', { defaultValue: '未读' })}>{unread}</span>}
-        {failed > 0 && <span className="workspace-failure-badge" aria-label={t('workspace.failedRuns', { defaultValue: '失败' })}>{failed}</span>}
+        {hasUpdate && <span className="workspace-update-dot" role="img"
+          aria-label={t('workspace.recentUpdate', { defaultValue: '最近有更新' })} />}
       </button>
       <Dropdown trigger={['click']} menu={{ items: archived ? [
         { key: 'restore', label: t('workspace.restoreArchived'), onClick: () => onUpdateSession?.(session.id, { archived: false }) },
@@ -187,10 +214,14 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   return (
     <div className="ai-chat-sidebar workspace-sidebar" style={{ background: token.colorBgLayout, borderRight: `1px solid ${token.colorBorderSecondary}` }}>
       <div className="workspace-sidebar-header">
-        <Button className="workspace-new-chat" icon={<PlusOutlined />} block onClick={onNewChat}>{t('ai.chat.new_chat')}</Button>
-        <Input className="workspace-search" variant="borderless" prefix={<SearchOutlined />} allowClear value={search} onChange={event => setSearch(event.target.value)}
-          aria-label={t('workspace.searchSessions', { defaultValue: '搜索会话' })}
-          placeholder={t('workspace.searchSessions', { defaultValue: '搜索会话' })} style={{ marginTop: token.marginSM }} />
+        <div className="workspace-sidebar-actions">
+          <Button className="workspace-new-chat" icon={<PlusOutlined />} block onClick={onNewChat}>{t('ai.chat.new_chat')}</Button>
+          <Tooltip title={t('workspace.searchTitle', { defaultValue: '搜索会话' })}>
+            <Button className="workspace-search-button" type="text" icon={<SearchOutlined />}
+              aria-label={t('workspace.searchTitle', { defaultValue: '搜索会话' })}
+              onClick={() => { setSearch(''); setSearchOpen(true); }} />
+          </Tooltip>
+        </div>
       </div>
       <div className="ai-chat-sidebar-list">
         {runningSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.runningSessions', { defaultValue: '进行中' })}>
@@ -268,6 +299,30 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </section>}
         {!loadingSessions && search.trim() && !roots.some(matches) && <Empty description={t('workspace.noMatchingSessions')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
       </div>
+      <Modal open={searchOpen} title={t('workspace.searchTitle', { defaultValue: '搜索会话' })}
+        footer={null} width={620} onCancel={closeSearch} destroyOnHidden>
+        <Input autoFocus allowClear className="workspace-search-modal-input" prefix={<SearchOutlined />}
+          value={search} onChange={event => setSearch(event.target.value)}
+          aria-label={t('workspace.searchTitle', { defaultValue: '搜索会话' })}
+          placeholder={t('workspace.searchHint', { defaultValue: '搜索会话标题或 AI 对话内容' })} />
+        <p className="workspace-search-hint">{t('workspace.searchHint', { defaultValue: '搜索会话标题或 AI 对话内容' })}</p>
+        <div className="workspace-search-results">
+          {searchLoading && <div className="workspace-search-loading"><Spin size="small" /></div>}
+          {!searchLoading && searchFailed && <Alert showIcon type="warning" title={t('workspace.searchFailed', { defaultValue: '搜索暂不可用' })} />}
+          {!searchLoading && !searchFailed && search.trim() && searchResults.length === 0 && <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={t('workspace.searchEmpty', { defaultValue: '没有找到匹配的会话' })} />}
+          {!search.trim() && <div className="workspace-search-empty">{t('workspace.searchPrompt', { defaultValue: '输入关键词，搜索标题和对话内容。' })}</div>}
+          {searchResults.map(result => <button type="button" className="workspace-search-result" key={result.sessionId}
+            onClick={() => { closeSearch(); onSelectSession(result.sessionId); }}>
+            <div className="workspace-search-result-head">
+              <span className="workspace-search-result-title">{maskChatSecrets(result.title)}</span>
+              {result.archived && <Tag>{t('workspace.archived', { defaultValue: '已归档' })}</Tag>}
+            </div>
+            {result.snippet && <div className="workspace-search-result-snippet">{maskChatSecrets(result.snippet)}</div>}
+          </button>)}
+        </div>
+      </Modal>
       <Modal open={!!renameTarget} title={t('workspace.renameTitle')} okText={t('common.save')} cancelText={t('common.cancel')}
         onCancel={() => setRenameTarget(null)} onOk={() => {
           const title = renameValue.trim();

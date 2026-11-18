@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import WorkspaceSidebar from './WorkspaceSidebar';
 import { markRecentSession } from '../../../utils/recentSessions';
+import { searchChatSessions } from '../../../api/sessionSearch';
 import type { ComponentProps } from 'react';
 import type { WorkspaceSessionStatus } from '../../../api/workspaceStatus';
 
@@ -9,7 +10,11 @@ import type { WorkspaceSessionStatus } from '../../../api/workspaceStatus';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({
   t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key,
 }) }));
-beforeEach(() => localStorage.clear());
+vi.mock('../../../api/sessionSearch', () => ({ searchChatSessions: vi.fn() }));
+beforeEach(() => {
+  localStorage.clear();
+  vi.mocked(searchChatSessions).mockResolvedValue({ code: 200, data: [] } as never);
+});
 afterEach(cleanup);
 
 function props(): ComponentProps<typeof WorkspaceSidebar> {
@@ -41,12 +46,18 @@ it('opens a cluster draft using its real ID and keeps historical sessions indepe
   expect(screen.getByRole('button', { name: /Direct conversation/ })).toBeTruthy();
 });
 
-it('preserves session search without hiding cluster entrances', () => {
-  render(<WorkspaceSidebar {...props()} />);
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索会话' }), { target: { value: 'Global' } });
-  expect(screen.getByRole('button', { name: 'Global conversation' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Direct conversation' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Production (1)' })).toBeTruthy();
+it('searches titles and message content in a dialog and opens the selected conversation', async () => {
+  const input = props();
+  vi.mocked(searchChatSessions).mockResolvedValue({ code: 200, data: [{
+    sessionId: 'global', title: 'Global conversation', snippet: 'matched message content', archived: false,
+  }] } as never);
+  render(<WorkspaceSidebar {...input} />);
+  fireEvent.click(screen.getByRole('button', { name: '搜索会话' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索会话' }), { target: { value: 'matched' } });
+  expect(await screen.findByText('matched message content')).toBeTruthy();
+  expect(searchChatSessions).toHaveBeenCalledWith('matched', expect.any(AbortSignal));
+  fireEvent.click(document.querySelector(".workspace-search-result")!);
+  expect(input.onSelectSession).toHaveBeenCalledWith('global');
 });
 
 it('disables a cluster containing targets absent from the authoritative host catalog', () => {

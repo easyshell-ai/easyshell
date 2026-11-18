@@ -82,6 +82,7 @@ public class AiChatService {
     private com.easyshell.server.security.LiteUserAccess liteUsers;
     private final com.easyshell.server.ai.context.ChatExecutionModeWriter executionModeWriter;
     private final ChatWorkStateService workStates;
+    private final SessionTitleService sessionTitles;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ProjectKnowledgeService projectKnowledge;
@@ -128,6 +129,11 @@ public class AiChatService {
                     run.fail();
                     log.error("AI_RESPONSE_PERSIST_FAILED session={} exceptionClass={}", sid, failure.getClass().getName());
                 } finally {
+                    try {
+                        sessionTitles.generateIfNeeded(sid, request.getUserId());
+                    } catch (RuntimeException failure) {
+                        log.warn("SESSION_TITLE_ENQUEUE_FAILED session={} exceptionClass={}", sid, failure.getClass().getName());
+                    }
                     try {
                         String status = run.isFailed() ? "failed" : run.isCancelled() ? "cancelled" : "success";
                         auditLogService.logSync(request.getUserId(), username, "AI_CHAT", "ai_chat_session", sid,
@@ -540,7 +546,7 @@ public class AiChatService {
         AiChatSession session = new AiChatSession();
         session.setId("chat_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
         session.setUserId(userId);
-        session.setTitle(firstMessage.length() > 50 ? firstMessage.substring(0, 50) + "..." : firstMessage);
+        session.setTitle(SessionTitleService.DEFAULT_TITLE);
         session.setProvider(provider != null ? provider : "default");
         session.setMessageCount(0);
         sessionWorkspaces.initializeRoot(session, workspaceClusterId, userId);

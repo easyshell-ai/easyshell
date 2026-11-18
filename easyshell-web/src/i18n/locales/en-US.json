@@ -300,6 +300,12 @@
       "failed": "The context action could not be confirmed. Retry the same action or cancel. A branch retry uses the same request key."
     },
     "searchSessions": "Search conversations",
+    "searchTitle": "Search conversations",
+    "searchHint": "Search conversation titles or message content",
+    "searchPrompt": "Type a keyword to search titles and messages.",
+    "searchEmpty": "No matching conversations",
+    "searchFailed": "Search is unavailable",
+    "recentUpdate": "Recently updated",
     "loadMore": "Load more",
     "allSessions": "All conversations",
     "liveShell": "Live shell",
