@@ -1,7 +1,6 @@
 package com.easyshell.server.service.provision;
 
 import com.easyshell.server.ai.service.HostIntelligenceService;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -21,7 +20,6 @@ public class RegistrationDetectionService {
     private final JdbcTemplate jdbc;
     private final HostIntelligenceService intelligence;
     private final LiteUserAccess users;
-    private final JobRepository jobs;
 
     @Transactional
     public void registered(String agentId, String proof) {
@@ -41,19 +39,21 @@ public class RegistrationDetectionService {
         jdbc.update("INSERT INTO host_registration_detection(install_id,agent_id,actor_id,task_id,created_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP(6))", install, agentId, actor, task);
     }
 
-    @Scheduled(fixedDelay = 2000)
+    @Scheduled(fixedDelay = 5000)
     public void collectCompleted() {
-        for (var row : jdbc.queryForList("SELECT install_id,agent_id,actor_id,task_id FROM host_registration_detection WHERE parsed_at IS NULL")) {
+        for (var row : jdbc.queryForList("SELECT d.install_id,d.agent_id,d.actor_id,d.task_id,j.status "
+                + "FROM host_registration_detection d JOIN job j ON j.task_id=d.task_id "
+                + "WHERE d.parsed_at IS NULL AND j.status>=2 "
+                + "GROUP BY d.install_id,d.agent_id,d.actor_id,d.task_id,j.status HAVING COUNT(*)=1")) {
             String task = row.get("task_id").toString();
-            var results = jobs.findByTaskId(task);
-            if (results.size() != 1 || results.get(0).getStatus() < 2) continue;
             try {
-                if (Integer.valueOf(2).equals(results.get(0).getStatus()))
+                if (Integer.valueOf(2).equals(((Number) row.get("status")).intValue()))
                     intelligence.parseAndStoreAuthorized(task, row.get("agent_id").toString(), ((Number) row.get("actor_id")).longValue());
                 jdbc.update("UPDATE host_registration_detection SET parsed_at=CURRENT_TIMESTAMP(6) WHERE install_id=? AND parsed_at IS NULL", row.get("install_id"));
             } catch (RuntimeException rejected) {
                 // Never redispatch an uncertain/failed task; retain it for manual inspection.
-                log.warn("Initial inventory collection rejected for installation {}", row.get("install_id"));
+                log.warn("Initial inventory collection rejected for installation {} ({})",
+                        row.get("install_id"), rejected.getClass().getSimpleName());
                 jdbc.update("UPDATE host_registration_detection SET parsed_at=CURRENT_TIMESTAMP(6) WHERE install_id=? AND parsed_at IS NULL", row.get("install_id"));
             }
         }

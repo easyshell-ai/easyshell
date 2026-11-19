@@ -38,6 +38,7 @@ ALTER TABLE agent ADD COLUMN connection_ip VARCHAR(64);
 ALTER TABLE agent ADD COLUMN ip_source VARCHAR(32);
 UPDATE agent SET reported_ip=ip,ip_source='legacy' WHERE reported_ip IS NULL;
 CREATE TABLE host_registration_detection (install_id VARCHAR(36) NOT NULL PRIMARY KEY,agent_id VARCHAR(64) NOT NULL,actor_id BIGINT NOT NULL,task_id VARCHAR(64) NOT NULL,parsed_at DATETIME(6),created_at DATETIME(6) NOT NULL) ENGINE=InnoDB;
+CREATE INDEX idx_registration_detection_parsed ON host_registration_detection(parsed_at);
 CREATE TABLE agent_identity_rate_limit (bucket_id INT PRIMARY KEY,window_start TIMESTAMP(6) NOT NULL,attempts INT NOT NULL);
 
 CREATE TABLE ai_schedule_occurrence (id VARCHAR(64) NOT NULL,scheduled_task_id BIGINT NOT NULL,slot_key VARCHAR(96) NOT NULL,state VARCHAR(16) NOT NULL,report_id BIGINT NULL,task_id VARCHAR(64) NULL,error VARCHAR(500) NULL,created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),PRIMARY KEY(id),CONSTRAINT uk_schedule_occurrence_slot UNIQUE(scheduled_task_id,slot_key),CONSTRAINT ck_schedule_occurrence_state CHECK(state IN ('CLAIMED','SENT','COMPLETED','FAILED','UNKNOWN')));
