@@ -318,6 +318,7 @@ public class WorkflowController {
     }
 
     @GetMapping("/approvals")
+    @org.springframework.security.access.prepost.PreAuthorize("isAuthenticated()")
     public R<java.util.List<Object>> approvalHistory(
             @RequestParam(defaultValue = "all") String status) {
         Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();

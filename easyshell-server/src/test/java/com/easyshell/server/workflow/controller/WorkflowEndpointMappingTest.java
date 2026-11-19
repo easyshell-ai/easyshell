@@ -53,12 +53,12 @@ class WorkflowEndpointMappingTest {
     private RequestMappingHandlerMapping handlerMapping;
 
     @Test
-    @DisplayName("Spring mappings are exactly the declared 18 endpoint contract")
+    @DisplayName("Spring mappings are exactly the declared 19 endpoint contract")
     void springMappingsMatchDeclaredContract() {
         Map<Endpoint, HandlerMethod> actual = actualWorkflowMappings();
 
-        assertThat(DECLARED_ENDPOINTS).hasSize(18);
-        assertThat(actual).hasSize(18);
+        assertThat(DECLARED_ENDPOINTS).hasSize(19);
+        assertThat(actual).hasSize(19);
         assertThat(actual.keySet())
                 .as("HTTP method/path additions and changes require an inventory review")
                 .containsExactlyInAnyOrderElementsOf(DECLARED_ENDPOINTS.keySet());
@@ -140,6 +140,7 @@ class WorkflowEndpointMappingTest {
         add(endpoints, RequestMethod.GET, "/runs/{runId}", null);
         add(endpoints, RequestMethod.POST, "/runs/{runId}/cancel", "isAuthenticated()");
         add(endpoints, RequestMethod.POST, "/runs/{runId}/nodes/{nodeKey}/test-run", "isAuthenticated()");
+        add(endpoints, RequestMethod.GET, "/approvals", "isAuthenticated()");
         add(endpoints, RequestMethod.GET, "/approvals/pending", "isAuthenticated()");
         add(endpoints, RequestMethod.POST, "/approvals/{approvalId}/decision", "isAuthenticated()");
         return java.util.Collections.unmodifiableMap(endpoints);

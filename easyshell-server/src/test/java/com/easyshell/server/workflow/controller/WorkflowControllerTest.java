@@ -846,9 +846,10 @@ class WorkflowControllerTest {
                 Map.entry("GET /runs/{runId}", "认证"),
                 Map.entry("POST /runs/{runId}/cancel", "OPERATOR+"),
                 Map.entry("POST /runs/{runId}/nodes/{nodeKey}/test-run", "OPERATOR+"),
+                Map.entry("GET /approvals", "认证"),
                 Map.entry("GET /approvals/pending", "ADMIN+"),
                 Map.entry("POST /approvals/{approvalId}/decision", "ADMIN+"));
-        assertThat(expected).hasSize(18);
+        assertThat(expected).hasSize(19);
         assertThat(pathVariableEndpoints()).hasSize(14);
     }
 
