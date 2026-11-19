@@ -8,6 +8,6 @@ import static org.assertj.core.api.Assertions.*;
 class ClusterMembershipBoundaryTest {
     @Test void membershipRepositoryExposesNoMutationOrInheritedJpaWrites() {
         assertThat(Arrays.stream(ClusterAgentRepository.class.getMethods()).map(java.lang.reflect.Method::getName))
-                .containsOnly("findByClusterId", "findByAgentId", "countByClusterId");
+                .containsOnly("findByClusterId", "findByAgentId", "countByClusterId", "countAllByCluster");
     }
 }

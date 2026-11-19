@@ -916,8 +916,12 @@ public class CommandRiskEngine {
         String lowerPattern = pattern.toLowerCase();
         if (!pattern.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            Pattern compiled = compiledPatterns.computeIfAbsent("w:" + lowerPattern,
-                    value -> Pattern.compile("(?i)\\b" + Pattern.quote(value) + "\\b"));
+            String key = "w:" + lowerPattern;
+            Pattern compiled = compiledPatterns.get(key);
+            if (compiled == null) {
+                compiled = Pattern.compile("(?i)\\b" + Pattern.quote(lowerPattern) + "\\b");
+                compiledPatterns.putIfAbsent(key, compiled);
+            }
             return compiled.matcher(lowerCmd).find();
         }
         // Multi-word pattern: substring matching is safe (specific enough)
@@ -931,8 +935,12 @@ public class CommandRiskEngine {
     private boolean matchesPatternInScript(String scriptLower, String patternLower) {
         if (!patternLower.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            Pattern compiled = compiledPatterns.computeIfAbsent("s:" + patternLower,
-                    value -> Pattern.compile("\\b" + Pattern.quote(value) + "\\b"));
+            String key = "s:" + patternLower;
+            Pattern compiled = compiledPatterns.get(key);
+            if (compiled == null) {
+                compiled = Pattern.compile("\\b" + Pattern.quote(patternLower) + "\\b");
+                compiledPatterns.putIfAbsent(key, compiled);
+            }
             return compiled.matcher(scriptLower).find();
         }
         // Multi-word pattern: substring matching

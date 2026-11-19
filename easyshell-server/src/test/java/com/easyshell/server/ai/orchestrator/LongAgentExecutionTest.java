@@ -41,6 +41,10 @@ class LongAgentExecutionTest {
         ReflectionTestUtils.setField(engine, "delegateTaskTool", delegate);
         ReflectionTestUtils.setField(engine, "getTaskResultTool", new com.easyshell.server.ai.agent.GetTaskResultTool(
                 mock(com.easyshell.server.ai.agent.BackgroundTaskManager.class)));
+        var questions = mock(com.easyshell.server.ai.service.AiChatQuestionService.class);
+        when(questions.ask(any(), anyString(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()))
+                .thenReturn("{\"values\":[\"继续\"]}");
+        ReflectionTestUtils.setField(engine, "questionService", questions);
         return engine;
     }
 

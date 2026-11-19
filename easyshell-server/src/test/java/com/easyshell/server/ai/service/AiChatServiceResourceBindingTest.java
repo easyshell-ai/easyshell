@@ -786,10 +786,10 @@ class AiChatServiceResourceBindingTest {
         var session = stored(null);
         AiChatMessage assistant = new AiChatMessage();
         assistant.setId(7L); assistant.setSessionId("s"); assistant.setRole("assistant");
-        when(dependency(AiChatMessageRepository.class).findBySessionIdOrderByCreatedAtAsc("s"))
+        when(dependency(AiChatMessageRepository.class).findTopBySessionIdAndRoleOrderByIdDesc("s", "assistant"))
                 .thenAnswer(call -> {
                     session.setArchivedAt(java.time.LocalDateTime.now());
-                    return List.of(assistant);
+                    return java.util.Optional.of(assistant);
                 });
         assertThatThrownBy(() -> service.saveProcessData("s", 2L, "late process"))
                 .isInstanceOf(BusinessException.class);
