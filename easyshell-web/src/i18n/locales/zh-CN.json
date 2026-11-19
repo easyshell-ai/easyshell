@@ -1417,7 +1417,6 @@
       "confirm_plan": "确认执行",
       "reject_plan": "拒绝计划",
       "memory_retrieved": "记忆检索",
-      "memory_none": "未找到相关历史记忆",
       "memory_generating": "正在生成会话摘要...",
       "memory_generated": "会话摘要已生成",
       "sop_matched": "匹配到 SOP",

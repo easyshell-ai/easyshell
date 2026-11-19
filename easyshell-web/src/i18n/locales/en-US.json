@@ -1418,7 +1418,6 @@
       "confirm_plan": "Confirm Plan",
       "reject_plan": "Reject Plan",
       "memory_retrieved": "Memory Retrieved",
-      "memory_none": "No relevant historical memory found",
       "memory_generating": "Generating session summary...",
       "memory_generated": "Session summary generated",
       "sop_matched": "SOP Matched",
