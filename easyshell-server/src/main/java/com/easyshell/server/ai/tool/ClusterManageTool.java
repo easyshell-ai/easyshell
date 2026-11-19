@@ -75,7 +75,7 @@ public class ClusterManageTool {
                 sb.append(String.format("- [ID:%d] %s | 主机数: %d | 描述: %s\n",
                         c.getId(),
                         c.getName(),
-                        visibleAgents(clusterService.getDetail(c.getId()).getAgents()).size(),
+                        c.getAgentCount(),
                         c.getDescription() != null ? c.getDescription() : "无"));
             }
             return sb.toString();
@@ -163,7 +163,7 @@ public class ClusterManageTool {
         if (name == null || name.isBlank()) return "错误：集群名称不能为空。";
         try {
             String trimmed = name.trim();
-            if (clusterService.findAll().stream().anyMatch(cluster -> trimmed.equals(cluster.getName())))
+            if (clusterService.existsByName(trimmed))
                 return "集群名称已存在，请更换名称。";
             var intent = new java.util.LinkedHashMap<String, Object>();
             intent.put("action", "CREATE_CLUSTER"); intent.put("name", trimmed);

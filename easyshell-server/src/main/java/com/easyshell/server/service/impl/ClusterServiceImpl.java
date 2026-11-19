@@ -86,6 +86,11 @@ public class ClusterServiceImpl implements ClusterService {
     }
 
     @Override
+    public boolean existsByName(String name) {
+        return name != null && clusterRepository.existsByName(name);
+    }
+
+    @Override
     public ClusterDetailVO getDetail(Long id) {
         Cluster cluster = clusterRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "Cluster not found"));

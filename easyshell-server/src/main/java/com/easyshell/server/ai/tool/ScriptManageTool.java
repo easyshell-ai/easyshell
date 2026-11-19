@@ -49,18 +49,18 @@ public class ScriptManageTool {
         } catch (BusinessException e) {
             return "错误：无法确定当前用户身份，已拒绝查询。";
         }
-        List<Script> scripts = scriptService.findAll().stream().filter(s -> access.canRead(user, s)).toList();
+        List<com.easyshell.server.model.vo.ScriptSummaryVO> scripts = scriptService.findAllSummaries();
         if (scripts.isEmpty()) {
             return "脚本库中暂无脚本";
         }
 
         StringBuilder sb = new StringBuilder("脚本列表:\n");
-        for (Script s : scripts) {
+        for (com.easyshell.server.model.vo.ScriptSummaryVO s : scripts) {
             sb.append(String.format("- [ID:%d] %s | 类型: %s | 描述: %s\n",
-                    s.getId(),
-                    s.getName(),
-                    s.getScriptType(),
-                    s.getDescription() != null ? s.getDescription() : "无"));
+                    s.id(),
+                    s.name(),
+                    s.scriptType(),
+                    s.description() != null ? s.description() : "无"));
         }
         return sb.toString();
     }

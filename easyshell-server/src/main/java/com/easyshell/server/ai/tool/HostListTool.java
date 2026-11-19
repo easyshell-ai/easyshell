@@ -47,7 +47,8 @@ public class HostListTool {
     @Tool(description = "获取所有主机列表，包含主机名、IP、操作系统、状态、CPU/内存/磁盘使用率等信息")
     public String listHosts() {
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝查询。";
-        List<Agent> agents = agentRepository.findAll().stream().filter(a -> canView(a.getId())).toList();
+        var visibleIds = hostAclService.activeAgentIds(currentUserId);
+        List<Agent> agents = agentRepository.findAllById(visibleIds);
         if (agents.isEmpty()) {
             return "当前没有已注册的主机";
         }

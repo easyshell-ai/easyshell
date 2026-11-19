@@ -17,6 +17,8 @@ public interface ClusterService {
 
     List<ClusterVO> findAll();
 
+    boolean existsByName(String name);
+
     ClusterDetailVO getDetail(Long id);
 
     void addAgents(Long clusterId, List<String> agentIds);

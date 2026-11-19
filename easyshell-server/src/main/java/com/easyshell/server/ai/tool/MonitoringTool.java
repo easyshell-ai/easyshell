@@ -43,7 +43,8 @@ public class MonitoringTool {
     @Tool(description = "获取平台总览统计数据，包括主机总数、在线/离线数量、平均 CPU 和内存使用率等")
     public String getDashboardStats() {
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝查询。";
-        List<Agent> allAgents = agentRepository.findAll().stream().filter(a -> canView(a.getId())).toList();
+        var visibleIds = hostAclService.activeAgentIds(currentUserId);
+        List<Agent> allAgents = agentRepository.findAllById(visibleIds);
         if (allAgents.isEmpty()) {
             return "当前没有注册任何主机";
         }

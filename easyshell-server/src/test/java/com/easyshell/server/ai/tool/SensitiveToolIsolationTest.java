@@ -27,7 +27,9 @@ class SensitiveToolIsolationTest {
         ScriptRepository scripts = mock(ScriptRepository.class);
         Script secret = new Script(); secret.setId(1L); secret.setName("secret"); secret.setContent("secret-content"); secret.setIsPublic(false); secret.setCreatedBy(2L);
         Script own = new Script(); own.setId(2L); own.setName("own"); own.setIsPublic(false); own.setCreatedBy(1L);
-        when(service.findAll()).thenReturn(List.of(secret, own));
+        when(service.findAllSummaries()).thenReturn(List.of(
+                new com.easyshell.server.model.vo.ScriptSummaryVO(1L, "secret", null, "shell", false, false, 1, null),
+                new com.easyshell.server.model.vo.ScriptSummaryVO(2L, "own", null, "shell", false, false, 1, null)));
         when(scripts.findById(1L)).thenReturn(Optional.of(secret));
         User actor = new User(); actor.setId(1L); actor.setRole("operator");
         when(users.findById(1L)).thenReturn(Optional.of(actor));
@@ -86,8 +88,8 @@ class SensitiveToolIsolationTest {
         UserRepository users = mock(UserRepository.class);
         Agent visible = new Agent(); visible.setId("visible"); visible.setHostname("visible-host"); visible.setStatus(1);
         Agent hidden = new Agent(); hidden.setId("hidden"); hidden.setHostname("hidden-host");
-        when(agents.findAll()).thenReturn(List.of(visible, hidden));
-        when(acl.allowed(1L, "visible", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.activeAgentIds(1L)).thenReturn(java.util.Set.of("visible"));
+        when(agents.findAllById(java.util.Set.of("visible"))).thenReturn(List.of(visible));
         HostListTool list = new HostListTool(agents, agentTags, tags, acl, users);
         assertThat(list.listHosts()).contains("拒绝");
         assertThat(list.forUser(1L, null).listHosts()).contains("visible-host").doesNotContain("hidden-host");
