@@ -15,6 +15,16 @@ public class CommandRiskEngine {
 
     private final AgenticConfigService configService;
     private RiskBuiltinProperties builtinProperties = new RiskBuiltinProperties();
+    private volatile CachedBuiltins cachedBuiltins;
+    private final java.util.concurrent.ConcurrentHashMap<String, Pattern> compiledPatterns = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record CachedBuiltins(RiskBuiltinProperties source, Set<String> banned, Set<String> high,
+                                  Set<String> low, Set<String> lowCompound) { }
+
+    private static final Pattern WGET_PIPE_SHELL = Pattern.compile("(?is).*wget .*\\|.*sh.*");
+    private static final Pattern CURL_PIPE_SHELL = Pattern.compile("(?is).*curl .*\\|.*sh.*");
+    private static final Pattern WGET_TO_SHELL = Pattern.compile("(?is).*wget\\s+\\S+\\s*\\|\\s*sh.*");
+    private static final Pattern CURL_TO_SHELL = Pattern.compile("(?is).*curl\\s+\\S+\\s*\\|\\s*sh.*");
 
     @org.springframework.beans.factory.annotation.Autowired
     public CommandRiskEngine(AgenticConfigService configService) {
@@ -28,7 +38,10 @@ public class CommandRiskEngine {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setBuiltinProperties(RiskBuiltinProperties builtinProperties) {
-        if (builtinProperties != null) this.builtinProperties = builtinProperties;
+        if (builtinProperties != null) {
+            this.builtinProperties = builtinProperties;
+            this.cachedBuiltins = null;
+        }
     }
 
     private static final Set<String> FALLBACK_LOW_COMMANDS = Set.of(
@@ -256,10 +269,8 @@ public class CommandRiskEngine {
             }
         }
 
-        for (String pattern : List.of("wget .* \\| .*sh", "curl .* \\| .*sh")) {
-            if (trimmed.matches(".*" + pattern + ".*")) {
-                return RiskLevel.BANNED;
-            }
+        if (WGET_PIPE_SHELL.matcher(trimmed).matches() || CURL_PIPE_SHELL.matcher(trimmed).matches()) {
+            return RiskLevel.BANNED;
         }
 
         // Apply the same write-redirection and substitution guard to bare commands as
@@ -833,10 +844,10 @@ public class CommandRiskEngine {
             }
         }
 
-        if (scriptContent.matches("(?s).*wget\\s+\\S+\\s*\\|\\s*sh.*")) {
+        if (WGET_TO_SHELL.matcher(scriptContent).matches()) {
             matches.add("wget ... | sh");
         }
-        if (scriptContent.matches("(?s).*curl\\s+\\S+\\s*\\|\\s*sh.*")) {
+        if (CURL_TO_SHELL.matcher(scriptContent).matches()) {
             matches.add("curl ... | sh");
         }
 
@@ -905,7 +916,9 @@ public class CommandRiskEngine {
         String lowerPattern = pattern.toLowerCase();
         if (!pattern.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            return Pattern.compile("(?i)\\b" + Pattern.quote(lowerPattern) + "\\b").matcher(lowerCmd).find();
+            Pattern compiled = compiledPatterns.computeIfAbsent("w:" + lowerPattern,
+                    value -> Pattern.compile("(?i)\\b" + Pattern.quote(value) + "\\b"));
+            return compiled.matcher(lowerCmd).find();
         }
         // Multi-word pattern: substring matching is safe (specific enough)
         return lowerCmd.contains(lowerPattern);
@@ -918,7 +931,9 @@ public class CommandRiskEngine {
     private boolean matchesPatternInScript(String scriptLower, String patternLower) {
         if (!patternLower.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            return Pattern.compile("\\b" + Pattern.quote(patternLower) + "\\b").matcher(scriptLower).find();
+            Pattern compiled = compiledPatterns.computeIfAbsent("s:" + patternLower,
+                    value -> Pattern.compile("\\b" + Pattern.quote(value) + "\\b"));
+            return compiled.matcher(scriptLower).find();
         }
         // Multi-word pattern: substring matching
         return scriptLower.contains(patternLower);
@@ -934,21 +949,25 @@ public class CommandRiskEngine {
         };
     }
 
-    private Set<String> builtinBannedPatterns() {
-        return builtinConfigured(builtinProperties.getBannedCommands()) ? Set.copyOf(clean(builtinProperties.getBannedCommands())) : FALLBACK_BANNED_PATTERNS;
+    private CachedBuiltins builtins() {
+        CachedBuiltins cached = cachedBuiltins;
+        if (cached != null && cached.source() == builtinProperties) return cached;
+        CachedBuiltins built = new CachedBuiltins(builtinProperties,
+                builtinConfigured(builtinProperties.getBannedCommands()) ? Set.copyOf(clean(builtinProperties.getBannedCommands())) : FALLBACK_BANNED_PATTERNS,
+                builtinConfigured(builtinProperties.getHighCommands()) ? Set.copyOf(clean(builtinProperties.getHighCommands())) : FALLBACK_HIGH_COMMANDS,
+                builtinConfigured(builtinProperties.getLowCommands()) ? Set.copyOf(clean(builtinProperties.getLowCommands())) : FALLBACK_LOW_COMMANDS,
+                builtinConfigured(builtinProperties.getLowCompoundCommands()) ? Set.copyOf(clean(builtinProperties.getLowCompoundCommands())) : FALLBACK_LOW_COMPOUND_COMMANDS);
+        cachedBuiltins = built;
+        return built;
     }
 
-    private Set<String> builtinHighCommands() {
-        return builtinConfigured(builtinProperties.getHighCommands()) ? Set.copyOf(clean(builtinProperties.getHighCommands())) : FALLBACK_HIGH_COMMANDS;
-    }
+    private Set<String> builtinBannedPatterns() { return builtins().banned(); }
 
-    private Set<String> builtinLowCommands() {
-        return builtinConfigured(builtinProperties.getLowCommands()) ? Set.copyOf(clean(builtinProperties.getLowCommands())) : FALLBACK_LOW_COMMANDS;
-    }
+    private Set<String> builtinHighCommands() { return builtins().high(); }
 
-    private Set<String> builtinLowCompoundCommands() {
-        return builtinConfigured(builtinProperties.getLowCompoundCommands()) ? Set.copyOf(clean(builtinProperties.getLowCompoundCommands())) : FALLBACK_LOW_COMPOUND_COMMANDS;
-    }
+    private Set<String> builtinLowCommands() { return builtins().low(); }
+
+    private Set<String> builtinLowCompoundCommands() { return builtins().lowCompound(); }
 
     private boolean builtinConfigured(List<String> values) {
         return values != null && values.stream().anyMatch(value -> value != null && !value.isBlank());
