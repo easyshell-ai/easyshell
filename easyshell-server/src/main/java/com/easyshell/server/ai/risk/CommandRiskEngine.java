@@ -14,16 +14,21 @@ import java.util.regex.Pattern;
 public class CommandRiskEngine {
 
     private final AgenticConfigService configService;
-    private final RiskBuiltinProperties builtinProperties;
-
-    public CommandRiskEngine(AgenticConfigService configService) {
-        this(configService, new RiskBuiltinProperties());
-    }
+    private RiskBuiltinProperties builtinProperties = new RiskBuiltinProperties();
 
     @org.springframework.beans.factory.annotation.Autowired
+    public CommandRiskEngine(AgenticConfigService configService) {
+        this.configService = configService;
+    }
+
     public CommandRiskEngine(AgenticConfigService configService, RiskBuiltinProperties builtinProperties) {
         this.configService = configService;
         this.builtinProperties = builtinProperties == null ? new RiskBuiltinProperties() : builtinProperties;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBuiltinProperties(RiskBuiltinProperties builtinProperties) {
+        if (builtinProperties != null) this.builtinProperties = builtinProperties;
     }
 
     private static final Set<String> FALLBACK_LOW_COMMANDS = Set.of(
