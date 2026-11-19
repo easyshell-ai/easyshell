@@ -170,11 +170,41 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         String agentId = extractAgentId(session);
         if (agentId == null) return;
         try {
+            String type = objectMapper.readTree(message.getPayload()).path("type").asText("");
+            Connection connection = connections.get(session);
+            // Data-plane frames for a bound connection do not change identity or job state.
+            // They still require a live in-memory connection; log/result keep the DB fence.
+            if (connection != null && connection.kind() == WebSocketAuthInterceptor.AgentAuthKind.BOUND
+                    && isDataPlaneType(type)) {
+                if (validSessionInMemory(session, agentId)) processMessage(session, message, agentId);
+                else closeRejected(session);
+                return;
+            }
             connectionFence.withIdentity(agentId, identity -> {
                 if (validSessionLocked(session, agentId, identity)) processMessage(session, message, agentId);
                 return null;
             });
         } catch (Exception failure) { closeRejected(session); }
+    }
+
+    private static boolean isDataPlaneType(String type) {
+        return type.startsWith("terminal_") || type.startsWith("file_");
+    }
+
+    private boolean validSessionInMemory(WebSocketSession session, String agentId) {
+        Connection connection = connections.get(session);
+        if (connection == null || !session.isOpen() || agentSessions.get(agentId) != session
+                || !connection.expiry().isAfter(Instant.now())) return false;
+        Object authenticatedId = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_AGENT_ID);
+        Object kind = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND);
+        if (!agentId.equals(authenticatedId) || kind != connection.kind()) return false;
+        if (connection.kind() == WebSocketAuthInterceptor.AgentAuthKind.BOUND) {
+            Object attribute = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_BOUND_AGENT);
+            return attribute instanceof WebSocketAuthInterceptor.BoundAgent bound
+                    && bound.agentId().equals(agentId) && bound.generation() == connection.generation()
+                    && bound.expiresAt() != null && bound.expiresAt().equals(connection.expiry());
+        }
+        return false;
     }
 
     private void processMessage(WebSocketSession session, TextMessage message, String agentId) {
