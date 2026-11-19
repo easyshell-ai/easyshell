@@ -2,7 +2,6 @@ package executor
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -16,25 +15,6 @@ type Executor struct{}
 
 func New() *Executor {
 	return &Executor{}
-}
-
-func (e *Executor) Execute(ctx context.Context, script string) (output string, exitCode int, err error) {
-	slog.Info("executing script", "length", len(script))
-
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err = cmd.Run()
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			return stdout.String() + stderr.String(), exitErr.ExitCode(), nil
-		}
-		return "", -1, err
-	}
-
-	return stdout.String() + stderr.String(), 0, nil
 }
 
 func (e *Executor) ExecuteWithCallback(ctx context.Context, script string, onLog LogCallback) (exitCode int, err error) {
