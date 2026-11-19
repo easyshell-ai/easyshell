@@ -32,14 +32,13 @@ class AgentStatusMonitorTest {
             callback.accept(mock(TransactionStatus.class));
             return null;
         }).when(transactions).executeWithoutResult(any());
-        when(agents.findByStatus(2)).thenReturn(List.of());
     }
 
     @Test
     void staleScannedAgentDoesNotOverwriteRecreatedHost() {
         Agent stale = agent(1, LocalDateTime.now().minusMinutes(5));
         Agent recreated = agent(1, LocalDateTime.now());
-        when(agents.findByStatus(1)).thenReturn(List.of(stale));
+        when(agents.findStatusCandidates(any())).thenReturn(List.of("a"));
         when(agents.findById("a")).thenReturn(Optional.of(recreated));
         monitor.checkAgentStatus();
         var order = inOrder(identities, agents);
@@ -50,7 +49,7 @@ class AgentStatusMonitorTest {
 
     @Test
     void deletedAgentIsNotRecreated() {
-        when(agents.findByStatus(1)).thenReturn(List.of(agent(1, LocalDateTime.now().minusMinutes(5))));
+        when(agents.findStatusCandidates(any())).thenReturn(List.of("a"));
         when(agents.findById("a")).thenReturn(Optional.empty());
         monitor.checkAgentStatus();
         verify(agents, never()).save(any());
@@ -59,7 +58,7 @@ class AgentStatusMonitorTest {
     @Test
     void currentStaleAgentIsMarkedOfflineUnderLock() {
         Agent current = agent(1, LocalDateTime.now().minusMinutes(5));
-        when(agents.findByStatus(1)).thenReturn(List.of(current));
+        when(agents.findStatusCandidates(any())).thenReturn(List.of("a"));
         when(agents.findById("a")).thenReturn(Optional.of(current));
         monitor.checkAgentStatus();
         org.junit.jupiter.api.Assertions.assertEquals(0, current.getStatus());
@@ -67,6 +66,13 @@ class AgentStatusMonitorTest {
         order.verify(identities).lock("a");
         order.verify(agents).findById("a");
         order.verify(agents).save(current);
+    }
+
+    @Test
+    void healthyHeartbeatIsNotScannedOrLocked() {
+        when(agents.findStatusCandidates(any())).thenReturn(List.of());
+        monitor.checkAgentStatus();
+        verifyNoInteractions(identities);
     }
 
     private Agent agent(int status, LocalDateTime heartbeat) {

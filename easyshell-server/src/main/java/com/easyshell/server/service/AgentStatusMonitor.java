@@ -33,9 +33,8 @@ public class AgentStatusMonitor {
     public void checkAgentStatus() {
         // Scanned entities are only candidates. Never save them after acquiring the lock:
         // deletion, re-registration or a heartbeat may have occurred in the meantime.
-        List<String> candidates = java.util.stream.Stream.concat(
-                        agentRepository.findByStatus(1).stream(), agentRepository.findByStatus(2).stream())
-                .map(Agent::getId).distinct().toList();
+        List<String> candidates = agentRepository.findStatusCandidates(
+                LocalDateTime.now().minusSeconds(UNSTABLE_THRESHOLD_SECONDS));
         for (String id : candidates) {
             transactionTemplate.executeWithoutResult(status -> updateCurrentStatus(id));
         }
