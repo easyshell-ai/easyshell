@@ -66,6 +66,15 @@ public class TaskServiceImpl implements TaskService {
 
     private static final String NEWLINE = "\n";
     private static final int DEFAULT_TASK_TIMEOUT_SECONDS = 3600;
+    private final java.util.concurrent.ExecutorService dispatchExecutor = new java.util.concurrent.ThreadPoolExecutor(
+            8, 16, 30, java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(1024),
+            runnable -> {
+                Thread thread = new Thread(runnable, "task-dispatch-after-commit");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
 
     private final TaskRepository taskRepository;
     private final JobRepository jobRepository;
@@ -421,9 +430,9 @@ public class TaskServiceImpl implements TaskService {
                             task.getId(), postCommitDispatches.size());
                     for (Runnable dispatch : postCommitDispatches) {
                         try {
-                            dispatch.run();
+                            dispatchExecutor.execute(dispatch);
                         } catch (Exception e) {
-                            log.error("Failed to dispatch job after commit: {}", e.getMessage(), e);
+                            log.error("Failed to queue job dispatch after commit: {}", e.getMessage(), e);
                         }
                     }
                 }
@@ -588,5 +597,18 @@ public class TaskServiceImpl implements TaskService {
         if (sendLedger == null) throw new BusinessException(503, "Job send protocol unavailable");
         for (Job job : runningJobs) sendLedger.unknown(job.getId());
         for (Job job : pendingJobs) sendLedger.unknown(job.getId());
+    }
+
+    @jakarta.annotation.PreDestroy
+    public void stopDispatchExecutor() {
+        dispatchExecutor.shutdown();
+        try {
+            if (!dispatchExecutor.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                dispatchExecutor.shutdownNow();
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            dispatchExecutor.shutdownNow();
+        }
     }
 }

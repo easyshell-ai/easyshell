@@ -327,14 +327,16 @@ class TaskServiceImplConcurrencyTest {
         // 不抛异常：post-commit 里即便没有活动事务，状态也必须正确落库
         Task created = taskService.createAndDispatch(request, 1L);
 
-        Task reloaded = taskRepository.findById(created.getId()).orElseThrow();
-        List<Job> reloadedJobs = jobRepository.findByTaskId(created.getId());
-        assertThat(reloadedJobs).hasSize(1);
-        assertThat(reloadedJobs.get(0).getStatus()).isEqualTo(3);
-        assertThat(reloaded.getFailedCount()).isEqualTo(1);
-        assertThat(reloaded.getSuccessCount()).isZero();
-        assertThat(reloaded.getStatus()).isEqualTo(4);
-        assertThat(reloaded.getFinishedAt()).isNotNull();
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> {
+            Task reloaded = taskRepository.findById(created.getId()).orElseThrow();
+            List<Job> reloadedJobs = jobRepository.findByTaskId(created.getId());
+            assertThat(reloadedJobs).hasSize(1);
+            assertThat(reloadedJobs.get(0).getStatus()).isEqualTo(3);
+            assertThat(reloaded.getFailedCount()).isEqualTo(1);
+            assertThat(reloaded.getSuccessCount()).isZero();
+            assertThat(reloaded.getStatus()).isEqualTo(4);
+            assertThat(reloaded.getFinishedAt()).isNotNull();
+        });
     }
 
     @Test
@@ -358,22 +360,24 @@ class TaskServiceImplConcurrencyTest {
         Task created = taskService.createAndDispatch(request, 1L);
 
         // post-commit 之后：掉线的 job 已终态，任务只累加了一次失败，仍在 running
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> {
+            List<Job> jobsAfterDispatch = jobRepository.findByTaskId(created.getId());
+            assertThat(jobsAfterDispatch).hasSize(2);
+            Job failedJob = jobsAfterDispatch.stream()
+                    .filter(j -> "agent-dispatch-drop2".equals(j.getAgentId()))
+                    .findFirst().orElseThrow();
+            assertThat(failedJob.getStatus()).isEqualTo(3);
+            Task afterDispatch = taskRepository.findById(created.getId()).orElseThrow();
+            assertThat(afterDispatch.getFailedCount()).isEqualTo(1);
+            assertThat(afterDispatch.getSuccessCount()).isZero();
+            assertThat(afterDispatch.getStatus()).isEqualTo(1);
+            assertThat(afterDispatch.getFinishedAt()).isNull();
+        });
         List<Job> jobsAfterDispatch = jobRepository.findByTaskId(created.getId());
-        assertThat(jobsAfterDispatch).hasSize(2);
-        Job failedJob = jobsAfterDispatch.stream()
-                .filter(j -> "agent-dispatch-drop2".equals(j.getAgentId()))
-                .findFirst().orElseThrow();
         Job pendingJob = jobsAfterDispatch.stream()
                 .filter(j -> "agent-dispatch-ok".equals(j.getAgentId()))
                 .findFirst().orElseThrow();
-        assertThat(failedJob.getStatus()).isEqualTo(3);
         assertThat(pendingJob.getStatus()).isZero();
-
-        Task afterDispatch = taskRepository.findById(created.getId()).orElseThrow();
-        assertThat(afterDispatch.getFailedCount()).isEqualTo(1);
-        assertThat(afterDispatch.getSuccessCount()).isZero();
-        assertThat(afterDispatch.getStatus()).isEqualTo(1);
-        assertThat(afterDispatch.getFinishedAt()).isNull();
 
         // 剩下的 job 正常回传成功后，任务必须能收敛（post-commit 的累加没有把任务写坏）
         acceptedResult(

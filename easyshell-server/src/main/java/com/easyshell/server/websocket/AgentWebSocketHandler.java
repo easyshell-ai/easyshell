@@ -40,6 +40,15 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         this.connectionFence = connectionFence;
         this.sendLedger = sendLedger;
     }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMetrics(io.micrometer.core.instrument.MeterRegistry registry) {
+        io.micrometer.core.instrument.Gauge.builder("easyshell.agent.socket.writers.active", socketWriters,
+                java.util.concurrent.ThreadPoolExecutor::getActiveCount).register(registry);
+        io.micrometer.core.instrument.Gauge.builder("easyshell.agent.socket.writers.queued", socketWriters,
+                pool -> pool.getQueue().size()).register(registry);
+        rejectedDispatches = registry.counter("easyshell.agent.socket.writers.rejected");
+    }
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMap<>();
@@ -49,11 +58,14 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     private TerminalWebSocketHandler terminalHandler;
     private FileProxyService fileProxyService;
     // The worker owns the WHOLE fence until the actual blocking write exits. Caller timeout
-    // is not cancellation or proof of transport termination. No queue, at most four workers.
-    private final java.util.concurrent.ExecutorService socketWriters = new java.util.concurrent.ThreadPoolExecutor(
-            0, 4, 30, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.SynchronousQueue<>(),
+    // is not cancellation or proof of transport termination. A bounded queue absorbs bursts
+    // without turning every saturation into UNKNOWN.
+    private final java.util.concurrent.ThreadPoolExecutor socketWriters = new java.util.concurrent.ThreadPoolExecutor(
+            4, 16, 30, java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(256),
             runnable -> { Thread thread = new Thread(runnable, "agent-socket-writer"); thread.setDaemon(true); return thread; },
             new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    private io.micrometer.core.instrument.Counter rejectedDispatches;
     private static final long SEND_TIMEOUT_SECONDS = 5;
     static final long BLOCKING_SEND_TIMEOUT_MILLIS = 4000;
     static final String BLOCKING_SEND_TIMEOUT_PROPERTY = "org.apache.tomcat.websocket.BLOCKING_SEND_TIMEOUT";
@@ -249,11 +261,18 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
             var send = socketWriters.submit(() -> dispatchFenced(agentId, job, scriptContent, timeoutSeconds,
                     expectedGeneration, boundRequired, deadline));
             return send.get(SEND_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            deadline.expire();
+            if (rejectedDispatches != null) rejectedDispatches.increment();
+            // The worker never started, so there is no send attempt. Only a concurrent duplicate
+            // dispatch could already own this job; TaskServiceImpl submits each job once.
+            boolean alreadyAttempted = sendLedger != null && sendLedger.hasAttempt(job.getId());
+            return alreadyAttempted ? DispatchOutcome.UNKNOWN : DispatchOutcome.NOT_SENT;
         } catch (Exception failure) {
             deadline.expire();
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             // Never cancel: an interrupt-ignoring transport must keep its identity DB lock.
-            // Rejection is conservative too: an earlier call may already own this same job.
+            // A timeout means the write may still be in flight, so it stays UNKNOWN.
             return DispatchOutcome.UNKNOWN;
         }
     }
