@@ -79,14 +79,14 @@ class FinalWorkspaceHttpTest {
         int sessions=jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_session",Integer.class);
         int messages=jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_message",Integer.class);
         int submissions=jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_submission",Integer.class);
-        for(String path:List.of("/api/v1/ai/chat","/api/v1/ai/chat/stream")) {
-            var response=request(HttpMethod.POST,path,Map.of("message","must not execute"),null);
-            assertThat(response.getStatusCode()).as(path).isEqualTo(HttpStatus.CONFLICT);
-            assertThat(response.getBody().path("message").asText()).isEqualTo("USE_RUN_SUBMISSION");
-            assertThat(response.getBody().path("code").asInt()).isEqualTo(409);
-            assertThat(response.getHeaders().getContentType()).isNotNull();
-            assertThat(response.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
-        }
+        var removed=request(HttpMethod.POST,"/api/v1/ai/chat",Map.of("message","must not execute"),null);
+        assertThat(removed.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        var rejected=request(HttpMethod.POST,"/api/v1/ai/chat/stream",Map.of("message","must not execute"),null);
+        assertThat(rejected.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(rejected.getBody().path("message").asText()).isEqualTo("USE_RUN_SUBMISSION");
+        assertThat(rejected.getBody().path("code").asInt()).isEqualTo(409);
+        assertThat(rejected.getHeaders().getContentType()).isNotNull();
+        assertThat(rejected.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_session",Integer.class)).isEqualTo(sessions);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_message",Integer.class)).isEqualTo(messages);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_submission",Integer.class)).isEqualTo(submissions);
