@@ -64,8 +64,12 @@ public class ToolSetSelector {
                     "triggerScheduledTask"
             )),
             Map.entry(TaskType.GENERAL, Set.of(
-                    "listHosts", "listHostsByStatus",
-                    "listRecentTasks", "listScripts", "listClusters",
+                    "listHosts", "listHostsByStatus", "getHostTags",
+                    "listRecentTasks", "listScripts", "listClusters", "getClusterDetail",
+                    "requestAddClusterMembers", "requestRemoveClusterMember",
+                    "requestCreateCluster", "requestUpdateCluster", "requestDeleteCluster",
+                    "addHost", "requestRemoveHost",
+                    "requestAddHostTag", "requestRemoveHostTag", "requestCreateScript",
                     "getDashboardStats",
                     "executeScript", "createTask", "getTaskDetail",
                     "createScript", "detectSoftware",

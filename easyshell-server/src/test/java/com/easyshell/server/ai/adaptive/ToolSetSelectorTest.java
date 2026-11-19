@@ -140,6 +140,38 @@ class ToolSetSelectorTest {
     }
 
     @Test
+    void generalTaskKeepsClusterMutationsButQueryStaysReadOnly() {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        ToolCallback[] callbacks = {
+                mockTool("listHosts"), mockTool("getClusterDetail"),
+                mockTool("requestAddClusterMembers"), mockTool("requestDeleteCluster")
+        };
+        assertThat(selector.selectTools(TaskType.GENERAL, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("getClusterDetail", "requestAddClusterMembers", "requestDeleteCluster");
+        assertThat(selector.selectTools(TaskType.QUERY, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("getClusterDetail")
+                .doesNotContain("requestAddClusterMembers", "requestDeleteCluster");
+    }
+
+    @Test
+    void generalTaskKeepsHostAndScriptMutationsButQueryStaysReadOnly() {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        ToolCallback[] callbacks = {
+                mockTool("listHosts"), mockTool("addHost"), mockTool("requestRemoveHost"),
+                mockTool("requestAddHostTag"), mockTool("requestCreateScript")
+        };
+        assertThat(selector.selectTools(TaskType.GENERAL, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("addHost", "requestRemoveHost", "requestAddHostTag", "requestCreateScript");
+        assertThat(selector.selectTools(TaskType.QUERY, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("listHosts")
+                .doesNotContain("addHost", "requestRemoveHost", "requestAddHostTag", "requestCreateScript");
+    }
+
+    @Test
     void monitorTask_filtersToMonitorWhitelist() {
         when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
         ToolCallback[] result = selector.selectTools(TaskType.MONITOR, allTools());

@@ -18,6 +18,7 @@ export interface SidebarSessionGroup {
   onSelect?: () => void;
   active?: boolean;
   disabled?: boolean;
+  onNewChat?: () => void;
 }
 
 interface ChatSidebarProps {
@@ -107,8 +108,10 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const limited = (key: string, list: AiChatSession[]) => {
     const currentIndex = currentSessionId ? list.findIndex(session => session.id === currentSessionId) : -1;
     const limit = Math.max(limits[key] ?? DEFAULT_SESSION_LIMIT, currentIndex + 1);
-    return { visible: list.slice(0, limit), hasMore: list.length > limit };
+    return { visible: list.slice(0, limit), hasMore: list.length > limit,
+      expanded: (limits[key] ?? DEFAULT_SESSION_LIMIT) > DEFAULT_SESSION_LIMIT };
   };
+  const showLess = (key: string) => setLimits(previous => ({ ...previous, [key]: DEFAULT_SESSION_LIMIT }));
   const exportSession = async (session: AiChatSession, includeChildren: boolean) => {
     try {
       await exportSessionMarkdown(session.id, includeChildren);
@@ -149,8 +152,10 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     return status ? status.active === true : runningSessionIds.includes(session.id);
   };
   // Children stay reachable from the transcript's child panel, never as ordinary project roots.
-  const visibleRecentSessions = recentSessions;
-  const runningSessions = activeRoots.filter(isRunning);
+  // Project sessions stay under their project; only global sessions use the cross-cutting
+  // running/recent sections so a project conversation never disappears from its folder.
+  const visibleRecentSessions = recentSessions.filter(session => session.workspaceClusterId == null);
+  const runningSessions = activeRoots.filter(isRunning).filter(session => session.workspaceClusterId == null);
   const runningSet = new Set(runningSessions.map(session => session.id));
   const idleRecentSessions = visibleRecentSessions.filter(session => !isRunning(session));
   const recentPage = limited('recent', idleRecentSessions);
@@ -205,7 +210,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   };
   const sessionGroups = (groups ?? [{ key: 'global', title: t('workspace.globalSessions'), sessions: roots }])
     .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt
-      && !recentSet.has(session.id) && !runningSet.has(session.id)) }));
+      && (group.key !== 'global' || (!recentSet.has(session.id) && !runningSet.has(session.id)))) }));
   const allProjects = sessionGroups.filter(group => group.key !== 'global');
   const projects = allProjects.map(group => ({ ...group, filtered: group.sessions }))
     .filter(group => group.filtered.length > 0 || !!group.onSelect);
@@ -216,17 +221,25 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const filtered = group.filtered ?? group.sessions;
     const page = limited(group.key, filtered);
     return <section key={group.key} className="workspace-project" aria-label={group.title}>
-      {group.onSelect && <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
-        style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
-        <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
-      </button>}
+      {group.onSelect && <div className="workspace-project-heading">
+        <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
+          style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
+          <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
+        </button>
+        {group.onNewChat && <Tooltip title={t('workspace.newChatInProject', { defaultValue: '在此项目新建会话' })}>
+          <Button type="text" size="small" icon={<PlusOutlined />} aria-label={t('workspace.newChatInProject', { defaultValue: '在此项目新建会话' })}
+            onClick={group.onNewChat} />
+        </Tooltip>}
+      </div>}
       {!group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
       <div className="workspace-project-sessions">
         {page.visible.map(session => renderSession(session))}
         {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, [group.key]: (prev[group.key] ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
           {t('workspace.loadMore')}
         </Button>}
-
+        {page.expanded && <Button type="link" size="small" onClick={() => showLess(group.key)}>
+          {t('workspace.showLess', { defaultValue: '收起' })}
+        </Button>}
       </div>
     </section>;
   };
@@ -266,6 +279,9 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
             {recentPage.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, recent: (prev.recent ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
               {t('workspace.loadMore')}
             </Button>}
+            {recentPage.expanded && <Button type="link" size="small" onClick={() => showLess('recent')}>
+              {t('workspace.showLess', { defaultValue: '收起' })}
+            </Button>}
           </div>}
         </section>}
         {(projects.length > 0 || !!children) && <section className="workspace-sidebar-section" aria-label={t('workspace.projects', { defaultValue: '项目' })}>
@@ -298,6 +314,9 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
               {globalPage.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, global: (prev.global ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
                 {t('workspace.loadMore')}
               </Button>}
+              {globalPage.expanded && <Button type="link" size="small" onClick={() => showLess('global')}>
+                {t('workspace.showLess', { defaultValue: '收起' })}
+              </Button>}
               {globalFiltered.length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
                 {t('chat.noConversations')}
               </div>}
@@ -313,6 +332,9 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
               {page.visible.map(session => renderSession(session, true))}
               {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, archived: (prev.archived ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
                 {t('workspace.loadMore')}
+              </Button>}
+              {page.expanded && <Button type="link" size="small" onClick={() => showLess('archived')}>
+                {t('workspace.showLess', { defaultValue: '收起' })}
               </Button>}
             </>;
           })()}

@@ -24,6 +24,7 @@ const AiChat = lazy(() => import('../pages/ai/chat'));
 const AiScheduled = lazy(() => import('../pages/ai/scheduled'));
 const AiReports = lazy(() => import('../pages/ai/reports'));
 const AiApproval = lazy(() => import('../pages/ai/approval'));
+const AiCapabilities = lazy(() => import('../pages/ai/capabilities'));
 const WorkflowList = lazy(() => import('../pages/workflow'));
 const WorkflowEditor = lazy(() => import('../pages/workflow/editor'));
 const WorkflowVersionViewer = lazy(() => import('../pages/workflow/view'));
@@ -57,6 +58,7 @@ export {
   AiScheduled,
   AiReports,
   AiApproval,
+  AiCapabilities,
   WorkflowList,
   WorkflowEditor,
   WorkflowVersionViewer,

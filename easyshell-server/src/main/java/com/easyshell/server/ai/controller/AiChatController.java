@@ -7,6 +7,7 @@ import com.easyshell.server.ai.model.vo.AiChatResponseVO;
 import com.easyshell.server.ai.model.vo.AiChatSessionVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.PlanConfirmationManager;
+import com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.AiChatSubmissionService;
@@ -16,7 +17,6 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Task;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -31,7 +31,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/ai/chat")
-@RequiredArgsConstructor
 public class AiChatController {
 
     private static final Duration HEARTBEAT_INTERVAL = Duration.ofSeconds(20);
@@ -39,8 +38,28 @@ public class AiChatController {
     private final AiChatService aiChatService;
     private final AiExecutionService aiExecutionService;
     private final PlanConfirmationManager planConfirmationManager;
+    private final PlatformOperationConfirmationManager platformOperationConfirmationManager;
     private final AiIterationMessageRepository aiIterationMessageRepository;
     private final AiChatSubmissionService aiChatSubmissionService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService,
+                            PlanConfirmationManager planConfirmationManager,
+                            PlatformOperationConfirmationManager platformOperationConfirmationManager,
+                            AiIterationMessageRepository iterations, AiChatSubmissionService submissions) {
+        this.aiChatService = aiChatService;
+        this.aiExecutionService = aiExecutionService;
+        this.planConfirmationManager = planConfirmationManager;
+        this.platformOperationConfirmationManager = platformOperationConfirmationManager;
+        this.aiIterationMessageRepository = iterations;
+        this.aiChatSubmissionService = submissions;
+    }
+
+    public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService, PlanConfirmationManager planConfirmationManager,
+                            AiIterationMessageRepository iterations, AiChatSubmissionService submissions) {
+        this(aiChatService, aiExecutionService, planConfirmationManager,
+                new PlatformOperationConfirmationManager(null), iterations, submissions);
+    }
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.core.env.Environment environment = new org.springframework.core.env.StandardEnvironment();
 
@@ -256,6 +275,24 @@ public class AiChatController {
     }
 
     public record PlanDecisionRequest(String planId) {}
+
+    @PostMapping("/sessions/{sessionId}/platform-operations/{operationId}/confirm")
+    public R<Void> confirmPlatformOperation(@PathVariable String sessionId, @PathVariable String operationId, Authentication auth, HttpServletRequest request) {
+        Long actor = (Long) auth.getPrincipal();
+        aiChatService.requireSessionRunnable(sessionId, actor);
+        if (!platformOperationConfirmationManager.decide(operationId, sessionId, actor, true, request.getRemoteAddr()))
+            throw new BusinessException(409, "Platform operation is no longer awaiting confirmation");
+        return R.ok();
+    }
+
+    @PostMapping("/sessions/{sessionId}/platform-operations/{operationId}/reject")
+    public R<Void> rejectPlatformOperation(@PathVariable String sessionId, @PathVariable String operationId, Authentication auth, HttpServletRequest request) {
+        Long actor = (Long) auth.getPrincipal();
+        aiChatService.requireSessionRunnable(sessionId, actor);
+        if (!platformOperationConfirmationManager.decide(operationId, sessionId, actor, false, request.getRemoteAddr()))
+            throw new BusinessException(409, "Platform operation is no longer awaiting confirmation");
+        return R.ok();
+    }
 
     private void requirePlanId(PlanDecisionRequest body) {
         if (body == null || body.planId() == null || body.planId().isBlank()) {

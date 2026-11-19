@@ -329,11 +329,15 @@
     "searchFailed": "搜索暂不可用",
     "recentUpdate": "最近有更新",
     "loadMore": "加载更多",
+    "showLess": "收起",
+    "newChatInProject": "在此项目新建会话",
+    "approvalsTab": "审批",
+    "commandsTab": "命令",
     "allSessions": "全部会话",
     "liveShell": "执行中的 Shell",
     "noLiveShell": "暂无执行中的 Shell",
     "shellNoCommand": "该工具没有可展示的 shell 命令",
-    "viewSessionProcess": "查看会话过程",
+    "viewSessionProcess": "执行过程",
     "resizeSidebar": "调整侧栏宽度",
     "resizeInfo": "调整信息栏宽度",
     "toolExecutions": "工具执行",
@@ -396,6 +400,19 @@
     "frozenIntent": "请审阅本次固定执行内容",
     "confirmationTargets": "目标 / 代次",
     "confirmationExpiry": "确认有效期",
+    "platformOperation": {
+      "pendingAria": "待确认的平台操作",
+      "title": "确认平台操作",
+      "action": { "add": "加入集群", "remove": "移出集群", "create": "创建集群", "update": "修改集群", "delete": "删除集群", "addHost": "添加主机", "removeHost": "移除主机", "addTag": "添加主机标签", "removeTag": "移除主机标签", "createScript": "创建脚本" },
+      "risk": "该操作会改变平台配置或资源关系，可能影响后续任务与巡检。确认前不会修改平台数据。",
+      "riskDelete": "将永久删除集群及其成员关系，主机不会被卸载。此操作不可撤销，请确认目标集群。",
+      "riskAddHost": "将通过 SSH 连接目标主机并安装 Agent。请核对地址和认证方式。",
+      "riskRemoveHost": "将从平台移除主机和 Agent 记录，并清除标签与监控数据；不会远程卸载 Agent 文件。",
+      "auth": { "key": "私钥附件", "password": "SSH 密码" },
+      "recordOnly": "仅移除平台记录，不卸载远端 Agent",
+      "confirm": "确认平台操作",
+      "cancel": "取消"
+    },
     "confirmationTimeout": "执行超时",
     "resources": "资源",
     "activity": "活动",
@@ -569,6 +586,7 @@
     "workflow_approvals": "工作流审批"
   },
   "header": {
+    "ai_capabilities": "AI 能力清单",
     "help": "帮助",
     "external_link": "外部链接",
     "account_menu": "账号菜单：{{username}}",
@@ -588,6 +606,23 @@
     "website": "官方网站",
     "docs": "帮助文档",
     "discord": "Discord 社区"
+  },
+  "aiCapabilities": {
+    "title": "AI 能力清单",
+    "intro": "按模块查看 AI 对话已接入的平台能力。实际工具会因对话模式和资源范围而变化。",
+    "modeNote": "只读能力用于查询；平台写操作先展示目标、变更和风险提示，经当前用户确认后执行并记录审计。Shell 执行仍使用独立的命令风险确认。",
+    "scopeNote": "资源绑定对话只提供绑定范围内的能力；Plan 模式仅查询与准备，不执行变更。",
+    "modules": {
+      "hosts": { "title": "主机与标签", "desc": "查询主机和标签；添加或移除主机标签需要平台操作确认。" },
+      "clusters": { "title": "集群", "desc": "查询集群；创建、编辑、删除集群和增删成员都须经平台操作确认。" },
+      "execution": { "title": "任务与脚本", "desc": "查询任务、管理脚本库；创建脚本需要平台操作确认，执行脚本遵循独立的命令风险确认。" },
+      "monitoring": { "title": "监控与巡检", "desc": "查询平台统计、主机指标、巡检任务与报告，必要时触发巡检。" },
+      "operations": { "title": "纳管、审计与通知", "desc": "AI 可添加主机（SSH 密码或聊天中上传的私钥）并从平台移除主机/Agent 记录，二者都需要平台操作确认；审计查询和通知发送仍使用各自既有流程。" },
+      "assistant": { "title": "AI 辅助与工作流", "desc": "知识检索、网页搜索、通用数据处理、复杂分析，以及受限的工作流草稿能力。" }
+    },
+    "items": {
+      "listHosts": "查询主机", "filterHosts": "按状态筛选", "hostTags": "查看标签 / 增删标签（需确认）", "listClusters": "查询集群", "clusterDetail": "查看集群详情", "clusterMembers": "增删集群成员（需确认）", "clusterLifecycle": "创建/编辑/删除集群（需确认）", "tasks": "查询/创建任务", "scripts": "查询脚本 / 创建脚本（需确认）", "riskConfirm": "Shell 风险确认", "metrics": "查询监控指标", "scheduledInspections": "巡检与报告", "hostProvisioning": "添加/移除主机（需确认）", "sshKey": "上传私钥认证", "audit": "查询审计", "notifications": "发送通知", "knowledge": "知识库检索", "web": "网页搜索/读取", "dataTools": "通用数据处理", "workflows": "工作流草稿/校验"
+    }
   },
   "login": {
     "title": "EasyShell",
@@ -1983,7 +2018,16 @@
         "confirmationApprove": "批准执行确认",
         "confirmationReject": "拒绝执行确认",
         "confirmationExpire": "执行确认过期",
-        "updateAgentConfig": "更新 Agent 配置"
+        "updateAgentConfig": "更新 Agent 配置",
+        "deleteHost": "删除主机",
+        "hostCredentialSaved": "保存主机 SSH 凭据",
+        "aiPlatformConfirm": "确认 AI 平台操作",
+        "aiPlatformReject": "取消 AI 平台操作",
+        "aiPlatformCreateCluster": "AI 创建集群",
+        "aiPlatformUpdateCluster": "AI 修改集群",
+        "aiPlatformDeleteCluster": "AI 删除集群",
+        "aiPlatformAddClusterMembers": "AI 添加集群成员",
+        "aiPlatformRemoveClusterMember": "AI 移除集群成员"
       },
     "filterAction": "筛选操作",
     "filterResourceType": "筛选资源类型",

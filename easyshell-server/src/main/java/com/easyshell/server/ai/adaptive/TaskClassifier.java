@@ -37,8 +37,8 @@ public class TaskClassifier {
         PATTERNS = new LinkedHashMap<>();
         // 1. EXECUTE - highest priority for action commands
         PATTERNS.put(TaskType.EXECUTE, List.of(
-                Pattern.compile("执行|运行|启动|停止|重启|安装|卸载|创建|删除|修改|清理"),
-                Pattern.compile("(?i)execute|run|start|stop|restart|install|remove|create|delete|clean|script")
+                Pattern.compile("执行|运行|启动|停止|重启|安装|卸载|创建|删除|修改|清理|加入|添加|加进|移出|移除|去掉|打上|移到|挪到|归到|放进|改成|改为|换到|调整|变更|绑定|解绑"),
+                Pattern.compile("(?i)execute|run|start|stop|restart|install|remove|create|delete|clean|script|add|move|assign|change")
         ));
         // 2. DEPLOY - deployment actions
         PATTERNS.put(TaskType.DEPLOY, List.of(

@@ -43,4 +43,11 @@ describe('attachment API contract', () => {
     expect(validateChatAttachment(new File(['x'], 'image.txt', { type: 'image/png' }))).toBe('unsupported');
     expect(validateChatAttachment(new File([], 'empty.txt'))).toBe('empty');
   });
+
+  it('accepts uploaded SSH private-key files without trusting their declared type', () => {
+    for (const name of ['deploy.pem', 'deploy.key', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa']) {
+      expect(validateChatAttachment(new File(['-----BEGIN PRIVATE KEY-----'], name,
+        { type: 'application/x-pem-file' }))).toBeUndefined();
+    }
+  });
 });

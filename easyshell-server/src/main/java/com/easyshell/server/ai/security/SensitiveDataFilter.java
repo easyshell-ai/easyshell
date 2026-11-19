@@ -52,7 +52,7 @@ public class SensitiveDataFilter {
             Pattern.compile("(AKIA[A-Z0-9]{16})", Pattern.MULTILINE),
 
             // Private keys (PEM blocks)
-            Pattern.compile("-----BEGIN\\s+(RSA\\s+)?PRIVATE\\s+KEY-----[\\s\\S]*?-----END\\s+(RSA\\s+)?PRIVATE\\s+KEY-----",
+            Pattern.compile("-----BEGIN[^\\n]*PRIVATE\\s+KEY[^\\n]*-----[\\s\\S]*?-----END[^\\n]*PRIVATE\\s+KEY[^\\n]*-----",
                     Pattern.MULTILINE),
 
             // MySQL/PostgreSQL connection strings with password

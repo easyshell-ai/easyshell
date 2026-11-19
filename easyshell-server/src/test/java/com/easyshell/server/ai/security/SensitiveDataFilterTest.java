@@ -31,6 +31,18 @@ class SensitiveDataFilterTest {
     }
 
     @Test
+    void masksRsaEcDsaOpenSshAndPkcs8PrivateKeyBlocks() {
+        for (String label : new String[]{"", "RSA ", "EC ", "DSA ", "OPENSSH "}) {
+            String key = "-----BEGIN " + label + "PRIVATE KEY-----\n"
+                    + "c2VjcmV0LWtleS1tYXRlcmlhbA==\n"
+                    + "-----END " + label + "PRIVATE KEY-----";
+            assertThat(filter.filter("before\n" + key + "\nafter"))
+                    .contains("before", "after", "***")
+                    .doesNotContain("c2VjcmV0LWtleS1tYXRlcmlhbA==");
+        }
+    }
+
+    @Test
     void ordinaryTextStillMasks() {
         assertThat(filter.filter("hello password=short world")).contains("hello", "world", "***").doesNotContain("short");
     }

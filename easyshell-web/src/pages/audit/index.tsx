@@ -23,6 +23,13 @@ const actionColorMap: Record<string, string> = {
   UPDATE_SCRIPT: 'blue',
   DELETE_SCRIPT: 'red',
   CREATE_TASK: 'green',
+  AI_PLATFORM_OPERATION_CONFIRM: 'purple',
+  AI_PLATFORM_OPERATION_REJECT: 'orange',
+  AI_PLATFORM_CREATE_CLUSTER: 'purple',
+  AI_PLATFORM_UPDATE_CLUSTER: 'purple',
+  AI_PLATFORM_DELETE_CLUSTER: 'red',
+  AI_PLATFORM_ADD_CLUSTER_MEMBERS: 'purple',
+  AI_PLATFORM_REMOVE_CLUSTER_MEMBER: 'orange',
 };
 
 const actionLabelMap: Record<string, string> = {
@@ -52,6 +59,15 @@ const actionLabelMap: Record<string, string> = {
   DISPATCH_CONFIRMATION_REJECT: 'audit.action.confirmationReject',
   DISPATCH_CONFIRMATION_EXPIRE: 'audit.action.confirmationExpire',
   UPDATE_AGENT_CONFIG: 'audit.action.updateAgentConfig',
+  DELETE_HOST: 'audit.action.deleteHost',
+  HOST_CREDENTIAL_SAVED: 'audit.action.hostCredentialSaved',
+  AI_PLATFORM_OPERATION_CONFIRM: 'audit.action.aiPlatformConfirm',
+  AI_PLATFORM_OPERATION_REJECT: 'audit.action.aiPlatformReject',
+  AI_PLATFORM_CREATE_CLUSTER: 'audit.action.aiPlatformCreateCluster',
+  AI_PLATFORM_UPDATE_CLUSTER: 'audit.action.aiPlatformUpdateCluster',
+  AI_PLATFORM_DELETE_CLUSTER: 'audit.action.aiPlatformDeleteCluster',
+  AI_PLATFORM_ADD_CLUSTER_MEMBERS: 'audit.action.aiPlatformAddClusterMembers',
+  AI_PLATFORM_REMOVE_CLUSTER_MEMBER: 'audit.action.aiPlatformRemoveClusterMember',
 };
 
 const resourceTypeLabelMap: Record<string, string> = {

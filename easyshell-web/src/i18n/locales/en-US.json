@@ -330,11 +330,15 @@
     "searchFailed": "Search is unavailable",
     "recentUpdate": "Recently updated",
     "loadMore": "Load more",
+    "showLess": "Show less",
+    "newChatInProject": "New chat in this project",
+    "approvalsTab": "Approvals",
+    "commandsTab": "Commands",
     "allSessions": "All conversations",
     "liveShell": "Live shell",
     "noLiveShell": "No live shell execution",
     "shellNoCommand": "This tool has no shell command to show",
-    "viewSessionProcess": "View conversation process",
+    "viewSessionProcess": "Execution trace",
     "resizeSidebar": "Resize sidebar",
     "resizeInfo": "Resize info panel",
     "toolExecutions": "Tool executions",
@@ -397,6 +401,19 @@
     "frozenIntent": "Review the frozen execution intent",
     "confirmationTargets": "Targets / generation",
     "confirmationExpiry": "Confirmation expires",
+    "platformOperation": {
+      "pendingAria": "Platform operations awaiting confirmation",
+      "title": "Confirm platform operation",
+      "action": { "add": "Add to cluster", "remove": "Remove from cluster", "create": "Create cluster", "update": "Update cluster", "delete": "Delete cluster", "addHost": "Add host", "removeHost": "Remove host", "addTag": "Add host tag", "removeTag": "Remove host tag", "createScript": "Create script" },
+      "risk": "This changes platform configuration or resource relationships and may affect later tasks and inspections. Nothing changes until you confirm.",
+      "riskDelete": "This permanently deletes the cluster and its membership links; hosts are not uninstalled. This cannot be undone.",
+      "riskAddHost": "This connects over SSH and installs the agent. Verify the address and authentication method.",
+      "riskRemoveHost": "This removes the host and agent record and clears tags and metrics; remote agent files are not uninstalled.",
+      "auth": { "key": "Private-key attachment", "password": "SSH password" },
+      "recordOnly": "Removes the platform record only; the remote agent is not uninstalled",
+      "confirm": "Confirm platform operation",
+      "cancel": "Cancel"
+    },
     "confirmationTimeout": "Execution timeout",
     "resources": "Resources",
     "activity": "Activity",
@@ -570,6 +587,7 @@
     "workflow_approvals": "Workflow approvals"
   },
   "header": {
+    "ai_capabilities": "AI capabilities",
     "help": "Help",
     "external_link": "External link",
     "account_menu": "Account menu: {{username}}",
@@ -589,6 +607,23 @@
     "website": "Official Website",
     "docs": "Documentation",
     "discord": "Discord Community"
+  },
+  "aiCapabilities": {
+    "title": "AI capabilities",
+    "intro": "Browse platform capabilities connected to AI chat. Available tools vary by conversation mode and resource scope.",
+    "modeNote": "Read-only tools query data. Platform mutations show targets, changes and risk before the current user confirms; they are audited. Shell execution uses separate command-risk confirmation.",
+    "scopeNote": "Resource-bound chats only expose tools within their bound scope. Plan mode can inspect and prepare, but cannot execute changes.",
+    "modules": {
+      "hosts": { "title": "Hosts and tags", "desc": "Query hosts and tags; adding or removing host tags requires platform-operation confirmation." },
+      "clusters": { "title": "Clusters", "desc": "Query clusters; creating, editing or deleting a cluster and membership changes require platform-operation confirmation." },
+      "execution": { "title": "Tasks and scripts", "desc": "Inspect tasks and manage the script library; script creation requires platform-operation confirmation, and execution follows separate command-risk confirmation." },
+      "monitoring": { "title": "Monitoring and inspections", "desc": "Query platform statistics, host metrics, inspection tasks and reports; trigger inspections where available." },
+      "operations": { "title": "Provisioning, audit and notifications", "desc": "AI can add hosts (SSH password or a private key uploaded in chat) and remove the platform host/agent record; both use platform-operation confirmation. Audit queries and notifications keep their existing flows." },
+      "assistant": { "title": "AI assistance and workflows", "desc": "Knowledge retrieval, web search, data utilities, delegated analysis and limited workflow-draft tools." }
+    },
+    "items": {
+      "listHosts": "Query hosts", "filterHosts": "Filter by status", "hostTags": "View tags / add or remove (confirmation required)", "listClusters": "Query clusters", "clusterDetail": "View cluster details", "clusterMembers": "Add/remove members (confirmation required)", "clusterLifecycle": "Create/edit/delete clusters (confirmation required)", "tasks": "Query/create tasks", "scripts": "Query scripts / create (confirmation required)", "riskConfirm": "Shell risk confirmation", "metrics": "Query metrics", "scheduledInspections": "Inspections and reports", "hostProvisioning": "Add/remove hosts (confirmation required)", "sshKey": "Uploaded private-key auth", "audit": "Query audit logs", "notifications": "Send notifications", "knowledge": "Knowledge search", "web": "Search/read web pages", "dataTools": "Data utilities", "workflows": "Workflow draft/validation"
+    }
   },
   "login": {
     "title": "EasyShell",
@@ -1985,7 +2020,16 @@
         "confirmationApprove": "Approve dispatch confirmation",
         "confirmationReject": "Reject dispatch confirmation",
         "confirmationExpire": "Dispatch confirmation expired",
-        "updateAgentConfig": "Update agent config"
+        "updateAgentConfig": "Update agent config",
+        "deleteHost": "Delete host",
+        "hostCredentialSaved": "Save host SSH credential",
+        "aiPlatformConfirm": "Confirm AI platform operation",
+        "aiPlatformReject": "Reject AI platform operation",
+        "aiPlatformCreateCluster": "AI create cluster",
+        "aiPlatformUpdateCluster": "AI update cluster",
+        "aiPlatformDeleteCluster": "AI delete cluster",
+        "aiPlatformAddClusterMembers": "AI add cluster members",
+        "aiPlatformRemoveClusterMember": "AI remove cluster member"
       },
     "filterAction": "Filter Action",
     "filterResourceType": "Filter Resource Type",

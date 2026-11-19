@@ -594,6 +594,7 @@ export type AgentEventType =
   | 'CONTENT'
   | 'STEP_COMPLETE'
   | 'APPROVAL'
+  | 'PLATFORM_OPERATION_CONFIRMATION'
   | 'DONE'
   | 'ERROR'
   // Phase 1 agentic additions
@@ -665,6 +666,7 @@ export interface AgentEvent {
   sessionId?: string;
   planId?: string;
   approvalData?: Record<string, unknown>;
+  platformOperationData?: Record<string, unknown>;
   metadata?: Record<string, string>;
   maxIterations?: number;
   iterationNumber?: number;

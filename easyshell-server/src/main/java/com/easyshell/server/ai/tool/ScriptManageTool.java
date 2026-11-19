@@ -5,6 +5,8 @@ import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.service.ScriptService;
 import com.easyshell.server.security.ScriptAccess;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
@@ -18,6 +20,8 @@ public class ScriptManageTool {
 
     private final Long currentUserId;
     private final ScriptAccess access;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PlatformOperationGate gate;
 
     @org.springframework.beans.factory.annotation.Autowired
     public ScriptManageTool(ScriptService scriptService, ScriptAccess access) {
@@ -31,7 +35,9 @@ public class ScriptManageTool {
     }
 
     public ScriptManageTool forUser(Long userId, String sourceIp) {
-        return new ScriptManageTool(scriptService, access, userId);
+        var bound = new ScriptManageTool(scriptService, access, userId);
+        bound.gate = gate;
+        return bound;
     }
 
     @Tool(description = "查询脚本库中的所有脚本列表，包括名称、类型、描述等信息")
@@ -75,7 +81,29 @@ public class ScriptManageTool {
         }
     }
 
-    @Tool(description = "创建一个新的脚本并保存到脚本库中")
+    @Tool(description = "请求创建一个新的脚本并保存到脚本库中。先生成平台操作确认卡，确认后才会执行。")
+    public String requestCreateScript(
+            @ToolParam(description = "脚本名称") String name,
+            @ToolParam(description = "脚本内容") String content,
+            @ToolParam(description = "脚本描述") String description) {
+        try {
+            if (currentUserId == null || currentUserId <= 0)
+                return "错误：无法确定当前用户身份，已拒绝创建脚本。";
+            String blocked = gate == null ? "错误：平台操作确认不可用。" : gate.blockedReason(OrchestrationRun.current());
+            if (blocked != null) return blocked;
+            if (name == null || name.isBlank()) return "错误：脚本名称不能为空。";
+            access.requireActiveUser(currentUserId);
+            var intent = new java.util.LinkedHashMap<String, Object>();
+            intent.put("action", "CREATE_SCRIPT"); intent.put("name", name.trim());
+            if (description != null && !description.isBlank()) intent.put("description", description.trim());
+            return gate.request(OrchestrationRun.current(), currentUserId, intent,
+                    "创建脚本", "将在脚本库中创建一个新脚本，不会立即执行。",
+                    name.trim(), null, () -> createScript(name, content, description));
+        } catch (Exception e) {
+            return "创建脚本失败: " + e.getMessage();
+        }
+    }
+
     public String createScript(
             @ToolParam(description = "脚本名称") String name,
             @ToolParam(description = "脚本内容") String content,

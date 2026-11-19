@@ -102,6 +102,39 @@ it('only shows in-progress conversations supplied by real runtime state and remo
   expect(within(running).queryByText('Global conversation')).toBeNull();
 });
 
+it('keeps a recent project conversation inside its project instead of moving it to recent', () => {
+  const input = props();
+  input.sessions.push({ ...input.sessions[0], id: 'bound', title: 'Project recent', workspaceClusterId: 42 });
+  markRecentSession('bound');
+  render(<WorkspaceSidebar {...input} activeWorkspaceClusterId={42} />);
+  const project = screen.getByRole('region', { name: 'Production (1)' });
+  expect(within(project).getByRole('button', { name: /Project recent/ })).toBeTruthy();
+  expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
+});
+
+it('starts a new conversation inside a project from the project action', () => {
+  const input = props();
+  input.onNewChatInProject = vi.fn();
+  render(<WorkspaceSidebar {...input} />);
+  fireEvent.click(screen.getByRole('button', { name: '在此项目新建会话' }));
+  expect(input.onNewChatInProject).toHaveBeenCalledWith('42');
+});
+
+it('expands and collapses a project conversation list again', () => {
+  const input = props();
+  for (let index = 0; index < 7; index += 1) {
+    input.sessions.push({ ...input.sessions[0], id: `project-${index}`, title: `Project ${index}`,
+      workspaceClusterId: 42 });
+  }
+  render(<WorkspaceSidebar {...input} />);
+  const project = screen.getByRole('region', { name: 'Production (1)' });
+  expect(within(project).getAllByRole('button', { name: /Project \d/ })).toHaveLength(5);
+  fireEvent.click(within(project).getByRole('button', { name: 'workspace.loadMore' }));
+  expect(within(project).getAllByRole('button', { name: /Project \d/ })).toHaveLength(7);
+  fireEvent.click(within(project).getByRole('button', { name: '收起' }));
+  expect(within(project).getAllByRole('button', { name: /Project \d/ })).toHaveLength(5);
+});
+
 it('expands the recent conversation list beyond the first five', () => {
   const input = props();
   for (let index = 0; index < 7; index += 1) {

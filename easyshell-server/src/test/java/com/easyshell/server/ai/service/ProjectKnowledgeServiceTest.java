@@ -107,6 +107,18 @@ class ProjectKnowledgeServiceTest {
                 .contains(plan.id(), todo.id());
     }
 
+    @Test void todoUpdateAcceptsAnUnambiguousIdPrefix() {
+        var todo = knowledge.create(new ProjectKnowledgeService.CreateRequest(7L, "TODO", "Prefix", null,
+                null, List.of(), "s1", null), 1L);
+        var updated = knowledge.updateTodoForSession("s1", 1L, todo.id().substring(0, 8),
+                null, true, null, null);
+        assertThat(updated.completed()).isTrue();
+        assertThat(updated.id()).isEqualTo(todo.id());
+        assertThatThrownBy(() -> knowledge.updateTodoForSession("s1", 1L, todo.id().substring(0, 3),
+                null, false, null, null))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
+    }
+
     @Test void projectKnowledgeIsClusterWideAndStaysInSessionWithoutACluster() {
         var clusterNote = knowledge.createForSession("s1", 1L, "NOTE", "Cluster note", "shared", null, List.of());
         assertThat(knowledge.listForSession("s4", 1L)).extracting(ProjectKnowledgeService.KnowledgeView::id)

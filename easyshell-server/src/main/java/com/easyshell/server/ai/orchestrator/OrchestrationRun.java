@@ -25,6 +25,10 @@ public final class OrchestrationRun {
     private String response = "";
     private long modelTimeMs;
     private final java.util.Map<String, TrustedWorkflowDraftResult> trustedToolResults = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, java.util.Map<String, Object>> platformConfirmations = new java.util.LinkedHashMap<>();
+    private volatile String sessionId;
+    private volatile com.easyshell.server.ai.context.ChatExecutionMode executionMode;
+    private volatile java.util.function.Consumer<AgentEvent> eventEmitter;
 
     /** Application invocation identity; provider call IDs belong only to the model protocol. */
     public String newToolInvocationId() {
@@ -41,6 +45,37 @@ public final class OrchestrationRun {
 
     public synchronized java.util.List<TrustedWorkflowDraftResult> trustedToolResults() {
         return java.util.List.copyOf(trustedToolResults.values());
+    }
+
+    public synchronized void registerPlatformConfirmation(String id, java.util.Map<String, Object> intent) {
+        if (id == null || intent == null || cancelled || quiescent) throw new IllegalStateException("Run cannot accept platform confirmation");
+        platformConfirmations.put(id, java.util.Map.copyOf(intent));
+    }
+
+    public synchronized void removePlatformConfirmation(String id) { platformConfirmations.remove(id); }
+
+    public synchronized java.util.Map<String, Object> consumePlatformConfirmation(String id) {
+        if (cancelled || quiescent) return null;
+        return platformConfirmations.remove(id);
+    }
+
+    public void bindSession(String value, java.util.function.Consumer<AgentEvent> emitter) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException("Session required");
+        sessionId = value; eventEmitter = emitter;
+    }
+
+    public String sessionId() { return sessionId; }
+    public boolean hasEventEmitter() { return eventEmitter != null; }
+    public void bindExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode mode) {
+        if (mode == null) throw new IllegalArgumentException("Execution mode required");
+        executionMode = mode;
+    }
+    public com.easyshell.server.ai.context.ChatExecutionMode executionMode() { return executionMode; }
+    public boolean emit(AgentEvent event) {
+        var emitter = eventEmitter;
+        if (emitter == null || isCancelled()) return false;
+        emitter.accept(event);
+        return true;
     }
 
     public static OrchestrationRun current() { return CURRENT.get(); }
@@ -65,6 +100,7 @@ public final class OrchestrationRun {
         synchronized (this) {
             if (cancelled) return;
             cancelled = true;
+            platformConfirmations.clear();
             hooks = new ArrayList<>(cancellationHooks);
             cancellationHooks.clear();
             queued = new ArrayList<>(tickets);

@@ -1,13 +1,12 @@
 package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.HostCredentialRepository;
 import com.easyshell.server.repository.UserRepository;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
 import com.easyshell.server.service.HostProvisionService;
-import com.easyshell.server.service.HostIdentityService;
+import com.easyshell.server.service.HostLifecycleService;
 import com.easyshell.server.service.HostAclService;
 import org.springframework.security.core.Authentication;
 
@@ -16,7 +15,6 @@ import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.MetricSnapshot;
 import com.easyshell.server.model.vo.AgentBriefVO;
 import com.easyshell.server.model.vo.DashboardStatsVO;
-import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
@@ -39,14 +37,12 @@ public class HostController {
     private final AgentService agentService;
     private final ScriptRepository scriptRepository;
     private final TaskRepository taskRepository;
-    private final AgentRepository agentRepository;
     private final TagService tagService;
     private final MetricSnapshotRepository metricSnapshotRepository;
 
-    private final AgentTagRepository agentTagRepository;
     private final HostCredentialRepository credentialRepository;
     private final HostProvisionService hostProvisionService;
-    private final HostIdentityService hostIdentityService;
+    private final HostLifecycleService hostLifecycleService;
     private final HostAclService hostAclService;
     private final UserRepository users;
     private final DashboardStatisticsService dashboardStatistics;
@@ -72,18 +68,11 @@ public class HostController {
     @PreAuthorize("hasRole('USER')")
     @Transactional
     public R<Void> deleteHost(@PathVariable String agentId, Authentication authentication) {
-        var user = users.findById(principal(authentication)).orElse(null);
+        Long actorId = principal(authentication);
+        var user = users.findById(actorId).orElse(null);
         if (user == null || !Integer.valueOf(1).equals(user.getStatus()))
             throw new BusinessException(403, "Active user required");
-        HostIdentityService.Identity identity = hostIdentityService.lock(agentId);
-        Agent agent = agentRepository.findById(agentId)
-                .orElseThrow(() -> new BusinessException(404, "Agent not found: " + agentId));
-        agentTagRepository.findByAgentId(agentId).forEach(agentTagRepository::delete);
-        metricSnapshotRepository.deleteByAgentId(agentId);
-        agentRepository.deleteById(agentId);
-        hostIdentityService.retire(identity);
-        audit.logSync(user.getId(), user.getUsername(), "DELETE_HOST", "agent", agentId,
-                "Host record retired", null, "success");
+        hostLifecycleService.removeHost(agentId, actorId, user.getUsername());
         // Credentials are deliberately retained: IP is not proof of host identity.
         return R.ok();
     }

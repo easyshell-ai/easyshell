@@ -1,7 +1,7 @@
 import React from 'react';
 import { Alert, Spin, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
-import ChatSidebar from './ChatSidebar';
+import ChatSidebar, { type SidebarSessionGroup } from './ChatSidebar';
 import type { TreeNode } from './types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
@@ -10,19 +10,20 @@ type WorkspaceSidebarProps = React.ComponentProps<typeof ChatSidebar> & {
   hosts: Array<{ id: string }>;
   targetsStatus: 'loading' | 'ready' | 'error';
   onSelectCluster: (id: string) => void;
+  onNewChatInProject?: (id: string) => void;
   activeWorkspaceClusterId?: number | null;
   onSelectGlobal?: () => void;
 };
 
 /** Workspace membership comes exclusively from the server session projection. */
 const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
-  targetTreeData, hosts, targetsStatus, onSelectCluster, activeWorkspaceClusterId = null, onSelectGlobal, ...sessionProps
+  targetTreeData, hosts, targetsStatus, onSelectCluster, onNewChatInProject, activeWorkspaceClusterId = null, onSelectGlobal, ...sessionProps
 }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const clusters = targetTreeData.filter(node => node.value.startsWith('cluster_'));
   const hostIds = new Set(hosts.map(host => host.id));
-  const groups = [{ key: 'global', title: t('workspace.globalSessions'),
+  const groups: SidebarSessionGroup[] = [{ key: 'global', title: t('workspace.globalSessions'),
     sessions: sessionProps.sessions.filter(session => session.workspaceClusterId == null),
     onSelect: onSelectGlobal, active: activeWorkspaceClusterId === null },
   ...(targetsStatus === 'ready' ? clusters.map(cluster => {
@@ -30,6 +31,7 @@ const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     return { key: cluster.key, title: maskChatSecrets(cluster.title),
       sessions: sessionProps.sessions.filter(session => String(session.workspaceClusterId) === id),
       onSelect: () => onSelectCluster(id), active: String(activeWorkspaceClusterId) === id,
+      onNewChat: onNewChatInProject ? () => onNewChatInProject(id) : undefined,
       disabled: !!cluster.children?.length && !cluster.children.every(child => hostIds.has(child.value)) };
   }) : [])];
   // Keep readable conversations discoverable even if their project left the target catalog.

@@ -154,6 +154,52 @@ it('anchors legacy child sessions at their creation turn instead of the transcri
   expect(childLine.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+it('renders a platform operation card with exact targets and forwards both decisions', () => {
+  const callbacks = props();
+  const onPlatformOperation = vi.fn();
+  callbacks.pendingPlatformOperations = [{
+    operationId: 'op-1', title: '加入集群', action: 'ADD_CLUSTER_MEMBERS', target: 'prod', clusterId: 3,
+    clusterName: 'prod', agentIds: ['b', 'c'], risk: 'membership changes',
+  }];
+  callbacks.onPlatformOperation = onPlatformOperation;
+  render(<ChatMessages {...callbacks} />);
+  expect(screen.getByText(/workspace\.platformOperation\.action\.add/)).toBeTruthy();
+  expect(screen.getByText('b, c')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.platformOperation.confirm' }));
+  expect(onPlatformOperation).toHaveBeenCalledWith('op-1', 'confirm');
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.platformOperation.cancel' }));
+  expect(onPlatformOperation).toHaveBeenCalledWith('op-1', 'reject');
+});
+
+it('renders cluster creation and update cards without a cluster id', () => {
+  const callbacks = props();
+  callbacks.pendingPlatformOperations = [
+    { operationId: 'op-c', action: 'CREATE_CLUSTER', target: 'edge', name: 'edge' },
+    { operationId: 'op-u', action: 'UPDATE_CLUSTER', target: 'prod → prod2', name: 'prod2' },
+  ];
+  callbacks.onPlatformOperation = vi.fn();
+  render(<ChatMessages {...callbacks} />);
+  expect(screen.getByText(/workspace\.platformOperation\.action\.create/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.action\.update/)).toBeTruthy();
+  expect(screen.getByText(/prod → prod2/)).toBeTruthy();
+});
+
+it('renders host add and remove cards with authentication and record-only warnings', () => {
+  const callbacks = props();
+  callbacks.pendingPlatformOperations = [
+    { operationId: 'op-h', action: 'ADD_HOST', target: 'root@10.0.0.5:22', authMethod: 'key', attachmentName: 'id_rsa' },
+    { operationId: 'op-r', action: 'REMOVE_HOST', target: 'demo (10.0.0.7)', detail: 'platform-record-only' },
+  ];
+  callbacks.onPlatformOperation = vi.fn();
+  render(<ChatMessages {...callbacks} />);
+  expect(screen.getByText(/workspace\.platformOperation\.action\.addHost/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.auth\.key/)).toBeTruthy();
+  expect(screen.getByText(/id_rsa/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.action\.removeHost/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.recordOnly/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.riskRemoveHost/)).toBeTruthy();
+});
+
 it('shows a hover timestamp for each message', () => {
   const callbacks = props();
   callbacks.messages[0].createdAt = '2026-11-18T12:35:14';

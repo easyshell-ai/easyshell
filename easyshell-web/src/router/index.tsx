@@ -28,6 +28,7 @@ import {
   AiScheduled,
   AiReports,
   AiApproval,
+  AiCapabilities,
   WorkflowList,
   WorkflowEditor,
   WorkflowVersionViewer,
@@ -115,6 +116,10 @@ const router = createBrowserRouter([
       {
         path: 'ai/chat',
         element: <LazyLoad><AiChat /></LazyLoad>,
+      },
+      {
+        path: 'ai-capabilities',
+        element: <LazyLoad><AiCapabilities /></LazyLoad>,
       },
       {
         path: 'ai/scheduled',

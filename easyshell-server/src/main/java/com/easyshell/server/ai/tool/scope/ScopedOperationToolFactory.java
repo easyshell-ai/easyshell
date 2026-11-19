@@ -123,17 +123,25 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
             request.setAgentIds(agentIds.stream().sorted().toList());
             request.setTimeoutSeconds(timeoutSeconds == null ? 60 : timeoutSeconds);
             String digest = digest(context, request);
-            String result = calls.execute(id, digest, () -> dispatch(request, source), denied -> {
-                access.requireBoundReadable(context);
-                var pending = context.scope() instanceof AiToolContext.Hosts
-                        ? tasks.submitForConfirmationSelected(request, context.userId(), "ai_auto",
-                            context.sourceIp(), source, ResourceScopes.parentProofs(context.scope()))
-                        : tasks.submitForConfirmation(request, context.userId(), "ai_auto",
-                            context.sourceIp(), source, ResourceScopes.parentProof(context.scope()));
-                return output.encode(Map.of("status", "WAITING_CONFIRMATION", "confirmationTaskId",
-                        Objects.requireNonNull(pending.getId())));
-            });
-            return awaitConfirmation(result);
+            try {
+                String result = calls.execute(id, digest, () -> dispatch(request, source), denied -> {
+                    access.requireBoundReadable(context);
+                    var pending = context.scope() instanceof AiToolContext.Hosts
+                            ? tasks.submitForConfirmationSelected(request, context.userId(), "ai_auto",
+                                context.sourceIp(), source, ResourceScopes.parentProofs(context.scope()))
+                            : tasks.submitForConfirmation(request, context.userId(), "ai_auto",
+                                context.sourceIp(), source, ResourceScopes.parentProof(context.scope()));
+                    return output.encode(Map.of("status", "WAITING_CONFIRMATION", "confirmationTaskId",
+                            Objects.requireNonNull(pending.getId())));
+                });
+                return awaitConfirmation(result);
+            } catch (BusinessException failed) {
+                if (com.easyshell.server.service.DispatchProvenanceService.SCOPE_CHANGED.equals(failed.getMessage())) {
+                    return output.encode(Map.of("status", "SCOPE_CHANGED",
+                            "message", "当前会话绑定的资源成员已变化，执行范围已失效。请新建会话并重新选择目标主机；不要重试当前操作。"));
+                }
+                throw failed;
+            }
         }
 
         private String dispatch(TaskCreateRequest request, DispatchSource source) {

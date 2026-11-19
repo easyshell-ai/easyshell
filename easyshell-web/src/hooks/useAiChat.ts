@@ -1,12 +1,13 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint } from '../api/ai';
+import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint, decidePlatformOperation } from '../api/ai';
 import * as aiApi from '../api/ai';
 import * as agentApi from '../api/agent';
 import { getMe } from '../api/auth';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
 import { markRecentSession } from '../utils/recentSessions';
+import { clearChatDrafts, readChatDraft, writeChatDraft } from '../utils/chatDraft';
 import { MAX_CHAT_ATTACHMENTS, uploadChatAttachment, validateChatAttachment } from '../api/chatAttachments';
 import type { PendingChatAttachment } from '../api/chatAttachments';
 import type { WorkspaceAgentKey } from '../api/agent';
@@ -14,7 +15,7 @@ import { getClusterList, getClusterDetail } from '../api/cluster';
 import { getHostList } from '../api/host';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import type { AiChatSession, AiChatMessage, AiToolCall, ClusterDetailVO, Agent, AgentEvent, ExecutionPlan } from '../types';
-import type { ApprovalRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot, StreamSegment } from '../pages/ai/chat/types';
+import type { ApprovalRequest, PlatformOperationRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot, StreamSegment } from '../pages/ai/chat/types';
 import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/ai/chat/workflowToolResult';
 
 // Client-written processData is presentation only: explicitly project legacy fields.
@@ -180,8 +181,16 @@ export function useAiChat(options?: {
     messagesRef.current = next;
     setMessagesState(next);
   }, []);
-  const [inputValue, setInputValue] = useState('');
+  // Restore an unsent composer draft after a refresh. The draft is not tied to one
+  // conversation, matching the existing behavior where switching sessions keeps unsent text.
+  const [inputValue, setInputValue] = useState(readChatDraft);
   const [loading, setLoading] = useState(false);
+
+  // Persist typing with a short debounce so every keystroke does not hit localStorage.
+  useEffect(() => {
+    const timer = window.setTimeout(() => writeChatDraft(inputValue), 250);
+    return () => window.clearTimeout(timer);
+  }, [inputValue]);
   const [provider, setProvider] = useState('default');
   const [model, setModel] = useState('');
   const [enableTools, setEnableTools] = useState(true);
@@ -248,6 +257,8 @@ export function useAiChat(options?: {
   const [streamingSegments, setStreamingSegments] = useState<StreamSegment[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
+  const [pendingPlatformOperations, setPendingPlatformOperations] = useState<PlatformOperationRequest[]>([]);
+  const pendingPlatformOperationsRef = useRef<PlatformOperationRequest[]>([]);
   const [approvalLoading, setApprovalLoading] = useState(false);
   const [planConfirmationStatus, setPlanConfirmationStatus] = useState<'awaiting' | 'confirmed' | 'rejected' | undefined>();
   const [planId, setPlanId] = useState<string | undefined>();
@@ -401,6 +412,8 @@ export function useAiChat(options?: {
     setIsStreaming(true);
     setLoading(true);
     setPendingApprovals([...activeStream.pendingApprovals]);
+    pendingPlatformOperationsRef.current = [...(activeStream.pendingPlatformOperations || [])];
+    setPendingPlatformOperations([...pendingPlatformOperationsRef.current]);
     setCheckpointSteps(new Set(streamCheckpoints.get(activeStream) || []));
     setPlanConfirmationStatus(activeStream.planConfirmationStatus);
     setPlanId(activeStream.planId);
@@ -426,6 +439,8 @@ export function useAiChat(options?: {
         setStreamingToolCalls([]);
         setStreamingSegments([]);
         setPendingApprovals([]);
+        pendingPlatformOperationsRef.current = [];
+        setPendingPlatformOperations([]);
         setCheckpointSteps(new Set());
         setApprovalLoading(false);
         setCheckpointLoading(null);
@@ -448,6 +463,8 @@ export function useAiChat(options?: {
       setStreamingStepDescription(activeStream.stepDescription);
       setStreamingToolCalls([...activeStream.toolCalls]);
       setPendingApprovals([...activeStream.pendingApprovals]);
+      pendingPlatformOperationsRef.current = [...(activeStream.pendingPlatformOperations || [])];
+      setPendingPlatformOperations([...pendingPlatformOperationsRef.current]);
       setCheckpointSteps(new Set(streamCheckpoints.get(activeStream) || []));
       setPlanConfirmationStatus(activeStream.planConfirmationStatus);
       setPlanId(activeStream.planId);
@@ -498,6 +515,8 @@ export function useAiChat(options?: {
       setStreamingStepDescription('');
       setStreamingToolCalls([]);
       setPendingApprovals([]);
+      pendingPlatformOperationsRef.current = [];
+      setPendingPlatformOperations([]);
       setPlanId(undefined);
       setPlanConfirmationStatus(undefined);
       setReviewResult(undefined);
@@ -511,6 +530,7 @@ export function useAiChat(options?: {
       setApprovalLoading(false);
       setPlanConfirmLoading(false);
       setCheckpointLoading(null);
+      clearChatDrafts();
     });
   }, []);
 
@@ -1020,6 +1040,7 @@ export function useAiChat(options?: {
     const currentMessages = retryMessages ?? [...messages, userMsg];
     setMessages(currentMessages);
     setInputValue('');
+    writeChatDraft('');
     if (!recovered && !retryMessages) clearAttachments();
     setLoading(true);
     setIsStreaming(true);
@@ -1060,6 +1081,7 @@ export function useAiChat(options?: {
 
     let streamSessionId = recovered?.sessionId || currentSessionId || '';
 
+    pendingPlatformOperationsRef.current = [];
     const singletonState: ActiveStreamState = {
       sessionId: streamSessionId,
       runId: recovered?.runId,
@@ -1075,6 +1097,7 @@ export function useAiChat(options?: {
       stepIndex: -1,
       isStreaming: true,
       pendingApprovals: [],
+      pendingPlatformOperations: [],
       messages: currentMessages,
       onStateChange: undefined,
       planConfirmationStatus: undefined,
@@ -1184,6 +1207,15 @@ export function useAiChat(options?: {
                   && segment.call.toolResult === undefined;
               return match ? { ...segment, call: { ...segment.call, toolResult: event.toolResult } } : segment;
             });
+            break;
+          }
+          case 'PLATFORM_OPERATION_CONFIRMATION': {
+            const data = event.platformOperationData as unknown as PlatformOperationRequest | undefined;
+            if (data?.operationId && data.action) {
+              singletonState.pendingPlatformOperations = [...(singletonState.pendingPlatformOperations || []).filter(item => item.operationId !== data.operationId), data];
+              pendingPlatformOperationsRef.current = singletonState.pendingPlatformOperations;
+              setPendingPlatformOperations([...pendingPlatformOperationsRef.current]);
+            }
             break;
           }
           case 'CONTENT':
@@ -1641,6 +1673,7 @@ export function useAiChat(options?: {
       };
       setMessages([...messagesRef.current, userMessage]);
       setInputValue('');
+      writeChatDraft('');
       return true;
     } catch {
       if (epoch === getSessionEpoch()) {
@@ -1763,6 +1796,24 @@ export function useAiChat(options?: {
     }
   }, [currentSessionId, planId, t]);
 
+  const handlePlatformOperation = useCallback(async (operationId: string, decision: 'confirm' | 'reject') => {
+    const stream = attachedStreamRef.current;
+    if (!currentSessionId || !stream || activeStream !== stream || !pendingPlatformOperationsRef.current.some(item => item.operationId === operationId)) return;
+    const epoch = getSessionEpoch();
+    setApprovalLoading(true);
+    try {
+      const result = await decidePlatformOperation(currentSessionId, operationId, decision);
+      if (epoch !== getSessionEpoch() || activeStream !== stream) return;
+      if (result.code === 200) {
+        pendingPlatformOperationsRef.current = pendingPlatformOperationsRef.current.filter(item => item.operationId !== operationId);
+        stream.pendingPlatformOperations = pendingPlatformOperationsRef.current;
+        setPendingPlatformOperations([...pendingPlatformOperationsRef.current]);
+        notifyStream(stream);
+      } else message.error(t('common.error'));
+    } catch { message.error(t('common.error')); }
+    finally { setApprovalLoading(false); }
+  }, [currentSessionId, t]);
+
   const handleApproveCheckpoint = useCallback(async (stepIndex: number) => {
     const stream = attachedStreamRef.current;
     const checkpoints = stream && streamCheckpoints.get(stream);
@@ -1827,7 +1878,7 @@ export function useAiChat(options?: {
     targetPreferencesLoading: !!currentSessionId && !targetPreferencesLoaded,
     streamingContent, streamingPlan, streamingStepIndex,
     streamingThinkingLog, streamingAgent, streamingStepDescription,
-    streamingToolCalls, streamingSegments, isStreaming, pendingApprovals, approvalLoading,
+    streamingToolCalls, streamingSegments, isStreaming, pendingApprovals, pendingPlatformOperations, approvalLoading,
     planConfirmationStatus, reviewResult, parallelProgress, planConfirmLoading,
     processDataMap, processModalVisible, setProcessModalVisible,
     viewingProcessMsgId, setViewingProcessMsgId,
@@ -1839,6 +1890,7 @@ export function useAiChat(options?: {
     handleStop, handleSuggestedPrompt, handleKeyDown,
     handleApprove, handleReject,
     handleConfirmPlan, handleRejectPlan,
+    handlePlatformOperation,
     handleApproveCheckpoint, handleRejectCheckpoint,
     checkpointSteps, checkpointLoading,
     hoveredMsgId, setHoveredMsgId,

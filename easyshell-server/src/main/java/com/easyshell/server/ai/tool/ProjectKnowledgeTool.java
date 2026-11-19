@@ -62,7 +62,7 @@ public class ProjectKnowledgeTool {
         }
     }
 
-    @Tool(description = "Save a durable project plan with steps or acceptance criteria. Use this for work that should be tracked across turns; then add todos with saveProjectTodo.")
+    @Tool(description = "Proactively save a durable project plan for non-trivial work (multiple steps, investigations, changes or approval waits), then add one todo per concrete step with saveProjectTodo before starting. Use this for work that should be tracked across turns.")
     public String saveProjectPlan(
             @ToolParam(description = "Plan title") String title,
             @ToolParam(description = "Plan body, steps or acceptance criteria") String body) {
@@ -76,7 +76,7 @@ public class ProjectKnowledgeTool {
         }
     }
 
-    @Tool(description = "Add a project todo. Optionally attach it to a plan and declare dependencies on other todo ids from the same plan.")
+    @Tool(description = "Proactively add a concrete project todo for each step of a plan. Optionally attach it to a plan and declare dependencies on other todo ids from the same plan.")
     public String saveProjectTodo(
             @ToolParam(description = "Todo title") String title,
             @ToolParam(description = "Optional plan id returned by saveProjectPlan", required = false) String planId,
@@ -93,7 +93,7 @@ public class ProjectKnowledgeTool {
 
     @Tool(description = "Update an AI-maintained project todo by id: mark it done/undone, rename it, or change its plan/dependencies. Always update todos as work completes.")
     public String updateProjectTodo(
-            @ToolParam(description = "Todo id from listProjectKnowledge or saveProjectTodo") String todoId,
+            @ToolParam(description = "Todo id from listProjectKnowledge or saveProjectTodo; an unambiguous prefix of at least 4 characters is accepted") String todoId,
             @ToolParam(description = "Optional new title", required = false) String title,
             @ToolParam(description = "Optional completed state", required = false) Boolean completed,
             @ToolParam(description = "Optional plan id; empty string detaches the todo", required = false) String planId,

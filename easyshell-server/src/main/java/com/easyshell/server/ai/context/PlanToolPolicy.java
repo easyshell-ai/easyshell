@@ -22,6 +22,9 @@ public final class PlanToolPolicy {
         TASKS("listRecentTasks", "getTaskDetail"),
         SCRIPTS("listScripts", "getScriptDetail"),
         CLUSTERS("listClusters", "getClusterDetail"),
+        /** Mutating cluster tools are BUILD-only; never listed in the planning allowlist. */
+        CLUSTER_MUTATIONS("requestAddClusterMembers", "requestRemoveClusterMember",
+                "requestCreateCluster", "requestUpdateCluster", "requestDeleteCluster"),
         SCHEDULES("listScheduledTasks", "getInspectReports"),
         SCOPED_READ("listHosts", "listHostsByStatus", "getHostTags", "getDashboardStats", "listClusters", "getClusterDetail"),
         SCOPED_OPERATIONS("getTaskStatus", "getTaskOutput"),

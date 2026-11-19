@@ -217,14 +217,33 @@ public class ProjectKnowledgeService {
     public KnowledgeView updateTodoForSession(String sessionId, Long userId, String id, String rawTitle,
                                                 Boolean completed, String planId, List<String> dependsOn) {
         sessions.requireReadable(sessionId, userId);
-        Row current = byId(id);
-        if (!"TODO".equals(current.kind())) throw new BusinessException(409, "KNOWLEDGE_NOT_TODO");
         Scope scope = scopeForSession(sessionId);
-        if (current.workspace() != scope.workspace()
-                || (scope.sessionId() != null && !scope.sessionId().equals(current.originSessionId())))
-            throw new BusinessException(409, "KNOWLEDGE_NOT_IN_SESSION_PROJECT");
-        return update(id, new UpdateRequest(rawTitle, null, completed, planId, dependsOn, null,
+        Row current = resolveRow(scope, id, "TODO");
+        return update(current.id(), new UpdateRequest(rawTitle, null, completed, planId, dependsOn, null,
                 current.version()), userId);
+    }
+
+    /** UI/tool output may shorten a UUID; accept an unambiguous prefix for todo updates. */
+    private Row resolveRow(Scope scope, String rawId, String kind) {
+        String id = rawId == null ? "" : rawId.trim();
+        if (id.isEmpty()) throw new BusinessException(404, "KNOWLEDGE_NOT_FOUND");
+        Map<String, Row> rows = rows(scope);
+        Row exact = rows.get(id);
+        if (exact != null) {
+            if (!kind.equals(exact.kind())) throw new BusinessException(409, "KNOWLEDGE_NOT_TODO");
+            return exact;
+        }
+        if (id.length() < 4) throw new BusinessException(400, "KNOWLEDGE_ID_TOO_SHORT");
+        List<Row> matches = rows.values().stream()
+                .filter(row -> kind.equals(row.kind()) && row.id().startsWith(id)).toList();
+        if (matches.size() == 1) return matches.get(0);
+        if (matches.size() > 1) throw new BusinessException(409, "KNOWLEDGE_ID_AMBIGUOUS");
+        // Preserve the existing distinction: an entry that exists outside this project/session
+        // is a scope conflict, not a missing id.
+        var outside = jdbc.query("SELECT kind FROM ai_project_knowledge WHERE id=?",
+                (rs, n) -> rs.getString(1), id);
+        if (!outside.isEmpty()) throw new BusinessException(409, "KNOWLEDGE_NOT_IN_SESSION_PROJECT");
+        throw new BusinessException(404, "KNOWLEDGE_NOT_FOUND");
     }
 
     public record SourceView(String id, String sessionId, String kind, String title, String reference,

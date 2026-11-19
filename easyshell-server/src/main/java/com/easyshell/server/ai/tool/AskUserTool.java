@@ -31,7 +31,7 @@ public class AskUserTool {
             @ToolParam(description = "Allow more than one option", required = false) Boolean multiple,
             @ToolParam(description = "Allow a free-text answer", required = false) Boolean allowText,
             @ToolParam(description = "Allow the user to skip the question", required = false) Boolean allowSkip,
-            @ToolParam(description = "Wait timeout in seconds, 30 to 1800", required = false) Integer timeoutSeconds) {
+            @ToolParam(description = "Wait timeout in seconds, 60 to 3600; omit for the 1800-second default", required = false) Integer timeoutSeconds) {
         if (context == null || context.userId() == null || context.sessionId() == null) {
             return "{\"status\":\"ERROR\",\"message\":\"USER_QUESTION_CONTEXT_UNAVAILABLE\"}";
         }

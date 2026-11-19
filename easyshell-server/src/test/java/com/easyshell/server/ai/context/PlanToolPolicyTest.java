@@ -42,6 +42,30 @@ class PlanToolPolicyTest {
                 callbacks)).isSameAs(callbacks);
     }
 
+    @Test void clusterMutationsStayOutOfPlanAndReadOrigin() {
+        var add = callback("requestAddClusterMembers");
+        var remove = callback("requestRemoveClusterMember");
+        var create = callback("requestCreateCluster");
+        var update = callback("requestUpdateCluster");
+        var delete = callback("requestDeleteCluster");
+        var mutations = new ToolCallback[]{add, remove, create, update, delete};
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.CLUSTERS, mutations)).isEmpty();
+        assertThat(PlanToolPolicy.planning(mutations)).isEmpty();
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.BUILD, PlanToolPolicy.Origin.CLUSTER_MUTATIONS,
+                mutations)).containsExactly(mutations);
+    }
+
+    @Test void hostTagAndScriptMutationsStayOutOfPlan() {
+        var addTag = callback("requestAddHostTag");
+        var removeTag = callback("requestRemoveHostTag");
+        var createScript = callback("requestCreateScript");
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.HOST_TAGS,
+                new ToolCallback[]{addTag, removeTag})).isEmpty();
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.SCRIPTS,
+                new ToolCallback[]{createScript})).isEmpty();
+        assertThat(PlanToolPolicy.planning(new ToolCallback[]{addTag, removeTag, createScript})).isEmpty();
+    }
+
     @Test void planningNeverGrantsDispatchDelegationOrUnreviewedTools() {
         var read = callback("getTaskStatus");
         var readHost = callback("listHosts");

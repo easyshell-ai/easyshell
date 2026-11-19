@@ -658,3 +658,55 @@
   .workspace-todo-strip { width: calc(100% - 24px); }
   .workspace-right-content > .workspace-info-panel { padding: 14px 12px 24px; }
 }
+
+/* Compact conversation typography. */
+.workspace-message-body { font-size: 0.875rem; line-height: 1.55; }
+.workspace-assistant-message .workspace-message-body { font-size: 0.84rem; line-height: 1.5; }
+.workspace-user-bubble .workspace-message-body { line-height: 1.5; }
+.workspace-message-body .markdown-container h1,
+.workspace-message-body .markdown-container h2,
+.workspace-message-body .markdown-container h3 { margin: 10px 0 4px; }
+.workspace-message-body .markdown-container ul,
+.workspace-message-body .markdown-container ol { margin: 4px 0; }
+
+/* Project knowledge: list first, Markdown on expand. */
+.knowledge-markdown { font-size: 0.82rem; line-height: 1.55; color: var(--es-color-text-secondary); overflow-wrap: anywhere; }
+.knowledge-markdown .markdown-container { font-size: inherit; line-height: inherit; }
+.knowledge-markdown .markdown-container p { margin: 2px 0; }
+.knowledge-markdown .markdown-container pre,
+.knowledge-markdown .markdown-container code { font-size: 0.76rem; }
+.knowledge-list-title { font-size: 0.84rem; font-weight: 600; overflow-wrap: anywhere; }
+.knowledge-list-body { padding: 2px 0 6px; }
+.knowledge-todo-list { display: grid; gap: 2px; }
+.knowledge-todo-list .knowledge-item { padding: 4px 2px; }
+.workspace-knowledge-column .ant-collapse-header { padding: 4px 0 !important; align-items: center !important; }
+.workspace-knowledge-column .ant-collapse-content-box { padding: 0 0 6px !important; }
+
+/* Right dock tabs fill the available height instead of shrinking to accordion headers. */
+.workspace-shell-column,
+.workspace-process-column,
+.workspace-knowledge-column { display: flex; flex-direction: column; }
+.workspace-shell-column > .ant-spin-nested-loading,
+.workspace-process-column > .ant-spin-nested-loading,
+.workspace-knowledge-column > .ant-spin-nested-loading { flex: 1; min-height: 0; }
+.workspace-shell-column .ant-spin-container,
+.workspace-process-column .ant-spin-container,
+.workspace-knowledge-column .ant-spin-container { height: 100%; }
+.workspace-shell-tabs,
+.workspace-process-tabs,
+.workspace-knowledge-column .ant-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.workspace-shell-tabs .ant-tabs-content-holder,
+.workspace-process-tabs .ant-tabs-content-holder,
+.workspace-knowledge-column .ant-tabs-content-holder { flex: 1; min-height: 0; overflow: hidden; }
+.workspace-shell-tabs .ant-tabs-content,
+.workspace-process-tabs .ant-tabs-content,
+.workspace-knowledge-column .ant-tabs-content,
+.workspace-shell-tabs .ant-tabs-tabpane,
+.workspace-process-tabs .ant-tabs-tabpane,
+.workspace-knowledge-column .ant-tabs-tabpane { height: 100%; }
+.workspace-shell-tab-body,
+.workspace-process-tab-body { height: 100%; overflow-y: auto; padding-right: 2px; }
+.workspace-shell-subhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.76rem; font-weight: 600; margin-bottom: 6px; color: var(--es-color-text-secondary); }
+
+.workspace-project-heading { display: flex; align-items: center; gap: 2px; }
+.workspace-project-heading .workspace-cluster-select { flex: 1; min-width: 0; }

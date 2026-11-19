@@ -11,6 +11,31 @@ export interface ApprovalRequest {
   dispatchedTaskId?: string | null;
 }
 
+export interface PlatformOperationRequest {
+  operationId: string;
+  action: string;
+  /** Server-provided display target: cluster name, create name, or "old → new". */
+  target: string;
+  title?: string;
+  clusterId?: number;
+  clusterName?: string;
+  name?: string;
+  agentIds?: string[];
+  agentId?: string;
+  hostname?: string;
+  ip?: string;
+  sshPort?: number;
+  sshUsername?: string;
+  authType?: 'password' | 'key';
+  authMethod?: 'password' | 'key';
+  attachmentId?: string;
+  attachmentName?: string;
+  tagName?: string;
+  description?: string;
+  detail?: string;
+  risk?: string;
+}
+
 export interface ProcessData {
   plan: ExecutionPlan | null;
   thinkingLog: string[];
@@ -39,6 +64,7 @@ export interface ActiveStreamState {
   stepIndex: number;
   isStreaming: boolean;
   pendingApprovals: ApprovalRequest[];
+  pendingPlatformOperations?: PlatformOperationRequest[];
   messages: AiChatMessage[];
   onStateChange?: () => void;
   planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';

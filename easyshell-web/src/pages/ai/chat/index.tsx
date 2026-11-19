@@ -456,6 +456,26 @@ const AiChat: React.FC = () => {
     search.delete('targetHost');
     search.set('targetCluster', id);
     navigate({ pathname: location.pathname, search: `?${search}`, hash: location.hash });
+    setRightMode('knowledge');
+    setMobilePanelOpen(true);
+    setSidebarVisible(false);
+  };
+
+  const handleNewChatInProject = (id: string) => {
+    if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
+    const clusterId = /^[1-9]\d*$/.test(id) ? Number(id) : null;
+    chat.handleNewChat();
+    chat.setActiveWorkspaceClusterId?.(clusterId);
+    chat.resetTargetSelection?.();
+    setTargetContext(null);
+    // Match the locator being created so its effect does not reset the project again.
+    workspaceApplied.current = `${renderEpoch}:${id}`;
+    const search = new URLSearchParams(location.search);
+    ['session', 'workspace', 'targetHost', 'targetCluster'].forEach(key => search.delete(key));
+    search.set('workspace', id);
+    navigate({ pathname: location.pathname, search: `?${search}`, hash: location.hash });
+    setRightMode('knowledge');
+    setMobilePanelOpen(true);
     setSidebarVisible(false);
   };
 
@@ -718,6 +738,7 @@ const AiChat: React.FC = () => {
             hosts={chat.hosts}
             targetsStatus={chat.targetsStatus}
             onSelectCluster={handleSelectCluster}
+            onNewChatInProject={handleNewChatInProject}
             sessions={chat.sessions}
             runningSessionIds={chat.isStreaming && chat.currentSessionId ? [chat.currentSessionId] : []}
             currentSessionId={chat.currentSessionId}
@@ -741,6 +762,7 @@ const AiChat: React.FC = () => {
           hosts={chat.hosts}
           targetsStatus={chat.targetsStatus}
           onSelectCluster={handleSelectCluster}
+          onNewChatInProject={handleNewChatInProject}
           sessions={chat.sessions}
           runningSessionIds={chat.isStreaming && chat.currentSessionId ? [chat.currentSessionId] : []}
           currentSessionId={chat.currentSessionId}
@@ -858,6 +880,8 @@ const AiChat: React.FC = () => {
           isStreaming={chat.isStreaming}
           pendingApprovals={mergedApprovals}
           approvalLoading={chat.approvalLoading || sessionApprovals.loading}
+          pendingPlatformOperations={chat.pendingPlatformOperations}
+          onPlatformOperation={(...args) => { if (canUseLegacyActions() && !childReadOnly) void chat.handlePlatformOperation(...args); }}
           planConfirmationStatus={chat.planConfirmationStatus}
           reviewResult={chat.reviewResult}
           parallelProgress={chat.parallelProgress}

@@ -30,6 +30,7 @@ class HostControllerDeleteSecurityTest {
     @Mock HostCredentialRepository credentials;
     @Mock HostProvisionService provision;
     @Mock HostIdentityService identities;
+    @Mock HostLifecycleService lifecycle;
     @Mock AuditLogService audit;
     @InjectMocks HostController controller;
     @org.junit.jupiter.api.BeforeEach void injectAudit() {
@@ -59,25 +60,19 @@ class HostControllerDeleteSecurityTest {
         assertEquals(403, assertThrows(BusinessException.class, () -> controller.deleteCredential(1L, auth)).getCode());
         assertEquals(403, assertThrows(BusinessException.class, () -> controller.deleteHost("a", auth)).getCode());
         assertEquals(401, assertThrows(BusinessException.class, () -> controller.deleteCredential(1L, null)).getCode());
-        verifyNoInteractions(agents, tags, metrics, credentials, provision, identities);
+        verifyNoInteractions(lifecycle, credentials, provision);
     }
 
     @Test
     void activeSuperAdminRetiresIdentityAndKeepsCredentials() {
         User user = new User();
         user.setRole("super_admin");
+        user.setUsername("operator");
         when(users.findById(7L)).thenReturn(Optional.of(user));
-        var identity = new HostIdentityService.Identity("a", 4, true);
-        when(identities.lock("a")).thenReturn(identity);
-        when(agents.findById("a")).thenReturn(Optional.of(new Agent()));
         controller.deleteHost("a", auth);
         controller.deleteCredential(2L, auth);
-        var order = inOrder(identities, agents);
-        order.verify(identities).lock("a");
-        order.verify(agents).findById("a");
-        order.verify(agents).deleteById("a");
-        order.verify(identities).retire(identity);
-        verifyNoInteractions(credentials);
+        verify(lifecycle).removeHost("a", 7L, "operator");
+        verifyNoInteractions(credentials, identities, agents);
         verify(provision).deleteById(2L);
     }
 }

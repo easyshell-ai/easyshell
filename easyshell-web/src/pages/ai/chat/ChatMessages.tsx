@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useMemo } from 'react';
-import { Button, Dropdown, Tag, theme } from 'antd';
+import { Alert, Button, Dropdown, Tag, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, MoreOutlined, UndoOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
@@ -15,11 +15,24 @@ import type { AiToolCall, ExecutionPlan } from '../../../types';
 import type { MenuProps } from 'antd';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
-import type { ApprovalRequest, ProcessData, StreamSegment } from './types';
+import type { ApprovalRequest, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ChatQuestion } from '../../../api/questions';
 import { ChatQuestionsHistory } from './ChatQuestionsDock';
 import './chat-workspace.css';
+
+const PLATFORM_ACTION_KEYS: Record<string, string> = {
+  ADD_CLUSTER_MEMBERS: 'add',
+  REMOVE_CLUSTER_MEMBER: 'remove',
+  CREATE_CLUSTER: 'create',
+  UPDATE_CLUSTER: 'update',
+  DELETE_CLUSTER: 'delete',
+  ADD_HOST: 'addHost',
+  REMOVE_HOST: 'removeHost',
+  ADD_HOST_TAG: 'addTag',
+  REMOVE_HOST_TAG: 'removeTag',
+  CREATE_SCRIPT: 'createScript',
+};
 
 function formatMessageTime(value?: string | null): string {
   if (!value) return '';
@@ -52,6 +65,8 @@ interface ChatMessagesProps {
   isStreaming: boolean;
   pendingApprovals: ApprovalRequest[];
   approvalLoading: boolean;
+  pendingPlatformOperations?: PlatformOperationRequest[];
+  onPlatformOperation?: (operationId: string, decision: 'confirm' | 'reject') => void;
   planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
   reviewResult?: string;
   parallelProgress: Array<{ group: number; completed: number; total: number }>;
@@ -186,7 +201,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
   messages, childSessions, childAnchorAt, loading, streamingContent, streamingPlan, streamingStepIndex,
   streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls, streamingSegments,
-  planConfirmationStatus, reviewResult, parallelProgress,
+  planConfirmationStatus, reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
   planConfirmLoading, currentSessionId, questionHistory = [], messagesEndRef, userScrolledUp,
   onMessagesScroll, onForceScrollToBottom, onCopyMessage, onSuggestedPrompt,
   onViewProcess, onConfirmPlan, onRejectPlan,
@@ -328,6 +343,39 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               </React.Fragment>;
             })}
             {!!questionHistory.length && <ChatQuestionsHistory questions={questionHistory} currentSessionId={currentSessionId} />}
+            {!!pendingPlatformOperations.length && <div className="workspace-approval-dock" aria-label={t('workspace.platformOperation.pendingAria')}>
+              {pendingPlatformOperations.map(operation => <Alert key={operation.operationId} type="warning" showIcon
+                message={t('workspace.platformOperation.title')} description={<div>
+                  <div>{t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {operation.target}</div>
+                  {operation.action === 'ADD_HOST' ? <div>
+                    {t(`workspace.platformOperation.auth.${operation.authMethod === 'key' ? 'key' : 'password'}`)}
+                    {operation.attachmentName ? ` · ${operation.attachmentName}` : ''}
+                  </div> : operation.detail === 'platform-record-only' ? <div>
+                    {t('workspace.platformOperation.recordOnly')}
+                  </div> : (operation.action === 'ADD_HOST_TAG' || operation.action === 'REMOVE_HOST_TAG')
+                    ? <div>{operation.tagName}</div>
+                    : operation.action === 'CREATE_SCRIPT' && operation.description
+                      ? <div>{operation.description}</div>
+                      : (operation.agentIds?.length || operation.hostname || operation.agentId) ? <div>
+                        {operation.agentIds?.join(', ') || operation.hostname || operation.agentId}
+                      </div> : null}
+                  <div>{operation.action === 'DELETE_CLUSTER'
+                    ? t('workspace.platformOperation.riskDelete')
+                    : operation.action === 'REMOVE_HOST'
+                      ? t('workspace.platformOperation.riskRemoveHost')
+                      : operation.action === 'ADD_HOST'
+                        ? t('workspace.platformOperation.riskAddHost')
+                        : t('workspace.platformOperation.risk')}</div>
+                  <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                    <Button type="primary" onClick={() => onPlatformOperation?.(operation.operationId, 'confirm')} loading={approvalLoading}>
+                      {t('workspace.platformOperation.confirm')}
+                    </Button>
+                    <Button danger onClick={() => onPlatformOperation?.(operation.operationId, 'reject')} loading={approvalLoading}>
+                      {t('workspace.platformOperation.cancel')}
+                    </Button>
+                  </div>
+                </div>} />)}
+            </div>}
             {loading && (
               <div className="workspace-message workspace-message-body" aria-busy="true">
                 <div className="workspace-message-label" style={{ color: token.colorTextTertiary }}>EasyShell</div>

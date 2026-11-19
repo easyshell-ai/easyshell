@@ -37,20 +37,18 @@ class HostManageToolSecurityTest {
         viewer.setStatus(1);
         when(users.findById(1L)).thenReturn(Optional.of(admin));
         when(users.findById(2L)).thenReturn(Optional.of(viewer));
-        var vo = HostCredentialVO.builder().id(3L).ip("ip").provisionStatus("pending").build();
-        when(service.uninstall("a")).thenReturn(vo);
         var singleton = new HostManageTool(service, users);
         var first = singleton.forUser(1L, null);
         var second = singleton.forUser(2L, null);
 
-        assertTrue(first.removeHost("a").contains("已提交"));
-        assertTrue(second.removeHost("a").contains("已提交"));
-        assertTrue(singleton.removeHost("a").contains("拒绝"));
+        assertTrue(first.requestRemoveHost("a").contains("平台操作确认不可用"));
+        assertTrue(second.requestRemoveHost("a").contains("平台操作确认不可用"));
+        assertTrue(singleton.requestRemoveHost("a").contains("拒绝"));
         admin.setStatus(0);
-        assertTrue(first.removeHost("a").contains("拒绝"));
+        assertTrue(first.requestRemoveHost("a").contains("拒绝"));
         verify(users, times(2)).findById(1L);
         verify(users).findById(2L);
-        verify(service, times(2)).uninstall("a");
+        verify(service, never()).uninstall(anyString());
     }
 
     @Test
@@ -59,7 +57,7 @@ class HostManageToolSecurityTest {
         var users = mock(UserRepository.class);
         var tool = new HostManageTool(service, users);
         assertTrue(tool.addHost("ip", 22, "u", "p").contains("拒绝"));
-        assertTrue(tool.removeHost("a").contains("拒绝"));
+        assertTrue(tool.requestRemoveHost("a").contains("拒绝"));
         User user = new User();
         user.setRole("admin");
         user.setStatus(0);
@@ -68,8 +66,8 @@ class HostManageToolSecurityTest {
         assertTrue(bound.addHost("ip", 22, "u", "p").contains("拒绝"));
         user.setRole("super_admin");
         user.setStatus(0);
-        assertTrue(bound.removeHost("a").contains("拒绝"));
-        assertTrue(bound.removeHost("a").contains("拒绝"));
+        assertTrue(bound.requestRemoveHost("a").contains("拒绝"));
+        assertTrue(bound.requestRemoveHost("a").contains("拒绝"));
         verifyNoInteractions(service);
     }
 
@@ -82,14 +80,13 @@ class HostManageToolSecurityTest {
         when(users.findById(7L)).thenReturn(Optional.of(user));
         var vo = HostCredentialVO.builder().id(3L).ip("ip").sshPort(22).provisionStatus("pending").build();
         when(service.provision(any())).thenReturn(vo);
-        when(service.uninstall("a")).thenReturn(vo);
         var bound = new HostManageTool(service, users).forUser(7L, null);
         assertTrue(bound.addHost("ip", 22, "u", "p").contains("已提交"));
-        assertTrue(bound.removeHost("a").contains("已提交"));
+        assertTrue(bound.requestRemoveHost("a").contains("平台操作确认不可用"));
         verify(service).startProvisionAsync(3L);
-        verify(service).startUninstallAsync(3L);
+        verify(service, never()).startUninstallAsync(anyLong());
         user.setStatus(0);
-        assertTrue(bound.removeHost("a").contains("拒绝"));
-        verify(service, times(1)).uninstall("a");
+        assertTrue(bound.requestRemoveHost("a").contains("拒绝"));
+        verify(service, never()).uninstall(anyString());
     }
 }

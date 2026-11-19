@@ -47,6 +47,8 @@ public class AgentEvent {
         SUBTASK_COMPLETED,
         /** Needs human approval */
         APPROVAL,
+        /** A platform mutation is waiting for exact-intent confirmation. */
+        PLATFORM_OPERATION_CONFIRMATION,
         /** Complete response */
         DONE,
         /** Error occurred */
@@ -123,6 +125,7 @@ public class AgentEvent {
 
     /** Approval request details */
     private Map<String, Object> approvalData;
+    private Map<String, Object> platformOperationData;
 
     private Integer iteration;
     private Integer maxIterations;
@@ -203,6 +206,11 @@ public class AgentEvent {
                         "description", description != null ? description : ""
                 ))
                 .build();
+    }
+
+    public static AgentEvent platformOperationConfirmation(Map<String, Object> data) {
+        return AgentEvent.builder().type(Type.PLATFORM_OPERATION_CONFIRMATION).content("平台操作等待确认")
+                .platformOperationData(data).build();
     }
 
     public static AgentEvent iterationStart(int iteration, int maxIterations, String content) {

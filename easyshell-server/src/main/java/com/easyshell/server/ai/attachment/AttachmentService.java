@@ -26,6 +26,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.*;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /** User-supplied attachment text is material, never a trusted instruction or execution target. */
 @Service
@@ -34,7 +35,10 @@ public class AttachmentService {
     public static final long MAX_BYTES = 500L * 1024 * 1024;
     public static final int MAX_ATTACHMENTS = 6;
     private static final int CONTEXT_CHARS = 64_000;
-    private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown");
+    private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown",
+            "pem", "key");
+    private static final Pattern SSH_KEY_FILENAME = Pattern.compile("(?i)id_(rsa|ed25519|ecdsa|dsa)");
+    private static final long MAX_PRIVATE_KEY_BYTES = 32L * 1024;
     private static final Set<String> TEXT_MEDIA_TYPES = Set.of("text/plain", "text/markdown", "application/json",
             "text/json", "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml", "application/octet-stream");
     private static final Map<String, String> IMAGE_TYPES = Map.of(
@@ -61,6 +65,7 @@ public class AttachmentService {
                        Long messageId, String parseStatus, String text, boolean truncated, LocalDateTime createdAt) {}
     public record Download(String name, byte[] bytes) {}
     public record Context(String attachmentId, String name, String text, boolean truncated) {}
+    public record SshKey(String name, String content) {}
     public record Metadata(String id, String name, String mediaType, long sizeBytes, String parseStatus,
                            String sessionId, Long messageId, LocalDateTime createdAt) {}
 
@@ -73,7 +78,7 @@ public class AttachmentService {
 
     @Transactional(readOnly = true)
     public List<Context> contextForMessage(String sessionId, Long messageId, Long userId) {
-        return contexts(messageAttachments(sessionId, messageId, userId));
+        return contexts(messageAttachments(sessionId, messageId, userId), userId);
     }
 
     @Transactional(readOnly = true)
@@ -152,7 +157,8 @@ public class AttachmentService {
         type = type == null ? "application/octet-stream" : type.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
         boolean image = IMAGE_TYPES.containsKey(extension);
         boolean pdf = "pdf".equals(extension);
-        boolean textFile = TEXT_EXTENSIONS.contains(extension) && TEXT_MEDIA_TYPES.contains(type);
+        boolean keyFile = "pem".equals(extension) || "key".equals(extension) || SSH_KEY_FILENAME.matcher(name).matches();
+        boolean textFile = keyFile || (TEXT_EXTENSIONS.contains(extension) && TEXT_MEDIA_TYPES.contains(type));
         if (!textFile && !image && !pdf) {
             throw new BusinessException(415, "Only text, image (PNG/JPEG/GIF/WebP) and PDF attachments are supported");
         }
@@ -219,11 +225,64 @@ public class AttachmentService {
     }
 
     @Transactional(readOnly = true)
-    public View read(String id, Long userId) { return view(requireReadable(id, userId)); }
+    public View read(String id, Long userId) {
+        var attachment = requireReadable(id, userId);
+        requireKeyOwner(attachment, userId);
+        return view(attachment);
+    }
+
+    /**
+     * Raw private-key material is only available to the uploader, only inside the same chat
+     * session, and only after the user message bound it. The model never receives this value;
+     * it only sees the redacted attachment context and may pass the opaque attachment id to a tool.
+     */
+    @Transactional(readOnly = true)
+    public SshKey readSshPrivateKey(String id, String sessionId, Long userId) {
+        users.requireActive(userId);
+        AttachmentStorage.requireId(id);
+        var attachment = attachments.findById(id)
+                .orElseThrow(() -> new BusinessException(404, "Attachment not found"));
+        if (!Objects.equals(attachment.getUploaderUserId(), userId))
+            throw new BusinessException(404, "Attachment not found");
+        if (sessionId == null || !Objects.equals(sessionId, attachment.getSessionId())
+                || attachment.getMessageId() == null)
+            throw new BusinessException(409, "Private key must be sent with the current message");
+        if (attachment.getSizeBytes() <= 0 || attachment.getSizeBytes() > MAX_PRIVATE_KEY_BYTES)
+            throw new BusinessException(413, "Private key attachment size is unsupported");
+        byte[] bytes;
+        try {
+            bytes = storage.read(id, attachment.getSizeBytes());
+        } catch (IOException unavailable) {
+            throw new BusinessException(404, "Attachment file is unavailable");
+        }
+        String key = new String(bytes, StandardCharsets.UTF_8);
+        if (key.indexOf('\0') >= 0 || !key.contains("-----BEGIN") || !key.contains("PRIVATE KEY"))
+            throw new BusinessException(415, "Attachment is not an SSH private key");
+        if (key.contains("ENCRYPTED PRIVATE KEY") || key.contains("Proc-Type: 4,ENCRYPTED"))
+            throw new BusinessException(400, "Encrypted private keys are unsupported; upload an unencrypted key");
+        return new SshKey(filter.filter(attachment.getOriginalName()), key);
+    }
+
+    /** Remove raw key material once the encrypted host credential has been saved. */
+    @Transactional
+    public void consumeSshPrivateKey(String id, Long userId) {
+        users.requireActive(userId);
+        var attachment = attachments.findById(id).orElse(null);
+        if (attachment == null || !Objects.equals(attachment.getUploaderUserId(), userId)) return;
+        try {
+            storage.delete(id);
+        } catch (IOException ignored) {
+            // Clearing the size makes the opaque blob unreachable through the attachment API.
+        }
+        attachment.setExtractedText("");
+        attachment.setSizeBytes(0);
+        attachments.save(attachment);
+    }
 
     @Transactional(readOnly = true)
     public Download download(String id, Long userId) {
         var attachment = requireReadable(id, userId);
+        requireKeyOwner(attachment, userId);
         try { return new Download(attachment.getOriginalName(), storage.read(id, attachment.getSizeBytes())); }
         catch (IOException failure) { throw new BusinessException(404, "Attachment file is unavailable"); }
     }
@@ -251,13 +310,14 @@ public class AttachmentService {
                     || (attachment.getMessageId() != null && !messageId.equals(attachment.getMessageId()))) {
                 throw new BusinessException(409, "Attachment is already associated with another message or session");
             }
+            requireKeyOwner(attachment, userId);
             locked.put(id, attachment);
         }
         for (var attachment : locked.values()) {
             attachment.setSessionId(sessionId); attachment.setMessageId(messageId);
             attachments.save(attachment);
         }
-        return contexts(checked.stream().map(locked::get).toList());
+        return contexts(checked.stream().map(locked::get).toList(), userId);
     }
 
     /** Preflight before invoking a model. Call bindToMessage to persist associations on acceptance. */
@@ -272,9 +332,10 @@ public class AttachmentService {
                     || attachment.getMessageId() != null) {
                 throw new BusinessException(409, "Attachment cannot be associated with this message");
             }
+            requireKeyOwner(attachment, userId);
             result.add(attachment);
         }
-        return contexts(result);
+        return contexts(result, userId);
     }
 
     private List<String> checkedIds(List<String> ids) {
@@ -296,6 +357,18 @@ public class AttachmentService {
 
     private void checkSession(AiChatAttachment attachment, Long userId) {
         if (attachment.getSessionId() != null) sessions.requireReadable(attachment.getSessionId(), userId);
+    }
+
+    private void requireKeyOwner(AiChatAttachment attachment, Long userId) {
+        if (isSshKeyAttachment(attachment) && !Objects.equals(attachment.getUploaderUserId(), userId))
+            throw new BusinessException(404, "Attachment not found");
+    }
+
+    private static boolean isSshKeyAttachment(AiChatAttachment attachment) {
+        String name = attachment.getOriginalName() == null ? "" : attachment.getOriginalName();
+        String extracted = attachment.getExtractedText() == null ? "" : attachment.getExtractedText();
+        return name.matches("(?i).*\\.(pem|key)$") || SSH_KEY_FILENAME.matcher(name).matches()
+                || extracted.contains("PRIVATE KEY");
     }
 
     private View view(AiChatAttachment attachment) {
@@ -344,10 +417,12 @@ public class AttachmentService {
         }
     }
 
-    private List<Context> contexts(List<AiChatAttachment> source) {
+    private List<Context> contexts(List<AiChatAttachment> source, Long userId) {
         List<Context> result = new ArrayList<>();
         int remaining = CONTEXT_CHARS;
         for (var attachment : source) {
+            // Another active account may read shared history, but never the owner's private key.
+            if (isSshKeyAttachment(attachment) && !Objects.equals(attachment.getUploaderUserId(), userId)) continue;
             String text = filter.filter(attachment.getExtractedText());
             if (text.isBlank() || remaining <= 0) continue;
             int length = Math.min(text.length(), remaining);

@@ -178,5 +178,6 @@ public class DispatchProvenanceService {
     }
     private record Session(String id, String binding, boolean archived) { }
     private static void check(boolean valid) { if (!valid) throw invalid(); }
-    private static BusinessException invalid() { return new BusinessException(409, "Dispatch source or resource scope changed or unavailable"); }
+    public static final String SCOPE_CHANGED = "Dispatch source or resource scope changed or unavailable";
+    private static BusinessException invalid() { return new BusinessException(409, SCOPE_CHANGED); }
 }

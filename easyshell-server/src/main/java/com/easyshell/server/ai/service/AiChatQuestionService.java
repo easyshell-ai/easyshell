@@ -30,7 +30,8 @@ import java.util.*;
 /** Persistent, recoverable structured questions; answers are atomic and only active users can decide. */
 @Service
 public class AiChatQuestionService {
-    static final int DEFAULT_TIMEOUT_SECONDS = 300;
+    /** A safety valve for a blocked tool thread, not a UX deadline. */
+    static final int DEFAULT_TIMEOUT_SECONDS = 1800;
     static final int MAX_SCOPE_SESSIONS = 1000;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -76,7 +77,7 @@ public class AiChatQuestionService {
         if (text.isEmpty() || text.length() > 2000) throw new BusinessException(400, "QUESTION_TEXT_INVALID");
         List<String> normalized = normalizeOptions(options);
         int timeout = timeoutSeconds == null ? DEFAULT_TIMEOUT_SECONDS
-                : Math.max(30, Math.min(1800, timeoutSeconds));
+                : Math.max(60, Math.min(3600, timeoutSeconds));
         String id = UUID.randomUUID().toString();
         String runId = activeRun(context.sessionId());
         ObjectNode schema = json.createObjectNode();

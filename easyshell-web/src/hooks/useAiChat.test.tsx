@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   epoch: 0,
   listeners: new Set<() => void>(),
   send: vi.fn(), messages: vi.fn(), save: vi.fn(), sessions: vi.fn(), deleteSession: vi.fn(),
-  approve: vi.fn(), reject: vi.fn(), confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(),
+  approve: vi.fn(), reject: vi.fn(), confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(), decidePlatformOperation: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(),
   t: (key: string) => key,
 }));
 vi.mock('../api/request', () => ({
@@ -28,6 +28,7 @@ vi.mock('../api/ai', () => ({
   getChatMessages: mocks.messages, saveProcessData: mocks.save, sendChatStream: mocks.send,
   deleteChatSession: mocks.deleteSession, approveExecution: mocks.approve, rejectExecution: mocks.reject,
   confirmPlan: mocks.confirmPlan, rejectPlan: mocks.rejectPlan, approveCheckpoint: mocks.approveCheckpoint, rejectCheckpoint: mocks.rejectCheckpoint,
+  decidePlatformOperation: mocks.decidePlatformOperation,
 }));
 vi.mock('../api/cluster', () => ({ getClusterList: vi.fn().mockResolvedValue({ code: 200, data: [] }), getClusterDetail: vi.fn() }));
 vi.mock('../api/host', () => ({ getHostList: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
@@ -40,6 +41,10 @@ function changeEpoch() {
 }
 
 beforeEach(() => {
+  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+    const key = localStorage.key(index);
+    if (key === 'easyshell.chat.draft' || key?.startsWith('easyshell.chat.draft:')) localStorage.removeItem(key);
+  }
   vi.mocked(getHostList).mockReset().mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getClusterList).mockReset().mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getClusterDetail).mockReset();
@@ -53,7 +58,7 @@ beforeEach(() => {
   mocks.deleteSession.mockReset().mockResolvedValue({ code: 200 });
   mocks.messages.mockReset().mockResolvedValue({ code: 200, data: [] });
   mocks.save.mockReset().mockResolvedValue({ code: 200 });
-  for (const mock of [mocks.approve, mocks.reject, mocks.confirmPlan, mocks.rejectPlan, mocks.approveCheckpoint, mocks.rejectCheckpoint]) mock.mockReset().mockResolvedValue({ code: 200 });
+  for (const mock of [mocks.approve, mocks.reject, mocks.confirmPlan, mocks.rejectPlan, mocks.approveCheckpoint, mocks.rejectCheckpoint, mocks.decidePlatformOperation]) mock.mockReset().mockResolvedValue({ code: 200 });
 });
 
 describe('workspace membership', () => {
@@ -89,6 +94,24 @@ describe('workspace membership', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
     expect(hook.result.current.targetTreeData).toMatchObject([{ value: 'cluster_42', children: [] }]);
+  });
+});
+
+describe('composer draft', () => {
+  it('restores and persists an unsent draft across a reload', async () => {
+    localStorage.setItem('easyshell.chat.draft', 'unsent text');
+    const first = renderHook(() => useAiChat());
+    await act(async () => {});
+    expect(first.result.current.inputValue).toBe('unsent text');
+
+    act(() => first.result.current.setInputValue('edited draft'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+    expect(localStorage.getItem('easyshell.chat.draft')).toBe('edited draft');
+
+    first.unmount();
+    const second = renderHook(() => useAiChat());
+    await act(async () => {});
+    expect(second.result.current.inputValue).toBe('edited draft');
   });
 });
 
@@ -474,6 +497,26 @@ describe('decision isolation', () => {
     if (kind === 'approval') expect(hook.result.current.pendingApprovals[0].status).toBe(status);
     if (kind === 'checkpoint') expect(hook.result.current.checkpointSteps.has(3)).toBe(false);
     if (kind === 'plan') expect(hook.result.current.planConfirmationStatus).toBe(status);
+  });
+
+  it('shows a platform operation card only for its live run and clears it after the decision', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('hello'));
+    const event = mocks.send.mock.calls[0][1];
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'a' });
+      event({ type: 'PLATFORM_OPERATION_CONFIRMATION', platformOperationData: {
+        operationId: 'op', title: 't', action: 'ADD_CLUSTER_MEMBERS', target: 'prod', clusterId: 3,
+        clusterName: 'prod', agentIds: ['b'], risk: 'r',
+      } });
+    });
+    expect(hook.result.current.pendingPlatformOperations).toHaveLength(1);
+    await act(async () => hook.result.current.handlePlatformOperation('missing', 'confirm'));
+    expect(mocks.decidePlatformOperation).not.toHaveBeenCalled();
+    await act(async () => hook.result.current.handlePlatformOperation('op', 'confirm'));
+    expect(mocks.decidePlatformOperation).toHaveBeenCalledWith('a', 'op', 'confirm');
+    expect(hook.result.current.pendingPlatformOperations).toEqual([]);
   });
 
   it('anchors a stopped response before the first token without reviving action state', () => {

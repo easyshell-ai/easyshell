@@ -295,6 +295,10 @@ export function rejectPlan(sessionId: string, planId: string): Promise<ApiRespon
   return request.post(`/v1/ai/chat/sessions/${sessionId}/plan/reject`, { planId });
 }
 
+export function decidePlatformOperation(sessionId: string, operationId: string, decision: 'confirm' | 'reject'): Promise<ApiResponse<null>> {
+  return request.post(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/platform-operations/${encodeURIComponent(operationId)}/${decision}`);
+}
+
 export function approveCheckpoint(sessionId: string, stepIndex: number): Promise<ApiResponse<null>> {
   return request.post(`/v1/ai/chat/sessions/${sessionId}/checkpoint/${stepIndex}/approve`);
 }

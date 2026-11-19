@@ -318,6 +318,8 @@ public class OrchestratorEngine {
         ScheduledFuture<?> heartbeat = null;
 
         try {
+            run.bindSession(request.getSessionId(), sink::next);
+            run.bindExecutionMode(request.getExecutionMode());
             sink.next(AgentEvent.session(request.getSessionId()));
             if (request.getTargetAgentIds() != null && (request.getToolContext() == null
                     || !ResourceScopes.isBound(request.getToolContext().scope()))) {
@@ -381,10 +383,12 @@ public class OrchestratorEngine {
             if (request.getKnowledgeContext() != null && !request.getKnowledgeContext().isBlank()) {
                 systemPrompt += "\n\n" + request.getKnowledgeContext();
             }
-            systemPrompt += "\n\nProject notebook: when the user asks you to remember a durable project fact, use saveProjectNote. "
-                    + "For work spanning multiple steps, create saveProjectPlan and saveProjectTodo entries, then update todos "
-                    + "with updateProjectTodo as work completes. These entries are AI-maintained; the user can only view them. "
-                    + "For the current turn's short checklist, use writeSessionTodos with the full JSON array and update states "
+            systemPrompt += "\n\nProject notebook: use it proactively, not only when asked. For any non-trivial request "
+                    + "(multiple steps, an investigation, changes, or work that will wait for approval), first create a durable plan "
+                    + "with saveProjectPlan and add one concrete saveProjectTodo per step before you start. Update each todo with "
+                    + "updateProjectTodo as soon as it is completed, renamed, or re-scoped. Use saveProjectNote for durable project facts "
+                    + "the user will want across conversations. These entries are AI-maintained; the user can only view them. "
+                    + "For the current turn's short live checklist, use writeSessionTodos with the full JSON array and update states "
                     + "as work progresses; readSessionTodos returns the current session list.";
             messages.set(0, new SystemMessage(systemPrompt));
             if (request.getExecutionMode() == ChatExecutionMode.PLAN) messages.add(0, new SystemMessage(
