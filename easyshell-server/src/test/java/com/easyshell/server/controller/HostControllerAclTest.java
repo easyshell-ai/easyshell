@@ -2,6 +2,7 @@ package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
@@ -28,6 +29,7 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class HostControllerAclTest {
     @Mock AgentService agents;
+    @Mock AgentRepository agentRepository;
     @Mock HostAclService acl;
     @Mock TagService tags;
     @Mock MetricSnapshotRepository metrics;
@@ -42,8 +44,9 @@ class HostControllerAclTest {
     void listAndDashboardOnlyIncludeVisibleHosts() throws Exception {
         Agent visible = agent("visible", 1, 50.0);
         Agent hidden = agent("hidden", 1, 100.0);
-        when(agents.findAll()).thenReturn(List.of(visible, hidden));
-        when(acl.allowed(7L, "visible", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.activeAgentIds(7L)).thenReturn(java.util.Set.of("visible"));
+        when(agentRepository.findAllById(any())).thenReturn(List.of(visible, hidden));
+        when(agentRepository.dashboardAggregate()).thenReturn(new Object[]{1L, 1L, 0L, 50.0, null, null, 0L, 0L, 0L});
 
         assertEquals(List.of(visible), controller.list(auth).getData());
         var stats = controller.dashboardStats(auth).getData();
@@ -73,7 +76,8 @@ class HostControllerAclTest {
 
     @Test
     void dashboardIncludesScopedStatisticsFromTheSharedService() {
-        when(agents.findAll()).thenReturn(List.of());
+        when(acl.activeAgentIds(7L)).thenReturn(java.util.Set.of());
+        when(agentRepository.dashboardAggregate()).thenReturn(new Object[]{0L, 0L, 0L, null, null, null, 0L, 0L, 0L});
         var statistics=dashboardStatistics;
         doAnswer(call -> {
             com.easyshell.server.model.vo.DashboardStatsVO stats=call.getArgument(1);
@@ -119,8 +123,8 @@ class HostControllerAclTest {
         Agent missing = agent("missing", 0, 0.0);
         Agent future = agent("future", 1, 0.0);
         future.setLastHeartbeat(LocalDateTime.now().plusMinutes(5));
-        when(agents.findAll()).thenReturn(List.of(recent, missing, future));
-        when(acl.allowed(eq(7L), anyString(), eq(HostAclService.Permission.VIEW))).thenReturn(true);
+        when(acl.activeAgentIds(7L)).thenReturn(java.util.Set.of("recent", "missing", "future"));
+        when(agentRepository.findAllById(any())).thenReturn(List.of(recent, missing, future));
 
         var json = new ObjectMapper().findAndRegisterModules()
                 .setSerializationInclusion(JsonInclude.Include.NON_NULL)

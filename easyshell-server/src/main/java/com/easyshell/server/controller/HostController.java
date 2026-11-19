@@ -15,6 +15,7 @@ import com.easyshell.server.model.entity.MetricSnapshot;
 import com.easyshell.server.model.vo.AgentBriefVO;
 import com.easyshell.server.model.vo.DashboardStatsVO;
 import com.easyshell.server.repository.MetricSnapshotRepository;
+import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.TagService;
 import com.easyshell.server.service.DashboardStatisticsService;
@@ -32,6 +33,7 @@ import java.util.stream.Collectors;
 public class HostController {
 
     private final AgentService agentService;
+    private final AgentRepository agentRepository;
     private final TagService tagService;
     private final MetricSnapshotRepository metricSnapshotRepository;
 
@@ -112,39 +114,23 @@ public class HostController {
     @GetMapping("/dashboard/stats")
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public R<DashboardStatsVO> dashboardStats(Authentication authentication) {
-        List<Agent> visible = visibleAgents(principal(authentication));
-        long total = visible.size();
-        long online = visible.stream().filter(a -> Integer.valueOf(1).equals(a.getStatus())).count();
-        long unstable = visible.stream().filter(a -> Integer.valueOf(2).equals(a.getStatus())).count();
+        Long actor = principal(authentication);
+        Object[] aggregate = agentRepository.dashboardAggregate();
+        long total = number(aggregate[0]);
+        long online = number(aggregate[1]);
+        long unstable = number(aggregate[2]);
+        Double avgCpu = decimal(aggregate[3]);
+        Double avgMem = decimal(aggregate[4]);
+        Double avgDisk = decimal(aggregate[5]);
+        long highCpu = number(aggregate[6]);
+        long highMem = number(aggregate[7]);
+        long highDisk = number(aggregate[8]);
 
-        List<Agent> onlineAgents = visible.stream().filter(a -> Integer.valueOf(1).equals(a.getStatus()))
+        List<Agent> onlineAgents = visibleAgents(actor).stream()
+                .filter(a -> Integer.valueOf(1).equals(a.getStatus()))
                 .sorted(java.util.Comparator.comparing(Agent::getLastHeartbeat,
                         java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder())))
                 .toList();
-
-        Double avgCpu = null;
-        Double avgMem = null;
-        Double avgDisk = null;
-        long highCpu = 0;
-        long highMem = 0;
-        long highDisk = 0;
-        if (!onlineAgents.isEmpty()) {
-            avgCpu = onlineAgents.stream()
-                    .filter(a -> a.getCpuUsage() != null)
-                    .mapToDouble(Agent::getCpuUsage).average().orElse(0);
-            avgMem = onlineAgents.stream()
-                    .filter(a -> a.getMemUsage() != null)
-                    .mapToDouble(Agent::getMemUsage).average().orElse(0);
-            avgDisk = onlineAgents.stream()
-                    .filter(a -> a.getDiskUsage() != null)
-                    .mapToDouble(Agent::getDiskUsage).average().orElse(0);
-            highCpu = onlineAgents.stream()
-                    .filter(a -> a.getCpuUsage() != null && a.getCpuUsage() > 80).count();
-            highMem = onlineAgents.stream()
-                    .filter(a -> a.getMemUsage() != null && a.getMemUsage() > 80).count();
-            highDisk = onlineAgents.stream()
-                    .filter(a -> a.getDiskUsage() != null && a.getDiskUsage() > 90).count();
-        }
 
         List<AgentBriefVO> onlineAgentDetails = onlineAgents.stream()
                 .map(a -> AgentBriefVO.builder()
@@ -183,7 +169,7 @@ public class HostController {
                 .recentTasks(null)
                 .onlineAgentDetails(onlineAgentDetails)
                 .build();
-        dashboardStatistics.populate(principal(authentication), stats);
+        dashboardStatistics.populate(actor, stats);
         return R.ok(stats);
     }
 
@@ -202,8 +188,18 @@ public class HostController {
     }
 
     private List<Agent> visibleAgents(Long userId) {
-        return agentService.findAll().stream()
-                .filter(agent -> hostAclService.allowed(userId, agent.getId(), HostAclService.Permission.VIEW))
+        var ids = hostAclService.activeAgentIds(userId);
+        if (ids.isEmpty()) return List.of();
+        return agentRepository.findAllById(ids).stream()
+                .filter(agent -> ids.contains(agent.getId()))
                 .toList();
+    }
+
+    private static long number(Object value) {
+        return value == null ? 0 : ((Number) value).longValue();
+    }
+
+    private static Double decimal(Object value) {
+        return value == null ? null : ((Number) value).doubleValue();
     }
 }

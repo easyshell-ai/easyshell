@@ -7,6 +7,7 @@ import com.easyshell.server.common.result.R;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.ScriptRequest;
 import com.easyshell.server.model.entity.Script;
+import com.easyshell.server.model.vo.ScriptSummaryVO;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.ScriptService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -25,6 +26,7 @@ import java.util.Set;
 public class ScriptController {
 
     private final ScriptService scriptService;
+    private final com.easyshell.server.repository.ScriptRepository scriptRepository;
     private final AuditLogService auditLogService;
     private final ScriptAccess scriptAccess;
 
@@ -73,21 +75,21 @@ public class ScriptController {
     }
 
     @GetMapping("/list")
-    public R<List<Script>> list(Authentication auth) {
-        var user = scriptAccess.requireActiveUser(requireReadIdentity(auth));
-        return R.ok(scriptService.findAll().stream().filter(script -> scriptAccess.canRead(user, script)).toList());
+    public R<List<ScriptSummaryVO>> list(Authentication auth) {
+        scriptAccess.requireActiveUser(requireReadIdentity(auth));
+        return R.ok(scriptRepository.findAllSummaries());
     }
 
     @GetMapping("/templates")
-    public R<List<Script>> templates(Authentication auth) {
-        var user = scriptAccess.requireActiveUser(requireReadIdentity(auth));
-        return R.ok(scriptService.findTemplates().stream().filter(script -> scriptAccess.canRead(user, script)).toList());
+    public R<List<ScriptSummaryVO>> templates(Authentication auth) {
+        scriptAccess.requireActiveUser(requireReadIdentity(auth));
+        return R.ok(scriptRepository.findTemplateSummaries());
     }
 
     @GetMapping("/user-scripts")
-    public R<List<Script>> userScripts(Authentication auth) {
-        var user = scriptAccess.requireActiveUser(requireReadIdentity(auth));
-        return R.ok(scriptService.findUserScripts().stream().filter(script -> scriptAccess.canRead(user, script)).toList());
+    public R<List<ScriptSummaryVO>> userScripts(Authentication auth) {
+        scriptAccess.requireActiveUser(requireReadIdentity(auth));
+        return R.ok(scriptRepository.findUserSummaries());
     }
 
     @PostMapping("/parse-parameters")

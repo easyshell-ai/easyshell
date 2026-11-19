@@ -7,7 +7,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, BookOutlined, EyeOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { getScriptList, getScriptTemplates, getUserScripts, deleteScript } from '../../api/script';
+import { getScriptList, getScriptTemplates, getUserScripts, getScript, deleteScript } from '../../api/script';
 import type { Script } from '../../types';
 
 const scriptTypeColors: Record<string, string> = {
@@ -24,6 +24,13 @@ const ScriptPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('user');
   const [viewScript, setViewScript] = useState<Script | null>(null);
+
+  const openView = (record: Script) => {
+    setViewScript(record);
+    getScript(record.id).then((response) => {
+      if (response.code === 200 && response.data) setViewScript(response.data);
+    }).catch(() => { /* keep the summary view when details cannot be loaded */ });
+  };
 
   const fetchData = useCallback(() => {
     setLoading(true);
@@ -102,7 +109,7 @@ const ScriptPage: React.FC = () => {
     }] : [{
       title: t('common.actions'), key: 'action', width: 100, fixed: 'right' as const,
       render: (_: unknown, record: Script) => (
-        <Space><Button type="link" size="small" onClick={() => navigate(`/script/new?templateId=${record.id}`)}>{t('script.useTemplate')}</Button><Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setViewScript(record)}>{t('common.view')}</Button></Space>
+        <Space><Button type="link" size="small" onClick={() => navigate(`/script/new?templateId=${record.id}`)}>{t('script.useTemplate')}</Button><Button type="link" size="small" icon={<EyeOutlined />} onClick={() => openView(record)}>{t('common.view')}</Button></Space>
       ),
     }]),
   ];

@@ -60,6 +60,14 @@ public class HostIdentityService {
 
     public record Identity(String agentId, long generation, boolean active) { }
 
+    /** All hosts with a live identity; one query instead of one per host. */
+    public java.util.Set<String> activeAgentIds() {
+        return new java.util.HashSet<>(jdbc.query(
+                "SELECT i.agent_id FROM host_identity i JOIN agent a ON a.id = i.agent_id "
+                        + "WHERE i.active = 1 AND i.generation > 0",
+                (rs, row) -> rs.getString(1)));
+    }
+
     /** Read-only identity check for live sessions; grants no account or dispatch authority. */
     public java.util.OptionalLong activeGeneration(String agentId) {
         if (agentId == null || agentId.isBlank()) return java.util.OptionalLong.empty();

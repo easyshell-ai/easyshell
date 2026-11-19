@@ -76,8 +76,12 @@ public class ClusterServiceImpl implements ClusterService {
 
     @Override
     public List<ClusterVO> findAll() {
+        java.util.Map<Long, Integer> counts = new java.util.HashMap<>();
+        for (Object[] row : clusterAgentRepository.countAllByCluster()) {
+            counts.put(((Number) row[0]).longValue(), ((Number) row[1]).intValue());
+        }
         return clusterRepository.findAll().stream()
-                .map(c -> toVO(c, (int) clusterAgentRepository.countByClusterId(c.getId())))
+                .map(c -> toVO(c, counts.getOrDefault(c.getId(), 0)))
                 .collect(Collectors.toList());
     }
 

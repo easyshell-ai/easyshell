@@ -19,4 +19,7 @@ public interface AgentTagRepository extends JpaRepository<AgentTag, AgentTagId> 
     boolean existsByAgentIdAndTagId(String agentId, Long tagId);
 
     long countByTagId(Long tagId);
+
+    @org.springframework.data.jpa.repository.Query("select at.tagId, count(at) from AgentTag at group by at.tagId")
+    List<Object[]> countAllByTag();
 }

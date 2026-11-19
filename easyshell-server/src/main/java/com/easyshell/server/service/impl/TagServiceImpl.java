@@ -71,8 +71,12 @@ public class TagServiceImpl implements TagService {
 
     @Override
     public List<TagVO> findAll() {
+        java.util.Map<Long, Integer> counts = new java.util.HashMap<>();
+        for (Object[] row : agentTagRepository.countAllByTag()) {
+            counts.put(((Number) row[0]).longValue(), ((Number) row[1]).intValue());
+        }
         return tagRepository.findAll().stream()
-                .map(t -> toVO(t, (int) agentTagRepository.countByTagId(t.getId())))
+                .map(t -> toVO(t, counts.getOrDefault(t.getId(), 0)))
                 .collect(Collectors.toList());
     }
 

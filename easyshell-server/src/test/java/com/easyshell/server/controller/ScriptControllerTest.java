@@ -20,8 +20,8 @@ class ScriptControllerTest {
     private final ScriptService service = mock(ScriptService.class);
     private final com.easyshell.server.repository.ScriptRepository scripts = mock(com.easyshell.server.repository.ScriptRepository.class);
     private final com.easyshell.server.repository.UserRepository users = mock(com.easyshell.server.repository.UserRepository.class);
-    private final ScriptController controller = new ScriptController(service, mock(AuditLogService.class),
-            new com.easyshell.server.security.ScriptAccess(scripts, users));
+    private final ScriptController controller = new ScriptController(service, scripts,
+            mock(AuditLogService.class), new com.easyshell.server.security.ScriptAccess(scripts, users));
 
     private Authentication auth(long userId, String role) {
         var user = new com.easyshell.server.model.entity.User();
@@ -41,22 +41,18 @@ class ScriptControllerTest {
     }
 
     @Test
-    void collectionsFilterPrivateScriptsBeforeReturning() {
-        Script own = script(1, 1L, false);
-        Script other = script(2, 2L, false);
-        Script publicScript = script(3, 2L, true);
-        Script ownerless = script(4, null, false);
-        List<Script> all = List.of(own, other, publicScript, ownerless);
-        when(service.findAll()).thenReturn(all);
-        when(service.findTemplates()).thenReturn(all);
-        when(service.findUserScripts()).thenReturn(all);
+    void collectionListsReturnSummariesWithoutTheirContent() {
+        var summaries = List.of(
+                new com.easyshell.server.model.vo.ScriptSummaryVO(1L, "one", null, "shell", false, false, 1, null),
+                new com.easyshell.server.model.vo.ScriptSummaryVO(2L, "two", null, "shell", true, true, 1, null));
+        when(scripts.findAllSummaries()).thenReturn(summaries);
+        when(scripts.findTemplateSummaries()).thenReturn(summaries);
+        when(scripts.findUserSummaries()).thenReturn(summaries);
         Authentication user = auth(1, "ROLE_USER");
 
-        assertThat(controller.list(user).getData()).containsExactlyElementsOf(all);
-        assertThat(controller.templates(user).getData()).containsExactlyElementsOf(all);
-        assertThat(controller.userScripts(user).getData()).containsExactlyElementsOf(all);
-        assertThat(controller.list(auth(3, "ROLE_ADMIN")).getData()).containsExactlyElementsOf(all);
-        assertThat(controller.list(auth(3, "ROLE_SUPER_ADMIN")).getData()).containsExactlyElementsOf(all);
+        assertThat(controller.list(user).getData()).containsExactlyElementsOf(summaries);
+        assertThat(controller.templates(user).getData()).containsExactlyElementsOf(summaries);
+        assertThat(controller.userScripts(user).getData()).containsExactlyElementsOf(summaries);
     }
 
     @Test

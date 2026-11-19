@@ -16,6 +16,17 @@ public class HostAclService {
     private final HostIdentityService identities;
     private final UserRepository users;
 
+    public java.util.Set<String> activeAgentIds(Long userId) {
+        if (userId == null || userId <= 0) return java.util.Set.of();
+        try {
+            var user = users.findById(userId).orElse(null);
+            if (user == null || !Integer.valueOf(1).equals(user.getStatus())) return java.util.Set.of();
+            return identities.activeAgentIds();
+        } catch (DataAccessException unavailable) {
+            return java.util.Set.of();
+        }
+    }
+
     public boolean allowed(Long userId, String agentId, Permission permission) {
         return authorizedGeneration(userId, agentId, permission).isPresent();
     }

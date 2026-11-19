@@ -16,4 +16,7 @@ public interface ClusterAgentRepository extends org.springframework.data.reposit
 
     long countByClusterId(Long clusterId);
 
+    @org.springframework.data.jpa.repository.Query("select ca.clusterId, count(ca) from ClusterAgent ca group by ca.clusterId")
+    List<Object[]> countAllByCluster();
+
 }
