@@ -1,7 +1,6 @@
 package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.repository.HostCredentialRepository;
 import com.easyshell.server.repository.UserRepository;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,8 +15,6 @@ import com.easyshell.server.model.entity.MetricSnapshot;
 import com.easyshell.server.model.vo.AgentBriefVO;
 import com.easyshell.server.model.vo.DashboardStatsVO;
 import com.easyshell.server.repository.MetricSnapshotRepository;
-import com.easyshell.server.repository.ScriptRepository;
-import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.TagService;
 import com.easyshell.server.service.DashboardStatisticsService;
@@ -35,12 +32,9 @@ import java.util.stream.Collectors;
 public class HostController {
 
     private final AgentService agentService;
-    private final ScriptRepository scriptRepository;
-    private final TaskRepository taskRepository;
     private final TagService tagService;
     private final MetricSnapshotRepository metricSnapshotRepository;
 
-    private final HostCredentialRepository credentialRepository;
     private final HostProvisionService hostProvisionService;
     private final HostLifecycleService hostLifecycleService;
     private final HostAclService hostAclService;

@@ -59,8 +59,6 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRun, String
 
     Page<WorkflowRun> findByWorkflowIdOrderByCreatedAtDesc(Long workflowId, Pageable pageable);
 
-    Page<WorkflowRun> findByStartedByOrderByCreatedAtDesc(Long startedBy, Pageable pageable);
-
     /**
      * 运行列表的可见范围（§6.1 GET /runs）：管理员看全部；其余角色只能看
      * "自己触发的"或"自己创建的工作流的"（与 {@code WorkflowAccess.requireRunAccess}

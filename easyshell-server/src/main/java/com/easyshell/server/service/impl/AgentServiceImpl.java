@@ -70,12 +70,6 @@ public class AgentServiceImpl implements AgentService {
     }
 
     @Override
-    @Deprecated
-    public void heartbeat(AgentHeartbeatRequest request, String remoteIp) {
-        throw new BusinessException(401, "Agent credential context required");
-    }
-
-    @Override
     @Transactional
     public void heartbeat(AgentHeartbeatRequest request, String remoteIp,
                           com.easyshell.server.security.AgentCredentialContext credential) {

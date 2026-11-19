@@ -93,12 +93,11 @@ class AgentHttpGenerationBarrierTest {
         });
     }
 
-    @Test void missingTrustedDetailsCannotUseEitherHttpOperationOrOldServiceOverload() {
+    @Test void missingTrustedDetailsCannotUseEitherHttpOperation() {
         var auth = new UsernamePasswordAuthenticationToken("host", null, List.of(new SimpleGrantedAuthority("ROLE_AGENT")));
         var heartbeat = new AgentHeartbeatRequest(); heartbeat.setAgentId("host");
         assertThrows(BusinessException.class, () -> controller.heartbeat(heartbeat, auth, new MockHttpServletRequest()));
         assertThrows(BusinessException.class, () -> controller.getAgentConfig(auth));
-        assertThrows(BusinessException.class, () -> service.heartbeat(heartbeat, "127.0.0.1"));
         verifyNoInteractions(identities, agents, metrics, configs);
     }
 }

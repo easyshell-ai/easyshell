@@ -26,10 +26,6 @@ public class TaskAccessQueryRepository {
     private static final String VISIBLE = " FROM task t JOIN sys_user u ON u.id = :actor "
             + "AND u.status = 1 WHERE 1 = 1 ";
 
-    private void requireMigration() {
-        // Compatibility hook: ACL migration is no longer a business availability prerequisite.
-    }
-
     private Query bind(Query query, long actor) {
         currentRole(actor);
         return query.setParameter("actor", actor);
@@ -54,7 +50,6 @@ public class TaskAccessQueryRepository {
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Task> list(long actor) {
-        requireMigration();
         return bind(em.createNativeQuery("SELECT t.*" + VISIBLE + "ORDER BY t.created_at DESC, t.id DESC", Task.class), actor)
                 .getResultList();
     }
@@ -72,7 +67,6 @@ public class TaskAccessQueryRepository {
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Dashboard dashboard(long actor, LocalDateTime dayStart) {
-        requireMigration();
         Object[] row = (Object[]) bind(em.createNativeQuery(DASHBOARD_SELECT), actor)
                 .setParameter("day", dayStart).getSingleResult();
         long total = ((Number) row[0]).longValue();
@@ -96,7 +90,6 @@ public class TaskAccessQueryRepository {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<Task> page(long actor, Integer status, int page, int size) {
         PageRequest pageable = PageRequest.of(page, size);
-        requireMigration();
         String filter = status == null ? "" : "AND t.status = :status ";
         Query count = bind(em.createNativeQuery("SELECT COUNT(*)" + VISIBLE + filter), actor);
         Query data = bind(em.createNativeQuery("SELECT t.*" + VISIBLE + filter
@@ -110,7 +103,6 @@ public class TaskAccessQueryRepository {
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Job> agentJobs(long actor, String agentId) {
-        requireMigration();
         String sql = "SELECT jobs.* FROM job jobs JOIN task t ON t.id = jobs.task_id "
                 + "WHERE jobs.agent_id = :agent AND t.id IN (SELECT t.id" + VISIBLE + ") "
                 + "ORDER BY jobs.created_at DESC, jobs.id DESC";

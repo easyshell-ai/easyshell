@@ -115,6 +115,7 @@ public class ScriptController {
     /**
      * Horizontal privilege control: a script may only be modified by its creator or a super admin.
      */
+    // Lite 版所有有效用户可管理脚本；这里只校验账号仍然有效。
     private void requireManagePermission(Authentication auth, Script script) {
         scriptAccess.requireActiveUser(requireReadIdentity(auth));
     }

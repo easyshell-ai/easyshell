@@ -27,8 +27,6 @@ public interface TaskRepository extends JpaRepository<Task, String> {
 
     List<Task> findByStatus(Integer status);
 
-    List<Task> findTop10ByOrderByCreatedAtDesc();
-
     Page<Task> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
     Page<Task> findByStatusOrderByCreatedAtDesc(Integer status, Pageable pageable);

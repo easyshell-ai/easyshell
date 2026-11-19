@@ -21,11 +21,7 @@ public interface JobRepository extends JpaRepository<Job, String> {
 
     List<Job> findByAgentIdAndStatus(String agentId, Integer status);
 
-    List<Job> findByTaskIdAndStatus(String taskId, Integer status);
-
     long countByTaskIdAndStatus(String taskId, Integer status);
-
-    List<Job> findByAgentIdOrderByCreatedAtDesc(String agentId);
 
     Page<Job> findByAgentId(String agentId, Pageable pageable);
 

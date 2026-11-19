@@ -163,10 +163,6 @@ public class JwtUtils {
         return Long.parseLong(parseToken(token).getSubject());
     }
 
-    public String getUsernameFromToken(String token) {
-        return parseToken(token).get("username", String.class);
-    }
-
     public String getRoleFromToken(String token) {
         return parseToken(token).get("role", String.class);
     }

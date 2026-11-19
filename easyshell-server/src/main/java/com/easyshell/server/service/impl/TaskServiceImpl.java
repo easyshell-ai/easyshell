@@ -570,11 +570,6 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
-    public List<Job> getAgentJobs(String agentId) {
-        return jobRepository.findByAgentIdOrderByCreatedAtDesc(agentId);
-    }
-
-    @Override
     public void timeoutStaleJobs() {
         // Find all running jobs (status=1)
         List<Job> runningJobs = jobRepository.findByStatus(1);

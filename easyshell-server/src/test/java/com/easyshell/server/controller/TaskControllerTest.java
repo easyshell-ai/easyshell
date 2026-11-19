@@ -87,18 +87,7 @@ class TaskControllerTest {
     private CommandRiskEngine riskEngine;
     @Mock
     private com.easyshell.server.security.ScriptAccess scriptAccess;
-    @Mock
-    private TaskRepository taskRepository;
-    @Mock
-    private ClusterService clusterService;
-    @Mock
-    private TagService tagService;
     @Mock private WorkflowNodeRunRepository nodeRunRepository;
-    @Mock private WorkflowAccess workflowAccess;
-    @Mock private HostAclService hostAclService;
-    @Mock private com.easyshell.server.service.HostIdentityService hostIdentityService;
-    @Mock private com.easyshell.server.repository.AgentRepository agentRepository;
-    @Mock private com.easyshell.server.repository.TaskTargetSnapshotRepository targetSnapshots;
     @Mock private com.easyshell.server.repository.TaskAccessQueryRepository taskAccessQueries;
     @Mock private com.easyshell.server.security.LiteUserAccess liteUsers;
 
@@ -119,9 +108,7 @@ class TaskControllerTest {
     @BeforeEach
     void setUp() {
         controller = new TaskController(taskService, auditLogService, riskEngine,
-                scriptAccess, taskRepository, clusterService, tagService, new ObjectMapper(),
-                nodeRunRepository, workflowAccess, hostAclService, hostIdentityService, agentRepository, targetSnapshots,
-                taskAccessQueries);
+                scriptAccess, nodeRunRepository, taskAccessQueries);
         controller.setLiteUsers(liteUsers);
         lenient().when(taskAccessQueries.currentRole(42L)).thenReturn("operator");
     }
@@ -150,7 +137,6 @@ class TaskControllerTest {
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(taskOwnedBy(99L)).jobs(List.of()).build());
         assertThat(controller.detail("task_x", auth(42L, "viewer")).getData().getTask().getCreatedBy()).isEqualTo(99L);
-        org.mockito.Mockito.verifyNoInteractions(hostAclService, targetSnapshots);
     }
 
     @Test
@@ -181,10 +167,8 @@ class TaskControllerTest {
             JsonNode body = new ObjectMapper().readTree(response.getContentAsString());
             assertThat(body.path("data").path("task").path("id").asText()).isEqualTo("task_x");
         }
-        verify(hostAclService, never()).allowed(any(), anyString(), any());
         verify(nodeRunRepository).findByTaskId("task_x");
         verify(taskService, never()).listTasks();
-        verify(taskService, never()).getAgentJobs(anyString());
     }
 
     @Test
@@ -203,7 +187,6 @@ class TaskControllerTest {
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(task).jobs(List.of()).build());
         assertThat(controller.detail("task_x", auth(42L, "operator")).getData().getTask()).isSameAs(task);
-        org.mockito.Mockito.verifyNoInteractions(hostAclService, targetSnapshots);
     }
 
     @Test
@@ -407,7 +390,6 @@ class TaskControllerTest {
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(404));
         verify(riskEngine, never()).assessScript(any());
-        verify(taskRepository, never()).save(any());
     }
 
     @ParameterizedTest
