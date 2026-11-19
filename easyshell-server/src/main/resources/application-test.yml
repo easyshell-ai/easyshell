@@ -73,11 +73,10 @@ easyshell:
   provision:
     server-url: http://localhost:8080
     agent-binary-dir: /tmp/easyshell-agent
+  ai:
+    provider-registry:
+      auto-migrate: false
 
 logging:
   level:
     com.easyshell: warn
-
-  ai:
-    provider-registry:
-      auto-migrate: false

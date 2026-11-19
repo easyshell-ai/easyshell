@@ -153,7 +153,7 @@ const AuditPage: React.FC = () => {
           <AuditOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('audit.title')}
         </Typography.Title>
         <Space wrap>
-          <Input.Search allowClear style={{ width: 240 }} placeholder={t('audit.searchPlaceholder', { defaultValue: '搜索用户、详情或资源 ID' })}
+          <Input.Search allowClear style={{ width: 240 }} placeholder={t('audit.searchPlaceholder', { defaultValue: '搜索用户或资源 ID' })}
             onSearch={value => { setKeyword(value); setPage(0); }} />
           <Select
             placeholder={t('audit.filterAction')}

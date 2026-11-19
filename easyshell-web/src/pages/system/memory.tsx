@@ -116,6 +116,7 @@ const MemoryManagement: React.FC = () => {
       title: t('memory.col.summary'),
       dataIndex: 'summary',
       key: 'summary',
+      width: 360,
       ellipsis: true,
       render: (text: string) => text || '-',
     },
