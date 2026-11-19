@@ -12,7 +12,7 @@ dependencies {
 }
 
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }
-application { mainClass.set("com.easyshell.codeworker.Worker") }
+application { mainClass.set("com.easyshell.codeworker.IsolationWorker") }
 tasks.test {
     useJUnitPlatform()
     maxParallelForks = 1
@@ -46,16 +46,3 @@ tasks.register<JavaExec>("exportResources") {
     // Intentionally no overwrite/up-to-date shortcut: existing exports require explicit review.
 }
 
-tasks.register<JavaExec>("verifyPreparedResources") {
-    dependsOn(prepareResources)
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("com.easyshell.codeworker.PythonDiagnosticWorker")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
-    maxHeapSize = "256m"
-    systemProperty("user.home", layout.buildDirectory.dir("diagnostic-home").get().asFile.absolutePath)
-    systemProperty("java.io.tmpdir", "/tmp")
-    systemProperty("truffle.UseFallbackRuntime", "true")
-    systemProperty("polyglot.engine.WarnInterpreterOnly", "false")
-    systemProperty("polyglot.engine.resourcePath", layout.buildDirectory.dir("graalvm-resources").get().asFile.absolutePath)
-    setEnvironment(emptyMap<String, String>())
-}

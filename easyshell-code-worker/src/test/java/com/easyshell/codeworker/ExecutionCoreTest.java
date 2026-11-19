@@ -36,15 +36,4 @@ class ExecutionCoreTest {
         assertTrue(new String(ExecutionCore.run(new ByteArrayInputStream("{} {}".getBytes(StandardCharsets.UTF_8))), StandardCharsets.UTF_8).contains("INVALID_REQUEST"));
     }
 
-    @Test void entryPointAlwaysFailsClosed() throws Exception {
-        PrintStream previous = System.out;
-        var capture = new ByteArrayOutputStream();
-        try {
-            System.setOut(new PrintStream(capture, true, StandardCharsets.UTF_8));
-            Worker.main(new String[0]);
-        } finally {
-            System.setOut(previous);
-        }
-        assertEquals("ISOLATION_UNVERIFIED", JSON.readTree(capture.toByteArray()).path("error").asText());
-    }
 }

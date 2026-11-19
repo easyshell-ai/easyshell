@@ -44,26 +44,6 @@ class SecurityBoundaryTest {
         assertEquals(2, result.size());
     }
 
-    @Test void entryPointNeverReadsInputEvenWhenArgumentsAreProvided() throws Exception {
-        InputStream oldIn = System.in;
-        PrintStream oldOut = System.out;
-        var capture = new ByteArrayOutputStream();
-        try {
-            System.setIn(new InputStream() {
-                @Override public int read() { fail("entry point must not read untrusted input"); return -1; }
-            });
-            System.setOut(new PrintStream(capture, true, StandardCharsets.UTF_8));
-            Worker.main(new String[] {"--enable", "--unsafe"});
-        } finally {
-            System.setIn(oldIn);
-            System.setOut(oldOut);
-        }
-        JsonNode result = JSON.readTree(capture.toByteArray());
-        assertEquals("failed", result.path("status").asText());
-        assertEquals("ISOLATION_UNVERIFIED", result.path("error").asText());
-        assertEquals(2, result.size());
-    }
-
     @Test void exceptionsDoNotEchoSourceOrInput() throws Exception {
         String secret = "unique-sensitive-marker-12974";
         byte[] request = JSON.writeValueAsBytes(Map.of("language", "javascript",

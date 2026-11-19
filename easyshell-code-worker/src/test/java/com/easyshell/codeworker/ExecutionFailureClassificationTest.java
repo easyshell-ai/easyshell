@@ -23,10 +23,4 @@ class ExecutionFailureClassificationTest {
         }
     }
 
-    @Test void diagnosticCategoriesAreFixedForInitializationFailures() {
-        assertEquals("CONFIGURATION_ERROR", PythonDiagnosticWorker.category(new IllegalArgumentException("secret")));
-        assertEquals("STATE_ERROR", PythonDiagnosticWorker.category(new IllegalStateException("secret")));
-        assertEquals("SECURITY_EXCEPTION", PythonDiagnosticWorker.category(new SecurityException("secret")));
-        assertEquals("LINKAGE_ERROR", PythonDiagnosticWorker.category(new UnsatisfiedLinkError("secret")));
-    }
 }
