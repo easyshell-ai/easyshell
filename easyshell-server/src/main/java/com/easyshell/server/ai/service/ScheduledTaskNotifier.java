@@ -135,7 +135,6 @@ public class ScheduledTaskNotifier {
 
     /**
      * 检测 AI 分析结果中是否包含告警关键词。
-     * 复用 AiSchedulerService.checkAndAlertCriticalFindings 中的关键词列表。
      */
     private boolean isAlertDetected(String aiAnalysis) {
         if (aiAnalysis == null || aiAnalysis.isBlank()) return false;

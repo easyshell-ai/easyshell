@@ -7,18 +7,14 @@ import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Agent;
-import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterAgentRepository;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.service.AuditLogService;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Service;
@@ -35,24 +31,18 @@ public class AiSchedulerService {
 
     private final AiScheduledTaskRepository scheduledTaskRepository;
     private final AiInspectReportRepository reportRepository;
-    private final ChatModelFactory chatModelFactory;
     private final AgentRepository agentRepository;
     private final ClusterAgentRepository clusterAgentRepository;
     private final AgentTagRepository agentTagRepository;
-    private final JobRepository jobRepository;
     private final AuditLogService auditLogService;
     private final TaskScheduler taskScheduler;
     private final SensitiveDataFilter sensitiveDataFilter;
     private final ScheduledTaskNotifier scheduledTaskNotifier;
     private final InspectExecutionService inspectExecutionService;
     @org.springframework.beans.factory.annotation.Autowired
-    private com.easyshell.server.repository.TaskRepository executionTasks;
-    @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess users;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AiScheduleOccurrenceService occurrences;
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private ProjectKnowledgeService projectKnowledge;
 
     private final Map<Long, ScheduledFuture<?>> scheduledFutures = new ConcurrentHashMap<>();
 
@@ -98,10 +88,6 @@ public class AiSchedulerService {
             future.cancel(false);
             log.info("Cancelled scheduled task id={}", taskId);
         }
-    }
-
-    public void executeScheduledTaskAsync(Long scheduledTaskId) {
-        throw new IllegalArgumentException("Manual trigger actor is required");
     }
 
     public void executeScheduledTaskAsync(Long scheduledTaskId, Long actorId) {
@@ -296,128 +282,6 @@ public class AiSchedulerService {
         return getBuiltInTemplate(task.getTaskType());
     }
 
-    private String determineTaskStatus(String taskId) {
-        List<Job> jobs = jobRepository.findByTaskId(taskId);
-        var task=executionTasks.findById(taskId).orElse(null);
-        if (task == null) return "unknown";
-        if (jobs.isEmpty() || task.getTotalCount() == null || task.getTotalCount() != jobs.size()
-                || jobs.stream().anyMatch(job -> job.getStatus()==null || job.getStatus()<2)) {
-            return "running";
-        }
-        boolean completeSuccess = jobs.stream().allMatch(j ->
-                Integer.valueOf(2).equals(j.getStatus()) && Integer.valueOf(0).equals(j.getExitCode()));
-        return completeSuccess ? "success" : "failed";
-    }
-
-    private String collectExecutionOutput(String taskId) {
-        if (taskId == null) {
-            return "未获取到任务ID";
-        }
-
-        int maxWaitSeconds = 120;
-        int pollIntervalMs = 2000;
-        int elapsed = 0;
-
-        List<Job> jobs = List.of();
-        while (elapsed < maxWaitSeconds * 1000) {
-            try {
-                Thread.sleep(pollIntervalMs);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-            elapsed += pollIntervalMs;
-
-            jobs = jobRepository.findByTaskId(taskId);
-            if (jobs.isEmpty()) {
-                continue;
-            }
-            boolean allDone = jobs.stream().allMatch(j -> j.getStatus() >= 2);
-            if (allDone) {
-                break;
-            }
-        }
-
-        if (jobs.isEmpty()) {
-            return "未获取到执行结果";
-        }
-
-        StringBuilder sb = new StringBuilder();
-        for (Job job : jobs) {
-            sb.append("=== Agent: ").append(job.getAgentId()).append(" ===\n");
-            sb.append("Status: ").append(job.getStatus()).append(", ExitCode: ").append(job.getExitCode()).append("\n");
-            if (job.getOutput() != null) {
-                sb.append(job.getOutput()).append("\n");
-            }
-            sb.append("\n");
-        }
-        return sb.toString();
-    }
-
-    private String performAiAnalysis(String aiPrompt, String scriptOutput) {
-        try {
-            ChatModel chatModel = chatModelFactory.getChatModel(null);
-            String knowledge = projectKnowledge == null ? null : projectKnowledge.contextForWorkspace(0);
-            String fullPrompt = (knowledge == null ? "" : knowledge + "\n\n")
-                    + aiPrompt + "\n\n以下是脚本执行输出:\n" + truncateOutput(scriptOutput, 8000);
-            // Wrap with overall timeout to prevent blocking scheduler thread indefinitely.
-            // Spring AI internal retry can take 8+ minutes; cap total wait at 3 minutes.
-            var future = CompletableFuture.supplyAsync(() -> {
-                var response = chatModel.call(new Prompt(fullPrompt));
-                return response.getResult().getOutput().getText();
-            });
-            return future.get(3, TimeUnit.MINUTES);
-        } catch (TimeoutException e) {
-            log.error("AI analysis timed out after 3 minutes");
-            return "AI 分析超时: 请检查 AI 服务是否可用";
-        } catch (Exception e) {
-            Throwable cause = e instanceof ExecutionException ? e.getCause() : e;
-            log.error("AI analysis failed: {}", cause != null ? cause.getMessage() : e.getMessage());
-            return "AI 分析失败: " + (cause != null ? cause.getMessage() : e.getMessage());
-        }
-    }
-
-    private String truncateOutput(String output, int maxLength) {
-        if (output == null) return "";
-        if (output.length() <= maxLength) return output;
-        // 保留末尾内容（日志末尾通常更有价值）
-        String tail = output.substring(output.length() - maxLength);
-        // 从第一个完整行开始
-        int firstNewline = tail.indexOf('\n');
-        if (firstNewline >= 0 && firstNewline < tail.length() - 1) {
-            tail = tail.substring(firstNewline + 1);
-        }
-        return "...(前部输出已省略)\n" + tail;
-    }
-
-    private void checkAndAlertCriticalFindings(AiScheduledTask task, String aiAnalysis) {
-        String lowerAnalysis = aiAnalysis.toLowerCase();
-        boolean hasCritical = lowerAnalysis.contains("严重") || lowerAnalysis.contains("危险")
-                || lowerAnalysis.contains("紧急") || lowerAnalysis.contains("critical")
-                || lowerAnalysis.contains("异常") || lowerAnalysis.contains("告警")
-                || lowerAnalysis.contains("磁盘空间不足") || lowerAnalysis.contains("内存不足")
-                || lowerAnalysis.contains("cpu 使用率过高") || lowerAnalysis.contains("安全风险")
-                || lowerAnalysis.contains("error") || lowerAnalysis.contains("warning")
-                || lowerAnalysis.contains("fatal") || lowerAnalysis.contains("failure")
-                || lowerAnalysis.contains("timeout") || lowerAnalysis.contains("unreachable")
-                || lowerAnalysis.contains("out of memory") || lowerAnalysis.contains("disk full")
-                || lowerAnalysis.contains("no space left") || lowerAnalysis.contains("high risk")
-                || lowerAnalysis.contains("vulnerability") || lowerAnalysis.contains("service down");
-
-        if (hasCritical) {
-            log.warn("⚠ AI 巡检告警 - 任务 [{}] 发现关键问题: {}",
-                    task.getName(),
-                    aiAnalysis.length() > 200 ? aiAnalysis.substring(0, 200) + "..." : aiAnalysis);
-
-            auditLogService.log(task.getCreatedBy(), actorName(task.getCreatedBy()),
-                    "AI_INSPECT_ALERT", "ai_scheduled_task",
-                    String.valueOf(task.getId()),
-                    "AI 巡检发现关键问题: " + task.getName() + " - " +
-                            (aiAnalysis.length() > 500 ? aiAnalysis.substring(0, 500) + "..." : aiAnalysis),
-                    "scheduler", "alert");
-        }
-    }
-
     private AiInspectReport saveReport(AiScheduledTask task, String scriptOutput, String aiAnalysis, String status) {
         AiInspectReport report = new AiInspectReport();
         report.setScheduledTaskId(task.getId());
@@ -561,44 +425,35 @@ public class AiSchedulerService {
             docker system df 2>/dev/null
             """;
 
-    public static final Map<String, BuiltInTemplate> BUILT_IN_TEMPLATES = new LinkedHashMap<>();
-
-    static {
-        BUILT_IN_TEMPLATES.put("inspect", new BuiltInTemplate(
-                "inspect", "系统健康巡检",
-                "检查 CPU、内存、磁盘、负载、僵尸进程等系统指标",
-                SYSTEM_HEALTH_SCRIPT,
-                "请分析以下系统健康巡检结果，指出异常项并给出优化建议："));
-        BUILT_IN_TEMPLATES.put("detect", new BuiltInTemplate(
-                "detect", "软件资产扫描",
-                "探测主机上运行的软件和 Docker 容器",
-                SOFTWARE_DETECT_SCRIPT,
-                "请分析以下软件资产扫描结果，总结软件清单并指出版本过旧或存在安全风险的组件："));
-        BUILT_IN_TEMPLATES.put("security", new BuiltInTemplate(
-                "security", "安全审计",
-                "检查 SSH 配置、防火墙、可疑用户、SUID 文件等安全项",
-                SECURITY_AUDIT_SCRIPT,
-                "请分析以下安全审计结果，识别安全风险并按严重程度排列，给出修复建议："));
-        BUILT_IN_TEMPLATES.put("disk", new BuiltInTemplate(
-                "disk", "磁盘容量检查",
-                "检查磁盘使用率、inode 使用率、大文件、大目录",
-                DISK_CAPACITY_SCRIPT,
-                "请分析以下磁盘容量检查结果，指出磁盘空间紧张的分区并给出清理建议："));
-        BUILT_IN_TEMPLATES.put("docker_health", new BuiltInTemplate(
-                "docker_health", "Docker 健康检查",
-                "检查 Docker 引擎状态、容器健康、镜像清理、网络和卷",
-                DOCKER_HEALTH_SCRIPT,
-                "请分析以下 Docker 健康检查结果，指出异常容器和需要清理的资源："));
-    }
+    public static final Map<String, BuiltInTemplate> BUILT_IN_TEMPLATES = Map.copyOf(Map.of(
+            "inspect", new BuiltInTemplate(
+                    "inspect", "系统健康巡检",
+                    "检查 CPU、内存、磁盘、负载、僵尸进程等系统指标",
+                    SYSTEM_HEALTH_SCRIPT,
+                    "请分析以下系统健康巡检结果，指出异常项并给出优化建议："),
+            "detect", new BuiltInTemplate(
+                    "detect", "软件资产扫描",
+                    "探测主机上运行的软件和 Docker 容器",
+                    SOFTWARE_DETECT_SCRIPT,
+                    "请分析以下软件资产扫描结果，总结软件清单并指出版本过旧或存在安全风险的组件："),
+            "security", new BuiltInTemplate(
+                    "security", "安全审计",
+                    "检查 SSH 配置、防火墙、可疑用户、SUID 文件等安全项",
+                    SECURITY_AUDIT_SCRIPT,
+                    "请分析以下安全审计结果，识别安全风险并按严重程度排列，给出修复建议："),
+            "disk", new BuiltInTemplate(
+                    "disk", "磁盘容量检查",
+                    "检查磁盘使用率、inode 使用率、大文件、大目录",
+                    DISK_CAPACITY_SCRIPT,
+                    "请分析以下磁盘容量检查结果，指出磁盘空间紧张的分区并给出清理建议："),
+            "docker_health", new BuiltInTemplate(
+                    "docker_health", "Docker 健康检查",
+                    "检查 Docker 引擎状态、容器健康、镜像清理、网络和卷",
+                    DOCKER_HEALTH_SCRIPT,
+                    "请分析以下 Docker 健康检查结果，指出异常容器和需要清理的资源：")));
 
     public static String getBuiltInTemplate(String taskType) {
-        return switch (taskType) {
-            case "inspect" -> SYSTEM_HEALTH_SCRIPT;
-            case "detect" -> SOFTWARE_DETECT_SCRIPT;
-            case "security" -> SECURITY_AUDIT_SCRIPT;
-            case "disk" -> DISK_CAPACITY_SCRIPT;
-            case "docker_health" -> DOCKER_HEALTH_SCRIPT;
-            default -> null;
-        };
+        BuiltInTemplate template = BUILT_IN_TEMPLATES.get(taskType);
+        return template == null ? null : template.script();
     }
 }
