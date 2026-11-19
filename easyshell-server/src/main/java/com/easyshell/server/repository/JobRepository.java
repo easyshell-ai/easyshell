@@ -28,6 +28,17 @@ public interface JobRepository extends JpaRepository<Job, String> {
     List<Job> findByStatus(Integer status);
 
     /**
+     * Running jobs whose task timeout has elapsed. Returns ids only so the scan never loads
+     * MEDIUMTEXT output; TaskServiceImpl sends each candidate through sendLedger.unknown,
+     * which re-checks row state under lock.
+     */
+    @Query(value = "SELECT j.id FROM job j JOIN task t ON t.id = j.task_id "
+            + "WHERE j.status = 1 AND j.started_at IS NOT NULL "
+            + "AND j.started_at < TIMESTAMPADD(SECOND, -COALESCE(t.timeout_seconds, 3600), CURRENT_TIMESTAMP(6))",
+            nativeQuery = true)
+    List<String> findTimedOutJobIds();
+
+    /**
      * 原子写 job 终态（status/exitCode/output/finishedAt 一把更新）。
      * <p>
      * status &lt; 2 作为竞争条件：同一 job 被并发回传两次结果时，只有第一个线程能改写

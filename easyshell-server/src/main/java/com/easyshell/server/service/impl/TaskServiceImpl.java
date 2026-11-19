@@ -65,6 +65,7 @@ public class TaskServiceImpl implements TaskService {
     private static final int MAX_JOB_OUTPUT_LENGTH = 256 * 1024;
 
     private static final String NEWLINE = "\n";
+    private static final int DEFAULT_TASK_TIMEOUT_SECONDS = 3600;
 
     private final TaskRepository taskRepository;
     private final JobRepository jobRepository;
@@ -286,7 +287,7 @@ public class TaskServiceImpl implements TaskService {
         }
         }
         String taskId = "task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-        int effectiveTimeout = request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : 3600;
+        int effectiveTimeout = request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : DEFAULT_TASK_TIMEOUT_SECONDS;
         if (effectiveTimeout <= 0 || scriptType == null || scriptType.isBlank() || scriptType.length() > 32)
             throw new BusinessException(400, "Invalid dispatch interpreter or timeout");
 
@@ -571,26 +572,12 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     public void timeoutStaleJobs() {
-        // Find all running jobs (status=1)
-        List<Job> runningJobs = jobRepository.findByStatus(1);
-        LocalDateTime now = LocalDateTime.now();
-
-        for (Job job : runningJobs) {
-            if (job.getStartedAt() == null) continue;
-
-            // Get the task's timeout setting
-            Task task = taskRepository.findById(job.getTaskId()).orElse(null);
-            if (task == null) continue;
-
-            int timeoutSeconds = task.getTimeoutSeconds() != null ? task.getTimeoutSeconds() : 3600;
-            LocalDateTime deadline = job.getStartedAt().plusSeconds(timeoutSeconds);
-
-            if (now.isAfter(deadline)) {
-                // Missing historical send identity is uncertainty too, never a local failure.
-                if (sendLedger == null) throw new BusinessException(503, "Job send protocol unavailable");
-                sendLedger.unknown(job.getId());
-            }
-        }
+        // One SQL scan returns only ids; markUnknown re-checks each row under lock.
+        List<String> timedOutJobIds = jobRepository.findTimedOutJobIds();
+        if (timedOutJobIds.isEmpty()) return;
+        // Missing historical send identity is uncertainty too, never a local failure.
+        if (sendLedger == null) throw new BusinessException(503, "Job send protocol unavailable");
+        for (String jobId : timedOutJobIds) sendLedger.unknown(jobId);
     }
 
     @Override

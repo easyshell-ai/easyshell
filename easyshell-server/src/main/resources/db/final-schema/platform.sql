@@ -42,3 +42,9 @@ CREATE TABLE agent_identity_rate_limit (bucket_id INT PRIMARY KEY,window_start T
 
 CREATE TABLE ai_schedule_occurrence (id VARCHAR(64) NOT NULL,scheduled_task_id BIGINT NOT NULL,slot_key VARCHAR(96) NOT NULL,state VARCHAR(16) NOT NULL,report_id BIGINT NULL,task_id VARCHAR(64) NULL,error VARCHAR(500) NULL,created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),PRIMARY KEY(id),CONSTRAINT uk_schedule_occurrence_slot UNIQUE(scheduled_task_id,slot_key),CONSTRAINT ck_schedule_occurrence_state CHECK(state IN ('CLAIMED','SENT','COMPLETED','FAILED','UNKNOWN')));
 CREATE INDEX idx_schedule_occurrence_task ON ai_schedule_occurrence(scheduled_task_id,created_at);
+CREATE INDEX idx_job_status_started ON job(status, started_at);
+CREATE INDEX idx_job_agent_status ON job(agent_id, status);
+CREATE INDEX idx_job_agent_created ON job(agent_id, created_at);
+CREATE INDEX idx_task_created ON task(created_at, id);
+CREATE INDEX idx_task_status_created ON task(status, created_at);
+CREATE INDEX idx_agent_status ON agent(status);
