@@ -3,6 +3,7 @@ import { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCircleOutlined, ReloadOutlined, SettingOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { loadLocale, type SupportedLanguage } from '../i18n';
 import TaskCenter from '../components/task-center/TaskCenter';
 import '../components/task-center/TaskCenter.css';
 
@@ -27,9 +28,14 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
   const { t, i18n } = useTranslation();
   const languageLabel = t(i18n.language === 'zh-CN' ? 'header.switch_to_en' : 'header.switch_to_zh');
   const switchLanguage = () => {
-    const language = i18n.language === 'zh-CN' ? 'en-US' : 'zh-CN';
-    void i18n.changeLanguage(language);
+    const language: SupportedLanguage = i18n.language === 'zh-CN' ? 'en-US' : 'zh-CN';
     localStorage.setItem('locale', language);
+    void (async () => {
+      if (!i18n.hasResourceBundle(language, 'translation')) {
+        i18n.addResourceBundle(language, 'translation', await loadLocale(language), true, true);
+      }
+      await i18n.changeLanguage(language);
+    })();
   };
   const themeLabel = t(isDark ? 'header.theme_light' : 'header.theme_dark');
   const helpItems = [

@@ -1,24 +1,50 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
-import zhCN from './locales/zh-CN.json';
-import enUS from './locales/en-US.json';
 
-i18n
-  .use(LanguageDetector)
-  .use(initReactI18next)
-  .init({
-    resources: {
-      'zh-CN': { translation: zhCN },
-      'en-US': { translation: enUS },
-    },
-    lng: localStorage.getItem('locale') || (navigator.language.startsWith('zh') ? 'zh-CN' : 'en-US'),
-    fallbackLng: 'en-US',
-    interpolation: { escapeValue: false },
-    detection: {
-      order: ['localStorage', 'navigator'],
-      lookupLocalStorage: 'locale',
-    },
-  });
+export type SupportedLanguage = 'zh-CN' | 'en-US';
+
+const FALLBACK_LANGUAGE: SupportedLanguage = 'en-US';
+const localeLoaders: Record<SupportedLanguage, () => Promise<{ default: Record<string, unknown> }>> = {
+  'zh-CN': () => import('./locales/zh-CN.json'),
+  'en-US': () => import('./locales/en-US.json'),
+};
+
+const detectedLanguage: SupportedLanguage = localStorage.getItem('locale') === 'zh-CN'
+  || (!localStorage.getItem('locale') && navigator.language.startsWith('zh'))
+  ? 'zh-CN'
+  : 'en-US';
+
+export async function loadLocale(language: SupportedLanguage): Promise<Record<string, unknown>> {
+  return (await localeLoaders[language]()).default;
+}
+
+async function initialize(): Promise<void> {
+  const [current, fallback] = await Promise.all([
+    loadLocale(detectedLanguage),
+    detectedLanguage === FALLBACK_LANGUAGE ? Promise.resolve(null) : loadLocale(FALLBACK_LANGUAGE),
+  ]);
+  const resources: Record<string, { translation: Record<string, unknown> }> = {
+    [detectedLanguage]: { translation: current },
+  };
+  if (fallback) resources[FALLBACK_LANGUAGE] = { translation: fallback };
+
+  await i18n
+    .use(LanguageDetector)
+    .use(initReactI18next)
+    .init({
+      resources,
+      lng: detectedLanguage,
+      fallbackLng: FALLBACK_LANGUAGE,
+      interpolation: { escapeValue: false },
+      detection: {
+        order: ['localStorage', 'navigator'],
+        lookupLocalStorage: 'locale',
+      },
+    });
+}
+
+/** Resolves once the initial language bundle is loaded and i18next is ready to render. */
+export const i18nReady = initialize();
 
 export default i18n;
