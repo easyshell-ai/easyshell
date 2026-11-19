@@ -137,7 +137,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("RELEASE_VERSION", commands)
         context = ROOT / "easyshell-code-worker"
         dockerfile = (context / "lite/Dockerfile").read_text()
-        for source in ("gradlew", "build.gradle.kts", "settings.gradle.kts", "gradle", "gradle.lockfile", "src", "deploy/locking.init.gradle", "lite/supervisor.py", "lite/entrypoint.py", "lite/healthcheck.py"):
+        for source in ("gradlew", "build.gradle.kts", "settings.gradle.kts", "gradle", "gradle.lockfile", "src", "gradle/locking.init.gradle", "lite/supervisor.py", "lite/entrypoint.py", "lite/healthcheck.py"):
             self.assertTrue((context / source).exists(), source)
             self.assertIn(source, dockerfile)
         self.assertIn("installDist exportResources", dockerfile)

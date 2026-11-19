@@ -130,13 +130,11 @@ easyshell:
     # Explicit deployment backend. Disabled outside deployments that configure an isolated runtime.
     code-worker:
       enabled: ${CODE_WORKER_ENABLED:false}
-      backend: ${CODE_WORKER_BACKEND:hardened}
+      backend: ${CODE_WORKER_BACKEND:lite}
       endpoint: ${CODE_WORKER_ENDPOINT:}
       api-key-file: ${CODE_WORKER_API_KEY_FILE:}
       concurrency: ${CODE_WORKER_MAX_CONCURRENCY:2}
       queue-capacity: ${CODE_WORKER_MAX_QUEUE:8}
-      client-key-store: ${CODE_WORKER_CLIENT_KEY_STORE:}
-      trust-store: ${CODE_WORKER_TRUST_STORE:}
       request-timeout-ms: ${CODE_WORKER_REQUEST_TIMEOUT_MS:25000}
   provision:
     server-url: ${PROVISION_SERVER_URL:http://127.0.0.1:18080}

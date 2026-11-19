@@ -78,43 +78,32 @@ public final class WorkflowCodeWorkerClient implements CodeExecutionBackend {
             }, new ThreadPoolExecutor.AbortPolicy());
     private final ThreadPoolExecutor operations;
 
-    public WorkflowCodeWorkerClient(WorkflowCodeWorkerProperties properties,
-                                    String clientPassword, String trustPassword) {
-        this(properties, clientPassword, trustPassword, null);
+    public WorkflowCodeWorkerClient(WorkflowCodeWorkerProperties properties) {
+        this(properties, null);
     }
 
-    /** Package-only protocol test seam; production uses the deployment-selected transport. */
-    WorkflowCodeWorkerClient(WorkflowCodeWorkerProperties properties,
-                             String clientPassword, String trustPassword, Transport injected) {
-        boolean lite = "lite".equals(properties.getBackend());
-        if (!lite && !"hardened".equals(properties.getBackend()))
+    /** Package-only protocol test seam; production always uses the Lite transport. */
+    WorkflowCodeWorkerClient(WorkflowCodeWorkerProperties properties, Transport injected) {
+        if (!"lite".equals(properties.getBackend()))
             throw new IllegalArgumentException("Unknown code execution backend");
-        if (lite && (hasText(properties.getClientKeyStore()) || hasText(properties.getTrustStore())
-                || hasText(clientPassword) || hasText(trustPassword))
-                || !lite && hasText(properties.getApiKeyFile()))
-            throw new IllegalArgumentException("Conflicting code execution backend settings");
-        if (lite && (properties.getConcurrency() < 1 || properties.getConcurrency() > 16
-                || properties.getQueueCapacity() < 1 || properties.getQueueCapacity() > 64))
+        if (properties.getConcurrency() < 1 || properties.getConcurrency() > 16
+                || properties.getQueueCapacity() < 1 || properties.getQueueCapacity() > 64)
             throw new IllegalArgumentException("Invalid code execution admission settings");
-        int concurrency = lite ? properties.getConcurrency() : 4;
-        this.operations = new ThreadPoolExecutor(concurrency, concurrency, 30, TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(lite ? properties.getQueueCapacity() : 16), runnable -> {
+        this.operations = new ThreadPoolExecutor(properties.getConcurrency(), properties.getConcurrency(),
+                30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(properties.getQueueCapacity()), runnable -> {
                     Thread thread = new Thread(runnable, "workflow-code-worker-http");
                     thread.setDaemon(true);
                     return thread;
                 }, new ThreadPoolExecutor.AbortPolicy());
         this.operations.allowCoreThreadTimeOut(true);
         this.cancellations.allowCoreThreadTimeOut(true);
-        URI origin = validEndpoint(properties.getEndpoint(), lite);
+        URI origin = validEndpoint(properties.getEndpoint());
         this.endpoint = origin;
         this.requestTimeoutMs = Math.min(25_000, Math.max(1, properties.getRequestTimeoutMs()));
         this.configured = properties.isEnabled() && origin != null
-                && (lite ? validPath(properties.getApiKeyFile())
-                : validPath(properties.getClientKeyStore()) && validPath(properties.getTrustStore())
-                && hasText(clientPassword) && hasText(trustPassword))
+                && validPath(properties.getApiKeyFile())
                 && properties.getRequestTimeoutMs() > 0;
-        this.transport = injected != null ? injected : lite ? new LiteTransport(properties.getApiKeyFile())
-                : new MtlsTransport(properties.getClientKeyStore(), properties.getTrustStore(), clientPassword, trustPassword);
+        this.transport = injected != null ? injected : new LiteTransport(properties.getApiKeyFile());
     }
 
     /** Configuration check only: no I/O and no claim that runtime policy is healthy. */
@@ -411,11 +400,11 @@ public final class WorkflowCodeWorkerClient implements CodeExecutionBackend {
 
     private static boolean hasText(String value) { return value != null && !value.isBlank(); }
 
-    private static URI validEndpoint(String value, boolean lite) {
+    private static URI validEndpoint(String value) {
         try {
             URI uri = URI.create(value);
-            return (lite ? "http" : "https").equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
-                    && (!lite || trustedLiteHost(uri.getHost()))
+            return "http".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+                    && trustedLiteHost(uri.getHost())
                     && uri.getRawUserInfo() == null && uri.getRawQuery() == null && uri.getRawFragment() == null
                     && (uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))
                     && (uri.getPort() == -1 || (uri.getPort() > 0 && uri.getPort() <= 65535)) ? uri : null;
@@ -505,65 +494,6 @@ public final class WorkflowCodeWorkerClient implements CodeExecutionBackend {
             } finally {
                 Arrays.fill(bytes, (byte) 0);
             }
-        }
-    }
-
-    private static final class MtlsTransport implements Transport {
-        private final String keyPath;
-        private final String trustPath;
-        private final char[] keyPassword;
-        private final char[] trustPassword;
-        private volatile HttpClient client;
-        private MtlsTransport(String keyPath, String trustPath, String keyPassword, String trustPassword) {
-            this.keyPath = keyPath;
-            this.trustPath = trustPath;
-            this.keyPassword = keyPassword == null ? new char[0] : keyPassword.toCharArray();
-            this.trustPassword = trustPassword == null ? new char[0] : trustPassword.toCharArray();
-        }
-        @Override public Response send(HttpRequest request) throws Exception {
-            HttpResponse<InputStream> response = client().send(request, HttpResponse.BodyHandlers.ofInputStream());
-            return new Response(response.statusCode(), response.body());
-        }
-        private synchronized HttpClient client() throws Exception {
-            if (client != null) return client;
-            KeyStore keys = load(keyPath, keyPassword);
-            KeyStore trust = load(trustPath, trustPassword);
-            boolean hasIdentity = false;
-            var aliases = keys.aliases();
-            while (aliases.hasMoreElements()) {
-                if (keys.entryInstanceOf(aliases.nextElement(), KeyStore.PrivateKeyEntry.class)) hasIdentity = true;
-            }
-            if (!hasIdentity || trust.size() == 0) throw new IOException("Worker TLS configuration unavailable");
-            KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-            kmf.init(keys, keyPassword);
-            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            tmf.init(trust);
-            SSLContext context = SSLContext.getInstance("TLS");
-            context.init(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
-            SSLParameters parameters = new SSLParameters();
-            parameters.setEndpointIdentificationAlgorithm("HTTPS");
-            parameters.setProtocols(new String[]{"TLSv1.3", "TLSv1.2"});
-            client = HttpClient.newBuilder().sslContext(context).sslParameters(parameters)
-                    .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5))
-                    .proxy(new java.net.ProxySelector() {
-                        @Override public List<java.net.Proxy> select(URI uri) { return List.of(java.net.Proxy.NO_PROXY); }
-                        @Override public void connectFailed(URI uri, java.net.SocketAddress address, IOException error) { }
-                    }).build();
-            return client;
-        }
-        private static KeyStore load(String value, char[] password) throws Exception {
-            Path path = Path.of(value);
-            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || !Files.isReadable(path))
-                throw new IOException("Worker TLS configuration unavailable");
-            KeyStore store = KeyStore.getInstance("PKCS12");
-            try (InputStream stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
-                store.load(stream, password);
-            }
-            return store;
-        }
-        @Override public synchronized void close() {
-            Arrays.fill(keyPassword, '\0');
-            Arrays.fill(trustPassword, '\0');
         }
     }
 }

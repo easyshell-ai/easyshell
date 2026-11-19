@@ -6,6 +6,13 @@ web UI and is served by `GET /api/v1/system/version`.
 
 ## [Unreleased]
 
+### Code worker backend cleanup
+
+- The Hardened code-worker implementation (supervisor, mTLS transport, deploy scripts) has moved to
+  the `archive/hardened-code-worker` branch and is no longer maintained.
+- The server only supports `CODE_WORKER_BACKEND=lite`. Deployments that explicitly set `hardened`
+  now fail at startup with `Unknown code execution backend`; remove the setting to use the default.
+
 ### Memory table paging and width (r22)
 
 - The memory entries table now fits the settings dialog: summary is the flexible column, while

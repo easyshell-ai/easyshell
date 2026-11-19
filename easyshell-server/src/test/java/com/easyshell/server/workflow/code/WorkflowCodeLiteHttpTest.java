@@ -289,10 +289,7 @@ class WorkflowCodeLiteHttpTest {
         }
     }
 
-    @Test void explicitBackendRejectsMixedCredentialsAndNeverFallsBack() {
-        properties.setClientKeyStore("/trusted/unused.p12");
-        assertThrows(IllegalArgumentException.class, this::client);
-        properties.setClientKeyStore(null);
+    @Test void explicitBackendRejectsRemovedBackendsAndHttps() {
         properties.setEndpoint("https://127.0.0.1:" + server.getAddress().getPort());
         try (var client = client()) { assertFalse(client.isAvailable()); }
         properties.setBackend("hardened");
@@ -302,7 +299,7 @@ class WorkflowCodeLiteHttpTest {
         assertTrue(methods.isEmpty());
     }
 
-    private WorkflowCodeWorkerClient client() { return new WorkflowCodeWorkerClient(properties, "", ""); }
+    private WorkflowCodeWorkerClient client() { return new WorkflowCodeWorkerClient(properties); }
     private static CodeExecutionBackend.ExecutionResult execute(CodeExecutionBackend client) {
         return client.execute("javascript", "function main(input){return input;}", Map.of(), 1000);
     }

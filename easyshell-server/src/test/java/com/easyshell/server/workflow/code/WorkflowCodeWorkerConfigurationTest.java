@@ -27,12 +27,8 @@ class WorkflowCodeWorkerConfigurationTest {
                 });
     }
 
-    @Test void conflictingBackendsFailStartup() {
-        context.withPropertyValues("easyshell.workflow.code-worker.backend=lite",
-                "easyshell.workflow.code-worker.client-key-store=/trusted/client.p12")
-                .run(application -> assertThat(application).hasFailed());
-        context.withPropertyValues("easyshell.workflow.code-worker.backend=hardened",
-                "easyshell.workflow.code-worker.api-key-file=/run/secrets/code-sandbox-key")
+    @Test void removedHardenedBackendFailsStartup() {
+        context.withPropertyValues("easyshell.workflow.code-worker.backend=hardened")
                 .run(application -> assertThat(application).hasFailed());
     }
 

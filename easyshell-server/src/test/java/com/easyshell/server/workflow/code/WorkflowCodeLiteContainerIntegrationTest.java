@@ -23,7 +23,7 @@ class WorkflowCodeLiteContainerIntegrationTest {
         properties.setBackend("lite");
         properties.setEndpoint(System.getenv("EASYSHELL_CODE_LITE_PROOF_ENDPOINT"));
         properties.setApiKeyFile(System.getenv("EASYSHELL_CODE_LITE_PROOF_KEY_FILE"));
-        return new WorkflowCodeWorkerClient(properties, "", "");
+        return new WorkflowCodeWorkerClient(properties);
     }
 
     @ParameterizedTest

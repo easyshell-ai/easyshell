@@ -362,13 +362,15 @@ class WorkflowCodeWorkerClientTest {
     }
 
     @Test
-    void rejectsMissingPasswordsAndUntrustedPathShapeWithoutIo() {
+    void rejectsUntrustedKeyPathShapeWithoutIo() {
         var properties = properties();
-        properties.setClientKeyStore("relative.p12");
+        properties.setApiKeyFile("relative.key");
         try (var client = client(properties, request -> { throw new AssertionError(); })) {
             assertFalse(client.isAvailable());
         }
-        try (var client = new WorkflowCodeWorkerClient(properties(), "", "test", request -> { throw new AssertionError(); })) {
+        var missingKey = properties();
+        missingKey.setApiKeyFile(null);
+        try (var client = new WorkflowCodeWorkerClient(missingKey, request -> { throw new AssertionError(); })) {
             assertFalse(client.isAvailable());
         }
     }
@@ -640,15 +642,14 @@ class WorkflowCodeWorkerClientTest {
     private static WorkflowCodeWorkerProperties properties() {
         var properties = new WorkflowCodeWorkerProperties();
         properties.setEnabled(true);
-        properties.setEndpoint("https://worker.internal:9443");
-        properties.setClientKeyStore("/trusted/client.p12");
-        properties.setTrustStore("/trusted/trust.p12");
+        properties.setEndpoint("http://127.0.0.1:8194");
+        properties.setApiKeyFile("/trusted/code-sandbox-key");
         return properties;
     }
 
     private static WorkflowCodeWorkerClient client(WorkflowCodeWorkerProperties properties,
                                                    WorkflowCodeWorkerClient.Transport transport) {
-        return new WorkflowCodeWorkerClient(properties, "test-only", "test-only", transport);
+        return new WorkflowCodeWorkerClient(properties, transport);
     }
 
     private static boolean isHealth(HttpRequest request) {

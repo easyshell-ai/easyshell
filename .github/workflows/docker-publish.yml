@@ -159,7 +159,7 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew clean test installDist exportResources --no-daemon --max-workers=1 \
-             --dependency-verification strict -I deploy/locking.init.gradle
+             --dependency-verification strict -I gradle/locking.init.gradle
           python3 -B -m unittest discover -s lite -t . -p 'test*.py' -q
       - name: Verify image delivery configuration and upgrade failure paths
         env:

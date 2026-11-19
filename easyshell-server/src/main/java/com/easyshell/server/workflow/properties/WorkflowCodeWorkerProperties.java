@@ -10,8 +10,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "easyshell.workflow.code-worker")
 public class WorkflowCodeWorkerProperties {
     private boolean enabled = false;
-    /** Explicit deployment choice: hardened (mTLS) or lite (private HTTP with file token). */
-    private String backend = "hardened";
+    /** Lite is the only supported backend; any other value fails startup. */
+    private String backend = "lite";
     /** Deployment-owned origin, never workflow supplied. Lite trusts the exact Compose service
      * name easyshell-code-sandbox or private/loopback IP literals; no arbitrary HTTP DNS names. */
     private String endpoint;
@@ -20,9 +20,6 @@ public class WorkflowCodeWorkerProperties {
     /** Lite client admission bounds; runtime admission is independently bounded. */
     private int concurrency = 2;
     private int queueCapacity = 8;
-    /** Absolute, trusted local PKCS12 file paths, outside task-controlled storage. */
-    private String clientKeyStore;
-    private String trustStore;
     /** Task phase budget including startup and response; health has a separate bounded 10s phase. */
     private int requestTimeoutMs = 25_000;
 }
