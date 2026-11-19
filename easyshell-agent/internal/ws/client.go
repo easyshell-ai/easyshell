@@ -334,11 +334,14 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 
 	const statusSuccess = 2
 	const statusFailed = 3
+	const statusTimeout = 4
 
 	fullOutput, truncated := output.result()
 
 	status := statusSuccess
-	if err != nil || exitCode != 0 {
+	if execCtx.Err() == context.DeadlineExceeded {
+		status = statusTimeout
+	} else if err != nil || exitCode != 0 {
 		status = statusFailed
 	}
 	outputText := fullOutput
