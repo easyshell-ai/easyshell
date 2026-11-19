@@ -68,16 +68,7 @@ public class TelegramBotService implements BotChannelService {
             return t;
         });
         // Separate thread pool for message handling so polling is never blocked
-        messageExecutor = new ThreadPoolExecutor(
-                2, 4, 60L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(50),
-                r -> {
-                    Thread t = new Thread(r, "telegram-msg-handler");
-                    t.setDaemon(true);
-                    return t;
-                },
-                new ThreadPoolExecutor.CallerRunsPolicy()
-        );
+        messageExecutor = ChannelExecutors.messageExecutor("telegram-msg-handler");
         pollingExecutor.submit(this::pollLoop);
         log.info("Telegram bot started (long-polling mode, async message handling)");
     }

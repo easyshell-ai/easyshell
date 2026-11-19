@@ -75,16 +75,7 @@ public class DiscordBotService implements BotChannelService {
             return t;
         });
         // Separate thread pool for message handling so polling is never blocked
-        messageExecutor = new ThreadPoolExecutor(
-                2, 4, 60L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(50),
-                r -> {
-                    Thread t = new Thread(r, "discord-msg-handler");
-                    t.setDaemon(true);
-                    return t;
-                },
-                new ThreadPoolExecutor.CallerRunsPolicy()
-        );
+        messageExecutor = ChannelExecutors.messageExecutor("discord-msg-handler");
         pollingExecutor.submit(this::pollLoop);
         log.info("Discord bot started (REST polling mode, guild={}, async message handling)", guildId);
     }

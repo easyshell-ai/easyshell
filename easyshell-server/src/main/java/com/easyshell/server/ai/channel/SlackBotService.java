@@ -48,16 +48,7 @@ public class SlackBotService implements BotChannelService {
             log.warn("Slack webhook-url not configured, skipping start");
             return;
         }
-        messageExecutor = new ThreadPoolExecutor(
-                2, 4, 60L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(50),
-                r -> {
-                    Thread t = new Thread(r, "slack-msg-handler");
-                    t.setDaemon(true);
-                    return t;
-                },
-                new ThreadPoolExecutor.CallerRunsPolicy()
-        );
+        messageExecutor = ChannelExecutors.messageExecutor("slack-msg-handler");
         running.set(true);
         log.info("Slack bot started (webhook mode)");
     }
@@ -85,7 +76,7 @@ public class SlackBotService implements BotChannelService {
         }
         try {
             String truncated = message.length() > 40000 ? message.substring(0, 39997) + "..." : message;
-            WebClient.create().post()
+            ChannelHttp.create().post()
                     .uri(webhookUrl)
                     .bodyValue(Map.of("text", truncated))
                     .retrieve()
@@ -128,7 +119,7 @@ public class SlackBotService implements BotChannelService {
         String truncated = text.length() > 40000 ? text.substring(0, 39997) + "..." : text;
 
         try {
-            WebClient.create().post()
+            ChannelHttp.create().post()
                     .uri("https://slack.com/api/chat.postMessage")
                     .header("Authorization", "Bearer " + botToken)
                     .bodyValue(Map.of("channel", channelId, "text", truncated))
