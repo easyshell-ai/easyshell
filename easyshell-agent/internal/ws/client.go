@@ -312,24 +312,24 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	defer cancel()
 
 	var output jobOutput
+	batcher := newLogBatcher(
+		func(batch string) error {
+			return c.sendJSON(LogMessage{Type: "log", JobID: msg.JobID, Log: batch})
+		},
+		func(batch string) {
+			_ = c.httpClient.ReportJobLog(msg.JobID, batch)
+		},
+	)
+	defer batcher.close()
 
 	onLog := func(line string) {
 		output.appendLine(line)
-
-		logMsg := LogMessage{
-			Type:  "log",
-			JobID: msg.JobID,
-			Log:   line,
-		}
-
-		if err := c.sendJSON(logMsg); err != nil {
-			slog.Debug("ws log send failed, falling back to HTTP", "error", err)
-			_ = c.httpClient.ReportJobLog(msg.JobID, line)
-		}
+		batcher.add(line)
 	}
 
 	slog.Info("starting script execution", "job_id", msg.JobID)
 	exitCode, err := c.executor.ExecuteWithCallback(execCtx, msg.Script, onLog)
+	batcher.close()
 	slog.Info("script execution completed", "job_id", msg.JobID, "exit_code", exitCode, "error", err)
 
 	const statusSuccess = 2

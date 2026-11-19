@@ -15,6 +15,7 @@ import type { WorkflowDefinition, WorkflowSummary, WorkflowRunControlSummary } f
 import { getTaskList, getTaskDetail } from '../../api/task';
 import { getToken } from '../../api/request';
 import { buildTaskLogWsUrl } from '../../utils/ws';
+import { formatTaskLogLines } from '../../utils/taskLog';
 import type { Task, TaskDetail, Job } from '../../types';
 import { taskStatusMap, jobStatusMap } from '../../utils/status';
 import TaskComposer from './TaskComposer';
@@ -142,9 +143,9 @@ const TaskPage: React.FC = () => {
       if (wsRef.current !== ws) return;
       try {
         const data = JSON.parse(event.data);
-        const line = `[${data.jobId?.slice(0, 8) || 'unknown'}] ${data.log}`;
+        const lines = formatTaskLogLines(data.jobId, data.log);
         setHasRealLogs(true);
-        setLogs((prev) => [...prev, line].slice(-MAX_TASK_LOG_LINES));
+        setLogs((prev) => [...prev, ...lines].slice(-MAX_TASK_LOG_LINES));
       } catch {
         setHasRealLogs(true);
         setLogs((prev) => [...prev, event.data].slice(-MAX_TASK_LOG_LINES));
