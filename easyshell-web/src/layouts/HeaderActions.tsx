@@ -3,7 +3,7 @@ import { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCircleOutlined, ReloadOutlined, SettingOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { loadLocale, type SupportedLanguage } from '../i18n';
+import { loadLocale, type SupportedLanguage } from '../i18n/localeResources';
 import TaskCenter from '../components/task-center/TaskCenter';
 import '../components/task-center/TaskCenter.css';
 

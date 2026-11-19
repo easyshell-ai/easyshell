@@ -1,23 +1,17 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
+import { loadLocale, type SupportedLanguage } from './localeResources';
 
-export type SupportedLanguage = 'zh-CN' | 'en-US';
+export type { SupportedLanguage } from './localeResources';
+export { loadLocale } from './localeResources';
 
 const FALLBACK_LANGUAGE: SupportedLanguage = 'en-US';
-const localeLoaders: Record<SupportedLanguage, () => Promise<{ default: Record<string, unknown> }>> = {
-  'zh-CN': () => import('./locales/zh-CN.json'),
-  'en-US': () => import('./locales/en-US.json'),
-};
 
 const detectedLanguage: SupportedLanguage = localStorage.getItem('locale') === 'zh-CN'
   || (!localStorage.getItem('locale') && navigator.language.startsWith('zh'))
   ? 'zh-CN'
   : 'en-US';
-
-export async function loadLocale(language: SupportedLanguage): Promise<Record<string, unknown>> {
-  return (await localeLoaders[language]()).default;
-}
 
 async function initialize(): Promise<void> {
   const [current, fallback] = await Promise.all([
