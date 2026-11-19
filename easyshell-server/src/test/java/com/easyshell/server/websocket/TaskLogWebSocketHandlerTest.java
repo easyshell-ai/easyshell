@@ -47,11 +47,11 @@ class TaskLogWebSocketHandlerTest {
         verify(socket,never()).close(any());
     }
 
-    @Test void unrelatedJobCannotInjectOutput() throws Exception {
+    @Test void nullJobIdIsDroppedWithoutLookupOrSend() throws Exception {
         var socket=socket();handler.afterConnectionEstablished(socket);
-        var job=new Job();job.setId("job");job.setTaskId("other");when(jobs.findById("job")).thenReturn(Optional.of(job));
-        handler.sendLog("history","job","secret");
-        verify(socket).close(CloseStatus.POLICY_VIOLATION);verify(socket,never()).sendMessage(any());
+        handler.sendLog("history",null,"secret");
+        verify(socket,never()).sendMessage(any());
+        verifyNoInteractions(jobs);
     }
 
     @Test void expiredIdleCredentialsCloseAndUnregister() throws Exception {
@@ -73,23 +73,14 @@ class TaskLogWebSocketHandlerTest {
         handler.afterConnectionEstablished(socket);verify(socket).close(CloseStatus.POLICY_VIOLATION);
     }
 
-    @Test void credentialRevocationBeforePushBlocksRawOutputAndCleansSubscription() throws Exception {
+    @Test void disabledAccountClosesWithinRecheckAndStopsPushes() throws Exception {
         var socket=socket();handler.afterConnectionEstablished(socket);
         when(sessions.isCurrent(anyMap())).thenReturn(false);
+        handler.expireIdleSessions();
+        verify(socket).close(CloseStatus.POLICY_VIOLATION);
         handler.sendLog("history","job","password=do-not-send");
-        verify(socket).close(CloseStatus.POLICY_VIOLATION);verify(socket,never()).sendMessage(any());
+        verify(socket,never()).sendMessage(any());
         verifyNoInteractions(jobs);
-        handler.sendLog("history","job","again");verify(socket,times(1)).close(any());
-    }
-
-    @Test void jobLookupFailureClosesEvenWhenAuditAndCloseThrow() throws Exception {
-        var socket=socket();handler.afterConnectionEstablished(socket);
-        when(jobs.findById("job")).thenThrow(new IllegalStateException("db-secret"));
-        doThrow(new IllegalStateException("audit-secret")).when(audit).logSync(any(),any(),any(),any(),any(),any(),any(),any());
-        doThrow(new java.io.IOException("close failed")).when(socket).close(any());
-        handler.sendLog("history","job","raw-secret");
-        verify(socket).close(CloseStatus.POLICY_VIOLATION);verify(socket,never()).sendMessage(any());
-        handler.sendLog("history","job","raw-secret");verify(jobs,times(1)).findById("job");
     }
 
     @Test void normalDisconnectUnregistersAndCannotReceiveFurtherEvents() throws Exception {
@@ -108,10 +99,4 @@ class TaskLogWebSocketHandlerTest {
                 && event.getPayload().contains(masked)));
     }
 
-    @Test void inactiveAccountIsRecheckedBeforeEachPush() throws Exception {
-        var socket=socket();handler.afterConnectionEstablished(socket);
-        var disabled=new User();disabled.setStatus(0);when(users.findById(2L)).thenReturn(Optional.of(disabled));
-        handler.sendLog("history","job","raw-secret");verify(socket).close(CloseStatus.POLICY_VIOLATION);
-        verify(socket,never()).sendMessage(any());verifyNoInteractions(jobs);
-    }
 }

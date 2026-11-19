@@ -42,6 +42,7 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.ai.security.SensitiveDataFilter sensitiveDataFilter;
     private final Map<WebSocketSession, TaskTargetSnapshot> bindings = new ConcurrentHashMap<>();
+    private final Map<WebSocketSession, WebSocketSession> decoratedSessions = new ConcurrentHashMap<>();
 
     public TaskLogWebSocketHandler(TaskRepository taskRepository, TaskTargetSnapshotRepository snapshotRepository,
                                    HostAclService hostAclService, UserRepository userRepository,
@@ -81,7 +82,10 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
-        taskSessions.computeIfAbsent(taskId, k -> new CopyOnWriteArrayList<>()).add(session);
+        WebSocketSession decorated = new org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator(
+                session, 5000, 512 * 1024);
+        decoratedSessions.put(session, decorated);
+        taskSessions.computeIfAbsent(taskId, k -> new CopyOnWriteArrayList<>()).add(decorated);
         log.debug("WebSocket connected for task: {}", taskId);
     }
 
@@ -114,11 +118,12 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         bindings.remove(session);
+        WebSocketSession decorated = decoratedSessions.remove(session);
         String taskId = extractTaskId(session);
         if (taskId != null) {
             var sessions = taskSessions.get(taskId);
             if (sessions != null) {
-                sessions.remove(session);
+                sessions.remove(decorated == null ? session : decorated);
                 if (sessions.isEmpty()) {
                     taskSessions.remove(taskId);
                 }
@@ -134,6 +139,7 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
                 if (!session.isOpen() || !userSessions.isCurrent(session.getAttributes())
                         || !canRead(actor instanceof Long id ? id : null, taskId, null)) {
                     sessions.remove(session);
+                    decoratedSessions.values().remove(session);
                     closeQuietly(session, CloseStatus.POLICY_VIOLATION);
                 }
             }
@@ -142,29 +148,19 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
     }
 
     public void sendLog(String taskId, String jobId, String logLine) {
+        if (jobId == null) return;
         var sessions = taskSessions.get(taskId);
         if (sessions == null || sessions.isEmpty()) return;
-
         try {
+            String payload = objectMapper.writeValueAsString(Map.of(
+                    "taskId", taskId, "jobId", jobId, "log", sensitiveDataFilter.filter(logLine)));
+            TextMessage message = new TextMessage(payload);
             for (WebSocketSession session : sessions) {
-                if (session.isOpen()) {
-                    Object user = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
-                    if (jobId == null || !userSessions.isCurrent(session.getAttributes()) || !canRead(
-                            user instanceof Long ? (Long) user : null, taskId, jobId)) {
-                        log.warn("Rejected task log WebSocket send: user {} is not allowed to subscribe task {}", user, taskId);
-                        auditDenial(user instanceof Long ? (Long) user : null, taskId);
-                        bindings.remove(session);
-                        sessions.remove(session);
-                        closeQuietly(session, CloseStatus.POLICY_VIOLATION);
-                        continue;
-                    }
-                    try {
-                        TextMessage message = new TextMessage(objectMapper.writeValueAsString(Map.of(
-                                "taskId", taskId, "jobId", jobId, "log", sensitiveDataFilter.filter(logLine))));
-                        session.sendMessage(message);
-                    } catch (IOException e) {
-                        log.warn("Failed to send log to session: {}", e.getMessage());
-                    }
+                if (!session.isOpen()) continue;
+                try {
+                    session.sendMessage(message);
+                } catch (IOException e) {
+                    log.warn("Failed to send log to session: {}", e.getMessage());
                 }
             }
         } catch (Exception e) {

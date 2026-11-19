@@ -98,9 +98,13 @@ public class TaskServiceImpl implements TaskService {
     private DispatchProvenanceService provenanceService;
     private final DispatchProvenanceCodec provenanceCodec = new DispatchProvenanceCodec();
     private com.easyshell.server.service.JobSendLedger sendLedger;
+    private com.easyshell.server.service.JobLogBuffer jobLogBuffer;
 
     @Autowired
     void setSendLedger(com.easyshell.server.service.JobSendLedger sendLedger) { this.sendLedger = sendLedger; }
+
+    @Autowired(required = false)
+    void setJobLogBuffer(com.easyshell.server.service.JobLogBuffer jobLogBuffer) { this.jobLogBuffer = jobLogBuffer; }
 
     @Autowired(required = false)
     void setProvenanceService(DispatchProvenanceService provenanceService) { this.provenanceService = provenanceService; }
@@ -570,10 +574,14 @@ public class TaskServiceImpl implements TaskService {
         // 原子追加：把"读旧 output → 拼接 → 写回"压成一条 UPDATE，由数据库行锁串行化，
         // 同一 job 的并发日志行不会再互相覆盖丢失；超过 MAX_JOB_OUTPUT_LENGTH 时只保留尾部，
         // 保证 MEDIUMTEXT 列不会被写溢出。@Transactional 保证与后续 WebSocket 推送边界一致。
-        int appended = jobRepository.appendOutputAtomically(jobId, logLine, NEWLINE, MAX_JOB_OUTPUT_LENGTH);
-        if (appended == 0) {
-            log.warn("Job {} disappeared while appending log, dropping line", jobId);
-            return;
+        if (jobLogBuffer == null || !jobLogBuffer.isEnabled()) {
+            int appended = jobRepository.appendOutputAtomically(jobId, logLine, NEWLINE, MAX_JOB_OUTPUT_LENGTH);
+            if (appended == 0) {
+                log.warn("Job {} disappeared while appending log, dropping line", jobId);
+                return;
+            }
+        } else {
+            jobLogBuffer.append(jobId, logLine);
         }
 
         logWebSocketHandler.sendLog(job.getTaskId(), jobId, logLine);

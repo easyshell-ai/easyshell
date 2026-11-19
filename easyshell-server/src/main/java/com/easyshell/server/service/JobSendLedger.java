@@ -27,9 +27,13 @@ public class JobSendLedger {
     private SensitiveDataFilter sensitiveDataFilter = new SensitiveDataFilter();
     private AgentConnectionFence connectionFence;
     private AuditLogService audit;
+    private com.easyshell.server.service.JobLogBuffer logBuffer;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setAuditLogService(AuditLogService audit) { this.audit = audit; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setJobLogBuffer(com.easyshell.server.service.JobLogBuffer logBuffer) { this.logBuffer = logBuffer; }
     private com.easyshell.server.security.JwtUtils jwt;
     private com.easyshell.server.security.AgentCredentialGenerationValidator credentials;
 
@@ -182,7 +186,12 @@ public class JobSendLedger {
 
     /** Authenticated evidence reconciles UNKNOWN once; late local-terminal evidence is retained. */
     public boolean result(JobResultRequest result, String agentId, long generation, String connectionId) {
+        flushLogs(result);
         return reconcile(result, agentId, generation, connectionId, null);
+    }
+
+    private void flushLogs(JobResultRequest result) {
+        if (logBuffer != null && result != null) logBuffer.flush(result.getJobId());
     }
 
     private boolean reconcile(JobResultRequest result, String agentId, long generation, String connectionId, String httpAuthKind) {
