@@ -8,7 +8,6 @@ import com.easyshell.server.common.result.R;
 import com.easyshell.server.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -16,7 +15,6 @@ import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/memory")
@@ -29,16 +27,18 @@ public class MemoryController {
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess users;
 
+    private static final int MAX_PAGE_SIZE = 100;
+
     @GetMapping
     public R<Page<AiSessionSummary>> list(
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size, Authentication auth) {
-        Long userId = principalId(auth);
-        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        List<AiSessionSummary> summaries = sessionSummaryRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt"));
-        int start = (int) Math.min(pageable.getOffset(), summaries.size());
-        int end = (int) Math.min((long) start + pageable.getPageSize(), summaries.size());
-        return R.ok(new PageImpl<>(summaries.subList(start, end), pageable, summaries.size()));
+            @RequestParam(defaultValue = "10") int size, Authentication auth) {
+        principalId(auth);
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+        Pageable pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"));
+        // Let the database paginate: loading every summary just to slice it makes the settings page slow.
+        return R.ok(sessionSummaryRepository.findAll(pageable));
     }
 
     @GetMapping("/{id}")

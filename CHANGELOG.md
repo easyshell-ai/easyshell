@@ -6,6 +6,14 @@ web UI and is served by `GET /api/v1/system/version`.
 
 ## [Unreleased]
 
+### Memory table paging and width (r22)
+
+- The memory entries table now fits the settings dialog: summary is the flexible column, while
+  session IDs and tags move into the expanded row.
+- Pagination is visible at the top and bottom with 10/20/50 page sizes and a total count; the table
+  body scrolls inside the dialog instead of stretching the whole page.
+- The memory API now uses database paging instead of loading every summary and slicing in memory.
+
 ### Settings, usage and navigation follow-up (r21)
 
 - Built-in risk rules expose a help tooltip explaining the Docker/YAML override keys.

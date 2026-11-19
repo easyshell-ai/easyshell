@@ -14,6 +14,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 
 import java.util.List;
 import java.util.Optional;
@@ -53,13 +57,17 @@ class MemoryControllerTest {
         org.springframework.test.util.ReflectionTestUtils.setField(controller,"users",users);
     }
 
-    @Test void listIsScopedAndPagedForBothUsersAndAdmins() {
+    @Test void listUsesDatabasePagingForBothUsersAndAdmins() {
         AiSessionSummary first = summary(1L, 1L, "a");
         AiSessionSummary second = summary(2L, 1L, "b");
-        when(summaries.findAll(any(org.springframework.data.domain.Sort.class))).thenReturn(List.of(first, second));
-        assertThat(controller.list(1, 1, owner).getData().getContent()).containsExactly(second);
-        assertThat(controller.list(0, 20, admin).getData().getContent()).containsExactly(first,second);
-        verify(summaries, never()).findAll(any(org.springframework.data.domain.Pageable.class));
+        when(summaries.findAll(any(Pageable.class))).thenAnswer(invocation -> {
+            Pageable pageable = invocation.getArgument(0);
+            return new PageImpl<>(List.of(first, second), pageable, 2);
+        });
+        assertThat(controller.list(1, 10, owner).getData().getContent()).containsExactly(first, second);
+        assertThat(controller.list(0, 500, admin).getData().getSize()).isEqualTo(100);
+        verify(summaries, times(2)).findAll(argThat((Pageable p) -> p.getSort().getOrderFor("createdAt").getDirection() == Sort.Direction.DESC));
+        verify(summaries, never()).findAll(any(Sort.class));
     }
 
     @Test void detailAndDeleteRequireOwnerEvenForAdminAndMissingOwner() {
