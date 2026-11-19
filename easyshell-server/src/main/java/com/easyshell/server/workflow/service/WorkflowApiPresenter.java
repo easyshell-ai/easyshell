@@ -150,7 +150,13 @@ public class WorkflowApiPresenter {
 
     public WorkflowApprovalVO approval(WorkflowApproval approval,
             com.easyshell.server.workflow.controller.WorkflowAccess.ApprovalCapabilities capabilities) {
-        WorkflowApprovalVO result = approval(approval);
+        return approval(approval, capabilities, null, null);
+    }
+
+    public WorkflowApprovalVO approval(WorkflowApproval approval,
+            com.easyshell.server.workflow.controller.WorkflowAccess.ApprovalCapabilities capabilities,
+            java.util.Map<String, WorkflowRun> runsById, java.util.Map<Long, Workflow> workflowsById) {
+        WorkflowApprovalVO result = approval(approval, runsById, workflowsById);
         if (result == null) return null;
         var effective = capabilities == null
                 ? com.easyshell.server.workflow.controller.WorkflowAccess.ApprovalCapabilities.unavailable("APPROVAL_DATA_UNAVAILABLE")
@@ -163,15 +169,26 @@ public class WorkflowApiPresenter {
     }
 
     public WorkflowApprovalVO approval(WorkflowApproval approval) {
+        return approval(approval, null, null);
+    }
+
+    private WorkflowApprovalVO approval(WorkflowApproval approval,
+            java.util.Map<String, WorkflowRun> runsById, java.util.Map<Long, Workflow> workflowsById) {
         if (approval == null) {
             return null;
         }
         Long workflowId = null;
         String workflowName = null;
         // run → workflow 反查：审批中心列表要显示"哪个工作流"，实体上没有这个维度
-        workflowId = runRepository.findById(approval.getRunId()).map(WorkflowRun::getWorkflowId).orElse(null);
+        WorkflowRun run = runsById == null
+                ? runRepository.findById(approval.getRunId()).orElse(null)
+                : runsById.get(approval.getRunId());
+        workflowId = run == null ? null : run.getWorkflowId();
         if (workflowId != null) {
-            workflowName = workflowRepository.findById(workflowId).map(Workflow::getName).orElse(null);
+            Workflow workflow = workflowsById == null
+                    ? workflowRepository.findById(workflowId).orElse(null)
+                    : workflowsById.get(workflowId);
+            workflowName = workflow == null ? null : workflow.getName();
         }
         return WorkflowApprovalVO.builder()
                 .id(approval.getId())

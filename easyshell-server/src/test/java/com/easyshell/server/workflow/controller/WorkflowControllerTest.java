@@ -212,7 +212,7 @@ class WorkflowControllerTest {
                 access,
                 new WorkflowApiPresenter(objectMapper, new SensitiveDataFilter(), workflowRepository,
                         runRepository),
-                runRepository, nodeRunRepository, approvalRepository, codeSampleService, auditLogService);
+                runRepository, workflowRepository, nodeRunRepository, approvalRepository, codeSampleService, auditLogService);
 
         Workflow workflow = workflowOwnedBy(OWNER);
         WorkflowRun run = runStartedBy(OWNER);

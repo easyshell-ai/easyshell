@@ -47,13 +47,6 @@ public class TaskAccessQueryRepository {
                 .setParameter("task", taskId).getResultList();
     }
 
-    @SuppressWarnings("unchecked")
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<Task> list(long actor) {
-        return bind(em.createNativeQuery("SELECT t.*" + VISIBLE + "ORDER BY t.created_at DESC, t.id DESC", Task.class), actor)
-                .getResultList();
-    }
-
     public record Dashboard(long total, long today, long todaySucceeded, long todayFailed,
                             double successRate, List<Task> recent) { }
 

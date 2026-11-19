@@ -88,6 +88,11 @@ public class WorkflowAccess {
 
     /** Advisory response metadata only; POST and dispatch retain their authoritative checks. */
     public ApprovalCapabilities approvalCapabilities(Authentication auth, WorkflowApproval approval) {
+        return approvalCapabilities(auth, approval, null);
+    }
+
+    public ApprovalCapabilities approvalCapabilities(Authentication auth, WorkflowApproval approval,
+                                                     java.util.Map<String, WorkflowRun> preloadedRuns) {
         try {
             Long actor = requireUser(auth);
             if (approval == null) return ApprovalCapabilities.unavailable("APPROVAL_DATA_UNAVAILABLE");
@@ -95,7 +100,9 @@ public class WorkflowAccess {
                 return ApprovalCapabilities.unavailable("APPROVAL_NOT_PENDING");
             if (approval.getExpiresAt() == null || !approval.getExpiresAt().isAfter(java.time.LocalDateTime.now()))
                 return ApprovalCapabilities.unavailable("APPROVAL_EXPIRED");
-            WorkflowRun run = runs.findById(approval.getRunId()).orElse(null);
+            WorkflowRun run = preloadedRuns == null
+                    ? runs.findById(approval.getRunId()).orElse(null)
+                    : preloadedRuns.get(approval.getRunId());
             if (run == null || !java.util.Set.of("running", "waiting").contains(run.getStatus())
                     || !Boolean.FALSE.equals(run.getCancelRequested()))
                 return ApprovalCapabilities.unavailable("RUN_NOT_ACTIONABLE");

@@ -23,6 +23,7 @@ import com.easyshell.server.model.vo.WorkflowVersionVO;
 import com.easyshell.server.repository.WorkflowApprovalRepository;
 import com.easyshell.server.repository.WorkflowNodeRunRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
+import com.easyshell.server.repository.WorkflowRepository;
 import com.easyshell.server.security.AuditUsers;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.workflow.approval.WorkflowResumeService;
@@ -75,6 +76,7 @@ public class WorkflowController {
     private final WorkflowAccess access;
     private final WorkflowApiPresenter presenter;
     private final WorkflowRunRepository runRepository;
+    private final WorkflowRepository workflowRepository;
     private final WorkflowNodeRunRepository nodeRunRepository;
     private final WorkflowApprovalRepository approvalRepository;
     private final WorkflowCodeSampleService codeSampleService;
@@ -87,6 +89,7 @@ public class WorkflowController {
                               WorkflowAccess access,
                               WorkflowApiPresenter presenter,
                               WorkflowRunRepository runRepository,
+                              WorkflowRepository workflowRepository,
                               WorkflowNodeRunRepository nodeRunRepository,
                               WorkflowApprovalRepository approvalRepository,
                               WorkflowCodeSampleService codeSampleService,
@@ -98,6 +101,7 @@ public class WorkflowController {
         this.access = access;
         this.presenter = presenter;
         this.runRepository = runRepository;
+        this.workflowRepository = workflowRepository;
         this.nodeRunRepository = nodeRunRepository;
         this.approvalRepository = approvalRepository;
         this.codeSampleService = codeSampleService;
@@ -322,11 +326,18 @@ public class WorkflowController {
     public R<java.util.List<Object>> approvalHistory(
             @RequestParam(defaultValue = "all") String status) {
         Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        var approvals = approvalRepository.findTop100ByOrderByCreatedAtDesc();
         var normalized = status == null ? "all" : status;
+        var approvals = "all".equals(normalized)
+                ? approvalRepository.findTop100ByOrderByCreatedAtDesc()
+                : approvalRepository.findTop100ByStatusOrderByCreatedAtDesc(normalized);
+        var runsById = runRepository.findAllById(approvals.stream().map(WorkflowApproval::getRunId).distinct().toList())
+                .stream().collect(java.util.stream.Collectors.toMap(WorkflowRun::getId, run -> run));
+        var workflowIds = runsById.values().stream().map(WorkflowRun::getWorkflowId).distinct().toList();
+        var workflowsById = workflowRepository.findAllById(workflowIds).stream()
+                .collect(java.util.stream.Collectors.toMap(Workflow::getId, workflow -> workflow));
         return R.ok(approvals.stream()
-                .filter(approval -> "all".equals(normalized) || normalized.equals(approval.getStatus()))
-                .map(approval -> approvalResponse(approval, access.canViewApproval(auth, approval), auth))
+                .map(approval -> approvalResponse(approval, access.canViewApproval(auth, approval), auth,
+                        runsById, workflowsById))
                 .toList());
     }
 
@@ -354,9 +365,16 @@ public class WorkflowController {
     }
 
     private Object approvalResponse(WorkflowApproval approval, boolean canView, Authentication auth) {
+        return approvalResponse(approval, canView, auth, null, null);
+    }
+
+    private Object approvalResponse(WorkflowApproval approval, boolean canView, Authentication auth,
+                                    java.util.Map<String, WorkflowRun> runsById,
+                                    java.util.Map<Long, Workflow> workflowsById) {
         if (canView) {
             try {
-                return presenter.approval(approval, access.approvalCapabilities(auth, approval));
+                return presenter.approval(approval, access.approvalCapabilities(auth, approval, runsById),
+                        runsById, workflowsById);
             } catch (Exception e) {
                 log.warn("Unable to assemble approval detail; returning restricted summary");
             }

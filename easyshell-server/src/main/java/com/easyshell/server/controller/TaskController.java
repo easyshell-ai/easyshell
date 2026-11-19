@@ -110,11 +110,6 @@ public class TaskController {
         return R.ok(taskService.submitForConfirmation(request, scriptActor(auth), "manual", httpRequest.getRemoteAddr()));
     }
 
-    @GetMapping("/list")
-    public R<List<Task>> list(Authentication auth) {
-        return R.ok(taskAccessQueries.list(scriptActor(auth)));
-    }
-
     @GetMapping("/page")
     public R<Page<Task>> page(
             @RequestParam(required = false) Integer status,

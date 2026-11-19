@@ -107,16 +107,4 @@ class TaskAccessQueryRepositoryTest {
         assertEquals(5L,named.<Long>queryForObject(query,parameters,(rs,row)->rs.getLong(1)).longValue());
     }
 
-    @Test
-    void incompleteMigrationAndDatabaseFailureAreNotEmptyResults() {
-        var em = org.mockito.Mockito.mock(jakarta.persistence.EntityManager.class);
-        var query = org.mockito.Mockito.mock(jakarta.persistence.Query.class);
-        org.mockito.Mockito.when(em.createNativeQuery(org.mockito.ArgumentMatchers.anyString())).thenReturn(query);
-        org.mockito.Mockito.when(query.setParameter(org.mockito.ArgumentMatchers.eq("actor"),org.mockito.ArgumentMatchers.any())).thenReturn(query);
-        org.mockito.Mockito.when(query.getResultList()).thenReturn(List.of());
-        var repo = new TaskAccessQueryRepository(em);
-        assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> repo.list(1));
-        org.mockito.Mockito.when(query.getResultList()).thenThrow(new IllegalStateException("DB unavailable"));
-        assertThrows(IllegalStateException.class, () -> repo.list(1));
-    }
 }

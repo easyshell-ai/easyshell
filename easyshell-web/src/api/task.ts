@@ -6,7 +6,10 @@ export function createTask(data: TaskCreateRequest): Promise<ApiResponse<Task | 
 }
 
 export function getTaskList(): Promise<ApiResponse<Task[]>> {
-  return request.get('/v1/task/list');
+  return getTaskPage({ page: 0, size: 200 }).then((response) => ({
+    ...response,
+    data: response.code === 200 ? (response.data?.content || []) : [],
+  }));
 }
 
 export function getTaskPage(params: { status?: number; page?: number; size?: number }): Promise<ApiResponse<PageResponse<Task>>> {

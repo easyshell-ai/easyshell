@@ -124,10 +124,8 @@ class TaskControllerTest {
     @Test
     void collectionReadsDelegateToDatabaseAuthorization() {
         Authentication actor = auth(42L, "admin");
-        controller.list(actor);
         controller.page(1, 2, 10, actor);
         controller.agentJobs("agent-1", actor);
-        verify(taskAccessQueries).list(42L);
         verify(taskAccessQueries).page(42L, 1, 2, 10);
         verify(taskAccessQueries).agentJobs(42L, "agent-1");
     }
