@@ -63,11 +63,11 @@ func isProtectedPath(path string, root string) bool {
 }
 
 type uploadState struct {
-	file      *os.File
-	tempPath  string
-	destPath  string
-	received  int64
-	expected  int64
+	file     *os.File
+	tempPath string
+	destPath string
+	received int64
+	expected int64
 }
 
 type Handler struct {

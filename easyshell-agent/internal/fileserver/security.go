@@ -59,13 +59,13 @@ var systemRoots = map[string]bool{
 }
 
 type SecurityConfig struct {
-	Enabled          bool
-	RootPath         string
-	ReadOnly         bool
-	MaxFileSize      int64
-	MaxListEntries   int
-	BlacklistRegexp  []*regexp.Regexp
-	WhitelistPaths   []string
+	Enabled         bool
+	RootPath        string
+	ReadOnly        bool
+	MaxFileSize     int64
+	MaxListEntries  int
+	BlacklistRegexp []*regexp.Regexp
+	WhitelistPaths  []string
 }
 
 func NewSecurityConfig(cfg *config.FileConfig) (*SecurityConfig, error) {

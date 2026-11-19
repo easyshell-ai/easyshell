@@ -12,12 +12,12 @@ import (
 func newConfig(t *testing.T, root string, allowSystemRoot bool) *SecurityConfig {
 	t.Helper()
 	cfg := &config.FileConfig{
-		Enabled:          true,
-		Root:             root,
-		ReadOnly:         false,
-		AllowSystemRoot:  allowSystemRoot,
-		MaxSizeMB:        10,
-		MaxListEntries:   100,
+		Enabled:         true,
+		Root:            root,
+		ReadOnly:        false,
+		AllowSystemRoot: allowSystemRoot,
+		MaxSizeMB:       10,
+		MaxListEntries:  100,
 	}
 	sc, err := NewSecurityConfig(cfg)
 	if err != nil {
