@@ -578,38 +578,13 @@ public class AiChatService {
     public void saveProcessData(String sessionId, Long userId, String processData) {
         sessionAccess.requireRunnable(sessionId, userId);
 
-        AiChatMessage lastAssistant = findLastAssistantMessageWithRetry(sessionId, userId);
-        
-        if (lastAssistant != null) {
-            legacyWriter.saveProcessData(sessionId, lastAssistant.getId(), processData);
-            log.debug("Saved processData for message {} in session {}", lastAssistant.getId(), sessionId);
-        } else {
-            log.warn("No assistant message found to save processData for session {}", sessionId);
+        AiChatMessage lastAssistant = messageRepository
+                .findTopBySessionIdAndRoleOrderByIdDesc(sessionId, "assistant").orElse(null);
+        if (lastAssistant == null) {
+            throw new com.easyshell.server.common.exception.BusinessException(409, "ASSISTANT_MESSAGE_NOT_READY");
         }
-    }
-
-    private AiChatMessage findLastAssistantMessageWithRetry(String sessionId, Long userId) {
-        final int MAX_RETRIES = 3;
-        final int RETRY_DELAY_MS = 500;
-        
-        for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            List<AiChatMessage> messages = messageContexts.activeMessages(sessionId, userId).stream()
-                    .filter(message -> sessionId.equals(message.getSessionId())).toList();
-            for (int i = messages.size() - 1; i >= 0; i--) {
-                if ("assistant".equals(messages.get(i).getRole())) {
-                    return messages.get(i);
-                }
-            }
-            if (attempt < MAX_RETRIES - 1) {
-                try {
-                    Thread.sleep(RETRY_DELAY_MS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-        }
-        return null;
+        legacyWriter.saveProcessData(sessionId, lastAssistant.getId(), processData);
+        log.debug("Saved processData for message {} in session {}", lastAssistant.getId(), sessionId);
     }
 
     private List<Message> buildMessages(List<AiChatMessage> history, String provider, Long userId) {

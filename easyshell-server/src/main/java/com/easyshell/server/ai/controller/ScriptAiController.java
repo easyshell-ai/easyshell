@@ -13,6 +13,8 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.security.core.Authentication;
@@ -29,6 +31,16 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class ScriptAiController {
 
+    private static final java.util.concurrent.ThreadPoolExecutor scriptWorkers =
+            new java.util.concurrent.ThreadPoolExecutor(2, 4, 30, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(16),
+                    runnable -> {
+                        Thread thread = new Thread(runnable, "script-ai-generate");
+                        thread.setDaemon(true);
+                        return thread;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+
     private final ChatModelFactory chatModelFactory;
     private final SensitiveDataFilter sensitiveDataFilter;
 
@@ -40,16 +52,16 @@ public class ScriptAiController {
 
     @Data
     public static class ScriptGenerateRequest {
-        private String prompt;
+        @Size(max = 20000) private String prompt;
         private String os;           // ubuntu, centos, debian, rhel, alpine, generic
         private String scriptType;   // bash, sh, python
         private String language;     // ui language: en-US, zh-CN
-        private String existingScript; // existing script content for modification
+        @Size(max = 20000) private String existingScript; // existing script content for modification
     }
 
     @PostMapping(value = "/generate", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<Flux<ServerSentEvent<AgentEvent>>> generateScript(
-            @RequestBody ScriptGenerateRequest request,
+            @Valid @RequestBody ScriptGenerateRequest request,
             Authentication auth) {
 
         boolean isModification = request.getExistingScript() != null && !request.getExistingScript().isBlank();
@@ -64,8 +76,9 @@ public class ScriptAiController {
 
         Sinks.Many<AgentEvent> sink = Sinks.many().unicast().onBackpressureBuffer();
 
-        // Run AI generation in background thread
-        new Thread(() -> {
+        // Run AI generation on a bounded worker pool; saturated requests return 429.
+        try {
+            scriptWorkers.submit(() -> {
             try {
                 ChatModel chatModel = chatModelFactory.getChatModel(null);
                 Prompt prompt = new Prompt(List.of(
@@ -102,7 +115,11 @@ public class ScriptAiController {
                 sink.tryEmitNext(AgentEvent.error("Script generation failed"));
                 sink.tryEmitComplete();
             }
-        }).start();
+            });
+        } catch (java.util.concurrent.RejectedExecutionException saturated) {
+            return ResponseEntity.status(429).body(Flux.just(ServerSentEvent.<AgentEvent>builder()
+                    .data(AgentEvent.error("当前请求较多，请稍后再试")).build()));
+        }
 
         Flux<ServerSentEvent<AgentEvent>> sseFlux = sink.asFlux()
                 .map(event -> ServerSentEvent.<AgentEvent>builder().data(event).build());
