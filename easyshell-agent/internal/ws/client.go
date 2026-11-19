@@ -44,6 +44,7 @@ type Client struct {
 	conn        *websocket.Conn
 	mu          sync.Mutex
 	jobs        chan struct{}
+	downloads   chan struct{}
 }
 
 type ExecuteMessage struct {
@@ -77,6 +78,7 @@ func NewClient(serverURL string, agentID string, httpClient *client.HTTPClient, 
 		termManager: terminal.NewManager(),
 		fileHandler: fileHandler,
 		jobs:        make(chan struct{}, maxConcurrentJobs),
+		downloads:   make(chan struct{}, 2),
 	}
 }
 
@@ -147,6 +149,11 @@ func (c *Client) connectAndListen(ctx context.Context) error {
 	c.mu.Lock()
 	c.conn = conn
 	c.mu.Unlock()
+
+	// A cancelled context must interrupt a blocked ReadMessage immediately, not
+	// only after the next frame or the 90s read deadline.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
 
 	conn.SetReadLimit(maxMessageBytes)
 	slog.Info("websocket connected")
@@ -244,7 +251,9 @@ func (c *Client) handleMessage(ctx context.Context, data []byte) {
 		}
 	case "terminal_open", "terminal_input", "terminal_resize", "terminal_close":
 		c.handleTerminalMessage(data, msg)
-	case "file_list", "file_download", "file_upload_start", "file_upload_chunk", "file_mkdir", "file_delete", "file_rename":
+	case "file_download":
+		c.handleDownloadMessage(data)
+	case "file_list", "file_upload_start", "file_upload_chunk", "file_mkdir", "file_delete", "file_rename":
 		c.handleFileMessage(data)
 	default:
 		slog.Warn("unknown message type", "type", msgType)
@@ -475,6 +484,27 @@ func (c *Client) handleTerminalMessage(data []byte, msg map[string]interface{}) 
 		if sendErr := c.sendJSON(readyPayload); sendErr != nil {
 			slog.Error("failed to send terminal_ready", "error", sendErr)
 		}
+	}
+}
+
+func (c *Client) handleDownloadMessage(data []byte) {
+	select {
+	case c.downloads <- struct{}{}:
+		go func() {
+			defer func() { <-c.downloads }()
+			c.handleFileMessage(data)
+		}()
+	default:
+		var req struct {
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(data, &req)
+		_ = c.sendJSON(map[string]interface{}{
+			"type":      "file_result",
+			"requestId": req.RequestID,
+			"success":   false,
+			"error":     "too many concurrent downloads",
+		})
 	}
 }
 
