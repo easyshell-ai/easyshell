@@ -77,7 +77,7 @@ jobs:
           {
             npm ci
             npm run lint
-            npx tsc --noEmit
+            npx tsc -b
             npm test
             npm run build
           } 2>&1 | tee "$RUNNER_TEMP/easyshell-ci-reports/web.log"
