@@ -6,6 +6,7 @@ import com.easyshell.server.ai.model.dto.AiRiskRulesSaveRequest;
 import com.easyshell.server.ai.model.vo.AiRiskRulesVO;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
+import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
@@ -30,6 +31,7 @@ public class AiRiskController {
     private final CommandRiskEngine riskEngine;
     private final AuditLogService auditLogService;
     private final ObjectMapper objectMapper;
+    private final AgenticConfigService config;
 
     @GetMapping("/rules")
     public R<AiRiskRulesVO> getRules() {
@@ -118,5 +120,6 @@ public class AiRiskController {
             config.setConfigGroup("ai-risk");
         }
         systemConfigRepository.save(config);
+        this.config.invalidate(key);
     }
 }
