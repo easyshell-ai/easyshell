@@ -13,6 +13,7 @@ import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.vo.TaskDetailVO;
+import com.easyshell.server.model.vo.TaskSummaryVO;
 import com.easyshell.server.model.vo.TaskRiskAssessmentVO;
 import com.easyshell.server.security.ScriptAccess;
 import com.easyshell.server.repository.TaskAccessQueryRepository;
@@ -111,12 +112,13 @@ public class TaskController {
     }
 
     @GetMapping("/page")
-    public R<Page<Task>> page(
+    public R<Page<TaskSummaryVO>> page(
             @RequestParam(required = false) Integer status,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             Authentication auth) {
-        return R.ok(taskAccessQueries.page(scriptActor(auth), status, page, size));
+        Page<Task> tasks = taskAccessQueries.page(scriptActor(auth), status, page, size);
+        return R.ok(tasks.map(TaskSummaryVO::from));
     }
 
     @GetMapping("/{taskId}")

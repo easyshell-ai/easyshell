@@ -114,6 +114,7 @@ export interface Task {
   name: string;
   scriptId: number;
   scriptContent: string;
+  scriptPreview?: string;
   scriptType: string;
   timeoutSeconds: number;
   status: number;

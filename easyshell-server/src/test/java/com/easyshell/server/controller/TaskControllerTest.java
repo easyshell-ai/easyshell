@@ -124,6 +124,7 @@ class TaskControllerTest {
     @Test
     void collectionReadsDelegateToDatabaseAuthorization() {
         Authentication actor = auth(42L, "admin");
+        when(taskAccessQueries.page(42L, 1, 2, 10)).thenReturn(org.springframework.data.domain.Page.empty());
         controller.page(1, 2, 10, actor);
         controller.agentJobs("agent-1", actor);
         verify(taskAccessQueries).page(42L, 1, 2, 10);

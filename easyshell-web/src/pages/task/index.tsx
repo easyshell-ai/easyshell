@@ -356,7 +356,7 @@ const TaskPage: React.FC = () => {
              { title: t('task.col.name'), key: 'name', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? row.name : <><Tag color="blue">{t('taskCenter.workflowRun', { defaultValue: '工作流运行' })}</Tag> {row.name}</> },
              { title: t('taskCenter.scriptOrWorkflow', { defaultValue: '脚本 / 工作流' }), key: 'script',
                render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task'
-                 ? <Tooltip title={row.task.scriptContent}><code style={{ fontSize: 12 }}>{(row.task.scriptContent || '').split('\n')[0].slice(0, 48) || '—'}</code></Tooltip>
+                 ? <Tooltip title={row.task.scriptPreview || row.task.scriptContent}><code style={{ fontSize: 12 }}>{(row.task.scriptPreview || (row.task.scriptContent || '').split('\n')[0]).slice(0, 48) || '—'}</code></Tooltip>
                  : <span>{t('taskCenter.workflowRun', { defaultValue: '工作流运行' })} · #{row.run.workflowId}</span> },
              { title: t('taskCenter.executionNodes', { defaultValue: '执行节点' }), key: 'nodes',
                render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task'
