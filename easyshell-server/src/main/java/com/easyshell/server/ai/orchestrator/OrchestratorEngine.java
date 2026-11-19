@@ -69,6 +69,9 @@ import java.util.stream.Collectors;
 @Component
 public class OrchestratorEngine {
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.ai.service.AiChatQuestionService questionService;
+
     private final ChatModelFactory chatModelFactory;
     private final AgentRepository agentRepository;
     private final HostAclService hostAclService;
@@ -560,6 +563,8 @@ public class OrchestratorEngine {
         int iteration = 0;
         int consecutiveErrors = 0;
         int totalToolCalls = 0;
+        boolean repeatedStop = false;
+        RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
         StringBuilder fullResponseText = new StringBuilder();
 
         ToolCallingChatOptions chatOptions = ToolCallingChatOptions.builder()
@@ -567,7 +572,7 @@ public class OrchestratorEngine {
                 .internalToolExecutionEnabled(false)
                 .build();
 
-        while (!request.getRun().isCancelled()) {
+        agentLoop: while (!request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());
             iteration++;
             sink.next(iterationEvent(iteration, "Agent execution"));
@@ -676,6 +681,17 @@ public class OrchestratorEngine {
                 }
 
                 sink.next(AgentEvent.toolCall(toolName, toolArgs, "assistant", invocationId));
+                RepeatedToolCallGuard.Decision repeated = repeatedCalls.check(
+                        toolName, toolArgs, request.getToolContext(), questionService);
+                if (repeated.stop()) {
+                    String stopMessage = repeated.message();
+                    AgentEvent stoppedResult = AgentEvent.toolResult(toolName, stopMessage, "assistant");
+                    stoppedResult.setCallId(invocationId);
+                    sink.next(stoppedResult);
+                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, stopMessage));
+                    repeatedStop = true;
+                    break;
+                }
                 sink.next(AgentEvent.thinking("Executing: " + toolName, "assistant"));
 
                 long startTime = System.currentTimeMillis();
@@ -717,6 +733,11 @@ public class OrchestratorEngine {
                     persistIterationMessage(request.getSessionId(), iteration, "tool_result",
                             errorMsg, toolName, null, errorMsg, "assistant", elapsed);
                 }
+            }
+
+            if (repeatedStop) {
+                sink.next(AgentEvent.thinking("Repeated tool call stopped by user", "assistant"));
+                break agentLoop;
             }
 
             ToolResponseMessage toolResponseMsg = ToolResponseMessage.builder()
@@ -782,6 +803,14 @@ public class OrchestratorEngine {
 
     private Object[] getAllTools(Long userId, String sourceIp) {
         return getAllTools(userId, sourceIp, null);
+    }
+
+    private RepeatedToolCallGuard newRepeatedCallGuard() {
+        int threshold = agenticConfigService.getInt("ai.orchestrator.repeated-call-threshold", 3);
+        java.util.List<String> configured = agenticConfigService.getStringList(
+                "ai.orchestrator.repeated-call-whitelist",
+                java.util.List.of("getTaskResult", "getTaskDetail", "listRecentTasks"));
+        return new RepeatedToolCallGuard(threshold, new java.util.HashSet<>(configured));
     }
 
     private void requireResourceScope(AiToolContext context) {
@@ -1191,7 +1220,7 @@ public class OrchestratorEngine {
         int consecutiveErrors = 0;
         int totalToolCalls = 0;
 
-        while (!request.getRun().isCancelled()) {
+        agentLoop: while (!request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());
             iteration++;
             Prompt prompt = new Prompt(plannerMessages, plannerOptions);
