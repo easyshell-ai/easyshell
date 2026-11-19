@@ -169,7 +169,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         try {
             JsonNode node = objectMapper.readTree(message.getPayload());
             String type = node.has("type") ? node.get("type").asText() : "";
-            log.info("Agent message received: agent={}, type={}, payload_length={}", agentId, type, message.getPayloadLength());
+            log.debug("Agent message received: agent={}, type={}, payload_length={}", agentId, type, message.getPayloadLength());
 
             switch (type) {
                 case "log" -> {
