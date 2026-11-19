@@ -3,6 +3,7 @@ package fileserver
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -216,53 +217,48 @@ func (h *Handler) handleDownload(data []byte, reqID string, send func(interface{
 	}
 	defer file.Close()
 
-	buf := make([]byte, ChunkSize)
-	index := 0
 	totalSize := info.Size()
 
-	for {
-		n, err := file.Read(buf)
-		if n > 0 {
-			// Check if this is the last chunk by seeing if we've read to EOF
-			// or if the next read would be EOF
-			isFinal := err == io.EOF
-			if !isFinal && n < ChunkSize {
-				// If we read less than a full chunk and no error, peek ahead
-				// This handles cases where Read returns partial data before EOF
-				isFinal = true
-			}
-			chunk := FileDownloadChunk{
-				Type:      "file_download_chunk",
-				RequestID: reqID,
-				Index:     index,
-				Data:      base64.StdEncoding.EncodeToString(buf[:n]),
-				Final:     isFinal,
-			}
-			if index == 0 {
-				chunk.TotalSize = totalSize
-			}
-			send(chunk)
-			index++
-			
-			if isFinal {
-				break
-			}
+	err = streamDownloadChunks(file, totalSize, func(i int, chunkData []byte, final bool) {
+		chunk := FileDownloadChunk{
+			Type:      "file_download_chunk",
+			RequestID: reqID,
+			Index:     i,
+			Data:      base64.StdEncoding.EncodeToString(chunkData),
+			Final:     final,
 		}
-		if err != nil {
-			if err != io.EOF {
-				h.sendError(reqID, "read error: "+err.Error(), send)
-			} else if index == 0 {
-				// Empty file case
-				send(FileDownloadChunk{
-					Type:      "file_download_chunk",
-					RequestID: reqID,
-					Index:     0,
-					Data:      "",
-					Final:     true,
-					TotalSize: 0,
-				})
-			}
-			break
+		if i == 0 {
+			chunk.TotalSize = totalSize
+		}
+		send(chunk)
+	})
+	if err != nil {
+		h.sendError(reqID, "read error: "+err.Error(), send)
+	}
+}
+
+// streamDownloadChunks emits every chunk from reader and marks only the true end of the
+// file as Final. io.ReadFull avoids treating a short read from a slow or special file as
+// EOF, which used to truncate downloads silently. A file that changes size mid-download
+// is reported as an error instead of a truncated success.
+func streamDownloadChunks(reader io.Reader, totalSize int64, emit func(index int, data []byte, final bool)) error {
+	buf := make([]byte, ChunkSize)
+	var sent int64
+	index := 0
+	for {
+		n, err := io.ReadFull(reader, buf)
+		final := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		if err != nil && !final {
+			return err
+		}
+		if final && sent+int64(n) != totalSize {
+			return fmt.Errorf("file size changed during download: expected %d bytes, read %d", totalSize, sent+int64(n))
+		}
+		emit(index, buf[:n], final)
+		sent += int64(n)
+		index++
+		if final {
+			return nil
 		}
 	}
 }
