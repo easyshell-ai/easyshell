@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +24,7 @@ const (
 	// Reconnect backoff: fixed 5s forever hammered a struggling server and never gave up.
 	minReconnectDelay    = 2 * time.Second
 	maxReconnectDelay    = 60 * time.Second
+	stableConnection     = 60 * time.Second
 	readDeadline         = 90 * time.Second
 	maxMessageBytes      = 4 * 1024 * 1024
 	maxConcurrentJobs    = 8
@@ -87,24 +89,42 @@ func (c *Client) Start(ctx context.Context) {
 			slog.Info("websocket client stopped")
 			return
 		default:
+			connectedAt := time.Now()
 			if err := c.connectAndListen(ctx); err != nil {
 				slog.Error("websocket connection error", "error", err)
 			}
+			delay = nextReconnectDelay(delay, time.Since(connectedAt))
+			wait := jitterDelay(delay)
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(delay):
-				slog.Info("reconnecting websocket...", "delay", delay.String())
-			}
-			// Exponential backoff, reset as soon as a connection stays up.
-			if delay < maxReconnectDelay {
-				delay *= 2
-				if delay > maxReconnectDelay {
-					delay = maxReconnectDelay
-				}
+			case <-time.After(wait):
+				slog.Info("reconnecting websocket...", "delay", wait.String())
 			}
 		}
 	}
+}
+
+// nextReconnectDelay resets the backoff after a connection stayed up long enough
+// to count as healthy, so a brief outage after hours online does not wait a minute.
+func nextReconnectDelay(current, connectedFor time.Duration) time.Duration {
+	if connectedFor >= stableConnection {
+		return minReconnectDelay
+	}
+	next := current * 2
+	if next > maxReconnectDelay {
+		next = maxReconnectDelay
+	}
+	return next
+}
+
+// jitterDelay spreads reconnects by ±20% to avoid a thundering herd after a restart.
+func jitterDelay(delay time.Duration) time.Duration {
+	if delay <= 0 {
+		return 0
+	}
+	spread := int64(delay) / 5
+	return delay + time.Duration(rand.Int64N(2*spread+1)) - time.Duration(spread)
 }
 
 func (c *Client) connectAndListen(ctx context.Context) error {
