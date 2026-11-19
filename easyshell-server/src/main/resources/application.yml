@@ -6,8 +6,8 @@ server:
 spring:
   servlet:
     multipart:
-      max-file-size: 500MB
-      max-request-size: 510MB
+      max-file-size: ${EASYSHELL_FILE_MAX_SIZE:500MB}
+      max-request-size: ${EASYSHELL_FILE_MAX_REQUEST_SIZE:510MB}
   mvc:
     async:
       request-timeout: -1

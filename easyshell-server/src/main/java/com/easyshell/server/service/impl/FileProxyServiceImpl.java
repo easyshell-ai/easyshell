@@ -45,6 +45,8 @@ public class FileProxyServiceImpl implements FileProxyService {
     private static final long OPERATION_TIMEOUT_SECONDS = 10;
     private static final int CHUNK_SIZE = 256 * 1024; // 256KB
     private static final int MAX_CHUNK_RETRIES = 3;
+    private static final int DOWNLOAD_QUEUE_CAPACITY = 64;
+    private static final int UPLOAD_CONFIRM_WINDOW = 8;
 
     /**
      * The agent reports policy failures (blacklist, traversal, symlinks, read-only) as plain
@@ -135,7 +137,7 @@ public class FileProxyServiceImpl implements FileProxyService {
     public ResponseEntity<StreamingResponseBody> downloadFile(String agentId, String path) {
         validateProxyPath(path);
         String requestId = UUID.randomUUID().toString();
-        BlockingQueue<String> queue = new LinkedBlockingQueue<>();
+        BlockingQueue<String> queue = new ArrayBlockingQueue<>(DOWNLOAD_QUEUE_CAPACITY);
         downloadQueues.put(requestId, new DownloadRequest(agentId, queue));
 
         try {
@@ -241,76 +243,46 @@ public class FileProxyServiceImpl implements FileProxyService {
     public void uploadFile(String agentId, String path, MultipartFile file) {
         validateProxyPath(path);
         String requestId = UUID.randomUUID().toString();
-
         try {
-            byte[] fileBytes = file.getBytes();
-
-            // Send upload start
+            long size = file.getSize();
             CompletableFuture<String> startFuture = new CompletableFuture<>();
             pendingRequests.put(requestId, new PendingRequest(agentId, startFuture));
-
             String destPath = path.endsWith("/") ? path + file.getOriginalFilename() : path + "/" + file.getOriginalFilename();
-
             Map<String, Object> startMsg = new HashMap<>();
             startMsg.put("type", "file_upload_start");
             startMsg.put("requestId", requestId);
             startMsg.put("path", destPath);
-            startMsg.put("size", (long) fileBytes.length);
+            startMsg.put("size", size);
             sendToAgent(agentId, startMsg);
-
-            // Wait for start acknowledgment
-            String startResponse = startFuture.get(OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            checkResponseSuccess(startFuture.get(OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
             pendingRequests.remove(requestId);
-            checkResponseSuccess(startResponse);
 
-            // Send chunks
-            int totalChunks = (int) Math.ceil((double) fileBytes.length / CHUNK_SIZE);
-            if (totalChunks == 0) totalChunks = 1; // empty file
-
-            for (int i = 0; i < totalChunks; i++) {
-                int retryCount = 0;
-                boolean chunkSent = false;
-
-                while (!chunkSent) {
-                    String chunkRequestId = requestId + "_chunk_" + i;
-                    CompletableFuture<String> chunkFuture = new CompletableFuture<>();
-                    pendingRequests.put(chunkRequestId, new PendingRequest(agentId, chunkFuture));
-
-                    try {
-                        int start = i * CHUNK_SIZE;
-                        int end = Math.min(start + CHUNK_SIZE, fileBytes.length);
-                        byte[] chunk = Arrays.copyOfRange(fileBytes, start, end);
-                        String base64Data = Base64.getEncoder().encodeToString(chunk);
-
-                        Map<String, Object> chunkMsg = new HashMap<>();
-                        chunkMsg.put("type", "file_upload_chunk");
-                        chunkMsg.put("requestId", requestId);
-                        chunkMsg.put("index", i);
-                        chunkMsg.put("data", base64Data);
-                        chunkMsg.put("final", i == totalChunks - 1);
-                        sendToAgent(agentId, chunkMsg);
-
-                        // Only wait for the final chunk acknowledgment
-                        if (i == totalChunks - 1) {
-                            String chunkResponse = chunkFuture.get(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                            checkResponseSuccess(chunkResponse);
+            int totalChunks = size == 0 ? 1 : (int) ((size + CHUNK_SIZE - 1) / CHUNK_SIZE);
+            try (java.io.InputStream input = file.getInputStream()) {
+                int index = 0;
+                while (index < totalChunks) {
+                    int batchEnd = Math.min(index + UPLOAD_CONFIRM_WINDOW, totalChunks);
+                    List<byte[]> batch = new ArrayList<>();
+                    for (int i = index; i < batchEnd; i++) {
+                        int length = (int) Math.min(CHUNK_SIZE, size - (long) i * CHUNK_SIZE);
+                        byte[] chunk = new byte[Math.max(0, length)];
+                        int read = 0;
+                        while (read < chunk.length) {
+                            int next = input.read(chunk, read, chunk.length - read);
+                            if (next < 0) throw new IOException("Unexpected end of upload");
+                            read += next;
                         }
-                        chunkSent = true;
-                    } catch (TimeoutException e) {
-                        retryCount++;
-                        log.warn("Upload chunk {} timed out (attempt {}/{})", i, retryCount, MAX_CHUNK_RETRIES);
-                        if (retryCount >= MAX_CHUNK_RETRIES) {
-                            throw e;
-                        }
-                    } catch (BusinessException e) {
-                        retryCount++;
-                        log.warn("Upload chunk {} failed: {} (attempt {}/{})", i, e.getMessage(), retryCount, MAX_CHUNK_RETRIES);
-                        if (retryCount >= MAX_CHUNK_RETRIES) {
-                            throw e;
-                        }
-                    } finally {
-                        pendingRequests.remove(chunkRequestId);
+                        batch.add(chunk);
                     }
+                    List<CompletableFuture<String>> futures = new ArrayList<>();
+                    for (int i = index; i < batchEnd; i++) {
+                        futures.add(sendUploadChunk(agentId, requestId, i, batch.get(i - index), i == totalChunks - 1));
+                    }
+                    for (int i = index; i < batchEnd; i++) {
+                        awaitUploadChunk(agentId, requestId, i, batch.get(i - index), i == totalChunks - 1,
+                                futures.get(i - index));
+                    }
+                    index = batchEnd;
                 }
             }
         } catch (TimeoutException e) {
@@ -321,6 +293,40 @@ public class FileProxyServiceImpl implements FileProxyService {
             throw new BusinessException("Upload failed: " + e.getMessage());
         } finally {
             pendingRequests.remove(requestId);
+        }
+    }
+
+    private CompletableFuture<String> sendUploadChunk(String agentId, String requestId, int index,
+                                                       byte[] chunk, boolean last) {
+        String key = requestId + "_chunk_" + index;
+        CompletableFuture<String> future = new CompletableFuture<>();
+        pendingRequests.put(key, new PendingRequest(agentId, future));
+        Map<String, Object> chunkMsg = new HashMap<>();
+        chunkMsg.put("type", "file_upload_chunk");
+        chunkMsg.put("requestId", requestId);
+        chunkMsg.put("index", index);
+        chunkMsg.put("data", Base64.getEncoder().encodeToString(chunk));
+        chunkMsg.put("final", last);
+        sendToAgent(agentId, chunkMsg);
+        return future;
+    }
+
+    private void awaitUploadChunk(String agentId, String requestId, int index, byte[] chunk, boolean last,
+                                  CompletableFuture<String> future) throws Exception {
+        String key = requestId + "_chunk_" + index;
+        int retries = 0;
+        while (true) {
+            try {
+                checkResponseSuccess(future.get(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                pendingRequests.remove(key);
+                return;
+            } catch (TimeoutException | BusinessException failure) {
+                pendingRequests.remove(key);
+                retries++;
+                if (retries >= MAX_CHUNK_RETRIES) throw failure;
+                log.warn("Upload chunk {} failed (attempt {}/{}); retrying", index, retries, MAX_CHUNK_RETRIES);
+            }
+            future = sendUploadChunk(agentId, requestId, index, chunk, last);
         }
     }
 
@@ -371,7 +377,10 @@ public class FileProxyServiceImpl implements FileProxyService {
         DownloadRequest downloadQueue = downloadQueues.get(requestId);
         if (downloadQueue != null) {
             if (Objects.equals(downloadQueue.agentId(), agentId) && agentId != null) {
-                downloadQueue.queue().offer(responseJson);
+                if (!downloadQueue.queue().offer(responseJson)) {
+                    // A stalled consumer must not buffer the whole file in heap.
+                    log.warn("Download queue full for request {}; dropping stream", requestId);
+                }
             } else {
                 log.warn("Ignoring file response for request {} from wrong agent {}", requestId, agentId);
             }
@@ -385,9 +394,19 @@ public class FileProxyServiceImpl implements FileProxyService {
             return;
         }
 
-        // Check chunk-specific futures for uploads
-        // Upload chunks use requestId + "_chunk_" + index
-        // The agent sends back the original requestId, so we need to find matching chunk futures
+        // Exact chunk key when the agent reports its index (new agents); fall back for old agents.
+        try {
+            JsonNode node = objectMapper.readTree(responseJson);
+            if (node.has("index")) {
+                PendingRequest chunk = pendingRequests.get(requestId + "_chunk_" + node.get("index").asInt());
+                if (chunk != null) {
+                    completeIfOwned(chunk, agentId, requestId, responseJson);
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall through to the legacy prefix scan.
+        }
         for (Map.Entry<String, PendingRequest> entry : pendingRequests.entrySet()) {
             if (entry.getKey().startsWith(requestId + "_chunk_")) {
                 completeIfOwned(entry.getValue(), agentId, requestId, responseJson);

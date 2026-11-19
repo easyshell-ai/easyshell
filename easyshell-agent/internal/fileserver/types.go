@@ -79,6 +79,7 @@ type FileDownloadChunk struct {
 type FileOperationResult struct {
 	Type      string `json:"type"`
 	RequestID string `json:"requestId"`
+	Index     *int   `json:"index,omitempty"`
 	Success   bool   `json:"success"`
 	Error     string `json:"error,omitempty"`
 }

@@ -381,7 +381,8 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 	}
 	state.mu.Unlock()
 
-	send(FileOperationResult{Type: "file_result", RequestID: reqID, Success: true})
+	index := req.Index
+	send(FileOperationResult{Type: "file_result", RequestID: reqID, Index: &index, Success: true})
 }
 
 func (h *Handler) handleMkdir(data []byte, reqID string, send func(interface{})) {
