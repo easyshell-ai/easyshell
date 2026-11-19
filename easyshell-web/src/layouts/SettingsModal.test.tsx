@@ -23,7 +23,8 @@ describe('settings dialog', () => {
     render(<SettingsModal open onClose={() => {}} />);
     expect(await screen.findByText('appearance pane')).toBeTruthy();
     expect(screen.getByText('通用与外观')).toBeTruthy();
-    expect(screen.getByText('系统与账号')).toBeTruthy();
+    const categories = Array.from(document.querySelectorAll('.settings-dialog-nav-item')).map(item => item.textContent);
+    expect(categories.at(-1)).toContain('系统与账号');
     fireEvent.click(screen.getByText('高级设置'));
     expect(await screen.findByText('config pane')).toBeTruthy();
   });

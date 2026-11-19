@@ -51,6 +51,8 @@ it('uses the real API path and shows reported subtotals when coverage is incompl
   const row = screen.getByText('2026-11-01').closest('tr')!;
   const values = within(row).getAllByRole('cell').map(cell => cell.textContent);
   expect(values).toEqual(['2026-11-01', '≥ 123', '≥ 45', '12', '5', '2', '3', '4', '1', 'Incomplete']);
+  expect(screen.getByText('Reported token trend')).toBeTruthy();
+  expect(screen.getByText('Call trend')).toBeTruthy();
 });
 
 it('pages groups with zero-based API pages and resets paging for grouping and quick ranges', async () => {
