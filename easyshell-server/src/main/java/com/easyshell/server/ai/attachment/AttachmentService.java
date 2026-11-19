@@ -77,6 +77,26 @@ public class AttachmentService {
     }
 
     @Transactional(readOnly = true)
+    public java.util.Map<Long, List<Metadata>> metadataForMessages(String sessionId,
+                                                                  java.util.Collection<Long> messageIds,
+                                                                  Long userId) {
+        sessions.requireReadable(sessionId, userId);
+        if (messageIds == null || messageIds.isEmpty()) return java.util.Map.of();
+        var stored = attachments.findByMessageIdInOrderByCreatedAtAsc(messageIds);
+        if (stored.stream().anyMatch(a -> !Objects.equals(sessionId, a.getSessionId()))) {
+            throw new BusinessException(409, "Attachment message association is inconsistent");
+        }
+        java.util.Map<Long, List<Metadata>> result = new java.util.HashMap<>();
+        for (AiChatAttachment attachment : stored) {
+            result.computeIfAbsent(attachment.getMessageId(), ignored -> new ArrayList<>())
+                    .add(new Metadata(attachment.getId(), filter.filter(attachment.getOriginalName()),
+                            attachment.getMediaType(), attachment.getSizeBytes(), parseStatus(attachment),
+                            attachment.getSessionId(), attachment.getMessageId(), attachment.getCreatedAt()));
+        }
+        return result;
+    }
+
+    @Transactional(readOnly = true)
     public List<Context> contextForMessage(String sessionId, Long messageId, Long userId) {
         return contexts(messageAttachments(sessionId, messageId, userId), userId);
     }

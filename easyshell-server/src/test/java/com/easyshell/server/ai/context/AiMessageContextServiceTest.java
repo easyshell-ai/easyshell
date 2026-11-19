@@ -53,7 +53,7 @@ class AiMessageContextServiceTest {
         var presentation = service.read("fork", 2L).activeMessages().get(0);
         assertEquals("fork", presentation.getSessionId());
         assertEquals("source", presentation.getSourceSessionId());
-        verify(attachments).metadataForMessage("source", 7L, 2L);
+        verify(attachments).metadataForMessages("source", List.of(7L), 2L);
         verify(access, atLeastOnce()).requireReadable("source", 2L);
         verifyNoInteractions(audit);
     }

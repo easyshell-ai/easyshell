@@ -78,7 +78,7 @@ class ChatAttachmentIntegrationTest {
         when(dep(AiChatMessageRepository.class).findBySessionIdOrderByCreatedAtAsc("s")).thenReturn(List.of(message));
         var metadata = new AttachmentService.Metadata("id", "events.log", "text/plain", 123,
                 "TEXT_EXTRACTED", "s", 7L, java.time.LocalDateTime.now());
-        when(attachments.metadataForMessage("s", 7L, 2L)).thenReturn(List.of(metadata));
+        when(attachments.metadataForMessages("s", List.of(7L), 2L)).thenReturn(java.util.Map.of(7L, List.of(metadata)));
         var contextStore = mock(com.easyshell.server.ai.context.AiMessageContextRepository.class);
         var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);
         var contextService = new com.easyshell.server.ai.context.AiMessageContextService(
@@ -92,7 +92,7 @@ class ChatAttachmentIntegrationTest {
         assertThat(views.get(0).getSessionId()).isEqualTo("s");
         assertThat(((com.easyshell.server.ai.context.AiMessageContextService.ContextMessage) views.get(0))
                 .getSourceSessionId()).isEqualTo("s");
-        verify(attachments).metadataForMessage("s", 7L, 2L);
+        verify(attachments).metadataForMessages("s", List.of(7L), 2L);
     }
 
     @Test void realTransactionRollsBackUserInsertWhenBindingFails() {
