@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getNavigationBreadcrumbs, getNavigationOpenKeys, navigationDestinations, navigationSections, primaryNavigationDestinations, resolveNavigation } from './navigation';
+import { getNavigationBreadcrumbs, navigationDestinations, navigationSections, primaryNavigationDestinations, resolveNavigation } from './navigation';
 import en from '../i18n/locales/en-US.json';
 import zh from '../i18n/locales/zh-CN.json';
 import routerSource from '../router/index.tsx?raw';
@@ -38,10 +38,11 @@ describe('authenticated navigation metadata', () => {
   it.each(['/hostile', '/host/a/extra', '/workflow/running', '/workflow/editor', '/workflow/run/r/extra', '/workflow/view/12/versions', '/workflow/view/12/versions/34/extra', '/ai', '/system'])('does not prefix-match %s', path => {
     expect(resolveNavigation(path).selected).toBeUndefined();
   });
-  it('opens the actual functional group instead of the URL namespace', () => {
-    expect(getNavigationOpenKeys('/system/agents')).toEqual(['intelligence']);
-    expect(getNavigationOpenKeys('/system/config')).toEqual(['settings']);
-    expect(getNavigationOpenKeys('/ai/approval')).toEqual([]);
+  it('keeps sections grouped but always visible in the sidebar', () => {
+    expect(navigationSections.every(section => !('collapsible' in section))).toBe(true);
+    expect(resolveNavigation('/system/agents').section?.key).toBe('intelligence');
+    expect(resolveNavigation('/system/agents').section?.showGroupCrumb).toBe(true);
+    expect(resolveNavigation('/ai/approval').section?.showGroupCrumb).not.toBe(true);
   });
   it('uses only real destinations as breadcrumb links and hides resource IDs', () => {
     for (const path of [...navigationDestinations.map(item => item.path), '/workflow/run/secret-id', '/workflow/view/secret-id/versions/secret-id', '/terminal/secret-id', '/script/edit/secret-id']) {

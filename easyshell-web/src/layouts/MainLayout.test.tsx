@@ -64,13 +64,14 @@ describe('MainLayout session epoch', () => {
     fireEvent.click(chat);
     expect(session.navigate).toHaveBeenCalledWith('/ai/chat');
   });
-  it('starts categories collapsed and expands destinations inline', async () => {
+  it('shows all grouped destinations without collapsible categories', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);
     await screen.findByText('same-user');
-    expect(screen.queryByRole('menuitem', { name: /nav.host/ })).toBeNull();
-    fireEvent.click(screen.getByText('nav.group.infrastructure'));
-    expect(await screen.findByRole('menuitem', { name: /nav.host/ })).toBeTruthy();
+    expect(screen.getByText('nav.group.infrastructure')).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /nav.host/ })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /nav.cluster/ })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /nav.approval_center/ })).toBeTruthy();
     expect(screen.queryByText('nav.system_ai')).toBeNull();
   });
   it.each([false, true])('opens the settings dialog beside the version in the sidebar footer (mobile: %s)', async mobile => {

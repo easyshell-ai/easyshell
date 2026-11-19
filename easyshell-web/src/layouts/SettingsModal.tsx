@@ -77,10 +77,10 @@ export default function SettingsModal({ open, onClose }: {
     { key: 'agents', label: t('settingsDialog.agents', { defaultValue: 'Agent' }), icon: <ApartmentOutlined /> },
     { key: 'security', label: t('settingsDialog.risk', { defaultValue: '执行安全' }), icon: <SafetyCertificateOutlined /> },
     { key: 'channels', label: t('settingsDialog.bot', { defaultValue: '消息渠道' }), icon: <ApiOutlined /> },
-    { key: 'system', label: t('settingsDialog.system', { defaultValue: '系统与账号' }), icon: <TeamOutlined /> },
     { key: 'advanced', label: t('settingsDialog.advanced', { defaultValue: '高级设置' }), icon: <ToolOutlined /> },
     { key: 'memory', label: t('settingsDialog.memory', { defaultValue: '记忆与知识' }), icon: <DatabaseOutlined /> },
     { key: 'usage', label: t('settingsDialog.usage', { defaultValue: '用量与观察' }), icon: <FileTextOutlined /> },
+    { key: 'system', label: t('settingsDialog.system', { defaultValue: '系统与账号' }), icon: <TeamOutlined /> },
   ], [t]);
 
   useEffect(() => {

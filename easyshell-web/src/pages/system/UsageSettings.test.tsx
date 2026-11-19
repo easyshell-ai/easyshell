@@ -9,6 +9,7 @@ const translation = vi.hoisted(() => ({
   i18n: { resolvedLanguage: 'en', language: 'en' },
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => translation }));
+vi.mock('@ant-design/charts', () => ({ Line: () => null }));
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 
@@ -41,7 +42,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); clearSession(); vi.restoreAllMocks(); });
 
-it('uses the real API path and preserves missing totals with known subtotals and coverage', async () => {
+it('uses the real API path and shows reported subtotals when coverage is incomplete', async () => {
   render(<UsageSettings />);
   await screen.findByText('2026-11-01');
   expect(get).toHaveBeenCalledWith('/ai/usage', expect.objectContaining({
@@ -49,7 +50,7 @@ it('uses the real API path and preserves missing totals with known subtotals and
   }));
   const row = screen.getByText('2026-11-01').closest('tr')!;
   const values = within(row).getAllByRole('cell').map(cell => cell.textContent);
-  expect(values).toEqual(['2026-11-01', '—', '—', '123', '45', '12', '5', '2', '3', '4', '1', 'Incomplete']);
+  expect(values).toEqual(['2026-11-01', '≥ 123', '≥ 45', '12', '5', '2', '3', '4', '1', 'Incomplete']);
 });
 
 it('pages groups with zero-based API pages and resets paging for grouping and quick ranges', async () => {
@@ -139,7 +140,7 @@ it('shows complete zero usage honestly, empty groups, and actionable dense-range
   get.mockResolvedValueOnce(response(report({ totals: zero, items: [], totalGroups: 0 })) as never)
     .mockResolvedValueOnce({ code: 400, message: 'USAGE_RANGE_TOO_DENSE_NARROW_RANGE', data: null } as never);
   render(<UsageSettings />);
-  await screen.findByText('No recorded usage in this range.');
+  await screen.findAllByText('No recorded usage in this range.');
   expect(screen.getByText('Complete')).toBeTruthy();
   expect(screen.queryByText('—')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));

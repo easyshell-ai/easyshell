@@ -34,6 +34,10 @@
     "incomplete": "Incomplete",
     "status": "Token completeness",
     "countHelp": "Confirmed calls have a provider response. Unconfirmed calls have an uncertain outcome. Usage missing counts terminal records without valid tokens and can overlap those calls. Pending is still running or queued. NOT_SENT confirms no dispatch and contributes no tokens.",
+    "tokenHelp": "When completeness is partial, input/output tokens show the reported subtotal (at least this many tokens; records without valid tokens are not counted).",
+    "inputOutputTrend": "Reported token trend",
+    "callTrend": "Call trend",
+    "chartHint": "Charts follow the current grouping and page. The token chart uses reported subtotals.",
     "empty": "No recorded usage in this range.",
     "loading": "Loading usage"
   },
@@ -860,7 +864,12 @@
     "lowCompoundCommands": "Low-risk compound commands",
     "lowCompoundDescription": "Matches only the complete command or a verified prefix with inert arguments; a single rule never authorises arbitrary trailing arguments.",
     "lowCompoundPlaceholder": "e.g. git status",
-    "builtin": { "title": "Built-in rules (read-only; deleting custom entries does not remove them)" },
+    "builtin": {
+      "title": "Built-in rules (read-only; deleting custom entries does not remove them)",
+      "deployment": "From deployment",
+      "code": "Code default",
+      "help": "To change them, set RISK_BUILTIN_BANNED_COMMANDS, RISK_BUILTIN_HIGH_COMMANDS, RISK_BUILTIN_LOW_COMMANDS and RISK_BUILTIN_LOW_COMPOUND_COMMANDS (comma separated) under easyshell-server.environment in docker-compose.yml, or edit easyshell.risk.builtin.* in application.yml. Empty values keep the code defaults; restart the server to apply."
+    },
     "title": "Execution safety",
     "saveRules": "Save Rules",
     "fetchError": "Failed to fetch risk rules",

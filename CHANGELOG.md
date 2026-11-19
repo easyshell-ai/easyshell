@@ -6,6 +6,16 @@ web UI and is served by `GET /api/v1/system/version`.
 
 ## [Unreleased]
 
+### Settings, usage and navigation follow-up (r21)
+
+- Built-in risk rules expose a help tooltip explaining the Docker/YAML override keys.
+- "System and accounts" now sits last in settings categories.
+- Usage no longer hides input/output tokens when coverage is partial: it shows the reported
+  subtotal as a documented lower bound and adds token/call trend charts.
+- The sidebar shows every category expanded; categories remain grouped, while settings pages stay
+  in the settings dialog.
+- Full handover notes live in `docs/ui-polish-handover-20261119.md`.
+
 ### Settings and operations usability polish (r20)
 
 - Centered settings dialog, Idea/VS Code accent presets, cleaner execution-safety layout with

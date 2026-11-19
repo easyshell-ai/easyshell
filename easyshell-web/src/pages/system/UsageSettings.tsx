@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Alert, Button, Card, Space, Spin, Table, Tag, Typography, theme } from 'antd';
+import { Alert, Button, Card, Col, Empty, Row, Space, Spin, Table, Tag, Typography, theme } from 'antd';
+import { Line } from '@ant-design/charts';
 import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
 import { getActualUsage, type UsageGroupBy, type UsageMetrics, type UsageQuery, type UsageReport } from '../../api/usage';
@@ -21,6 +22,9 @@ const USAGE_MESSAGES = {
     inputTokens: 'Input tokens', outputTokens: 'Output tokens', knownInputTokens: 'Known input subtotal', knownOutputTokens: 'Known output subtotal',
     complete: 'Complete', incomplete: 'Incomplete', status: 'Token completeness',
     countHelp: 'Confirmed calls have a provider response. Unconfirmed calls have an uncertain outcome. Usage missing counts terminal records without valid tokens and can overlap those calls. Pending is still running or queued. NOT_SENT confirms no dispatch and contributes no tokens.',
+    tokenHelp: 'When completeness is partial, input/output tokens show the reported subtotal (at least this many tokens; records without valid tokens are not counted).',
+    inputOutputTrend: 'Reported token trend', callTrend: 'Call trend',
+    chartHint: 'Charts follow the current grouping and page. The token chart uses reported subtotals.',
     empty: 'No recorded usage in this range.', loading: 'Loading usage',
   },
   zh: {
@@ -37,6 +41,9 @@ const USAGE_MESSAGES = {
     inputTokens: '输入 token', outputTokens: '输出 token', knownInputTokens: '已知输入小计', knownOutputTokens: '已知输出小计',
     complete: '完整', incomplete: '不完整', status: 'Token 完整性',
     countHelp: '已确认调用表示收到提供方响应；未确认调用表示调用结果不确定。用量缺失统计没有有效 token 的终态记录，可与调用数重叠。待完成表示排队或运行中；NOT_SENT 表示确认未派发，不计入 token。',
+    tokenHelp: '完整性为“不完整”时，输入/输出 token 显示已上报记录的小计（实际至少为这个数量；没有有效 token 的记录不计入）。',
+    inputOutputTrend: 'Token 趋势（已上报）', callTrend: '调用趋势',
+    chartHint: '图表跟随当前分组与当前页；Token 图使用已上报小计。',
     empty: '该范围内暂无已记录用量。', loading: '正在加载用量',
   },
 };
@@ -76,8 +83,19 @@ function UsageContent({ epoch }: { epoch: number }) {
   const active = result?.query === query && result.reload === reload ? result : null;
   const report = active?.report;
   const number = (value: number | null) => value === null ? '—' : value.toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US');
-  const totalTokens = (usage: UsageMetrics, key: 'inputTokens' | 'outputTokens') => usage.complete ? number(usage[key]) : '—';
+  const totalTokens = (usage: UsageMetrics, key: 'inputTokens' | 'outputTokens') => {
+    const known = key === 'inputTokens' ? usage.knownInputTokens : usage.knownOutputTokens;
+    return usage.complete ? number(known) : `≥ ${number(known)}`;
+  };
   const counts = ['recordedCalls', 'calls', 'unknownCalls', 'unknownUsageCalls', 'pendingCalls', 'notSentCalls'] as const;
+  const tokenChart = report?.items.flatMap(item => [
+    { label: item.key, series: text('inputTokens'), value: item.usage.knownInputTokens },
+    { label: item.key, series: text('outputTokens'), value: item.usage.knownOutputTokens },
+  ]) || [];
+  const callChart = report?.items.flatMap(item => [
+    { label: item.key, series: text('calls'), value: item.usage.calls },
+    { label: item.key, series: text('unknownCalls'), value: item.usage.unknownCalls },
+  ]) || [];
   const setRecent = (days: number) => {
     const range = recentRange(days);
     setDraft({ from: draftTime(range.from), to: draftTime(range.to) });
@@ -119,19 +137,36 @@ function UsageContent({ epoch }: { epoch: number }) {
     {report && <>
       <Space wrap style={{ marginBottom: token.marginSM }}>
         <Tag color={report.totals.complete ? 'success' : 'warning'}>{text(report.totals.complete ? 'complete' : 'incomplete')}</Tag>
+        <HelpTip text={text('tokenHelp')} label={text('tokenHelp')} />
         <Typography.Text type="secondary">UTC · [{report.from}, {report.to})</Typography.Text>
       </Space>
+      <Row gutter={[16, 16]} style={{ marginBottom: token.marginMD }}>
+        <Col xs={24} xl={12}>
+          <Card size="small" title={<Space>{text('inputOutputTrend')}<HelpTip text={text('chartHint')} label={text('chartHint')} /></Space>}>
+            {tokenChart.length ? <Line data={tokenChart} xField="label" yField="value" colorField="series" height={210}
+              smooth axis={{ x: { title: false, labelAutoRotate: true }, y: { title: false } }}
+              scale={{ color: { range: [token.colorPrimary, token.colorSuccess] } }} style={{ lineWidth: 2 }} /> : <Empty description={text('empty')} />}
+          </Card>
+        </Col>
+        <Col xs={24} xl={12}>
+          <Card size="small" title={text('callTrend')}>
+            {callChart.length ? <Line data={callChart} xField="label" yField="value" colorField="series" height={210}
+              smooth axis={{ x: { title: false, labelAutoRotate: true }, y: { title: false } }}
+              scale={{ color: { range: [token.colorPrimary, token.colorWarning] } }} style={{ lineWidth: 2 }} /> : <Empty description={text('empty')} />}
+          </Card>
+        </Col>
+      </Row>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}><HelpTip text={text('countHelp')} label={text('countHelp')} /></div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: token.marginXS, marginBottom: token.marginSM }}>
-        <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end' }}><HelpTip text={text('countHelp')} label={text('countHelp')} /></div>
-        {(['inputTokens', 'outputTokens', 'knownInputTokens', 'knownOutputTokens', ...counts] as const).map(key => <Card key={key} size="small">
+        {(['inputTokens', 'outputTokens', ...counts] as const).map(key => <Card key={key} size="small">
           <Typography.Text type="secondary">{text(key)}</Typography.Text>
           <div style={{ fontSize: token.fontSizeLG, fontVariantNumeric: 'tabular-nums' }}>{key === 'inputTokens' || key === 'outputTokens' ? totalTokens(report.totals, key) : number(report.totals[key])}</div>
         </Card>)}
       </div>
-      <Table size="small" rowKey="key" dataSource={report.items} scroll={{ x: 1500 }} locale={{ emptyText: text('empty') }}
+      <Table size="small" rowKey="key" dataSource={report.items} scroll={{ x: 1100 }} locale={{ emptyText: text('empty') }}
         columns={[
           { title: text(query.groupBy), dataIndex: 'key', width: 180, render: (value: string) => <span style={{ overflowWrap: 'anywhere' }}>{value}</span> },
-          ...(['inputTokens', 'outputTokens', 'knownInputTokens', 'knownOutputTokens', ...counts] as const).map(key => ({
+          ...(['inputTokens', 'outputTokens', ...counts] as const).map(key => ({
             title: text(key), key, align: 'right' as const,
             render: (_: unknown, row: UsageReport['items'][number]) => key === 'inputTokens' || key === 'outputTokens' ? totalTokens(row.usage, key) : number(row.usage[key]),
           })),

@@ -7,7 +7,8 @@ export interface NavigationDestination {
 export interface NavigationSection {
   key: string;
   label: string;
-  collapsible?: boolean;
+  /** Include the section label as a breadcrumb context, never as a collapsible menu. */
+  showGroupCrumb?: boolean;
   destinations: NavigationDestination[];
 }
 const destination = (path: string, label: string): NavigationDestination => ({ path, label });
@@ -19,7 +20,7 @@ export const navigationSections: NavigationSection[] = [
   { key: 'automation', label: 'nav.group.automation', destinations: [
     destination('/script', 'nav.script_library'), destination('/workflow', 'nav.workflow'), { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true }, destination('/ai/scheduled', 'nav.ai_schedules'),
   ] },
-  { key: 'intelligence', label: 'nav.group.ai_workspace', collapsible: true, destinations: [
+  { key: 'intelligence', label: 'nav.group.ai_workspace', showGroupCrumb: true, destinations: [
     destination('/ai/reports', 'nav.ai_reports'),
     { ...destination('/system/agents', 'nav.system_agents'), hidden: true },
     { ...destination('/system/memory', 'nav.system_memory'), hidden: true },
@@ -29,7 +30,7 @@ export const navigationSections: NavigationSection[] = [
     { ...destination('/task', 'nav.task_center'), hidden: true }, destination('/approvals', 'nav.approval_center'),
     { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true }, { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true }, destination('/audit', 'nav.audit'),
   ] },
-  { key: 'settings', label: 'nav.system', collapsible: true, destinations: [
+  { key: 'settings', label: 'nav.system', showGroupCrumb: true, destinations: [
     destination('/system/appearance', 'nav.system_appearance'),
     destination('/system/usage', 'nav.system_usage'),
     destination('/system/config', 'nav.system_config'), destination('/system/ai', 'nav.system_ai'), destination('/system/users', 'nav.system_users'),
@@ -60,16 +61,12 @@ export function resolveNavigation(url: string) {
   const section = selected ? navigationSections.find(item => item.destinations.includes(selected)) : undefined;
   return { selected, detail, section };
 }
-export function getNavigationOpenKeys(pathname: string): string[] {
-  const section = resolveNavigation(pathname).section;
-  return section?.collapsible ? [section.key] : [];
-}
 export interface NavigationCrumb { label: string; path?: string }
 export function getNavigationBreadcrumbs(pathname: string): NavigationCrumb[] {
   const { selected, detail, section } = resolveNavigation(pathname);
   const crumbs: NavigationCrumb[] = [{ label: 'nav.dashboard', path: selected?.path === '/overview' ? undefined : '/overview' }];
   if (!selected || selected.path === '/overview') return crumbs;
-  if (section?.collapsible) crumbs.push({ label: section.label });
+  if (section?.showGroupCrumb) crumbs.push({ label: section.label });
   crumbs.push({ label: selected.label, path: detail ? selected.path : undefined });
   if (detail) crumbs.push({ label: detail.label });
   return crumbs;

@@ -12,8 +12,8 @@ test('AI workspace is the default entry and keeps manual resources accessible', 
   if (await navigationToggle.getAttribute('aria-expanded') === 'false') {
     await navigationToggle.click();
   }
-  await page.locator('.ant-menu-submenu-title').filter({ hasText: '基础设施' }).click();
-  await page.getByRole('menuitem').filter({ hasText: '主机' }).click();
+  await expect(page.getByText('基础设施', { exact: true })).toBeVisible();
+  await page.getByRole('menuitem').filter({ hasText: '主机管理' }).click();
   await expect(page).toHaveURL(/\/host$/);
   await expect(page.locator('strong').filter({ hasText: 'prod-web-01' })).toBeVisible();
   expect(errors).toEqual([]);
@@ -40,12 +40,11 @@ test('mobile navigation, conversations and a reduced viewport remain usable', as
   await expect(page.getByRole('button', { name: /新对话/ })).toBeVisible();
   await page.getByRole('button', { name: /新对话/ }).click();
   await page.getByRole('button', { name: '打开菜单' }).click();
-  await page.locator('.ant-menu-submenu-title').filter({ hasText: '基础设施' }).click();
-  await expect(page.getByRole('menuitem').filter({ hasText: '主机' })).toBeVisible();
-  await page.locator('.ant-menu-submenu-title').filter({ hasText: '设置' }).click();
-  const models = page.getByRole('menuitem').filter({ hasText: '模型与供应商' });
-  await models.scrollIntoViewIfNeeded();
-  await expect(models).toBeInViewport();
+  await expect(page.getByText('基础设施', { exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem').filter({ hasText: '主机管理' })).toBeVisible();
+  const audits = page.getByRole('menuitem').filter({ hasText: '审计日志' });
+  await audits.scrollIntoViewIfNeeded();
+  await expect(audits).toBeInViewport();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).not.toBeVisible();
   await page.setViewportSize({ width: 360, height: 480 });

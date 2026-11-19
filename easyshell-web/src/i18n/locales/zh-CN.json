@@ -34,6 +34,10 @@
     "incomplete": "不完整",
     "status": "Token 完整性",
     "countHelp": "已确认调用表示收到提供方响应；未确认调用表示调用结果不确定。用量缺失统计没有有效 token 的终态记录，可与调用数重叠。待完成表示排队或运行中；NOT_SENT 表示确认未派发，不计入 token。",
+    "tokenHelp": "完整性为“不完整”时，输入/输出 token 显示已上报记录的小计（实际至少为这个数量；没有有效 token 的记录不计入）。",
+    "inputOutputTrend": "Token 趋势（已上报）",
+    "callTrend": "调用趋势",
+    "chartHint": "图表跟随当前分组与当前页；Token 图使用已上报小计。",
     "empty": "该范围内暂无已记录用量。",
     "loading": "正在加载用量"
   },
@@ -859,7 +863,12 @@
     "lowCompoundCommands": "低风险复合命令",
     "lowCompoundDescription": "只匹配完整命令或带惰性参数的已验证前缀；单条规则不会授权任意后续参数。",
     "lowCompoundPlaceholder": "例如 git status",
-    "builtin": { "title": "内置规则（只读，删除自定义项不会删除它们）" },
+    "builtin": {
+      "title": "内置规则（只读，删除自定义项不会删除它们）",
+      "deployment": "来自部署配置",
+      "code": "代码默认",
+      "help": "修改方式：在 docker-compose.yml 的 easyshell-server.environment 中设置 RISK_BUILTIN_BANNED_COMMANDS、RISK_BUILTIN_HIGH_COMMANDS、RISK_BUILTIN_LOW_COMMANDS、RISK_BUILTIN_LOW_COMPOUND_COMMANDS（逗号分隔），或修改 application.yml 的 easyshell.risk.builtin.*；留空使用代码默认规则，重启后端生效。"
+    },
     "title": "执行安全",
     "saveRules": "保存规则",
     "fetchError": "获取风险规则失败",

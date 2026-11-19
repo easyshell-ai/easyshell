@@ -33,7 +33,6 @@ const MainLayout: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(() => {
     try { return new URLSearchParams(window.location.search).has('settings'); } catch { return false; }
   });
-  const [openSections, setOpenSections] = useState<string[]>([]);
   const sidebarButtonRef = useRef<HTMLButtonElement>(null);
   const [verified, setVerified] = useState<{ epoch: number; username: string } | null>(null);
   const sessionEpoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
@@ -51,7 +50,8 @@ const MainLayout: React.FC = () => {
     ...primaryNavigationDestinations.map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
     ...navigationSections.filter(section => section.key !== 'settings').map(section => ({
       key: section.key,
-      label: <span style={{ fontSize: 13, fontWeight: 500 }}>{t(section.label)}</span>,
+      type: 'group' as const,
+      label: <span>{t(section.label)}</span>,
       children: section.destinations
         .filter(item => !item.hidden || item.path === '/task')
         .map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
@@ -87,7 +87,7 @@ const MainLayout: React.FC = () => {
       {(isMobile || !collapsed) && <span style={{ fontSize: 15, fontWeight: 600, color: token.colorText }}>EasyShell</span>}
     </div>
     <nav className="sidebar-menu-wrapper workspace-menu" aria-label={t('header.sidebar_navigation')}>
-      <Menu theme={isDark ? 'dark' : 'light'} mode="inline" selectedKeys={selectedPath ? [selectedPath] : []} openKeys={openSections} onOpenChange={setOpenSections} items={menuItems}
+      <Menu theme={isDark ? 'dark' : 'light'} mode="inline" selectedKeys={selectedPath ? [selectedPath] : []} items={menuItems}
         onClick={({ key }) => { navigate(key); setDrawerVisible(false); }} style={{ background: 'transparent', border: 'none' }} />
     </nav>
     {(isMobile || !collapsed) && <div className="sidebar-footer workspace-sidebar-footer" style={{ color: token.colorTextTertiary }}>

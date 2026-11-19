@@ -341,6 +341,7 @@ const RiskConfig: React.FC = () => {
       <Collapse style={{ marginBottom: 16 }} items={[{
         key: 'builtin',
         label: <Space>{t('risk.builtin.title', { defaultValue: '内置规则（只读，删除自定义项不会删除它们）' })}
+          <HelpTip text={t('risk.builtin.help', { defaultValue: '在 docker-compose.yml 的 easyshell-server.environment 中设置 RISK_BUILTIN_BANNED_COMMANDS、RISK_BUILTIN_HIGH_COMMANDS、RISK_BUILTIN_LOW_COMMANDS、RISK_BUILTIN_LOW_COMPOUND_COMMANDS（逗号分隔），或修改 application.yml 的 easyshell.risk.builtin.*；留空使用代码默认规则，重启后端生效。' })} />
           <Tag color={builtinFromDeployment ? 'blue' : 'default'}>{builtinFromDeployment
             ? t('risk.builtin.deployment', { defaultValue: '来自部署配置' })
             : t('risk.builtin.code', { defaultValue: '代码默认' })}</Tag></Space>,
