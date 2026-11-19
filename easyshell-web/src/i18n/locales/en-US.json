@@ -2200,14 +2200,6 @@
     "detectRequestFailed": "Detection request failed",
     "notFound": "Host not found",
     "taskId": "Task ID",
-    "jobStatus": {
-      "pending": "Pending",
-      "running": "Running",
-      "success": "Success",
-      "partialFailed": "Partial Failed",
-      "failed": "Failed",
-      "timeout": "Timeout"
-    },
     "exitCode": "Exit Code",
     "output": "Output",
     "startTime": "Start Time",

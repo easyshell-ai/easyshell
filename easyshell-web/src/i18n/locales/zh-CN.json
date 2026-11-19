@@ -2198,14 +2198,6 @@
     "detectRequestFailed": "检测请求失败",
     "notFound": "主机不存在",
     "taskId": "任务 ID",
-    "jobStatus": {
-      "pending": "待执行",
-      "running": "执行中",
-      "success": "成功",
-      "partialFailed": "部分失败",
-      "failed": "失败",
-      "timeout": "超时"
-    },
     "exitCode": "退出码",
     "output": "输出",
     "startTime": "开始时间",

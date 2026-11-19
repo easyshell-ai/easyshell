@@ -8,16 +8,19 @@ interface ReviewResultCardProps {
 }
 
 type ReviewVerdict = 'pass' | 'fail' | 'partial';
+type ThemeToken = ReturnType<typeof theme.useToken>['token'];
+
+const buildVerdictConfig = (token: ThemeToken): Record<ReviewVerdict, { color: string; icon: React.ReactNode; key: string }> => ({
+  pass: { color: token.colorSuccess, icon: <CheckCircleOutlined />, key: 'review.pass' },
+  fail: { color: token.colorError, icon: <CloseCircleOutlined />, key: 'review.fail' },
+  partial: { color: token.colorWarning, icon: <ExclamationCircleOutlined />, key: 'review.partial' },
+});
 
 const ReviewResultCard: React.FC<ReviewResultCardProps> = ({ content }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
 
-  const verdictConfig: Record<ReviewVerdict, { color: string; icon: React.ReactNode; key: string }> = {
-    pass: { color: token.colorSuccess, icon: <CheckCircleOutlined />, key: 'review.pass' },
-    fail: { color: token.colorError, icon: <CloseCircleOutlined />, key: 'review.fail' },
-    partial: { color: token.colorWarning, icon: <ExclamationCircleOutlined />, key: 'review.partial' },
-  };
+  const verdictConfig = useMemo(() => buildVerdictConfig(token), [token]);
 
   const verdict = useMemo<ReviewVerdict>(() => {
     const upper = content.toUpperCase();

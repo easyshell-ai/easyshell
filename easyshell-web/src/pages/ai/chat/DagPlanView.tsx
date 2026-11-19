@@ -22,19 +22,23 @@ interface DagPlanViewProps {
   checkpointLoading?: number | null;
 }
 
+type ThemeToken = ReturnType<typeof theme.useToken>['token'];
+
+const buildStatusConfig = (token: ThemeToken): Record<string, { color: string; icon: React.ReactNode }> => ({
+  pending:          { color: token.colorTextQuaternary, icon: <ClockCircleOutlined /> },
+  running:          { color: token.colorPrimary, icon: <LoadingOutlined spin /> },
+  completed:        { color: token.colorSuccess, icon: <CheckCircleOutlined /> },
+  failed:           { color: token.colorError, icon: <CloseCircleOutlined /> },
+  skipped:          { color: token.colorWarning, icon: <QuestionCircleOutlined /> },
+  waiting_approval: { color: token.colorInfo, icon: <PauseCircleOutlined /> },
+});
+
 const DagPlanView: React.FC<DagPlanViewProps> = ({
   plan, currentStepIndex, checkpointSteps,
   onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
 }) => {
   const { token } = theme.useToken();
-  const statusConfig: Record<string, { color: string; icon: React.ReactNode }> = {
-    pending:          { color: token.colorTextQuaternary, icon: <ClockCircleOutlined /> },
-    running:          { color: token.colorPrimary, icon: <LoadingOutlined spin /> },
-    completed:        { color: token.colorSuccess, icon: <CheckCircleOutlined /> },
-    failed:           { color: token.colorError, icon: <CloseCircleOutlined /> },
-    skipped:          { color: token.colorWarning, icon: <QuestionCircleOutlined /> },
-    waiting_approval: { color: token.colorInfo, icon: <PauseCircleOutlined /> },
-  };
+  const statusConfig = useMemo(() => buildStatusConfig(token), [token]);
   const { t } = useTranslation();
 
   const { nodes, edges } = useMemo(() => {

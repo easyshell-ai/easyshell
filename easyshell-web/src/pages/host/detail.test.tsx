@@ -55,4 +55,22 @@ describe('global host terminal', () => {
     expect(screen.getByText('hostDetail.terminalOffline')).toBeTruthy();
     expect(button().disabled).toBe(true);
   });
+
+  it('renders every job status with the shared job status map', async () => {
+    vi.mocked(host.getAgentJobs).mockResolvedValue({
+      code: 200,
+      data: [0, 1, 2, 3, 4, 5, 6].map((status) => ({
+        taskId: `task-${status}`, status, output: `output-${status}`,
+      })),
+    } as never);
+    render(<HostDetail />);
+    const expected = [
+      'status.task.pending', 'status.task.running', 'status.task.success',
+      'status.task.failed', 'status.task.timeout', 'status.task.cancelled',
+      'status.task.unknown',
+    ];
+    for (const key of expected) {
+      expect(await screen.findByText(key)).toBeTruthy();
+    }
+  });
 });

@@ -17,20 +17,12 @@ import {
   triggerDetection, parseDetection, getHostSoftware, getDockerContainers,
 } from '../../api/host';
 import type { Agent, TagVO, Job, MetricSnapshot, HostSoftwareInventory } from '../../types';
+import { jobStatusMap } from '../../utils/status';
 
 const statusMap: Record<number, { color: string; text: string }> = {
   0: { color: 'red', text: 'offline' },
   1: { color: 'green', text: 'online' },
   2: { color: 'orange', text: 'unstable' },
-};
-
-const jobStatusMap: Record<number, { color: string; text: string }> = {
-  0: { color: 'default', text: 'pending' },
-  1: { color: 'processing', text: 'running' },
-  2: { color: 'success', text: 'success' },
-  3: { color: 'warning', text: 'partialFailed' },
-  4: { color: 'error', text: 'failed' },
-  5: { color: 'orange', text: 'timeout' },
 };
 
 const softwareTypeMap: Record<string, { color: string; text: string }> = {
@@ -221,8 +213,8 @@ const HostDetail: React.FC = () => {
     {
       title: t('host.status'), dataIndex: 'status', key: 'status', width: 100,
       render: (status: number) => {
-        const js = jobStatusMap[status] || jobStatusMap[0];
-        return <Tag color={js.color}>{t(`hostDetail.jobStatus.${js.text}`)}</Tag>;
+        const js = jobStatusMap[status] || { color: 'warning', text: 'common.unknown' };
+        return <Tag color={js.color}>{t(js.text)}</Tag>;
       },
     },
     {
