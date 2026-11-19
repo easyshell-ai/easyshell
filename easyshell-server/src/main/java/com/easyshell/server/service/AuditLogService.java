@@ -26,4 +26,10 @@ public interface AuditLogService {
     Page<AuditLog> findByAction(String action, Pageable pageable);
 
     Page<AuditLog> search(Long userId, String resourceType, String action, Pageable pageable);
+
+    default Page<AuditLog> searchAdvanced(Long userId, String resourceType, String action, String result,
+                                           String keyword, java.time.LocalDateTime from, java.time.LocalDateTime to,
+                                           Pageable pageable) {
+        return search(userId, resourceType, action, pageable);
+    }
 }

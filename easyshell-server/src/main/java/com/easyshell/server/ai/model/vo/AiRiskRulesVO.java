@@ -20,4 +20,5 @@ public class AiRiskRulesVO {
     private List<String> defaultHighCommands;
     private List<String> defaultLowCommands;
     private List<String> defaultLowCompoundCommands;
+    private boolean builtinFromDeployment;
 }

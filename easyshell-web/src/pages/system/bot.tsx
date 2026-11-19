@@ -19,13 +19,14 @@ import {
   ApiOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import HelpTip from '../../components/HelpTip';
 import { useResponsive } from '../../hooks/useResponsive';
 import { getAiConfig, saveAiConfig } from '../../api/ai';
 import { getSettingCatalog } from '../../api/system';
 import type { SettingDefinitionVO } from '../../types';
 import { settingEditable } from './settingMetadata';
 
-const { Title, Text } = Typography;
+const { Title } = Typography;
 
 const CHANNEL_LABELS: Record<string, string> = {
   telegram: 'Telegram',
@@ -303,7 +304,9 @@ const BotConfig: React.FC = () => {
             title={
               <Space>
                 <ApiOutlined style={{ fontSize: 20, color: token.colorPrimary }} />
-                <Title level={4} style={{ margin: 0, color: token.colorText }}>{t('aiConfig.channel.title')}</Title>
+                <Title level={4} style={{ margin: 0, color: token.colorText }}>{t('aiConfig.channel.title')}
+                  <HelpTip text={t('aiConfig.channel.description')} />
+                </Title>
               </Space>
             }
             extra={
@@ -313,9 +316,6 @@ const BotConfig: React.FC = () => {
             }
             style={{ borderRadius: 8 }}
           >
-            <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
-              {t('aiConfig.channel.description')}
-            </Text>
             <Tabs
               items={Object.keys(CHANNEL_LABELS).map((key) => ({
                 key,

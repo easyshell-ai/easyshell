@@ -3,6 +3,7 @@ import { Button, Card, Empty, Input, InputNumber, Select, Switch, Typography } f
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { SettingDefinitionVO, SystemConfigVO } from '../../types';
+import HelpTip from '../../components/HelpTip';
 import './SettingsSections.css';
 
 const copies = {
@@ -106,12 +107,13 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
     return <div className={`settings-row${diagnostic ? ' settings-row-diagnostic' : ''}`} key={key} data-setting-key={key}>
       <div className="settings-row-description">
         <Typography.Text strong>{label}</Typography.Text>
-        {secret ? <div><Typography.Text type="secondary">{text('secret')}</Typography.Text></div>
-          : !editable && <div><Typography.Text type="secondary">{text('readOnly')}</Typography.Text></div>}
-        {usingDefault && <div><Typography.Text type="secondary">{text('defaultValue')}</Typography.Text></div>}
-        {timing && timing !== 'NOT_APPLIED' && <div><Typography.Text type="secondary">
-          {text('timing')}: {timing === 'SERVER_RESTART' ? text('restart') : timing === 'AGENT_POLL_10_SECONDS' ? text('heartbeat') : text('next')}
-        </Typography.Text></div>}
+        {(secret || !editable || usingDefault || (timing && timing !== 'NOT_APPLIED')) && <HelpTip
+          text={<>
+            {secret && <div>{text('secret')}</div>}
+            {!secret && !editable && <div>{text('readOnly')}</div>}
+            {usingDefault && <div>{text('defaultValue')}</div>}
+            {timing && timing !== 'NOT_APPLIED' && <div>{text('timing')}: {timing === 'SERVER_RESTART' ? text('restart') : timing === 'AGENT_POLL_10_SECONDS' ? text('heartbeat') : text('next')}</div>}
+          </>} />}
         <details className="settings-technical"><summary>{text('technical')}</summary>
           <Typography.Text code>{key}</Typography.Text>
           {definition && <div>{definition.supportStatus} · {definition.consumer} · {timing}

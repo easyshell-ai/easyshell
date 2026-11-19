@@ -317,6 +317,18 @@ public class WorkflowController {
                 .toList());
     }
 
+    @GetMapping("/approvals")
+    public R<java.util.List<Object>> approvalHistory(
+            @RequestParam(defaultValue = "all") String status) {
+        Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        var approvals = approvalRepository.findTop100ByOrderByCreatedAtDesc();
+        var normalized = status == null ? "all" : status;
+        return R.ok(approvals.stream()
+                .filter(approval -> "all".equals(normalized) || normalized.equals(approval.getStatus()))
+                .map(approval -> approvalResponse(approval, access.canViewApproval(auth, approval), auth))
+                .toList());
+    }
+
     @PostMapping("/approvals/{approvalId}/decision")
     @PreAuthorize("isAuthenticated()")
     public R<Object> decideApproval(@PathVariable Long approvalId,

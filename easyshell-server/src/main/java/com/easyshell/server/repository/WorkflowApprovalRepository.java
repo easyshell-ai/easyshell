@@ -23,6 +23,8 @@ public interface WorkflowApprovalRepository extends JpaRepository<WorkflowApprov
      */
     List<WorkflowApproval> findByStatusAndExpiresAtAfter(String status, LocalDateTime now);
 
+    List<WorkflowApproval> findTop100ByOrderByCreatedAtDesc();
+
     /**
      * 看门狗：审批超时扫描（expires_at 到点，§3.10）。
      */

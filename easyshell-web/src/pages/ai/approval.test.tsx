@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AiApproval from './approval';
 import { getPendingApprovals } from '../../api/ai';
 import { getTaskDetail } from '../../api/task';
@@ -29,9 +29,10 @@ describe('task risk confirmation eligibility', () => {
     vi.mocked(getPendingApprovals).mockResolvedValue({ code: 200, data: [{ id: 'request', name: 'Request', riskLevel: 'HIGH', approvalStatus: 'pending', createdBy: 1 }] } as never);
     vi.mocked(getTaskDetail).mockResolvedValue({ code: 200, data: { task: { riskLevel: 'HIGH', createdBy: 1 }, confirmation: { confirmable: true, submittedBy: 1, targets: [{ agentId: 'frozen-host', generation: 7 }], timeoutSeconds: 90, scriptPreview: 'echo frozen-preview', expiresAt: '2026-11-12T12:00:00' } } } as never);
     render(<AiApproval />);
+    await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('request'));
+    fireEvent.click(await screen.findByText('common.detail'));
     expect(await screen.findByText(/frozen-host/)).toBeTruthy();
-    expect(screen.getByText('echo frozen-preview')).toBeTruthy();
-    expect(screen.getByText('approval.targetGeneration')).toBeTruthy();
+    expect(screen.getByText(/approval.targetGeneration/)).toBeTruthy();
     await waitFor(() => expect((screen.getByRole('button', { name: /approval.approve/ }) as HTMLButtonElement).disabled).toBe(id !== 1));
     expect((screen.getByRole('button', { name: /approval.reject/ }) as HTMLButtonElement).disabled).toBe(id !== 1);
   });

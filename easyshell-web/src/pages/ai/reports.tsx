@@ -187,12 +187,6 @@ const AiReports: React.FC = () => {
       </div>
 
       <Card styles={{ body: { padding: 0 } }}>
-        <Alert
-          type="info"
-          showIcon
-          message={t('reports.historyUnavailable')}
-          style={{ margin: 16, marginBottom: 0 }}
-        />
         {listError ? <Alert type="error" showIcon message={listError === 'identity'
           ? t('resourceIdentity.unavailable', { defaultValue: 'Permissions or resource identity cannot currently be verified. Please contact an administrator.' })
           : t('resourceIdentity.fetchFailed', { defaultValue: 'Unable to load data. Check your connection and retry; contact an administrator if the problem persists.' })} /> : <Table

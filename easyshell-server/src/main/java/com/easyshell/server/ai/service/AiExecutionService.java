@@ -97,6 +97,17 @@ public class AiExecutionService {
         return taskRepository.findByApprovalStatusOrderByCreatedAtDesc("pending");
     }
 
+    public List<Task> getApprovalHistory(String status) {
+        List<String> statuses = switch (status == null ? "all" : status) {
+            case "pending" -> List.of("pending");
+            case "approved" -> List.of("approved");
+            case "rejected" -> List.of("rejected");
+            case "expired" -> List.of("expired");
+            default -> List.of("pending", "approved", "rejected", "expired");
+        };
+        return taskRepository.findByApprovalStatusInOrderByCreatedAtDesc(statuses).stream().limit(100).toList();
+    }
+
     /** Session-scoped pending/expired approvals, derived from the frozen dispatch provenance. */
     public List<com.easyshell.server.ai.model.vo.PendingApprovalVO> getPendingApprovalsForSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) return List.of();

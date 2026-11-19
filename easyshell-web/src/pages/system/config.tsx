@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Spin, Typography, message } from 'antd';
+import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
 import { getSettingCatalog, getSystemConfigList, saveSystemConfig } from '../../api/system';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
@@ -10,10 +11,12 @@ import SettingsSections, { settingsCopy } from './SettingsSections';
 interface Props {
   ownerPage?: 'system' | 'advanced' | 'all';
   highlightKey?: string;
+  keys?: string[];
+  compact?: boolean;
 }
 
 /** Catalog-driven settings page. A persisted row is not needed for a supported default. */
-const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey }) => {
+const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey, keys, compact = false }) => {
   const { t, i18n } = useTranslation();
   const copy = settingsCopy(i18n?.language);
   const [configs, setConfigs] = useState<SystemConfigVO[]>([]);
@@ -60,9 +63,14 @@ const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey }) => {
   }, [fetchConfigs, invalidate]);
 
   const values = Object.fromEntries(configs.map(item => [item.configKey, item.configValue]));
-  const ownedCatalog = catalog.filter(definition => ownerPage === 'all'
-    ? ['system', 'advanced'].includes(definition.ownerPage || 'advanced')
-    : (definition.ownerPage || 'advanced') === ownerPage);
+  const selectedKeys = keys ? new Set(keys) : null;
+  const ownedCatalog = catalog.filter(definition => {
+    if (selectedKeys) return selectedKeys.has(definition.key);
+    const owner = definition.ownerPage || 'advanced';
+    if (!(ownerPage === 'all' ? ['system', 'advanced'].includes(owner) : owner === ownerPage)) return false;
+    // Memory/SOP behaviour lives with its knowledge pages, not in the generic advanced list.
+    return ownerPage !== 'advanced' || !['memory', 'sop'].includes(definition.section || '');
+  });
   const ownedConfigs: SystemConfigVO[] = ownedCatalog.map(definition => {
     const stored = configs.find(item => item.configKey === definition.key);
     if (stored) return stored;
@@ -79,8 +87,9 @@ const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey }) => {
     const definition = catalog.find(item => item.key === key);
     const modelKey = definition?.applicability?.modelKey;
     return !loading && !fetchError && Boolean(definition && !definition.secret
-      && (ownerPage === 'all' ? ['system', 'advanced'].includes(definition.ownerPage || 'advanced')
-        : (definition.ownerPage || 'advanced') === ownerPage)
+      && (selectedKeys ? selectedKeys.has(key)
+        : ownerPage === 'all' ? ['system', 'advanced'].includes(definition.ownerPage || 'advanced')
+          : (definition.ownerPage || 'advanced') === ownerPage)
       && ['boolean', 'enum', 'integer', 'number', 'string', 'url', 'cron'].includes(definition.type)
       && (!modelKey || Object.hasOwn(values, modelKey))
       && settingEditable(catalog, key, 'GENERIC', modelKey ? values[modelKey] : ''));
@@ -130,8 +139,7 @@ const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey }) => {
     : t('config.title', { defaultValue: copy.title });
 
   return <div>
-    <Typography.Title level={4}>{title}</Typography.Title>
-    <Typography.Paragraph type="secondary">{t('config.sections.intro', { defaultValue: copy.intro })}</Typography.Paragraph>
+    {!compact && <Typography.Title level={4}>{title}<HelpTip text={t('config.sections.intro', { defaultValue: copy.intro })} /></Typography.Title>}
     {fetchError && <Alert type="error" title={t('config.catalogFailed', { defaultValue: copy.catalogFailed })}
       action={<Button disabled={!!savingKey} onClick={fetchConfigs}>{t('common.retry', { defaultValue: copy.retry })}</Button>} />}
     <Spin spinning={loading}>

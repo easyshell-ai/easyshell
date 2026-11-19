@@ -112,7 +112,9 @@
       "teal": "Teal",
       "violet": "Violet",
       "rose": "Rose",
-      "amber": "Amber"
+      "amber": "Amber",
+      "idea": "Idea blue",
+      "vscode": "VS Code blue"
     }
   },
   "settingsDialog": {
@@ -1948,6 +1950,34 @@
     "fetchFailed": "Unable to load audit records. Retry to verify current data.",
     "title": "Audit Log",
     "fetchError": "Failed to fetch audit log",
+      "action": {
+        "createCluster": "Create cluster",
+        "updateCluster": "Update cluster",
+        "deleteCluster": "Delete cluster",
+        "addClusterAgents": "Add cluster hosts",
+        "removeClusterAgent": "Remove cluster host",
+        "createTag": "Create tag",
+        "updateTag": "Update tag",
+        "deleteTag": "Delete tag",
+        "addAgentTag": "Add host tag",
+        "removeAgentTag": "Remove host tag",
+        "createScript": "Create script",
+        "updateScript": "Update script",
+        "deleteScript": "Delete script",
+        "createTask": "Create task",
+        "updateAiConfig": "Update AI config",
+        "updateRiskRules": "Update risk rules",
+        "aiScriptAssess": "AI script risk assessment",
+        "aiAutoExecute": "AI auto execution",
+        "scriptDispatch": "Script dispatch",
+        "updateConfig": "Update system config",
+        "deleteConfig": "Delete system config",
+        "confirmationSubmit": "Submit dispatch confirmation",
+        "confirmationApprove": "Approve dispatch confirmation",
+        "confirmationReject": "Reject dispatch confirmation",
+        "confirmationExpire": "Dispatch confirmation expired",
+        "updateAgentConfig": "Update agent config"
+      },
     "filterAction": "Filter Action",
     "filterResourceType": "Filter Resource Type",
     "col": {

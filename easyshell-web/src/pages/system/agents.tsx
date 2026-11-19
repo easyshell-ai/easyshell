@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Drawer, Form, Input, Popconfirm, Select, Space, Spin, Tag, Typography, message, theme } from 'antd';
 import { EditOutlined, RobotOutlined, SafetyOutlined, ToolOutlined } from '@ant-design/icons';
+import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
 import { getAgentDefaults, getAvailableProviders, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
 import type { WorkspaceAgentEdit, WorkspaceAgentKey, WorkspaceAgentSettings, WorkspaceAgentSlot } from '../../api/agent';
@@ -109,10 +110,9 @@ const AgentConfig: React.FC = () => {
 
   return (
     <div>
-      <Typography.Title level={4}>{text('title', 'Agent 设置', 'Agent settings')}</Typography.Title>
-      <Typography.Paragraph type="secondary">
-        {text('intro', '三个固定身份均可担任主 Agent 或子 Agent，按任务需要协作。', 'All three identities can act as a primary agent or subagent and collaborate as needed.')}
-      </Typography.Paragraph>
+      <Typography.Title level={4}>{text('title', 'Agent 设置', 'Agent settings')}
+        <HelpTip text={text('intro', '三个固定身份均可担任主 Agent 或子 Agent，按任务需要协作。', 'All three identities can act as a primary agent or subagent and collaborate as needed.')} />
+      </Typography.Title>
       {loadError ? <Alert type="error" showIcon title={text('loadError', '无法加载 Agent 设置', 'Unable to load agent settings')} action={<Button onClick={() => { setLoading(true); setLoadError(false); void load(); }} disabled={loading}>{text('retry', '重试', 'Retry')}</Button>} /> : loading ? <Spin /> : settings && <>
         {!settings.legacyExecutionIntegrated && <Alert style={{ marginBottom: 20 }} type="info" showIcon title={text('pendingIntegration', '当前仅保存配置，执行链路尚未接入这些设置。', 'Configuration is saved only; execution does not yet use these settings.')} />}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 16 }}>

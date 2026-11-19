@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { Table, Tag, Select, Space, Typography, Card, theme, Alert, Button } from 'antd';
+import { Table, Tag, Select, Space, Typography, Card, theme, Alert, Button, Input } from 'antd';
 import { Link } from 'react-router-dom';
 import type { ColumnsType } from 'antd/es/table';
 import { AuditOutlined } from '@ant-design/icons';
@@ -40,6 +40,18 @@ const actionLabelMap: Record<string, string> = {
   UPDATE_SCRIPT: 'audit.action.updateScript',
   DELETE_SCRIPT: 'audit.action.deleteScript',
   CREATE_TASK: 'audit.action.createTask',
+  UPDATE_AI_CONFIG: 'audit.action.updateAiConfig',
+  UPDATE_RISK_RULES: 'audit.action.updateRiskRules',
+  AI_SCRIPT_ASSESS: 'audit.action.aiScriptAssess',
+  AI_AUTO_EXECUTE: 'audit.action.aiAutoExecute',
+  SCRIPT_DISPATCH: 'audit.action.scriptDispatch',
+  UPDATE_CONFIG: 'audit.action.updateConfig',
+  DELETE_CONFIG: 'audit.action.deleteConfig',
+  DISPATCH_CONFIRMATION_SUBMIT: 'audit.action.confirmationSubmit',
+  DISPATCH_CONFIRMATION_APPROVE: 'audit.action.confirmationApprove',
+  DISPATCH_CONFIRMATION_REJECT: 'audit.action.confirmationReject',
+  DISPATCH_CONFIRMATION_EXPIRE: 'audit.action.confirmationExpire',
+  UPDATE_AGENT_CONFIG: 'audit.action.updateAgentConfig',
 };
 
 const resourceTypeLabelMap: Record<string, string> = {
@@ -59,6 +71,8 @@ const AuditPage: React.FC = () => {
   const [pageSize, setPageSize] = useState(20);
   const [filterAction, setFilterAction] = useState<string | undefined>(undefined);
   const [filterResourceType, setFilterResourceType] = useState<string | undefined>(undefined);
+  const [filterResult, setFilterResult] = useState<string | undefined>(undefined);
+  const [keyword, setKeyword] = useState('');
   const [error, setError] = useState(false);
   const generation = useRef(0);
 
@@ -69,6 +83,8 @@ const AuditPage: React.FC = () => {
     getAuditLogList({
       action: filterAction,
       resourceType: filterResourceType,
+      result: filterResult,
+      keyword: keyword.trim() || undefined,
       page,
       size: pageSize,
     })
@@ -81,7 +97,7 @@ const AuditPage: React.FC = () => {
       })
       .catch(() => { if (request === generation.current) setError(true); })
       .finally(() => { if (request === generation.current) setLoading(false); });
-  }, [page, pageSize, filterAction, filterResourceType]);
+  }, [page, pageSize, filterAction, filterResourceType, filterResult, keyword]);
 
   useEffect(() => {
     fetchData();
@@ -96,7 +112,7 @@ const AuditPage: React.FC = () => {
       title: t('audit.col.action'), dataIndex: 'action', key: 'action', width: 140,
       render: (action: string) => (
         <Tag color={actionColorMap[action] || 'default'}>
-          {actionLabelMap[action] ? t(actionLabelMap[action]) : action}
+          {actionLabelMap[action] ? t(actionLabelMap[action]) : action.replaceAll('_', ' ').toLowerCase()}
         </Tag>
       ),
     },
@@ -136,11 +152,13 @@ const AuditPage: React.FC = () => {
         <Typography.Title level={4} style={{ margin: 0, color: token.colorText }}>
           <AuditOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('audit.title')}
         </Typography.Title>
-        <Space>
+        <Space wrap>
+          <Input.Search allowClear style={{ width: 240 }} placeholder={t('audit.searchPlaceholder', { defaultValue: '搜索用户、详情或资源 ID' })}
+            onSearch={value => { setKeyword(value); setPage(0); }} />
           <Select
             placeholder={t('audit.filterAction')}
             allowClear
-            style={{ width: 160 }}
+            style={{ width: 180 }}
             value={filterAction}
             onChange={(val) => { setFilterAction(val); setPage(0); }}
             options={Object.entries(actionLabelMap).map(([value, label]) => ({ value, label: t(label) }))}
@@ -148,11 +166,23 @@ const AuditPage: React.FC = () => {
           <Select
             placeholder={t('audit.filterResourceType')}
             allowClear
-            style={{ width: 120 }}
+            style={{ width: 150 }}
             value={filterResourceType}
             onChange={(val) => { setFilterResourceType(val); setPage(0); }}
             options={Object.entries(resourceTypeLabelMap).map(([value, label]) => ({ value, label: t(label) }))}
           />
+          <Select
+            placeholder={t('audit.filterResult', { defaultValue: '结果' })}
+            allowClear style={{ width: 110 }} value={filterResult}
+            onChange={(val) => { setFilterResult(val); setPage(0); }}
+            options={[
+              { value: 'success', label: t('audit.result.success') },
+              { value: 'failed', label: t('audit.result.failed') },
+            ]}
+          />
+          <Button onClick={() => { setKeyword(''); setFilterAction(undefined); setFilterResourceType(undefined); setFilterResult(undefined); setPage(0); }}>
+            {t('common.reset', { defaultValue: '重置' })}
+          </Button>
         </Space>
       </div>
 
@@ -169,7 +199,7 @@ const AuditPage: React.FC = () => {
             pageSize,
             total,
             showSizeChanger: true,
-            showTotal: (total) => t('common.total', { total }),
+            showTotal: (total) => t('common.total', { count: total }),
             onChange: (p, s) => { setPage(p - 1); setPageSize(s); },
           }}
         />

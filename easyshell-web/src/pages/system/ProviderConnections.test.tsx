@@ -40,7 +40,6 @@ describe('additional provider connections', () => {
 
     expect(await screen.findByText('Company gateway')).toBeTruthy();
     expect(await screen.findByText('model-a')).toBeTruthy();
-    expect(screen.getByText(/默认聊天/)).toBeTruthy();
     expect(screen.getByText('OpenAI 兼容')).toBeTruthy();
   });
 });

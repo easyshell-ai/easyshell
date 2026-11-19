@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Table, Button, Tag, Space, Drawer, Card,
-  message, Divider, Descriptions, theme, Modal, Alert, Spin,
+  message, Divider, Descriptions, theme, Modal, Alert, Spin, Tooltip, Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { PlayCircleOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -327,6 +327,10 @@ const TaskPage: React.FC = () => {
       title: t('task.job.finishedAt'), dataIndex: 'finishedAt', key: 'finishedAt', width: 170,
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
+    {
+      title: t('taskCenter.shellPreview', { defaultValue: 'Shell 输出预览' }), dataIndex: 'output', key: 'output',
+      render: (value: string) => value ? <Typography.Text ellipsis style={{ maxWidth: 260, display: 'inline-block' }}>{value.split('\n').slice(0, 2).join(' · ')}</Typography.Text> : '—',
+    },
   ];
 
   const historyRows = [
@@ -349,6 +353,14 @@ const TaskPage: React.FC = () => {
         <Table
            columns={[
              { title: t('task.col.name'), key: 'name', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? row.name : <><Tag color="blue">{t('taskCenter.workflowRun', { defaultValue: '工作流运行' })}</Tag> {row.name}</> },
+             { title: t('taskCenter.scriptOrWorkflow', { defaultValue: '脚本 / 工作流' }), key: 'script',
+               render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task'
+                 ? <Tooltip title={row.task.scriptContent}><code style={{ fontSize: 12 }}>{(row.task.scriptContent || '').split('\n')[0].slice(0, 48) || '—'}</code></Tooltip>
+                 : <span>{t('taskCenter.workflowRun', { defaultValue: '工作流运行' })} · #{row.run.workflowId}</span> },
+             { title: t('taskCenter.executionNodes', { defaultValue: '执行节点' }), key: 'nodes',
+               render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task'
+                 ? `${row.task.totalCount} ${t('taskCenter.nodes', { defaultValue: '个节点' })}`
+                 : (row.run.versionNo ? `v${row.run.versionNo}` : '—') },
              { title: t('task.col.status'), key: 'status', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <Tag color={taskStatusMap[row.status]?.color ?? 'warning'}>{t(taskStatusMap[row.status]?.text ?? 'common.unknown')}</Tag> : <Tag>{t(`workflow.nodeStatus.${row.status}`, { defaultValue: row.status })}</Tag> },
              { title: t('task.col.progress'), key: 'progress', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <span><Tag color="green">{row.task.successCount}</Tag>{row.task.failedCount > 0 && <Tag color="red">{row.task.failedCount}</Tag>}<span style={{ color: token.colorTextTertiary }}>/ {row.task.totalCount}</span></span> : <span style={{ color: token.colorTextTertiary }}>—</span> },
              { title: t('task.col.createdAt'), key: 'createdAt', render: (_: unknown, row: typeof historyRows[number]) => row.createdAt ? dayjs(row.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-' },
@@ -402,7 +414,7 @@ const TaskPage: React.FC = () => {
                 </Tag>
               </Descriptions.Item>
               <Descriptions.Item label={t('task.successFailedTotal')}>
-                {taskDetail.task.successCount} / {taskDetail.task.failedCount} / {taskDetail.task.totalCount}
+                {t('task.successFailedTotal', { success: taskDetail.task.successCount, failed: taskDetail.task.failedCount, total: taskDetail.task.totalCount })}
               </Descriptions.Item>
               <Descriptions.Item label={t('task.col.createdAt')}>
                 {taskDetail.task.createdAt ? dayjs(taskDetail.task.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-'}

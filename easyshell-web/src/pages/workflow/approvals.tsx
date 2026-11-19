@@ -6,6 +6,7 @@ import {
   Descriptions,
   Modal,
   Popconfirm,
+  Select,
   Space,
   Table,
   Tag,
@@ -16,7 +17,7 @@ import {
 import { CheckCircleOutlined, CloseCircleOutlined, ReloadOutlined, SafetyOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { ColumnsType } from 'antd/es/table';
-import { decideWorkflowApproval, getPendingWorkflowApprovals } from './api';
+import { decideWorkflowApproval, getWorkflowApprovals } from './api';
 import type { ApprovalStatus, WorkflowApproval } from './types';
 import { formatDateTime } from '../../utils/format';
 import PageShell from '../../layouts/PageShell';
@@ -31,6 +32,7 @@ const WorkflowApprovalsPage: React.FC = () => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [loading, setLoading] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'timeout' | 'cancelled'>('all');
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [detail, setDetail] = useState<ApprovalItem | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -43,7 +45,7 @@ const WorkflowApprovalsPage: React.FC = () => {
   const fetchApprovals = useCallback(() => {
     const current = ++generation.current;
     setLoading(true);
-    getPendingWorkflowApprovals()
+    getWorkflowApprovals(statusFilter)
       .then((res) => {
         if (current !== generation.current) return;
         if (res.code === 200 && res.data) {
@@ -58,7 +60,7 @@ const WorkflowApprovalsPage: React.FC = () => {
       })
       .catch(() => { if (current === generation.current) setUnavailable(true); })
       .finally(() => { if (current === generation.current) setLoading(false); });
-  }, [t]);
+  }, [t, statusFilter]);
 
   useEffect(() => {
     fetchApprovals();
@@ -190,9 +192,20 @@ const WorkflowApprovalsPage: React.FC = () => {
       title={t('workflow.approval.title')}
       icon={<SafetyOutlined />}
       extra={
-        <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchApprovals}>
-          {t('common.refresh')}
-        </Button>
+        <Space>
+          <Select size="small" value={statusFilter} style={{ width: 130 }} onChange={setStatusFilter}
+            options={[
+              { value: 'all', label: t('approval.filter.all', { defaultValue: '全部' }) },
+              { value: 'pending', label: t('approval.filter.pending', { defaultValue: '待审批' }) },
+              { value: 'approved', label: t('approval.filter.approved', { defaultValue: '已通过' }) },
+              { value: 'rejected', label: t('approval.filter.rejected', { defaultValue: '已拒绝' }) },
+              { value: 'timeout', label: t('approval.filter.timeout', { defaultValue: '已超时' }) },
+              { value: 'cancelled', label: t('approval.filter.cancelled', { defaultValue: '已取消' }) },
+            ]} />
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchApprovals}>
+            {t('common.refresh')}
+          </Button>
+        </Space>
       }
     >
       <Alert type="info" showIcon style={{ marginBottom: 16 }} message={t('workflow.approval.confirmationKinds')} />
@@ -202,8 +215,7 @@ const WorkflowApprovalsPage: React.FC = () => {
           columns={columns}
           dataSource={approvals}
           rowKey="id"
-          loading={loading}
-          scroll={{ x: 1100 }}
+          loading={loading && approvals.length === 0}
           pagination={{ pageSize: 20, showTotal: (total) => t('common.totalItems', { count: total }) }}
           locale={{ emptyText: t('workflow.approval.empty') }}
         />

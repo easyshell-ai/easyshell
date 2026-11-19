@@ -12,6 +12,7 @@ import {
   theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
+import SystemConfig from './config';
 import { DeleteOutlined, ClearOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { getMemoryList, deleteMemory, clearAllMemory, triggerSummarization } from '../../api/memory';
@@ -203,12 +204,17 @@ const MemoryManagement: React.FC = () => {
       </div>
 
 
+      <div style={{ marginBottom: 16 }}>
+        <SystemConfig compact keys={['ai.memory.enabled', 'ai.memory.retrieval-top-k', 'ai.memory.similarity-threshold', 'ai.memory.token-budget-ratio']} />
+      </div>
+
       <Card styles={{ body: { padding: 0 } }}>
         <Table<AiSessionSummary>
           columns={columns}
           dataSource={data}
           rowKey="id"
           loading={loading}
+          expandable={{ expandedRowRender: record => <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{record.summary || t('memory.col.summary')}</Typography.Paragraph> }}
           pagination={{
             current: page + 1,
             pageSize,

@@ -57,6 +57,12 @@ services:
     image: ${EASYSHELL_TRIAL_SERVER_IMAGE:?Set EASYSHELL_TRIAL_SERVER_IMAGE}
     pull_policy: never
     environment:
+      # Optional built-in risk corpus override. Comma-separated command lists.
+      # Example: RISK_BUILTIN_HIGH_COMMANDS="reboot,shutdown,mkfs"
+      RISK_BUILTIN_BANNED_COMMANDS: ${RISK_BUILTIN_BANNED_COMMANDS:-}
+      RISK_BUILTIN_HIGH_COMMANDS: ${RISK_BUILTIN_HIGH_COMMANDS:-}
+      RISK_BUILTIN_LOW_COMMANDS: ${RISK_BUILTIN_LOW_COMMANDS:-}
+      RISK_BUILTIN_LOW_COMPOUND_COMMANDS: ${RISK_BUILTIN_LOW_COMPOUND_COMMANDS:-}
       MYSQL_HOST: easyshell-mysql
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: easyshell_trial

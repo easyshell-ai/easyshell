@@ -8,6 +8,8 @@ export const ACCENT_PRESETS = [
   { name: 'violet', color: '#7c3aed' },
   { name: 'rose', color: '#be185d' },
   { name: 'amber', color: '#a16207' },
+  { name: 'idea', color: '#3574f0' },
+  { name: 'vscode', color: '#007acc' },
 ] as const;
 
 /** Opaque HEX only: no CSS functions, URLs, variables or declaration fragments. */

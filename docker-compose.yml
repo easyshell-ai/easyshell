@@ -118,6 +118,12 @@ services:
       # Empty values are filled from private /secrets/server.env by the entrypoint.
       EASYSHELL_SETUP_TOKEN: ${EASYSHELL_SETUP_TOKEN:-}
       EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
+      # Optional built-in risk corpus override. Comma-separated command lists.
+      # Example: RISK_BUILTIN_HIGH_COMMANDS="reboot,shutdown,mkfs"
+      RISK_BUILTIN_BANNED_COMMANDS: ${RISK_BUILTIN_BANNED_COMMANDS:-}
+      RISK_BUILTIN_HIGH_COMMANDS: ${RISK_BUILTIN_HIGH_COMMANDS:-}
+      RISK_BUILTIN_LOW_COMMANDS: ${RISK_BUILTIN_LOW_COMMANDS:-}
+      RISK_BUILTIN_LOW_COMPOUND_COMMANDS: ${RISK_BUILTIN_LOW_COMPOUND_COMMANDS:-}
       CODE_WORKER_ENABLED: "true"
       CODE_WORKER_BACKEND: lite
       EASYSHELL_AI_ATTACHMENTS_DIRECTORY: /var/lib/easyshell/chat-attachments

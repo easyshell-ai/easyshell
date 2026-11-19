@@ -35,7 +35,6 @@ describe('report detail failures', () => {
     const buttons = await screen.findAllByRole('button', { name: /reports.detail.viewDetail/ });
     fireEvent.click(buttons[1]);
     expect(await screen.findByText(unavailable)).toBeTruthy();
-    expect(screen.getByText('reports.historyUnavailable')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('secret 2')).toBeTruthy();
     expect(getInspectReport).toHaveBeenNthCalledWith(2, 2);

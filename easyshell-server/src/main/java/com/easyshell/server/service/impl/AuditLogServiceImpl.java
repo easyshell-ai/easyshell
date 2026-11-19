@@ -80,6 +80,14 @@ public class AuditLogServiceImpl implements AuditLogService {
         return auditLogRepository.search(userId, blankToNull(resourceType), blankToNull(action), pageable);
     }
 
+    @Override
+    public Page<AuditLog> searchAdvanced(Long userId, String resourceType, String action, String result,
+                                         String keyword, java.time.LocalDateTime from, java.time.LocalDateTime to,
+                                         Pageable pageable) {
+        return auditLogRepository.searchAdvanced(userId, blankToNull(resourceType), blankToNull(action),
+                blankToNull(result), blankToNull(keyword), from, to, pageable);
+    }
+
     private String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
     }

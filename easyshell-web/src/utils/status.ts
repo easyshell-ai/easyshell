@@ -93,6 +93,7 @@ export const approvalStatusMap: Record<string, StatusEntry> = {
   pending: { color: 'processing', text: 'status.approval.pending' },
   approved: { color: 'success', text: 'status.approval.approved' },
   rejected: { color: 'error', text: 'status.approval.rejected' },
+  expired: { color: 'default', text: 'status.approval.expired' },
 };
 
 /**

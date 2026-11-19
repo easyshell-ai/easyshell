@@ -111,6 +111,14 @@ easyshell:
   websocket:
     # Comma separated list of browser origins allowed to open WebSockets. Empty = same-origin only.
     allowed-origins: ${WEBSOCKET_ALLOWED_ORIGINS:}
+  risk:
+    builtin:
+      # Optional deployment override. Comma-separated env values, e.g.
+      # RISK_BUILTIN_HIGH_COMMANDS="reboot,shutdown"
+      banned-commands: ${RISK_BUILTIN_BANNED_COMMANDS:}
+      high-commands: ${RISK_BUILTIN_HIGH_COMMANDS:}
+      low-commands: ${RISK_BUILTIN_LOW_COMMANDS:}
+      low-compound-commands: ${RISK_BUILTIN_LOW_COMPOUND_COMMANDS:}
   ai:
     provider-registry:
       # Explicitly imports configured legacy five-provider slots once; tests disable this.

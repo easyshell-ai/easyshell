@@ -463,6 +463,7 @@ export interface AiRiskRulesVO {
   defaultHighCommands?: string[];
   defaultLowCommands?: string[];
   defaultLowCompoundCommands?: string[];
+  builtinFromDeployment?: boolean;
 }
 
 export interface AiRiskRulesSaveRequest {

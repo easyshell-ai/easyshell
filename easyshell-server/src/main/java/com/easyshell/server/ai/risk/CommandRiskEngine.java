@@ -3,7 +3,6 @@ package com.easyshell.server.ai.risk;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.model.vo.CommandRisk;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -12,10 +11,20 @@ import java.util.regex.Pattern;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class CommandRiskEngine {
 
     private final AgenticConfigService configService;
+    private final RiskBuiltinProperties builtinProperties;
+
+    public CommandRiskEngine(AgenticConfigService configService) {
+        this(configService, new RiskBuiltinProperties());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CommandRiskEngine(AgenticConfigService configService, RiskBuiltinProperties builtinProperties) {
+        this.configService = configService;
+        this.builtinProperties = builtinProperties == null ? new RiskBuiltinProperties() : builtinProperties;
+    }
 
     private static final Set<String> FALLBACK_LOW_COMMANDS = Set.of(
             "ls", "pwd", "tree", "find", "cat", "head", "tail", "less", "more",
@@ -292,14 +301,14 @@ public class CommandRiskEngine {
             return new BuiltInRisk(RiskLevel.MEDIUM, true);
         }
 
-        for (String compound : FALLBACK_LOW_COMPOUND_COMMANDS) {
+        for (String compound : builtinLowCompoundCommands()) {
             if (trimmed.equals(compound) || trimmed.startsWith(compound + " ")
                     || trimmed.startsWith(compound + "\t")) {
                 return new BuiltInRisk(RiskLevel.LOW, true);
             }
         }
 
-        if (FALLBACK_LOW_COMMANDS.contains(baseCommand)) {
+        if (builtinLowCommands().contains(baseCommand)) {
             if (hasRiskModifier(trimmed, baseCommand)) {
                 return new BuiltInRisk(RiskLevel.MEDIUM, true);
             }
@@ -317,11 +326,11 @@ public class CommandRiskEngine {
             return new BuiltInRisk(RiskLevel.MEDIUM, true);
         }
 
-        if (FALLBACK_HIGH_COMMANDS.contains(baseCommand)) {
+        if (builtinHighCommands().contains(baseCommand)) {
             return new BuiltInRisk(RiskLevel.HIGH, true);
         }
 
-        for (String highCmd : FALLBACK_HIGH_COMMANDS) {
+        for (String highCmd : builtinHighCommands()) {
             if (trimmed.startsWith(highCmd + " ") || trimmed.equals(highCmd)) {
                 return new BuiltInRisk(RiskLevel.HIGH, true);
             }
@@ -920,26 +929,52 @@ public class CommandRiskEngine {
         };
     }
 
+    private Set<String> builtinBannedPatterns() {
+        return builtinConfigured(builtinProperties.getBannedCommands()) ? Set.copyOf(clean(builtinProperties.getBannedCommands())) : FALLBACK_BANNED_PATTERNS;
+    }
+
+    private Set<String> builtinHighCommands() {
+        return builtinConfigured(builtinProperties.getHighCommands()) ? Set.copyOf(clean(builtinProperties.getHighCommands())) : FALLBACK_HIGH_COMMANDS;
+    }
+
+    private Set<String> builtinLowCommands() {
+        return builtinConfigured(builtinProperties.getLowCommands()) ? Set.copyOf(clean(builtinProperties.getLowCommands())) : FALLBACK_LOW_COMMANDS;
+    }
+
+    private Set<String> builtinLowCompoundCommands() {
+        return builtinConfigured(builtinProperties.getLowCompoundCommands()) ? Set.copyOf(clean(builtinProperties.getLowCompoundCommands())) : FALLBACK_LOW_COMPOUND_COMMANDS;
+    }
+
+    private boolean builtinConfigured(List<String> values) {
+        return values != null && values.stream().anyMatch(value -> value != null && !value.isBlank());
+    }
+
+    private List<String> clean(List<String> values) {
+        return values == null ? List.of() : values.stream().filter(value -> value != null && !value.isBlank()).map(String::trim).toList();
+    }
+
+    public boolean builtinFromDeployment() { return builtinProperties.configured(); }
+
     private Set<String> getAllBannedPatterns() {
-        Set<String> all = new LinkedHashSet<>(FALLBACK_BANNED_PATTERNS);
+        Set<String> all = new LinkedHashSet<>(builtinBannedPatterns());
         all.addAll(configService.getStringSet("ai.risk.banned-commands", Collections.emptySet()));
         return all;
     }
 
     private Set<String> getAllLowCommands() {
-        Set<String> all = new LinkedHashSet<>(FALLBACK_LOW_COMMANDS);
+        Set<String> all = new LinkedHashSet<>(builtinLowCommands());
         all.addAll(configService.getStringSet("ai.risk.low-commands", Collections.emptySet()));
         return all;
     }
 
     private Set<String> getAllLowCompoundCommands() {
-        Set<String> all = new LinkedHashSet<>(FALLBACK_LOW_COMPOUND_COMMANDS);
+        Set<String> all = new LinkedHashSet<>(builtinLowCompoundCommands());
         all.addAll(configService.getStringSet("ai.risk.low-compound-commands", Collections.emptySet()));
         return all;
     }
 
     private Set<String> getAllHighCommands() {
-        Set<String> all = new LinkedHashSet<>(FALLBACK_HIGH_COMMANDS);
+        Set<String> all = new LinkedHashSet<>(builtinHighCommands());
         all.addAll(configService.getStringSet("ai.risk.high-commands", Collections.emptySet()));
         return all;
     }
@@ -961,19 +996,19 @@ public class CommandRiskEngine {
     }
 
     public Set<String> getDefaultBannedPatterns() {
-        return FALLBACK_BANNED_PATTERNS;
+        return builtinBannedPatterns();
     }
 
     public Set<String> getDefaultHighCommands() {
-        return FALLBACK_HIGH_COMMANDS;
+        return builtinHighCommands();
     }
 
     public Set<String> getDefaultLowCommands() {
-        return FALLBACK_LOW_COMMANDS;
+        return builtinLowCommands();
     }
 
     public Set<String> getDefaultLowCompoundCommands() {
-        return FALLBACK_LOW_COMPOUND_COMMANDS;
+        return builtinLowCompoundCommands();
     }
 
     public List<String> getCustomBannedPatterns() {

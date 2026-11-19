@@ -30,6 +30,7 @@ import { useResponsive } from '../../hooks/useResponsive';
 import { getRiskRules, saveRiskRules, assessRisk } from '../../api/ai';
 import { riskLevelMap } from '../../utils/status';
 import type { RiskLevel, RiskAssessment } from '../../types';
+import HelpTip from '../../components/HelpTip';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -50,6 +51,7 @@ const RiskConfig: React.FC = () => {
   const [defaultHigh, setDefaultHigh] = useState<string[]>([]);
   const [defaultLow, setDefaultLow] = useState<string[]>([]);
   const [defaultLowCompound, setDefaultLowCompound] = useState<string[]>([]);
+  const [builtinFromDeployment, setBuiltinFromDeployment] = useState(false);
 
   const [newBanned, setNewBanned] = useState('');
   const [newHigh, setNewHigh] = useState('');
@@ -73,6 +75,7 @@ const RiskConfig: React.FC = () => {
           setDefaultHigh(res.data.defaultHighCommands || []);
           setDefaultLow(res.data.defaultLowCommands || []);
           setDefaultLowCompound(res.data.defaultLowCompoundCommands || []);
+          setBuiltinFromDeployment(res.data.builtinFromDeployment === true);
           setDirty(false);
         }
       })
@@ -163,15 +166,15 @@ const RiskConfig: React.FC = () => {
     placeholder: string,
   ) => (
     <Card
-      style={{ borderTop: `3px solid ${borderColor}` }}
+      style={{ borderTop: `3px solid ${borderColor}`, height: '100%' }}
       styles={{ body: { padding: '12px 16px' } }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
         {icon}
         <Text strong style={{ fontSize: 15, color: token.colorText }}>{title}</Text>
         <Tag color={color}>{commands.length}</Tag>
+        <HelpTip text={description} />
       </div>
-      <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>{description}</Text>
 
       <div
         style={{
@@ -260,15 +263,12 @@ const RiskConfig: React.FC = () => {
       </div>
 
       <Card style={{ marginBottom: 16 }}>
-        <Title level={5} style={{ marginTop: 0 }}>{t('risk.behavior.title', { defaultValue: '执行行为与覆盖范围' })}</Title>
+        <Title level={5} style={{ marginTop: 0 }}>{t('risk.behavior.title', { defaultValue: '执行行为与覆盖范围' })}<HelpTip text={t('risk.behavior.coverage', { defaultValue: '覆盖任务派发、AI Shell、工作流 script-exec；不逐条覆盖交互终端和所有 SSH 运维通道。未知命令按 MEDIUM 处理，需要确认。' })} /></Title>
         <Steps size="small" responsive={false} items={[
           { title: t('risk.behavior.low', { defaultValue: 'LOW 自动执行' }), status: 'finish' },
           { title: t('risk.behavior.confirm', { defaultValue: 'MEDIUM / HIGH 本人确认' }), status: 'process' },
           { title: t('risk.behavior.banned', { defaultValue: 'BANNED 直接拒绝' }), status: 'error' },
         ]} />
-        <Typography.Paragraph type="secondary" style={{ margin: '12px 0 0' }}>
-          {t('risk.behavior.coverage', { defaultValue: '覆盖任务派发、AI Shell、工作流 script-exec；不逐条覆盖交互终端和所有 SSH 运维通道。未知命令按 MEDIUM 处理，需要确认。' })}
-        </Typography.Paragraph>
         {dirty && <Alert style={{ marginTop: 12 }} type="warning" showIcon
           title={t('risk.behavior.dirty', { defaultValue: '当前有未保存草稿；下方风险测试仍使用已生效策略。' })} />}
         {!!conflicts.length && <Alert style={{ marginTop: 12 }} type="error" showIcon
@@ -276,7 +276,7 @@ const RiskConfig: React.FC = () => {
       </Card>
 
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-        <Col xs={24} md={12} xl={6}>
+        <Col xs={24} md={12}>
           {renderCommandCard(
             t('risk.bannedCommands'),
             t('risk.bannedDescription'),
@@ -291,7 +291,7 @@ const RiskConfig: React.FC = () => {
             t('risk.bannedPlaceholder'),
           )}
         </Col>
-        <Col xs={24} md={12} xl={6}>
+        <Col xs={24} md={12}>
           {renderCommandCard(
             t('risk.highCommands'),
             t('risk.highDescription'),
@@ -306,7 +306,7 @@ const RiskConfig: React.FC = () => {
             t('risk.highPlaceholder'),
           )}
         </Col>
-        <Col xs={24} md={12} xl={6}>
+        <Col xs={24} md={12}>
           {renderCommandCard(
             t('risk.lowCommands'),
             t('risk.lowDescription'),
@@ -321,7 +321,7 @@ const RiskConfig: React.FC = () => {
             t('risk.lowPlaceholder'),
           )}
         </Col>
-        <Col xs={24} md={12} xl={6}>
+        <Col xs={24} md={12}>
           {renderCommandCard(
             t('risk.lowCompoundCommands', { defaultValue: '低风险复合命令' }),
             t('risk.lowCompoundDescription', { defaultValue: '只匹配完整命令或带惰性参数的已验证前缀；单条规则不会授权任意后续参数。' }),
@@ -340,7 +340,10 @@ const RiskConfig: React.FC = () => {
 
       <Collapse style={{ marginBottom: 16 }} items={[{
         key: 'builtin',
-        label: t('risk.builtin.title', { defaultValue: '内置规则（只读，删除自定义项不会删除它们）' }),
+        label: <Space>{t('risk.builtin.title', { defaultValue: '内置规则（只读，删除自定义项不会删除它们）' })}
+          <Tag color={builtinFromDeployment ? 'blue' : 'default'}>{builtinFromDeployment
+            ? t('risk.builtin.deployment', { defaultValue: '来自部署配置' })
+            : t('risk.builtin.code', { defaultValue: '代码默认' })}</Tag></Space>,
         children: <Row gutter={[16, 16]}>
           {([
             [t('risk.bannedCommands'), defaultBanned, 'magenta'],
@@ -358,11 +361,8 @@ const RiskConfig: React.FC = () => {
 
       <Card style={{ marginBottom: 16 }}>
         <Title level={5} style={{ marginTop: 0, color: token.colorText }}>
-          {t('risk.scriptAssess.title')}
+          {t('risk.scriptAssess.title')}<HelpTip text={t('risk.scriptAssess.description')} />
         </Title>
-        <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-          {t('risk.scriptAssess.description')}
-        </Text>
 
         <TextArea
           value={scriptContent}

@@ -42,6 +42,7 @@ public class AiRiskController {
                 .defaultHighCommands(List.copyOf(riskEngine.getDefaultHighCommands()))
                 .defaultLowCommands(List.copyOf(riskEngine.getDefaultLowCommands()))
                 .defaultLowCompoundCommands(List.copyOf(riskEngine.getDefaultLowCompoundCommands()))
+                .builtinFromDeployment(riskEngine.builtinFromDeployment())
                 .build();
         return R.ok(rules);
     }

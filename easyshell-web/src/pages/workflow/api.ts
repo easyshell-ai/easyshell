@@ -213,6 +213,10 @@ export function getPendingWorkflowApprovals(): Promise<ApiResponse<WorkflowAppro
   return request.get('/v1/workflow/approvals/pending');
 }
 
+export function getWorkflowApprovals(status: 'pending' | 'approved' | 'rejected' | 'timeout' | 'cancelled' | 'all' = 'all'): Promise<ApiResponse<WorkflowApproval[]>> {
+  return request.get('/v1/workflow/approvals', { params: { status } });
+}
+
 export function decideWorkflowApproval(approvalId: number, data: ApprovalDecisionRequest): Promise<ApiResponse<WorkflowApproval>> {
   return request.post(`/v1/workflow/approvals/${approvalId}/decision`, data);
 }

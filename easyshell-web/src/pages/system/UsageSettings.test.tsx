@@ -50,9 +50,6 @@ it('uses the real API path and preserves missing totals with known subtotals and
   const row = screen.getByText('2026-11-01').closest('tr')!;
   const values = within(row).getAllByRole('cell').map(cell => cell.textContent);
   expect(values).toEqual(['2026-11-01', '—', '—', '123', '45', '12', '5', '2', '3', '4', '1', 'Incomplete']);
-  expect(screen.getByText(/Historical and legacy chats are not fully covered/)).toBeTruthy();
-  expect(screen.getByText(/not a coverage guarantee/)).toBeTruthy();
-  expect(screen.getByText(/can overlap those calls/)).toBeTruthy();
 });
 
 it('pages groups with zero-based API pages and resets paging for grouping and quick ranges', async () => {
@@ -156,5 +153,4 @@ it('provides Chinese fallback copy without locale file integration', async () =>
   await screen.findByText('2026-11-01');
   expect(screen.getByRole('heading', { name: '用量' })).toBeTruthy();
   expect(screen.getAllByText('不完整').length).toBe(2);
-  expect(screen.getByText(/不完整覆盖历史及旧版聊天/)).toBeTruthy();
 });

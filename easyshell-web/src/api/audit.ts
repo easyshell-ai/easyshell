@@ -5,6 +5,10 @@ export function getAuditLogList(params: {
   userId?: number;
   resourceType?: string;
   action?: string;
+  result?: string;
+  keyword?: string;
+  from?: string;
+  to?: string;
   page?: number;
   size?: number;
 }): Promise<ApiResponse<PageResponse<AuditLog>>> {

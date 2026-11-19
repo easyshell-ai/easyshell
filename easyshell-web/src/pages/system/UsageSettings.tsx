@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Alert, Button, Card, Space, Spin, Table, Tag, Typography, theme } from 'antd';
+import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
 import { getActualUsage, type UsageGroupBy, type UsageMetrics, type UsageQuery, type UsageReport } from '../../api/usage';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
@@ -94,8 +95,7 @@ function UsageContent({ epoch }: { epoch: number }) {
   const controlStyle = { color: token.colorText, background: token.colorBgContainer, border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadiusSM, padding: '4px 8px', font: 'inherit', maxWidth: '100%' };
 
   return <main style={{ maxWidth: 1200, margin: '0 auto', color: token.colorText }}>
-    <Typography.Title level={3}>{text('title')}</Typography.Title>
-    <Typography.Paragraph type="secondary">{text('description')}</Typography.Paragraph>
+    <Typography.Title level={3} aria-label={text('title')}>{text('title')}<HelpTip text={text('description')} label={text('description')} /></Typography.Title>
     <Space wrap size="small" style={{ marginBottom: token.marginSM }}>
       {([1, 7, 30] as const).map(days => <Button key={days} size="small" onClick={() => setRecent(days)}>{text(`last${days}`)}</Button>)}
       <Button size="small" onClick={() => setReload(value => value + 1)}>{text('refresh')}</Button>
@@ -114,7 +114,6 @@ function UsageContent({ epoch }: { epoch: number }) {
       </Space>
     </form>
     {invalid && <Alert type="warning" title={text('invalidRange')} showIcon style={{ marginBottom: token.marginSM }} />}
-    <Typography.Paragraph type="secondary" style={{ fontSize: token.fontSizeSM }}>{text('coverage')}</Typography.Paragraph>
     {active?.error && <Alert type="error" showIcon title={text(active.error)} action={<Button size="small" onClick={() => setReload(value => value + 1)}>{text('retry')}</Button>} />}
     {!active && <div role="status" aria-label={text('loading')} style={{ padding: token.paddingLG, textAlign: 'center' }}><Spin /></div>}
     {report && <>
@@ -123,13 +122,12 @@ function UsageContent({ epoch }: { epoch: number }) {
         <Typography.Text type="secondary">UTC · [{report.from}, {report.to})</Typography.Text>
       </Space>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: token.marginXS, marginBottom: token.marginSM }}>
+        <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end' }}><HelpTip text={text('countHelp')} label={text('countHelp')} /></div>
         {(['inputTokens', 'outputTokens', 'knownInputTokens', 'knownOutputTokens', ...counts] as const).map(key => <Card key={key} size="small">
           <Typography.Text type="secondary">{text(key)}</Typography.Text>
           <div style={{ fontSize: token.fontSizeLG, fontVariantNumeric: 'tabular-nums' }}>{key === 'inputTokens' || key === 'outputTokens' ? totalTokens(report.totals, key) : number(report.totals[key])}</div>
         </Card>)}
       </div>
-      <Typography.Paragraph type="secondary" style={{ fontSize: token.fontSizeSM }}>{text('countHelp')}</Typography.Paragraph>
-      {report.firstRecordedChatAt && <Typography.Paragraph type="secondary" style={{ fontSize: token.fontSizeSM }}>{text('firstRecorded')} {report.firstRecordedChatAt}</Typography.Paragraph>}
       <Table size="small" rowKey="key" dataSource={report.items} scroll={{ x: 1500 }} locale={{ emptyText: text('empty') }}
         columns={[
           { title: text(query.groupBy), dataIndex: 'key', width: 180, render: (value: string) => <span style={{ overflowWrap: 'anywhere' }}>{value}</span> },

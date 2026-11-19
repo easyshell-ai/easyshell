@@ -7,6 +7,7 @@ import {
   ApiOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, StarOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import HelpTip from '../../components/HelpTip';
 import {
   archiveProviderConnection, createProviderConnection, deleteProviderModel, getConnectionModels,
   getModelDefaults, getProviderConnections, importLegacyConnections, patchProviderModel, saveModelDefaults,
@@ -189,9 +190,10 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
 
   return <Card
     style={{ borderRadius: 8, marginBottom: 16 }}
-    title={<Space><ApiOutlined />{t('aiConfig.connections.title', { defaultValue: '额外模型连接' })}</Space>}
+    title={<Space><ApiOutlined />{t('aiConfig.connections.title', { defaultValue: '额外模型连接' })}
+      <HelpTip text={t('aiConfig.connections.hint', { defaultValue: '同一协议可添加多个地址与凭据；旧版五个供应商仍保留。' })} />
+    </Space>}
     extra={<Space>
-      <Typography.Text type="secondary">{t('aiConfig.connections.hint', { defaultValue: '同一协议可添加多个地址与凭据；旧版五个供应商仍保留。' })}</Typography.Text>
       <Button onClick={async () => {
         try {
           const response = await importLegacyConnections();
@@ -282,10 +284,6 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
       {!!archivedConnections.length && <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
         {t('aiConfig.connections.archivedHint', { defaultValue: '已归档连接：{{count}} 个（历史引用保留，不再参与调用）。', count: archivedConnections.length })}
       </Typography.Paragraph>}
-      <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
-        {t('aiConfig.connections.defaultsHint', { defaultValue: '默认聊天：{{chat}}；默认 Embedding：{{embedding}}。留空时继续使用旧版 ai.default.provider / embedding 配置。',
-          chat: defaults.chat || '-', embedding: defaults.embedding || '-' })}
-      </Typography.Paragraph>
     </>}
 
     <Modal open={addOpen} title={t('aiConfig.connections.add', { defaultValue: '添加连接' })}

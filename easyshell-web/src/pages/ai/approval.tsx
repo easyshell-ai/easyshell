@@ -11,6 +11,7 @@ import {
   Modal,
   theme,
   Spin,
+  Select,
 } from 'antd';
 import {
   ReloadOutlined,
@@ -34,13 +35,14 @@ const AiApproval: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'expired'>('all');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [confirmable, setConfirmable] = useState<Record<string, boolean>>({});
   const [details, setDetails] = useState<Record<string, TaskDetail>>({});
   const [accountId, setAccountId] = useState<number>();
   useEffect(() => { let active = true; getMe().then((res) => { if (active && res.code === 200) setAccountId(res.data.id); }).catch(() => {}); return () => { active = false; }; }, []);
   const generation = useRef(0);
-  const [scriptModal, setScriptModal] = useState<{ visible: boolean; content: string; name: string }>({
+  const [scriptModal, setScriptModal] = useState<{ visible: boolean; content: string; name: string; confirmation?: TaskDetail['confirmation'] }>({
     visible: false,
     content: '',
     name: '',
@@ -50,7 +52,7 @@ const AiApproval: React.FC = () => {
     const current = ++generation.current;
     setLoading(true);
     setConfirmable({});
-    getPendingApprovals()
+    getPendingApprovals(statusFilter)
       .then(async (res) => {
         if (current !== generation.current) return;
         if (res.code === 200 && res.data) {
@@ -69,13 +71,13 @@ const AiApproval: React.FC = () => {
       })
       .catch(() => { if (current === generation.current) { setTasks([]); message.error(t('approval.fetchError')); } })
       .finally(() => { if (current === generation.current) setLoading(false); });
-  }, []);
+  }, [statusFilter]);
 
   useEffect(() => {
     fetchTasks();
     const interval = setInterval(fetchTasks, 10000);
     return () => { ++generation.current; clearInterval(interval); };
-  }, [fetchTasks]);
+  }, [fetchTasks, statusFilter]);
 
   const handleApprove = async (taskId: string) => {
     try {
@@ -113,32 +115,28 @@ const AiApproval: React.FC = () => {
   };
 
   const columns: ColumnsType<Task> = [
-    { title: t('approval.frozenIntent'), key: 'frozenIntent', width: 360, render: (_: unknown, record: Task) => {
-      const confirmation = details[record.id]?.confirmation;
-      return confirmation ? <Space direction="vertical">
-        <span>{t('approval.submittedBy')}: #{confirmation.submittedBy ?? record.createdBy}</span>
-        {accountId !== submitterId(details[record.id], record) && <Typography.Text type="secondary">{t('approval.submitterOnly')}</Typography.Text>}
-        <span>{t('approval.timeout')}: {confirmation.timeoutSeconds ?? '-'}s · {t('approval.expiresAt')}: {confirmation.expiresAt ? formatTime(confirmation.expiresAt) : '-'}</span>
-        <div>{confirmation.targets?.map((target) => <div key={target.agentId}>
-          <Typography.Text code>{target.agentId}</Typography.Text>{' '}
-          <Typography.Text type="secondary">{t('approval.targetGeneration', { generation: target.generation })}</Typography.Text>
-        </div>)}</div>
-        <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 160, overflow: 'auto' }}>{confirmation.scriptPreview || t('task.confirmation.unavailable')}</pre>
-      </Space> : t('task.confirmation.unavailable');
-    } },
     {
       title: t('approval.col.taskName'),
       dataIndex: 'name',
       key: 'name',
       ellipsis: true,
-      width: 240,
+      width: 220,
+    },
+    {
+      title: t('approval.submittedBy'),
+      key: 'submittedBy',
+      width: 110,
+      render: (_: unknown, record: Task) => {
+        const confirmation = details[record.id]?.confirmation;
+        return confirmation?.submittedBy ? `#${confirmation.submittedBy}` : `#${record.createdBy ?? '—'}`;
+      },
     },
     {
       title: t('approval.col.scriptContent'),
       dataIndex: 'scriptContent',
       key: 'scriptContent',
       ellipsis: true,
-      width: 300,
+      width: 260,
       render: (text: string, record: Task) => (
         <Space>
           <code style={{ fontSize: 12 }}>{text?.length > 60 ? text.substring(0, 60) + '...' : text}</code>
@@ -147,7 +145,7 @@ const AiApproval: React.FC = () => {
               type="link"
               size="small"
               icon={<EyeOutlined />}
-              onClick={() => setScriptModal({ visible: true, content: text, name: record.name })}
+              onClick={() => setScriptModal({ visible: true, content: text, name: record.name, confirmation: details[record.id]?.confirmation })}
             >
               {t('common.view')}
             </Button>
@@ -200,6 +198,9 @@ const AiApproval: React.FC = () => {
         }
         return (
           <Space>
+            <Button type="link" size="small" onClick={() => setScriptModal({ visible: true, content: record.scriptContent || details[record.id]?.confirmation?.scriptPreview || '', name: record.name, confirmation: details[record.id]?.confirmation })}>
+              {t('common.detail')}
+            </Button>
             <Popconfirm
               title={t('approval.confirmApprove')}
               description={t('approval.confirmApproveDesc')}
@@ -235,9 +236,20 @@ const AiApproval: React.FC = () => {
         <Title level={4} style={{ margin: 0, color: token.colorText }}>
           {t('approval.title')}
         </Title>
-        <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>
-          {t('common.refresh')}
-        </Button>
+        <Space>
+          <Select size="small" value={statusFilter} style={{ width: 130 }}
+            onChange={value => setStatusFilter(value)}
+            options={[
+              { value: 'all', label: t('approval.filter.all', { defaultValue: '全部' }) },
+              { value: 'pending', label: t('approval.filter.pending', { defaultValue: '待审批' }) },
+              { value: 'approved', label: t('approval.filter.approved', { defaultValue: '已通过' }) },
+              { value: 'rejected', label: t('approval.filter.rejected', { defaultValue: '已拒绝' }) },
+              { value: 'expired', label: t('approval.filter.expired', { defaultValue: '已过期' }) },
+            ]} />
+          <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>
+            {t('common.refresh')}
+          </Button>
+        </Space>
       </div>
 
       {loading && tasks.length === 0 ? (
@@ -250,6 +262,7 @@ const AiApproval: React.FC = () => {
             dataSource={tasks}
             columns={columns}
             rowKey="id"
+            loading={loading && tasks.length === 0}
             pagination={{
               pageSize: 20,
               showSizeChanger: true,
@@ -267,6 +280,11 @@ const AiApproval: React.FC = () => {
         footer={null}
         width={700}
       >
+        {scriptModal.confirmation && <Space direction="vertical" style={{ marginBottom: 12 }}>
+          <span>{t('approval.submittedBy')}: #{scriptModal.confirmation.submittedBy ?? '—'}</span>
+          <span>{t('approval.expiresAt')}: {scriptModal.confirmation.expiresAt ? formatTime(scriptModal.confirmation.expiresAt) : '—'} · {t('approval.timeout')}: {scriptModal.confirmation.timeoutSeconds ?? '—'}s</span>
+          <span>{scriptModal.confirmation.targets?.map(target => `${target.agentId} ${t('approval.targetGeneration', { generation: target.generation })}`).join(', ') || '—'}</span>
+        </Space>}
         <pre
           style={{
             background: token.colorBgLayout,

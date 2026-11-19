@@ -131,7 +131,7 @@ export default function SettingsModal({ open, onClose }: {
                 : selected === 'memory' ? <KnowledgeSettings />
                   : <UsageSettings />;
 
-  return <Modal open={open} onCancel={close} footer={null} width="min(1120px, calc(100vw - 24px))"
+  return <Modal open={open} onCancel={close} footer={null} centered width="min(1120px, calc(100vw - 24px))"
     title={t('settingsDialog.title', { defaultValue: '设置' })} destroyOnHidden
     styles={{ body: { padding: 0, height: 'min(800px, calc(100vh - 140px))', overflow: 'hidden' } }}>
     <div className="settings-dialog-body">

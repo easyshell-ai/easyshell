@@ -16,6 +16,15 @@ public class AuditLogController {
 
     private static final int MAX_PAGE_SIZE = 200;
 
+    private java.time.LocalDateTime parseTime(String value) {
+        if (value == null || value.isBlank()) return null;
+        try { return java.time.OffsetDateTime.parse(value).toLocalDateTime(); }
+        catch (RuntimeException invalid) {
+            try { return java.time.LocalDateTime.parse(value); }
+            catch (RuntimeException ignored) { return null; }
+        }
+    }
+
     private final AuditLogService auditLogService;
 
     @GetMapping("/list")
@@ -24,6 +33,10 @@ public class AuditLogController {
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String resourceType,
             @RequestParam(required = false) String action,
+            @RequestParam(required = false) String result,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
 
@@ -31,6 +44,9 @@ public class AuditLogController {
         int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
         PageRequest pageRequest = PageRequest.of(safePage, safeSize);
 
-        return R.ok(auditLogService.search(userId, resourceType, action, pageRequest));
+        java.time.LocalDateTime fromTime = parseTime(from);
+        java.time.LocalDateTime toTime = parseTime(to);
+        return R.ok(auditLogService.searchAdvanced(userId, resourceType, action, result, keyword,
+                fromTime, toTime, pageRequest));
     }
 }

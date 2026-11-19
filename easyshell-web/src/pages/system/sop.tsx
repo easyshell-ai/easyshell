@@ -27,6 +27,7 @@ import { useNavigate } from 'react-router-dom';
 import { getAiReadiness } from '../../api/ai';
 import { getSopList, updateSop, deleteSop, triggerSopExtraction } from '../../api/sop';
 import type { AiSopTemplate, AiSopTemplateRequest } from '../../types';
+import SystemConfig from './config';
 
 const { Title } = Typography;
 const { TextArea } = Input;
@@ -247,6 +248,10 @@ const SopManagement: React.FC = () => {
         <Button type="primary" icon={<ThunderboltOutlined />} onClick={handleExtract}>
           {t('sop.extract')}
         </Button>
+      </div>
+
+      <div style={{ marginBottom: 16 }}>
+        <SystemConfig compact keys={['ai.sop.enabled', 'ai.sop.confidence-threshold', 'ai.sop.min-success-count', 'ai.sop.extraction-cron']} />
       </div>
 
       {(!sopReady || !embeddingConfigured) && (

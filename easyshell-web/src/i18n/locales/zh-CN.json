@@ -112,7 +112,9 @@
       "teal": "青绿",
       "violet": "紫色",
       "rose": "玫红",
-      "amber": "琥珀"
+      "amber": "琥珀",
+      "idea": "Idea 蓝",
+      "vscode": "VS Code 蓝"
     }
   },
   "settingsDialog": {
@@ -1946,6 +1948,34 @@
     "fetchFailed": "审计记录加载失败，请重试核对当前数据。",
     "title": "审计日志",
     "fetchError": "获取审计日志失败",
+      "action": {
+        "createCluster": "创建集群",
+        "updateCluster": "更新集群",
+        "deleteCluster": "删除集群",
+        "addClusterAgents": "添加集群主机",
+        "removeClusterAgent": "移除集群主机",
+        "createTag": "创建标签",
+        "updateTag": "更新标签",
+        "deleteTag": "删除标签",
+        "addAgentTag": "添加主机标签",
+        "removeAgentTag": "移除主机标签",
+        "createScript": "创建脚本",
+        "updateScript": "更新脚本",
+        "deleteScript": "删除脚本",
+        "createTask": "创建任务",
+        "updateAiConfig": "更新 AI 配置",
+        "updateRiskRules": "更新风险规则",
+        "aiScriptAssess": "AI 脚本风险评估",
+        "aiAutoExecute": "AI 自动执行",
+        "scriptDispatch": "脚本派发",
+        "updateConfig": "更新系统配置",
+        "deleteConfig": "删除系统配置",
+        "confirmationSubmit": "提交执行确认",
+        "confirmationApprove": "批准执行确认",
+        "confirmationReject": "拒绝执行确认",
+        "confirmationExpire": "执行确认过期",
+        "updateAgentConfig": "更新 Agent 配置"
+      },
     "filterAction": "筛选操作",
     "filterResourceType": "筛选资源类型",
     "col": {

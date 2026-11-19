@@ -14,7 +14,7 @@ it('preserves unknown action/result labels and links only known resource identit
     { id: 2, action: 'OTHER', resourceType: 'workflow_approval', resourceId: 'approval-123', result: 'cancelled' },
   ], totalElements: 2 } } as never);
   render(<MemoryRouter><AuditPage /></MemoryRouter>);
-  expect(await screen.findByText('NEW_ACTION')).toBeTruthy();
+  expect(await screen.findByText('new action')).toBeTruthy();
   expect(screen.getByText('uncertain')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'task-123' }).getAttribute('href')).toBe('/task?taskId=task-123');
   expect(screen.queryByRole('link', { name: 'approval-123' })).toBeNull();

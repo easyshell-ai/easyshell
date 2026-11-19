@@ -53,7 +53,7 @@ const MainLayout: React.FC = () => {
       key: section.key,
       label: <span style={{ fontSize: 13, fontWeight: 500 }}>{t(section.label)}</span>,
       children: section.destinations
-        .filter(item => !item.hidden || item.path === '/task' || item.path === '/workflow/run')
+        .filter(item => !item.hidden || item.path === '/task')
         .map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
     })),
   ], [t]);

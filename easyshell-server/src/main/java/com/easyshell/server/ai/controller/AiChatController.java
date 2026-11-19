@@ -192,8 +192,11 @@ public class AiChatController {
 
     @GetMapping("/pending-approvals")
     @PreAuthorize("hasRole('USER')")
-    public R<List<Task>> getPendingApprovals(Authentication auth) {
-        return R.ok(aiExecutionService.getPendingApprovals());
+    public R<List<Task>> getPendingApprovals(
+            @RequestParam(defaultValue = "pending") String status, Authentication auth) {
+        return R.ok("pending".equals(status)
+                ? aiExecutionService.getPendingApprovals()
+                : aiExecutionService.getApprovalHistory(status));
     }
 
     @GetMapping("/sessions/{sessionId}/approvals")

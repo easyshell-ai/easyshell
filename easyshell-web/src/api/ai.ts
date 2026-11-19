@@ -307,8 +307,8 @@ export function saveProcessData(sessionId: string, processData: string): Promise
   return request.post(`/v1/ai/chat/sessions/${sessionId}/process-data`, { processData });
 }
 
-export function getPendingApprovals(): Promise<ApiResponse<Task[]>> {
-  return request.get('/v1/ai/chat/pending-approvals');
+export function getPendingApprovals(status: 'pending' | 'approved' | 'rejected' | 'expired' | 'all' = 'pending'): Promise<ApiResponse<Task[]>> {
+  return request.get('/v1/ai/chat/pending-approvals', { params: { status } });
 }
 
 export interface SessionApproval {

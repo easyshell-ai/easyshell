@@ -21,8 +21,9 @@ export const navigationSections: NavigationSection[] = [
   ] },
   { key: 'intelligence', label: 'nav.group.ai_workspace', collapsible: true, destinations: [
     destination('/ai/reports', 'nav.ai_reports'),
-    destination('/system/agents', 'nav.system_agents'), destination('/system/memory', 'nav.system_memory'),
-    destination('/system/sop', 'nav.system_sop'),
+    { ...destination('/system/agents', 'nav.system_agents'), hidden: true },
+    { ...destination('/system/memory', 'nav.system_memory'), hidden: true },
+    { ...destination('/system/sop', 'nav.system_sop'), hidden: true },
   ] },
   { key: 'operations', label: 'nav.group.operations', destinations: [
     { ...destination('/task', 'nav.task_center'), hidden: true }, destination('/approvals', 'nav.approval_center'),
