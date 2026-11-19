@@ -184,7 +184,7 @@ const StreamingSegments: React.FC<{
   const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
   return <>
     {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
-      {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} />
+      {group.kind === 'text' ? <div style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(group.text)}</div>
         : group.kind === 'tools' ? (group.calls.length === 1
           ? <ToolCallView active={group.calls[0].toolResult === undefined}
               toolName={group.calls[0].toolName} toolArgs={maskChatSecrets(group.calls[0].toolArgs)}
@@ -389,7 +389,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   ? <StreamingSegments segments={streamingSegments} results={streamingResults} childSessions={childSessions} />
                   : <>
                     <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} />
-                    {streamingContent ? <MarkdownContent content={maskChatSecrets(streamingContent)} /> : (
+                    {streamingContent ? <div style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(streamingContent)}</div> : (
                       !streamingPlan && streamingThinkingLog.length === 0 && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: token.colorTextSecondary }}>
                           <span>{t('ai.chat.thinking')}</span>
