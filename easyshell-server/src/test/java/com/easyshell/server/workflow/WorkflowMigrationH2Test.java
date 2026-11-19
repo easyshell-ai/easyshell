@@ -201,11 +201,11 @@ class WorkflowMigrationH2Test {
     @DisplayName("flyway_schema_history 每个 version 可追溯 SQL 资源或 Java migration 类（F3-③）")
     void schemaHistory_versionsResolveToScriptFiles() throws Exception {
         assertThat(java.util.Arrays.stream(flyway.info().applied())
-                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(25);
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(27);
         assertThat(java.util.Arrays.stream(flyway.info().applied())
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
                 .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38", "1.2.39", "1.2.40", "1.2.41", "1.2.42", "1.2.43");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.43");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.45");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;
@@ -256,7 +256,9 @@ class WorkflowMigrationH2Test {
             Map<String, String> reviewedAdditions = Map.of(
                     "V1_2_9__cluster_membership_revision.sql", "c102b051b2f4e203ce5cc95b95b550b752ba6f900f218a2e815b87244faf625e",
                     "V1_2_10__server_tool_results.sql", "142688e242a8b784afb2c08b4702953b9009377c1cf6843b7f61731950b6e8e2",
-                    "V1_2_11__agent_team_bound_facts.sql", "bf3e77dff84974e2afb3c2240fbe85287e0b136d88d326334ac0521fb5c28220");
+                    "V1_2_11__agent_team_bound_facts.sql", "bf3e77dff84974e2afb3c2240fbe85287e0b136d88d326334ac0521fb5c28220",
+                    "V1_2_44__session_summary_embedding_index.sql", "96f716c1091450af2efd699b3dddf9da4fe494279a17d3289a52bda22a67c0de",
+                    "V1_2_45__job_task_query_indexes.sql", "f21e58c15ed0b57ed8d6ab0f2405d3812107724a6cb28b7aaadf4ba5ec3a6f4c");
             if (reviewedAdditions.containsKey(script.getFilename())) {
                 String reviewed = stripComments(readScript(script));
                 assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")

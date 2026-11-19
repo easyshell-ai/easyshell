@@ -33,8 +33,7 @@ class TaskServiceSendProtocolTest {
         verify(ledger).resultHttp(result,"host"); verifyNoInteractions(jobs,counters,tasks);
     }
     @Test void generationBoundTimeoutAndDisconnectBecomeUnknownWithoutFailedCountersOrEntitySave() {
-        var job=job(7L); when(jobs.findByStatus(1)).thenReturn(List.of(job));
-        var task=new Task(); task.setTimeoutSeconds(1); when(tasks.findById("task")).thenReturn(Optional.of(task));
+        var job=job(7L); when(jobs.findTimedOutJobIds()).thenReturn(List.of("job"));
         service.timeoutStaleJobs(); verify(ledger).unknown("job");
         when(jobs.findByAgentIdAndStatus("host",1)).thenReturn(List.of(job));
         when(jobs.findByAgentIdAndStatus("host",0)).thenReturn(List.of());
@@ -44,8 +43,7 @@ class TaskServiceSendProtocolTest {
     @Test void historicalTimeoutAndDisconnectBecomeUnknownWithoutChangingHistoryOrCounters() {
         var running=job(null); running.setOutput("historical-output"); running.setExitCode(17);
         var pending=job(null); pending.setId("pending"); pending.setStatus(0);
-        when(jobs.findByStatus(1)).thenReturn(List.of(running));
-        var task=new Task(); task.setTimeoutSeconds(1); when(tasks.findById("task")).thenReturn(Optional.of(task));
+        when(jobs.findTimedOutJobIds()).thenReturn(List.of("job"));
         service.timeoutStaleJobs(); verify(ledger).unknown("job");
         when(jobs.findByAgentIdAndStatus("host",1)).thenReturn(List.of(running));
         when(jobs.findByAgentIdAndStatus("host",0)).thenReturn(List.of(pending));
