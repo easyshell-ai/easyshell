@@ -256,13 +256,10 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var outputLines []string
-	var mu sync.Mutex
+	var output jobOutput
 
 	onLog := func(line string) {
-		mu.Lock()
-		outputLines = append(outputLines, line)
-		mu.Unlock()
+		output.appendLine(line)
 
 		logMsg := LogMessage{
 			Type:  "log",
@@ -283,26 +280,27 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	const statusSuccess = 2
 	const statusFailed = 3
 
-	mu.Lock()
-	fullOutput := strings.Join(outputLines, "\n")
-	mu.Unlock()
+	fullOutput, truncated := output.result()
 
 	status := statusSuccess
-	output := fullOutput
-	if err != nil {
+	if err != nil || exitCode != 0 {
 		status = statusFailed
+	}
+	outputText := fullOutput
+	if truncated {
+		outputText = resultOutputTruncated
+	} else if err != nil {
 		if fullOutput != "" {
-			output = fullOutput + "\n" + err.Error()
+			outputText = fullOutput + "\n" + err.Error()
 		} else {
-			output = err.Error()
+			outputText = err.Error()
 		}
 		slog.Error("job execution error", "job_id", msg.JobID, "error", err)
 	} else if exitCode != 0 {
-		status = statusFailed
 		if fullOutput != "" {
-			output = fullOutput + "\nexit code: " + fmt.Sprintf("%d", exitCode)
+			outputText = fullOutput + "\nexit code: " + fmt.Sprintf("%d", exitCode)
 		} else {
-			output = fmt.Sprintf("exit code: %d", exitCode)
+			outputText = fmt.Sprintf("exit code: %d", exitCode)
 		}
 	}
 
@@ -311,11 +309,54 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 		JobID:    msg.JobID,
 		Status:   status,
 		ExitCode: exitCode,
-		Output:   output,
+		Output:   outputText,
 	}
 
-	slog.Info("sending job result", "job_id", msg.JobID, "status", status, "output_length", len(output))
+	slog.Info("sending job result", "job_id", msg.JobID, "status", status, "output_length", len(outputText), "truncated", truncated)
 	c.reportResult(ctx, result)
+}
+
+// maxResultBytes stays below the server's 1,000,000-character safeOutput limit so JSON
+// escaping still fits. When exceeded, the terminal result is replaced by one notice; the
+// streamed log (server keeps its tail) remains the way to inspect the full output.
+const maxResultBytes = 900 * 1024
+
+const resultOutputTruncated = "[AGENT] Output exceeded limit; see streamed log"
+
+type jobOutput struct {
+	mu        sync.Mutex
+	lines     []string
+	size      int
+	truncated bool
+}
+
+func (o *jobOutput) appendLine(line string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.truncated {
+		return
+	}
+	added := len(line)
+	if len(o.lines) > 0 {
+		added++
+	}
+	if o.size+added > maxResultBytes {
+		o.truncated = true
+		o.lines = nil
+		o.size = 0
+		return
+	}
+	o.lines = append(o.lines, line)
+	o.size += added
+}
+
+func (o *jobOutput) result() (string, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.truncated {
+		return "", true
+	}
+	return strings.Join(o.lines, "\n"), false
 }
 
 // A successful WS write is not a server acknowledgement. After reconnect an old job's
