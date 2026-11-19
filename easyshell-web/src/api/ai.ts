@@ -18,7 +18,6 @@ import type {
   AiChatSession,
   AiChatMessage,
   AiChatRequest,
-  AiChatResponse,
   AiScheduledTask,
   AiScheduledTaskRequest,
   AiInspectReport,
@@ -205,10 +204,6 @@ export function getChatSessions(): Promise<ApiResponse<AiChatSession[]>> {
 export async function getChildChatSessions(parentSessionId: string): Promise<ApiResponse<AiChatSession[]>> {
   const response = await getChatSessions();
   return { ...response, data: response.data?.filter(session => session.parentSessionId === parentSessionId) };
-}
-
-export function sendChat(data: AiChatRequest, timeout?: number): Promise<ApiResponse<AiChatResponse>> {
-  return request.post('/v1/ai/chat', data, { timeout: timeout || 120000 });
 }
 
 export function getChatMessages(sessionId: string): Promise<ApiResponse<AiChatMessage[]>> {

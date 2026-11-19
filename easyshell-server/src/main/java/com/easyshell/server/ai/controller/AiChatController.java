@@ -63,20 +63,6 @@ public class AiChatController {
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.core.env.Environment environment = new org.springframework.core.env.StandardEnvironment();
 
-    private void requireLegacyHttpSubmission() {
-        if(environment.acceptsProfiles(org.springframework.core.env.Profiles.of("workspace-final")))
-            throw new BusinessException(409,"USE_RUN_SUBMISSION");
-    }
-
-    @PostMapping
-    public R<AiChatResponseVO> chat(@RequestBody AiChatRequest request,
-                                     Authentication auth,
-                                     HttpServletRequest httpRequest) {
-        requireLegacyHttpSubmission();
-        Long userId = (Long) auth.getPrincipal();
-        return R.ok(aiChatService.chat(request, userId, httpRequest.getRemoteAddr()));
-    }
-
     @PostMapping(value = "/stream", produces = {MediaType.TEXT_EVENT_STREAM_VALUE, MediaType.APPLICATION_JSON_VALUE})
     public ResponseEntity<?> chatStream(@RequestBody AiChatRequest request,
                                         Authentication auth,
