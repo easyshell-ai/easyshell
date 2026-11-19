@@ -88,7 +88,7 @@ jobs:
         working-directory: easyshell-web
         run: |
           set -euo pipefail
-          npx --no-install playwright install --with-deps chromium
+          npx --no-install playwright install --with-deps chromium firefox webkit
           npm run test:visual
 
       - name: Verify agent

@@ -50,7 +50,7 @@ jobs:
         # 装上之后 CI 与开发机渲染一致，基线才有意义。
         run: |
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox webkit
       - name: lint / build / 单测 / 视觉回归
         working-directory: easyshell-web
         # W9 再把 `npx playwright test tests/a11y`（axe 扫描）和
