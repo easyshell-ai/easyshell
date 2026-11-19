@@ -9,11 +9,11 @@ COPY gradlew build.gradle.kts settings.gradle.kts ./
 COPY gradle/ ./gradle/
 COPY gradle.lockfile ./gradle.lockfile
 COPY src/ ./src/
-COPY deploy/locking.init.gradle ./deploy/locking.init.gradle
+COPY gradle/locking.init.gradle ./gradle/locking.init.gradle
 RUN printf '%s' "$CODE_JDK_IMAGE" | grep -Eq '^eclipse-temurin:21\.[0-9]+\.[0-9]+_[0-9]+-jdk-[a-z]+@sha256:[a-f0-9]{64}$' \
     && test "${#GRADLE_DISTRIBUTION_SHA256}" = 64 \
     && printf '\ndistributionSha256Sum=%s\n' "$GRADLE_DISTRIBUTION_SHA256" >> gradle/wrapper/gradle-wrapper.properties \
-    && sh ./gradlew --no-daemon --dependency-verification strict -I deploy/locking.init.gradle installDist exportResources \
+    && sh ./gradlew --no-daemon --dependency-verification strict -I gradle/locking.init.gradle installDist exportResources \
     && test "$(head -n 1 build/isolated-resources/easyshell-resource-version.txt)" = 25.2.4
 
 FROM ${CODE_JRE_IMAGE}
