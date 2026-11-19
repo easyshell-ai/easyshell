@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class BackgroundContextDelegationTest {
-    @Test void backgroundCarriesExactParentContextAndLifetimeAndRejectsOldEntry() throws Exception {
+    @Test void backgroundCarriesExactParentContextAndLifetime() throws Exception {
         var config = mock(AgenticConfigService.class);
         when(config.getInt(anyString(), anyInt())).thenReturn(1);
         var manager = new BackgroundTaskManager(config);
@@ -34,8 +34,6 @@ class BackgroundContextDelegationTest {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
             parent.quiescence().get(5, TimeUnit.SECONDS);
             verify(engine).delegateSubAgent(same(definition), eq("prompt"), eq("expert"), same(context));
-            assertThatThrownBy(() -> manager.submit(definition, "prompt", engine, null, 7L, "ip"))
-                    .hasMessageContaining("Trusted parent");
         } finally {
             parent.cancel();
             manager.shutdown();
