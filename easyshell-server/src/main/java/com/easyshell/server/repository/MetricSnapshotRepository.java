@@ -17,8 +17,8 @@ public interface MetricSnapshotRepository extends JpaRepository<MetricSnapshot, 
         String agentId, LocalDateTime start, LocalDateTime end);
 
     @Modifying
-    @Query("DELETE FROM MetricSnapshot m WHERE m.recordedAt < :threshold")
-    int deleteByRecordedAtBefore(@Param("threshold") LocalDateTime threshold);
+    @Query(value = "DELETE FROM metric_snapshot WHERE recorded_at < :threshold LIMIT :limit", nativeQuery = true)
+    int deleteBatchBefore(@Param("threshold") LocalDateTime threshold, @Param("limit") int limit);
 
     @Modifying
     @Query("DELETE FROM MetricSnapshot m WHERE m.agentId = :agentId")

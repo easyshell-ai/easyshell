@@ -15,9 +15,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -29,6 +31,9 @@ public class AgentServiceImpl implements AgentService {
     private final HostIdentityService hostIdentityService;
     private final AgentCredentialGenerationValidator credentialValidator;
     private final com.easyshell.server.service.AgentCredentialGate credentialGate;
+
+    /** Bounded by host count; prevents one metric row per heartbeat on a 30s cadence. */
+    private final ConcurrentHashMap<String, LocalDateTime> lastSnapshot = new ConcurrentHashMap<>();
 
     @Override
     @Transactional
@@ -89,13 +94,19 @@ public class AgentServiceImpl implements AgentService {
 
         agentRepository.save(agent);
 
-        MetricSnapshot snapshot = new MetricSnapshot();
-        snapshot.setAgentId(request.getAgentId());
-        snapshot.setCpuUsage(request.getCpuUsage());
-        snapshot.setMemUsage(request.getMemUsage());
-        snapshot.setDiskUsage(request.getDiskUsage());
-        snapshot.setRecordedAt(LocalDateTime.now());
-        metricSnapshotRepository.save(snapshot);
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime previous = lastSnapshot.get(request.getAgentId());
+        if (previous == null || Duration.between(previous, now).getSeconds() >= 60) {
+            MetricSnapshot snapshot = new MetricSnapshot();
+            snapshot.setAgentId(request.getAgentId());
+            snapshot.setCpuUsage(request.getCpuUsage());
+            snapshot.setMemUsage(request.getMemUsage());
+            snapshot.setDiskUsage(request.getDiskUsage());
+            snapshot.setRecordedAt(now);
+            metricSnapshotRepository.save(snapshot);
+            lastSnapshot.put(request.getAgentId(), now);
+            if (lastSnapshot.size() > 10_000) lastSnapshot.entrySet().removeIf(e -> e.getValue().isBefore(now.minusDays(1)));
+        }
     }
 
     @Override

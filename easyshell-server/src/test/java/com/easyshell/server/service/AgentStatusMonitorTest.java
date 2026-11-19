@@ -15,15 +15,17 @@ import java.util.Optional;
 import java.util.function.Consumer;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class AgentStatusMonitorTest {
     private final AgentRepository agents = mock(AgentRepository.class);
+    private final MetricSnapshotRepository metrics = mock(MetricSnapshotRepository.class);
     private final HostIdentityService identities = mock(HostIdentityService.class);
     private final AgentWebSocketHandler sockets = mock(AgentWebSocketHandler.class);
     private final TransactionTemplate transactions = mock(TransactionTemplate.class);
     private final AgentStatusMonitor monitor = new AgentStatusMonitor(agents,
-            mock(MetricSnapshotRepository.class), mock(TaskService.class), sockets, identities, transactions);
+            metrics, mock(TaskService.class), sockets, identities, transactions);
 
     @BeforeEach
     void setup() {
@@ -73,6 +75,13 @@ class AgentStatusMonitorTest {
         when(agents.findStatusCandidates(any())).thenReturn(List.of());
         monitor.checkAgentStatus();
         verifyNoInteractions(identities);
+    }
+
+    @Test
+    void oldMetricsAreDeletedInBatches() {
+        when(metrics.deleteBatchBefore(any(), eq(5000))).thenReturn(5000, 5000, 2000);
+        monitor.cleanupOldMetrics();
+        verify(metrics, times(3)).deleteBatchBefore(any(), eq(5000));
     }
 
     private Agent agent(int status, LocalDateTime heartbeat) {

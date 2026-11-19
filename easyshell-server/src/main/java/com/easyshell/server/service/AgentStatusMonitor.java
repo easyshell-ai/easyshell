@@ -85,12 +85,16 @@ public class AgentStatusMonitor {
     }
 
     @Scheduled(cron = "0 0 3 * * ?")
-    @Transactional
     public void cleanupOldMetrics() {
         LocalDateTime threshold = LocalDateTime.now().minusDays(30);
-        int deleted = metricSnapshotRepository.deleteByRecordedAtBefore(threshold);
-        if (deleted > 0) {
-            log.info("Cleaned up {} old metric snapshots", deleted);
+        int total = 0;
+        int deleted;
+        do {
+            deleted = metricSnapshotRepository.deleteBatchBefore(threshold, 5000);
+            total += deleted;
+        } while (deleted == 5000);
+        if (total > 0) {
+            log.info("Cleaned up {} old metric snapshots", total);
         }
     }
 }
