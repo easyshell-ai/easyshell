@@ -6,6 +6,17 @@ web UI and is served by `GET /api/v1/system/version`.
 
 ## [Unreleased]
 
+### Settings and operations usability polish (r20)
+
+- Centered settings dialog, Idea/VS Code accent presets, cleaner execution-safety layout with
+  help tooltips and deployment-configurable built-in risk rules (`RISK_BUILTIN_*`).
+- Memory/SOP settings now live beside their entries; memory summaries expand; hidden duplicate
+  workspace navigation entries removed.
+- Task center adds script/workflow, execution-node and shell preview columns and fixes the
+  success/failed/total interpolation.
+- Approval center adds status filters and removes empty-table horizontal scrolling/flicker;
+  audit search adds keyword and result filters plus readable action labels.
+- Visual baselines updated (settings, AI providers, task list).
 ### Provider registry automatic migration and rollback rehearsal
 
 - **Legacy provider slots migrate once at startup.** Configured OpenAI/Anthropic/Gemini/
