@@ -338,16 +338,7 @@ public class TaskServiceImpl implements TaskService {
             Agent agent = agentRepository.findById(agentId).orElse(null);
             if (agent == null) {
                 log.warn("Skipping unknown agent: {}", agentId);
-                Job failedJob = new Job();
-                failedJob.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-                failedJob.setTaskId(task.getId());
-                failedJob.setAgentId(agentId);
-                failedJob.setTargetGeneration(target.generation());
-                failedJob.setBoundRequired(provenance.resourceBound());
-                failedJob.setStatus(3); // failed
-                failedJob.setOutput("Agent not found");
-                failedJob.setFinishedAt(LocalDateTime.now());
-                jobRepository.save(failedJob);
+                Job failedJob = saveFailedJob(task, target, provenance.resourceBound(), "Agent not found");
                 taskCounterService.applyJobResult(task.getId(), 3);
                 continue;
             }
@@ -355,16 +346,7 @@ public class TaskServiceImpl implements TaskService {
             // Agent may be marked offline by heartbeat monitor but still have active WebSocket.
             if (agent.getStatus() == 0 && !agentWebSocketHandler.isAgentConnected(agentId)) {
                 log.warn("Skipping offline agent (no DB status, no WebSocket): {}", agentId);
-                Job failedJob = new Job();
-                failedJob.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-                failedJob.setTaskId(task.getId());
-                failedJob.setAgentId(agentId);
-                failedJob.setTargetGeneration(target.generation());
-                failedJob.setBoundRequired(provenance.resourceBound());
-                failedJob.setStatus(3); // failed
-                failedJob.setOutput("Agent is offline or not found");
-                failedJob.setFinishedAt(LocalDateTime.now());
-                jobRepository.save(failedJob);
+                Job failedJob = saveFailedJob(task, target, provenance.resourceBound(), "Agent is offline or not found");
                 taskCounterService.applyJobResult(task.getId(), 3);
                 continue;
             }
@@ -585,6 +567,20 @@ public class TaskServiceImpl implements TaskService {
         }
 
         logWebSocketHandler.sendLog(job.getTaskId(), jobId, logLine);
+    }
+
+    private Job saveFailedJob(Task task, TaskTargetSnapshot.Target target, boolean bound, String reason) {
+        Job failedJob = new Job();
+        failedJob.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        failedJob.setTaskId(task.getId());
+        failedJob.setAgentId(target.agentId());
+        failedJob.setTargetGeneration(target.generation());
+        failedJob.setBoundRequired(bound);
+        failedJob.setStatus(3);
+        failedJob.setOutput(reason);
+        failedJob.setFinishedAt(LocalDateTime.now());
+        jobRepository.save(failedJob);
+        return failedJob;
     }
 
     @Override
