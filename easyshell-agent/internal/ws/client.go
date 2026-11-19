@@ -45,6 +45,13 @@ type Client struct {
 	mu          sync.Mutex
 	jobs        chan struct{}
 	downloads   chan struct{}
+	writeCh     chan outbound
+	writerDone  chan struct{}
+}
+
+type outbound struct {
+	data []byte
+	done chan error
 }
 
 type ExecuteMessage struct {
@@ -154,6 +161,25 @@ func (c *Client) connectAndListen(ctx context.Context) error {
 	// only after the next frame or the 90s read deadline.
 	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopClose()
+
+	// One writer owns every data frame. Callers only enqueue; the read path and
+	// ping control frames never wait for a slow socket write.
+	writeCh := make(chan outbound, 256)
+	writerDone := make(chan struct{})
+	c.mu.Lock()
+	c.writeCh = writeCh
+	c.writerDone = writerDone
+	c.mu.Unlock()
+	go writeLoop(conn, writeCh, writerDone)
+	defer func() {
+		c.mu.Lock()
+		if c.writeCh == writeCh {
+			c.writeCh = nil
+			c.writerDone = nil
+		}
+		c.mu.Unlock()
+		close(writerDone)
+	}()
 
 	conn.SetReadLimit(maxMessageBytes)
 	slog.Info("websocket connected")
@@ -436,19 +462,54 @@ func reportResultHTTP(ctx context.Context, result ResultMessage, agentID string,
 }
 
 func (c *Client) sendJSON(v interface{}) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.conn == nil {
-		return fmt.Errorf("no connection")
-	}
-	if err := c.conn.SetWriteDeadline(time.Now().Add(pingWriteTimeout)); err != nil {
-		return err
-	}
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return c.conn.WriteMessage(websocket.TextMessage, data)
+	c.mu.Lock()
+	writeCh := c.writeCh
+	writerDone := c.writerDone
+	conn := c.conn
+	c.mu.Unlock()
+	if writeCh == nil {
+		// Direct construction (tests and bootstrapping) has no writer goroutine.
+		if conn == nil {
+			return fmt.Errorf("no connection")
+		}
+		if err := conn.SetWriteDeadline(time.Now().Add(pingWriteTimeout)); err != nil {
+			return err
+		}
+		return conn.WriteMessage(websocket.TextMessage, data)
+	}
+	select {
+	case writeCh <- outbound{data: data}:
+		return nil
+	case <-writerDone:
+		return fmt.Errorf("connection closed")
+	case <-time.After(pingWriteTimeout):
+		return fmt.Errorf("write queue timeout")
+	}
+}
+
+func writeLoop(conn *websocket.Conn, writeCh <-chan outbound, done <-chan struct{}) {
+	for {
+		select {
+		case out := <-writeCh:
+			err := conn.SetWriteDeadline(time.Now().Add(pingWriteTimeout))
+			if err == nil {
+				err = conn.WriteMessage(websocket.TextMessage, out.data)
+			}
+			if out.done != nil {
+				out.done <- err
+			}
+			if err != nil {
+				slog.Debug("websocket write failed", "error", err)
+				return
+			}
+		case <-done:
+			return
+		}
+	}
 }
 
 func (c *Client) handleTerminalMessage(data []byte, msg map[string]interface{}) {
