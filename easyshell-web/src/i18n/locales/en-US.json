@@ -3435,6 +3435,7 @@
       "text": "Answer text",
       "submit": "Submit answer",
       "skip": "Skip",
-      "reject": "Reject"
+      "reject": "Reject",
+      "runEnded": "This run has ended; the answer was not delivered. Send the message again to continue."
   }
 }

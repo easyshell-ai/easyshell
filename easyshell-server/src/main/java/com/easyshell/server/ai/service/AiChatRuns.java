@@ -152,6 +152,11 @@ public class AiChatRuns {
         return run.snapshot();
     }
 
+    public synchronized boolean isActive(String runId) {
+        Run run = runs.get(runId);
+        return run != null && !run.finished;
+    }
+
     public synchronized String sessionId(String runId) { return require(runId).sessionId; }
     public synchronized Snapshot snapshot(String runId) { return require(runId).snapshot(); }
     /** Terminal run projections keyed by their bound assistant message. */

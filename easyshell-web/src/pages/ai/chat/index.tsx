@@ -914,6 +914,7 @@ const AiChat: React.FC = () => {
           checkpointLoading={chat.checkpointLoading}
         />
         <ChatQuestionsDock questions={chatQuestions.questions} currentSessionId={chat.currentSessionId}
+          runEnded={chatQuestions.runEnded}
           answering={chatQuestions.answering} onDecide={chatQuestions.decide} />
         {childReadOnly ? <div className="workspace-input" style={{ padding: 16 }}>
           <span>{t('workspace.childReadOnly', { defaultValue: '子 Agent 会话只读，请在主会话中调整任务。' })}</span>

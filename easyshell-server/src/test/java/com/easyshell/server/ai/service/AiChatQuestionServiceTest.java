@@ -91,6 +91,31 @@ class AiChatQuestionServiceTest {
                 .containsExactly("q1");
     }
 
+    @Test void answerIsRejectedWhenItsRunIsNoLongerActive() {
+        insert("q1", "chat_1", "PENDING", "{\"options\":[\"a\"],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
+        jdbc.update("UPDATE ai_chat_question SET run_id='run-ended' WHERE id='q1'");
+        var runs = mock(AiChatRuns.class);
+        when(runs.isActive("run-ended")).thenReturn(false);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "runs", runs);
+
+        assertThatThrownBy(() -> service.answer("q1", new AiChatQuestionService.AnswerRequest(
+                "ANSWER", List.of("a"), null, 1), 1L, "ip")).hasMessage("QUESTION_RUN_ENDED");
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
+                .isEqualTo("PENDING");
+    }
+
+    @Test void startupCancelsEveryOrphanedPendingQuestion() {
+        insert("q1", "chat_1", "PENDING", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
+        insert("q2", "chat_1", "ANSWERED", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
+
+        service.cancelOrphanedPending();
+
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q2'", String.class))
+                .isEqualTo("ANSWERED");
+    }
+
     private void insert(String id, String sessionId, String state, String schema) {
         jdbc.update("INSERT INTO ai_chat_question(id,session_id,request_type,question_text,schema_json,state,"
                         + "request_version,expires_at) VALUES(?,?,?,?,?,?,1,DATEADD('SECOND',300,CURRENT_TIMESTAMP))",

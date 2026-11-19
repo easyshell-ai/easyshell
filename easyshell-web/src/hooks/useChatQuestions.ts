@@ -7,6 +7,7 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
   const [questions, setQuestions] = useState<ChatQuestion[]>([]);
   const [history, setHistory] = useState<ChatQuestion[]>([]);
   const [answering, setAnswering] = useState<string | null>(null);
+  const [runEnded, setRunEnded] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!sessionId) { setQuestions([]); return; }
@@ -59,6 +60,7 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
   useEffect(() => {
     setQuestions([]);
     setHistory([]);
+    setRunEnded(false);
     return () => { setQuestions([]); setHistory([]); };
   }, [sessionId]);
 
@@ -66,7 +68,11 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
     setAnswering(questionId);
     try {
       const response = await decideChatQuestion(questionId, decision);
-      if (response.code !== 200) return false;
+      if (response.code !== 200) {
+        if (response.code === 409 && response.message === 'QUESTION_RUN_ENDED') setRunEnded(true);
+        return false;
+      }
+      setRunEnded(false);
       setQuestions(previous => previous.filter(item => item.id !== questionId));
       await Promise.all([refresh(), refreshHistory()]);
       return true;
@@ -77,5 +83,5 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
     }
   }, [refresh, refreshHistory]);
 
-  return { questions, history, answering, refresh, decide };
+  return { questions, history, answering, runEnded, refresh, decide };
 }

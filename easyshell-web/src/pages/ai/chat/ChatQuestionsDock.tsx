@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button, Input, Tag } from 'antd';
+import { Alert, Button, Input, Tag } from 'antd';
 import { CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, QuestionCircleOutlined, StopOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
@@ -56,14 +56,17 @@ function QuestionCard({ question, currentSessionId, busy, onDecide }: {
   </div>;
 }
 
-export default function ChatQuestionsDock({ questions, currentSessionId, answering, onDecide }: {
+export default function ChatQuestionsDock({ questions, currentSessionId, answering, runEnded, onDecide }: {
   questions: ChatQuestion[];
   currentSessionId: string | null;
   answering: string | null;
+  runEnded?: boolean;
   onDecide: (questionId: string, decision: ChatQuestionDecision) => Promise<boolean>;
 }) {
-  if (questions.length === 0) return null;
+  const { t } = useTranslation();
+  if (questions.length === 0 && !runEnded) return null;
   return <div className="workspace-questions-dock" aria-label="questions">
+    {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} />}
     {questions.slice(0, 3).map(question => <QuestionCard key={question.id} question={question}
       currentSessionId={currentSessionId} busy={answering === question.id} onDecide={onDecide} />)}
   </div>;

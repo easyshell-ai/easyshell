@@ -12,6 +12,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -44,6 +46,9 @@ public class AiChatQuestionService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ChatNotificationService notifications;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AiChatRuns runs;
 
     public AiChatQuestionService(JdbcTemplate jdbc, ObjectMapper json, LiteUserAccess users,
             AiSessionAccess access, AuditLogService audit, SensitiveDataFilter filter,
@@ -118,12 +123,25 @@ public class AiChatQuestionService {
         return result(outcome.status().name(), id, outcome.answerJson());
     }
 
+    /** A restart loses every in-memory waiter, so no persisted PENDING question can still be answered. */
+    @EventListener(ApplicationReadyEvent.class)
+    public void cancelOrphanedPending() {
+        List<String> ids = jdbc.query("SELECT id FROM ai_chat_question WHERE state='PENDING'",
+                (rs, n) -> rs.getString(1));
+        if (ids.isEmpty()) return;
+        jdbc.update("UPDATE ai_chat_question SET state='CANCELLED',resolved_at=NOW(6) WHERE state='PENDING'");
+        if (notifications != null) ids.forEach(notifications::resolveRequest);
+    }
+
     public QuestionView answer(String questionId, AnswerRequest request, Long userId, String sourceIp) {
         users.requireActive(userId);
         if (request == null || request.expectedVersion() < 1) throw new BusinessException(400, "QUESTION_VERSION_REQUIRED");
         return transaction.execute(status -> {
             Row row = locked(questionId);
             access.requireReadable(row.sessionId(), userId);
+            if (runs != null && row.runId() != null && !runs.isActive(row.runId())) {
+                throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            }
             if (!"PENDING".equals(row.state())) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             if (row.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) {
                 throw new BusinessException(409, "QUESTION_EXPIRED");
