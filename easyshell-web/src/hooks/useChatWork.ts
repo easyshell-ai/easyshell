@@ -21,8 +21,10 @@ export function useChatWork() {
   }, []);
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => { void refresh(); }, 8000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 8000);
+    const onVisible = () => { if (!document.hidden) void refresh(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [refresh]);
   const act = useCallback(async (sessionId: string, action: ChatWorkAction) => {
     try {

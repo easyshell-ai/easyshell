@@ -40,8 +40,10 @@ export function useSessionApprovals(sessionId: string | null, running: boolean) 
       try { await refresh(); } finally { busy = false; }
     };
     void load();
-    const timer = setInterval(() => { void load(); }, running ? 3000 : 8000);
-    return () => { disposed = true; clearInterval(timer); };
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, running ? 3000 : 8000);
+    const onVisible = () => { if (!document.hidden) void load(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { disposed = true; clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [refresh, running]);
 
   useEffect(() => subscribeSessionEpoch(() => { setApprovals([]); }), []);

@@ -42,8 +42,10 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
       try { await refresh(); } finally { busy = false; }
     };
     void load();
-    const timer = setInterval(() => { void load(); }, running ? 2500 : 7000);
-    return () => { disposed = true; clearInterval(timer); };
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, running ? 2500 : 7000);
+    const onVisible = () => { if (!document.hidden) void load(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { disposed = true; clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [refresh, running]);
 
   useEffect(() => {
@@ -53,8 +55,10 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
       await refreshHistory();
     };
     void load();
-    const timer = setInterval(() => { void load(); }, running ? 5000 : 15000);
-    return () => { disposed = true; clearInterval(timer); };
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, running ? 5000 : 15000);
+    const onVisible = () => { if (!document.hidden) void load(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { disposed = true; clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [refreshHistory, running]);
 
   useEffect(() => {
