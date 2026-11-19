@@ -37,7 +37,7 @@ public enum NodeType {
     /** 问题分类器：模型输出 class + reason，按 class 动态 handle 路由 */
     CLASSIFIER("classifier"),
 
-    /** 数据变换：GraalVM Polyglot 沙箱内执行 JS/Python，不访问宿主文件/网络/进程 */
+    /** 数据变换：由独立 Sandbox 容器执行 JS/Python，不访问宿主文件/网络/进程 */
     CODE("code"),
 
     /** 通知：复用 ChannelMessageRouter.pushMessage */
