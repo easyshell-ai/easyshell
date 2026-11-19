@@ -69,6 +69,8 @@ export async function mockWorkspaceRuntime(page: Page) {
     if (path === '/api/v1/cluster/list') return ok(clusters);
     if (/^\/api\/v1\/cluster\/\d+$/.test(path)) return ok(clusters.find(item => item.id === Number(path.split('/').at(-1))));
     if (path === '/api/v1/ai/chat/sessions') return ok(sessions.map(item => item.id === 'parent-contract' ? { ...item, workspaceClusterId: state.workspaceClusterId } : item));
+    const workMatch = path.match(/^\/api\/v1\/ai\/chat\/sessions\/([^/]+)\/work$/);
+    if (workMatch && method === 'POST') return ok(null);
     const sessionMatch = path.match(/^\/api\/v1\/ai\/chat\/sessions\/([^/]+)(?:\/(recovery|messages))?$/);
     if (sessionMatch && method === 'GET') {
       const session = sessions.find(item => item.id === sessionMatch[1]);

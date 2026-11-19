@@ -169,17 +169,27 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
 
   test('child drawer is readonly, attaches with GET and stops the child run endpoint', async ({ page }) => {
     const mock = await mockWorkspaceRuntime(page);
+    await page.route('**/api/v1/ai/chat/sessions/parent-contract/recovery', route => route.fulfill({ json: {
+      code: 200, data: { sessionId: 'parent-contract', recoveryScope: 'PERSISTENT', run: null, messages: [
+        { id: 1, sessionId: 'parent-contract', role: 'user', content: 'delegate please', createdAt: '2026-11-18T10:00:00Z' },
+        { id: 2, sessionId: 'parent-contract', role: 'assistant', content: 'delegated', createdAt: '2026-11-18T10:01:00Z', segments: [
+          { kind: 'text', text: 'delegated' },
+          { kind: 'tool', toolCallId: 't1', toolName: 'delegateTask', toolArgs: '{}', toolResult: '{"childSessionId":"child-contract"}' },
+        ] },
+      ] },
+    } }));
     await page.goto('/ai/chat?workspace=71&session=parent-contract');
-    await page.getByRole('complementary').getByRole('button', { name: /契约子任务/ }).click();
-    const drawer = page.getByRole('dialog');
-    await expect(drawer.getByText('mock child provider content', { exact: true })).toBeVisible();
-    await expect(drawer.getByRole('textbox')).toHaveCount(0);
-    await expect(drawer.getByText('子 Agent 会话只读，请在主会话中调整任务。')).toBeVisible();
+    await page.getByRole('group', { name: '子任务' }).getByRole('button', { name: /契约-security/ }).click();
+    await expect(page.getByRole('heading', { name: '契约子任务' })).toBeVisible();
+    await expect(page.getByText('mock child provider content', { exact: true })).toBeVisible();
+    await expect(page.getByRole('textbox')).toHaveCount(0);
+    await expect(page.getByText('子 Agent 会话只读，请在主会话中调整任务。')).toBeVisible();
     await expect.poll(() => mock.requests.filter(req => req.path.endsWith('/child-run-contract/events')).length).toBeGreaterThan(0);
-    await drawer.getByRole('button', { name: '停止子任务', exact: true }).click();
+    await page.getByRole('button', { name: '停止子任务', exact: true }).click();
     await expect.poll(() => mock.state.stoppedChild).toBe(true);
     expect(mock.requests.filter(req => req.method !== 'GET').map(req => `${req.method} ${req.path}`))
-      .toEqual(['POST /api/v1/ai/chat/runs/child-run-contract/stop']);
+      .toEqual(['POST /api/v1/ai/chat/sessions/child-contract/work',
+        'POST /api/v1/ai/chat/runs/child-run-contract/stop']);
     expect(mock.state.dispatches).toBe(0);
     expect(mock.unexpected).toEqual([]);
   });
@@ -202,15 +212,15 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
     expect(mock.unexpected).toEqual([]);
   });
 
-  test('unsupported PDF and image files show explicit limits and never upload or dispatch', async ({ page }) => {
+  test('unsupported file types show explicit limits and never upload or dispatch', async ({ page }) => {
     const mock = await mockWorkspaceRuntime(page);
     await page.goto('/ai/chat');
     await page.getByRole('textbox', { name: '消息输入' }).fill('mock unsupported files');
     await page.locator('input[type=file]').setInputFiles([
-      { name: 'unsupported.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF mock') },
-      { name: 'unsupported.png', mimeType: 'image/png', buffer: Buffer.from('mock image') },
+      { name: 'unsupported.exe', mimeType: 'application/x-msdownload', buffer: Buffer.from('MZ mock') },
+      { name: 'unsupported.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('mock binary') },
     ]);
-    await expect(page.getByText('仅支持文本、日志、JSON、YAML 和 Markdown；不支持图片或 PDF。', { exact: true })).toHaveCount(2);
+    await expect(page.getByText('仅支持文本、日志、JSON、YAML、Markdown、PNG/JPEG/GIF/WebP 图片和 PDF。', { exact: true })).toHaveCount(2);
     await expect(page.getByRole('button', { name: '发送消息' })).toBeDisabled();
     expect(mock.uploads).toHaveLength(0);
     expect(mock.state.dispatches).toBe(0);
@@ -247,7 +257,8 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
     await expect.poll(() => new URL(page.url()).searchParams.get('workspace')).toBe('71');
     await expect(page.locator('.workspace-context-title')).toContainText('契约集群-71');
     await expect(page.locator('.workspace-cluster-select').filter({ hasText: '契约集群-71' })).toHaveAttribute('aria-pressed', 'true');
-    await page.getByRole('button', { name: /新对话/ }).click();
+    await page.getByRole('region', { name: '契约集群-71 (1)' })
+      .getByRole('button', { name: '在此项目新建会话', exact: true }).click();
     await expect.poll(() => new URL(page.url()).searchParams.has('session')).toBe(false);
     expect(new URL(page.url()).searchParams.get('workspace')).toBe('71');
     await page.getByRole('textbox', { name: '消息输入' }).fill('mock workspace ownership');
