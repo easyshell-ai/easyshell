@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os/exec"
 	"sync"
+	"syscall"
+	"time"
 )
 
 type LogCallback func(line string)
@@ -21,6 +23,16 @@ func (e *Executor) ExecuteWithCallback(ctx context.Context, script string, onLog
 	slog.Info("executing script with callback", "length", len(script))
 
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
+	// Every script runs in its own process group. Timeout/cancel kills the whole
+	// group, otherwise background children keep the output pipes open forever.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 5 * time.Second
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -52,9 +64,10 @@ func (e *Executor) ExecuteWithCallback(ctx context.Context, script string, onLog
 	go streamLines(stdoutPipe)
 	go streamLines(stderrPipe)
 
-	wg.Wait()
-
+	// Wait first: it closes the pipes once the command exits (bounded by
+	// WaitDelay), so readers cannot block on a child that inherited them.
 	err = cmd.Wait()
+	wg.Wait()
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			return exitErr.ExitCode(), nil
