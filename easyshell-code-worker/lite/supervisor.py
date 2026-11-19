@@ -135,6 +135,30 @@ def kill_group(process):
         pass
 
 
+def map_result(code, out, err):
+    """Map a finished child to the public result shape; no process or IO access."""
+    if code != 0:
+        return {"status": "failed", "errorCode": "RESOURCE_EXHAUSTED" if
+                code in (-signal.SIGKILL, 137, 3) or b"OutOfMemoryError" in err else "EXECUTION_FAILED"}
+    try:
+        value = decode(bytes(out))
+        if (isinstance(value, dict) and set(value) == {"status", "output"}
+                and value["status"] == "succeeded"):
+            if len(wire({"requestId": "0" * 36, **value})) > MAX_PIPE:
+                return {"status": "failed", "errorCode": "OUTPUT_TOO_LARGE"}
+            return value
+        allowed = {"INVALID_REQUEST", "TIMEOUT", "EXECUTION_FAILED", "REQUEST_TOO_LARGE",
+                   "RESPONSE_TOO_LARGE", "ISOLATION_UNVERIFIED"}
+        if (isinstance(value, dict) and set(value) == {"status", "error"}
+                and value["status"] == "failed" and value["error"] in allowed):
+            mapped = {"RESPONSE_TOO_LARGE": "OUTPUT_TOO_LARGE", "REQUEST_TOO_LARGE": "INPUT_TOO_LARGE",
+                      "ISOLATION_UNVERIFIED": "POLICY_UNVERIFIED"}.get(value["error"], value["error"])
+            return {"status": "failed", "errorCode": mapped}
+    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+        pass
+    return {"status": "failed", "errorCode": "EXECUTION_FAILED"}
+
+
 def run_child(payload, cancel, *, command=COMMAND, budget=None):
     """Stream bounded pipes; no communicate(), shell, inherited env or preexec_fn.
 
@@ -212,26 +236,7 @@ def run_child(payload, cancel, *, command=COMMAND, budget=None):
             return {"status": "cancelled"}
         if failure:
             return {"status": "failed", "errorCode": failure}
-        if code != 0:
-            return {"status": "failed", "errorCode": "RESOURCE_EXHAUSTED" if
-                    code in (-signal.SIGKILL, 137, 3) or b"OutOfMemoryError" in err else "EXECUTION_FAILED"}
-        try:
-            value = decode(bytes(out))
-            if (isinstance(value, dict) and set(value) == {"status", "output"}
-                    and value["status"] == "succeeded"):
-                if len(wire({"requestId": "0" * 36, **value})) > MAX_PIPE:
-                    return {"status": "failed", "errorCode": "OUTPUT_TOO_LARGE"}
-                return value
-            allowed = {"INVALID_REQUEST", "TIMEOUT", "EXECUTION_FAILED", "REQUEST_TOO_LARGE",
-                       "RESPONSE_TOO_LARGE", "ISOLATION_UNVERIFIED"}
-            if (isinstance(value, dict) and set(value) == {"status", "error"}
-                    and value["status"] == "failed" and value["error"] in allowed):
-                code = {"RESPONSE_TOO_LARGE": "OUTPUT_TOO_LARGE", "REQUEST_TOO_LARGE": "INPUT_TOO_LARGE",
-                        "ISOLATION_UNVERIFIED": "POLICY_UNVERIFIED"}.get(value["error"], value["error"])
-                return {"status": "failed", "errorCode": code}
-        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-            pass
-        return {"status": "failed", "errorCode": "EXECUTION_FAILED"}
+        return map_result(code, out, err)
     finally:
         if process.returncode is None:
             kill_group(process)
