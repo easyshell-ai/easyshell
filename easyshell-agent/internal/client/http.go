@@ -135,7 +135,7 @@ func (c *HTTPClient) postJSONContext(ctx context.Context, path string, body inte
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readLimited(resp.Body, maxAPIResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
@@ -192,7 +192,7 @@ func (c *HTTPClient) Register(req *RegisterRequest) error {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimited(resp.Body, maxAPIResponseBytes)
 	if err != nil {
 		return fmt.Errorf("register: read response: %w", err)
 	}
@@ -276,7 +276,7 @@ func (c *HTTPClient) GetPendingJobs(agentID string) ([]PendingJob, error) {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readLimited(resp.Body, maxPendingJobsResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
@@ -318,7 +318,7 @@ func (c *HTTPClient) GetConfig(agentID string) (map[string]string, error) {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readLimited(resp.Body, maxAPIResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
@@ -343,4 +343,20 @@ func (c *HTTPClient) GetConfig(agentID string) (map[string]string, error) {
 	}
 
 	return configMap, nil
+}
+
+const (
+	maxAPIResponseBytes         = 1 << 20
+	maxPendingJobsResponseBytes = 8 << 20
+)
+
+func readLimited(r io.Reader, max int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("response body exceeds %d bytes", max)
+	}
+	return data, nil
 }
