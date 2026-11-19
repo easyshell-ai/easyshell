@@ -480,6 +480,11 @@
     "unavailable": "Permissions or resource identity cannot currently be verified. Please contact an administrator.",
     "fetchFailed": "Unable to load data. Check your connection and retry; contact an administrator if the problem persists."
   },
+  "error": {
+    "pageError": "Something went wrong",
+    "unknownError": "An unknown error occurred. Please refresh and try again.",
+    "backHome": "Back to home"
+  },
   "common": {
     "confirm": "Confirm",
     "cancel": "Cancel",
@@ -638,6 +643,7 @@
     "loggingIn": "Signing in...",
     "success": "Login successful",
     "failed": "Login failed",
+    "errorCheck": "Sign-in failed. Check your username and password.",
     "tooManyAttempts": "Too many login attempts, please try again later"
   },
   "users": {
@@ -1354,6 +1360,11 @@
     }
   },
   "chat": {
+    "ungroupedHosts": "Ungrouped hosts",
+    "loadMessagesFailed": "Failed to load messages",
+    "executionConfirmed": "Execution confirmed",
+    "executionCancelled": "Execution cancelled",
+    "needConfirmation": "Your confirmation is required before execution",
     "attachments": {
       "add": "Add attachments",
       "help": "Supports UTF-8 text, logs, JSON, YAML, Markdown, PNG/JPEG/GIF/WebP images and PDF; up to 6 files per message.",
@@ -2065,6 +2076,9 @@
     "error": "Error",
     "system": "[System]",
     "unknownError": "Unknown error",
+    "file": {
+      "opFailed": "File operation failed"
+    },
     "toolbar": {
       "files": "Files",
       "search": "Search",

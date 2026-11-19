@@ -479,6 +479,11 @@
     "unavailable": "当前无法验证权限或资源身份，请联系管理员。",
     "fetchFailed": "无法加载数据，请检查网络连接并重试；如果问题仍然存在，请联系管理员。"
   },
+  "error": {
+    "pageError": "页面出错了",
+    "unknownError": "发生了未知错误，请刷新页面重试",
+    "backHome": "返回首页"
+  },
   "common": {
     "confirm": "确定",
     "cancel": "取消",
@@ -637,6 +642,7 @@
     "loggingIn": "登录中...",
     "success": "登录成功",
     "failed": "登录失败",
+    "errorCheck": "登录失败，请检查用户名和密码",
     "tooManyAttempts": "登录尝试过于频繁，请稍后再试"
   },
   "users": {
@@ -1353,6 +1359,11 @@
     }
   },
   "chat": {
+    "ungroupedHosts": "未分组主机",
+    "loadMessagesFailed": "加载消息失败",
+    "executionConfirmed": "已确认执行",
+    "executionCancelled": "已取消执行",
+    "needConfirmation": "需要你确认后才会执行",
     "attachments": {
       "add": "添加附件",
       "help": "支持 UTF-8 文本、日志、JSON、YAML、Markdown、PNG/JPEG/GIF/WebP 图片和 PDF；每条消息最多 6 个。",
@@ -2063,6 +2074,9 @@
     "error": "错误",
     "system": "[系统]",
     "unknownError": "未知错误",
+    "file": {
+      "opFailed": "文件操作失败"
+    },
     "toolbar": {
       "files": "文件",
       "search": "搜索",
