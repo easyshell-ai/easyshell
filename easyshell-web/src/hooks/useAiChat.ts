@@ -59,7 +59,24 @@ const pendingSessionDeletes = new Map<object, { sessionId: string; done: Promise
 const deletedSessions = new Set<string>();
 const deleteSubscribers = new Set<(sessionId: string) => void>();
 const streamSubscribers = new WeakMap<ActiveStreamState, Set<() => void>>();
+const scheduledStreams = new Set<ActiveStreamState>();
+let streamFrameScheduled = false;
+function flushStreams() {
+  streamFrameScheduled = false;
+  const pending = [...scheduledStreams];
+  scheduledStreams.clear();
+  for (const stream of pending) streamSubscribers.get(stream)?.forEach(listener => listener());
+}
 function notifyStream(stream: ActiveStreamState) {
+  scheduledStreams.add(stream);
+  if (streamFrameScheduled) return;
+  streamFrameScheduled = true;
+  if (import.meta.env.MODE === 'test') { flushStreams(); return; }
+  if (typeof document !== 'undefined' && document.hidden) setTimeout(flushStreams, 250);
+  else requestAnimationFrame(flushStreams);
+}
+function notifyStreamNow(stream: ActiveStreamState) {
+  scheduledStreams.delete(stream);
   streamSubscribers.get(stream)?.forEach(listener => listener());
 }
 const streamCheckpoints = new WeakMap<ActiveStreamState, Set<number>>();
@@ -1443,7 +1460,7 @@ export function useAiChat(options?: {
         completedStreamResult = result;
         completedStreamOwner = singletonState;
         if (streamSubscribers.get(singletonState)?.size) {
-          notifyStream(singletonState);
+          notifyStreamNow(singletonState);
           message.error(err.message || t('common.error'));
         }
         activeStream = null;
@@ -1482,7 +1499,7 @@ export function useAiChat(options?: {
         completedStreamOwner = singletonState;
         completedStreamResult = result;
         const hasSubscriber = !!streamSubscribers.get(singletonState)?.size;
-        notifyStream(singletonState);
+        notifyStreamNow(singletonState);
         const isViewingThisSession = hasSubscriber || (mountedRef.current && attachedStreamRef.current === singletonState);
 
         if (isViewingThisSession && mountedRef.current && currentSessionIdRef.current === streamSessionId) {
@@ -1723,7 +1740,7 @@ export function useAiChat(options?: {
     streamResults.set(stoppedStream, result);
     completedStreamResult = result;
     completedStreamOwner = stoppedStream;
-    notifyStream(stoppedStream);
+    notifyStreamNow(stoppedStream);
     activeStream = null;
     stoppedStream.controller?.abort();
     };
