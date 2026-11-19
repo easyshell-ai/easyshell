@@ -30,6 +30,19 @@ public final class JdbcSchemaSupport {
         return false;
     }
 
+    public static boolean indexExists(Connection connection, String table, String index) throws SQLException {
+        DatabaseMetaData meta = connection.getMetaData();
+        for (String name : new String[]{table, table.toLowerCase(java.util.Locale.ROOT), table.toUpperCase(java.util.Locale.ROOT)}) {
+            try (ResultSet rows = meta.getIndexInfo(connection.getCatalog(), schema(connection), name, false, true)) {
+                while (rows.next()) {
+                    String found = rows.getString("INDEX_NAME");
+                    if (found != null && found.equalsIgnoreCase(index)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static String schema(Connection connection) throws SQLException {
         try { return connection.getSchema(); }
         catch (AbstractMethodError | SQLException unsupported) { return null; }

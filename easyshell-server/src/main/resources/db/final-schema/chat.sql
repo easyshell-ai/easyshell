@@ -55,3 +55,4 @@ CREATE INDEX idx_project_knowledge_scope ON ai_project_knowledge(workspace_clust
 CREATE INDEX idx_project_knowledge_plan ON ai_project_knowledge(parent_plan_id);
 CREATE TABLE ai_session_knowledge_pin (user_id BIGINT NOT NULL,session_id VARCHAR(64) NOT NULL,knowledge_id VARCHAR(64) NOT NULL,created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),PRIMARY KEY(user_id,session_id,knowledge_id));
 CREATE INDEX idx_session_knowledge_pin_session ON ai_session_knowledge_pin(session_id,user_id);
+CREATE INDEX idx_session_summary_embedding ON ai_session_summary(embedding_id);

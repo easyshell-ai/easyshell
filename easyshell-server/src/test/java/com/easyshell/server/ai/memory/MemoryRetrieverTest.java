@@ -20,6 +20,8 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -44,7 +46,8 @@ class MemoryRetrieverTest {
 
     private void enableMemory() {
         when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
-        lenient().when(summaryRepository.count()).thenReturn(1L);
+        lenient().when(summaryRepository.existsAny()).thenReturn(true);
+        lenient().when(summaryRepository.findByEmbeddingIdIn(anyCollection())).thenReturn(List.of());
         lenient().when(configService.getInt(eq("ai.memory.retrieval-top-k"), anyInt())).thenReturn(5);
         lenient().when(configService.getDouble(eq("ai.memory.similarity-threshold"), anyDouble())).thenReturn(0.7);
         lenient().when(configService.getDouble(eq("ai.memory.token-budget-ratio"), anyDouble())).thenReturn(0.15);
@@ -71,7 +74,7 @@ class MemoryRetrieverTest {
     @Test
     void emptyMemoryStore_doesNotRequestQueryEmbedding() {
         enableMemory();
-        when(summaryRepository.count()).thenReturn(0L);
+        when(summaryRepository.existsAny()).thenReturn(false);
 
         assertThat(retriever.retrieveRelevantMemory(1L, "restart nginx")).isNull();
         verifyNoInteractions(vectorStore);
@@ -93,11 +96,34 @@ class MemoryRetrieverTest {
 
         when(vectorStore.similaritySearch(any(SearchRequest.class)))
                 .thenReturn(List.of(matchDoc, otherUserDoc));
-        when(summaryRepository.findAll()).thenReturn(List.of());
+        when(summaryRepository.findByEmbeddingIdIn(anyCollection())).thenReturn(List.of());
 
         String result = retriever.retrieveRelevantMemory(1L, "nginx issue");
         assertThat(result).isNotNull();
         assertThat(result).contains("nginx");
         assertThat(result).contains("mysql");
+    }
+
+    @Test
+    void batchesSummaryLookupForAllVectorHits() {
+        enableMemory();
+
+        List<Document> docs = List.of(
+                new Document("emb-1", "one", Map.of()),
+                new Document("emb-2", "two", Map.of()),
+                new Document("emb-3", "three", Map.of()),
+                new Document("emb-4", "four", Map.of()),
+                new Document("emb-5", "five", Map.of()));
+        AiSessionSummary summary = new AiSessionSummary();
+        summary.setEmbeddingId("emb-3");
+        summary.setSessionId("session-3");
+        summary.setSummary("restarted nginx on host-a");
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(docs);
+        when(summaryRepository.findByEmbeddingIdIn(anyCollection())).thenReturn(List.of(summary));
+
+        String result = retriever.retrieveRelevantMemory(1L, "nginx issue");
+
+        verify(summaryRepository, times(1)).findByEmbeddingIdIn(anyCollection());
+        assertThat(result).contains("session-3").contains("restarted nginx on host-a").contains("one");
     }
 }

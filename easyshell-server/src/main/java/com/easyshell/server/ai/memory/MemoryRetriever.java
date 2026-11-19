@@ -13,7 +13,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -44,7 +44,7 @@ public class MemoryRetriever {
 
         try {
             // similaritySearch embeds the query even when there are no memories to retrieve.
-            if (summaryRepository.count() == 0) {
+            if (!summaryRepository.existsAny()) {
                 return null;
             }
             int topK = configService.getInt("ai.memory.retrieval-top-k", 5);
@@ -63,27 +63,23 @@ public class MemoryRetriever {
                 return null;
             }
 
-            List<Document> userResults = results;
-
-            if (userResults.isEmpty()) {
-                log.debug("No memories matching user {} after filtering", userId);
-                return null;
-            }
-
+            // Lite 版记忆在全部有效用户间共享，不按 userId 过滤；条目标题仍记录原会话。
             double tokenBudgetRatio = configService.getDouble("ai.memory.token-budget-ratio", 0.15);
             int maxChars = (int) (4000 * tokenBudgetRatio * 4);
+
+            List<String> embeddingIds = results.stream().map(Document::getId).collect(Collectors.toList());
+            Map<String, AiSessionSummary> summaries = summaryRepository.findByEmbeddingIdIn(embeddingIds).stream()
+                    .collect(Collectors.toMap(AiSessionSummary::getEmbeddingId, s -> s, (first, ignored) -> first));
 
             StringBuilder memoryContext = new StringBuilder();
             int charCount = 0;
 
-            for (Document doc : userResults) {
-                String embeddingId = doc.getId();
-                Optional<AiSessionSummary> summaryOpt = findSummaryByEmbeddingId(embeddingId);
+            for (Document doc : results) {
+                AiSessionSummary summary = summaries.get(doc.getId());
 
                 String entry;
-                if (summaryOpt.isPresent()) {
-                    AiSessionSummary s = summaryOpt.get();
-                    entry = formatSummaryEntry(s);
+                if (summary != null) {
+                    entry = formatSummaryEntry(summary);
                 } else {
                     entry = "- " + truncate(doc.getText(), 200) + "\n";
                 }
@@ -101,7 +97,7 @@ public class MemoryRetriever {
             }
 
             log.info("Retrieved {} memory entries for user {} ({} chars)",
-                    userResults.size(), userId, charCount);
+                    results.size(), userId, charCount);
 
             return memoryContext.toString().trim();
 
@@ -109,13 +105,6 @@ public class MemoryRetriever {
             AiBackgroundTasks.logFailure("memory-embedding-search", null, e);
             return null;
         }
-    }
-
-    private Optional<AiSessionSummary> findSummaryByEmbeddingId(String embeddingId) {
-        List<AiSessionSummary> all = summaryRepository.findAll();
-        return all.stream()
-                .filter(s -> embeddingId.equals(s.getEmbeddingId()))
-                .findFirst();
     }
 
     private String formatSummaryEntry(AiSessionSummary s) {
