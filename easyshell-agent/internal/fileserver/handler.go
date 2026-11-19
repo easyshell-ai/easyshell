@@ -1,6 +1,7 @@
 package fileserver
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // protectedPaths are top level directories that must never be deleted or renamed.
@@ -63,11 +65,13 @@ func isProtectedPath(path string, root string) bool {
 }
 
 type uploadState struct {
-	file     *os.File
-	tempPath string
-	destPath string
-	received int64
-	expected int64
+	mu           sync.Mutex
+	file         *os.File
+	tempPath     string
+	destPath     string
+	received     int64
+	expected     int64
+	lastActivity time.Time
 }
 
 type Handler struct {
@@ -296,10 +300,11 @@ func (h *Handler) handleUploadStart(data []byte, reqID string, send func(interfa
 
 	h.uploadsMu.Lock()
 	h.uploads[reqID] = &uploadState{
-		file:     tempFile,
-		tempPath: tempFile.Name(),
-		destPath: absPath,
-		expected: req.Size,
+		file:         tempFile,
+		tempPath:     tempFile.Name(),
+		destPath:     absPath,
+		expected:     req.Size,
+		lastActivity: time.Now(),
 	}
 	h.uploadsMu.Unlock()
 
@@ -322,14 +327,18 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 		return
 	}
 
+	state.mu.Lock()
+	state.lastActivity = time.Now()
 	decoded, err := base64.StdEncoding.DecodeString(req.Data)
 	if err != nil {
+		state.mu.Unlock()
 		h.sendError(reqID, "invalid base64 chunk", send)
 		return
 	}
 
 	n, err := state.file.Write(decoded)
 	if err != nil {
+		state.mu.Unlock()
 		h.sendError(reqID, "write error: "+err.Error(), send)
 		return
 	}
@@ -343,6 +352,7 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 		delete(h.uploads, reqID)
 		h.uploadsMu.Unlock()
 		_ = os.Remove(state.tempPath)
+		state.mu.Unlock()
 		h.sendError(reqID, fmt.Sprintf("upload exceeds declared size of %d bytes", state.expected), send)
 		return
 	}
@@ -352,6 +362,7 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 		delete(h.uploads, reqID)
 		h.uploadsMu.Unlock()
 		_ = os.Remove(state.tempPath)
+		state.mu.Unlock()
 		h.sendError(reqID, err.Error(), send)
 		return
 	}
@@ -363,10 +374,12 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 		h.uploadsMu.Unlock()
 
 		if err := os.Rename(state.tempPath, state.destPath); err != nil {
+			state.mu.Unlock()
 			h.sendError(reqID, "failed to commit file: "+err.Error(), send)
 			return
 		}
 	}
+	state.mu.Unlock()
 
 	send(FileOperationResult{Type: "file_result", RequestID: reqID, Success: true})
 }
@@ -462,19 +475,61 @@ func (h *Handler) sendError(reqID string, errStr string, send func(interface{}))
 	})
 }
 
+// StartUploadReaper expires abandoned upload sessions and their temp files.
+func (h *Handler) StartUploadReaper(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				h.cleanupUploads(time.Now(), 10*time.Minute)
+			}
+		}
+	}()
+}
+
+func (h *Handler) cleanupUploads(now time.Time, idle time.Duration) {
+	var stale []*uploadState
+	h.uploadsMu.Lock()
+	for id, state := range h.uploads {
+		state.mu.Lock()
+		if now.Sub(state.lastActivity) > idle {
+			stale = append(stale, state)
+			delete(h.uploads, id)
+		}
+		state.mu.Unlock()
+	}
+	h.uploadsMu.Unlock()
+	for _, state := range stale {
+		state.mu.Lock()
+		_ = state.file.Close()
+		_ = os.Remove(state.tempPath)
+		state.mu.Unlock()
+		slog.Info("cleaned up abandoned upload session", "path", state.tempPath)
+	}
+}
+
 func (h *Handler) CleanupStaleTempFiles() {
 	if !h.config.Enabled {
 		return
 	}
 	root := h.config.RootPath
+	cutoff := time.Now().Add(-time.Hour)
 	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			return filepath.SkipDir
+			return nil
 		}
 		if info.IsDir() {
-			if path != root {
+			rel, relErr := filepath.Rel(root, path)
+			if relErr == nil && strings.Count(rel, string(os.PathSeparator)) > 32 {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 || info.ModTime().After(cutoff) {
 			return nil
 		}
 		if strings.HasPrefix(filepath.Base(path), ".easyshell_upload_") {

@@ -127,6 +127,7 @@ func main() {
 	}
 	fileHandler := fileserver.NewHandler(secCfg)
 	fileHandler.CleanupStaleTempFiles()
+	fileHandler.StartUploadReaper(ctx)
 
 	wsClient := ws.NewClient(cfg.Server.URL, agentID, httpClient, exec, fileHandler)
 	go wsClient.Start(ctx)
