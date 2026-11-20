@@ -486,8 +486,9 @@ setup with an error. Keep the database and secrets volumes on upgrades: existing
 retained, setup stays closed, and no default account is recreated. If all accounts are disabled,
 explicit operator recovery is required. Use images built from this branch for these changes.
 
-Agents installed on other machines need a reachable server URL: set `PROVISION_SERVER_URL`
-in `.env`, or **System config → server.external-url** in the UI.
+Agents installed on other machines need a reachable web URL (Nginx port, default 18880):
+set `PROVISION_SERVER_URL` in `.env`, or **System config → server.external-url** in the UI.
+The backend port 18080 is bound to loopback by default; agents should not connect to it directly.
 
 > **Want to use GHCR instead?** Set in `.env`:
 > ```

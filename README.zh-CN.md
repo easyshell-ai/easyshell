@@ -471,8 +471,9 @@ docker compose exec -T easyshell-server cat /secrets/setup_token | LESSHISTFILE=
 升级保留数据库及 secrets 卷：原账号保留，初始化保持关闭，不自动重建默认账号；所有账号禁用时需要显式运维恢复。
 这些变更需使用当前分支构建的镜像。
 
-部署到其他机器上的 agent 需要一个可达的服务器地址：在 `.env` 中设置 `PROVISION_SERVER_URL`，
-或在 UI 的「系统管理 → 系统配置」中设置 `server.external-url`。
+部署到其他机器上的 agent 需要一个可达的 Web 地址（Nginx 端口，默认 18880）：在 `.env` 中设置
+`PROVISION_SERVER_URL`，或在 UI 的「系统管理 → 系统配置」中设置 `server.external-url`。
+后端 18080 默认只绑定回环地址，Agent 不应直连。
 
 > **想使用 GHCR？** 在 `.env` 中设置：
 > ```

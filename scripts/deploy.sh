@@ -79,9 +79,9 @@ EasyShell is up.
   Notes:
     - Secrets live in the "easyshell_secrets" Docker volume and are reused on every start.
       Keep this volume when upgrading. Removing volumes destroys data; it is not a rotation procedure.
-    - Agents on other machines need a reachable server URL. Set PROVISION_SERVER_URL
-      in .env (or System config -> server.external-url in the UI), e.g.
-      PROVISION_SERVER_URL=http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo your-server-ip):${SERVER_PORT}
+    - Agents on other machines need a reachable WEB URL (Nginx port, default 18880).
+      Set PROVISION_SERVER_URL in .env (or System config -> server.external-url), e.g.
+      PROVISION_SERVER_URL=http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo your-server-ip):${WEB_PORT:-18880}
 
   Stop:           ./scripts/deploy.sh --down
 EOF

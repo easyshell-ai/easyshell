@@ -170,5 +170,5 @@ easyshell:
       queue-capacity: ${CODE_WORKER_MAX_QUEUE:8}
       request-timeout-ms: ${CODE_WORKER_REQUEST_TIMEOUT_MS:25000}
   provision:
-    server-url: ${PROVISION_SERVER_URL:http://127.0.0.1:18080}
+    server-url: ${PROVISION_SERVER_URL:http://127.0.0.1:18880}
     agent-binary-dir: ${AGENT_BINARY_DIR:/opt/easyshell/agent-binaries}
