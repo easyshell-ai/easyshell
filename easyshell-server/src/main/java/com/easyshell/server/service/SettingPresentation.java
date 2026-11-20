@@ -27,6 +27,7 @@ public final class SettingPresentation {
             Map.entry("system.session.timeout", "3600"),
             Map.entry("ai.enabled", "false"),
             Map.entry("ai.default.provider", "openai"),
+            Map.entry("ai.model-outbound.allowlist", ""),
             Map.entry("ai.orchestrator.max-consecutive-errors", "3"),
             Map.entry("ai.memory.enabled", "true"),
             Map.entry("ai.memory.embedding-provider", "openai"),
@@ -73,6 +74,7 @@ public final class SettingPresentation {
     public static String ownerPage(String key) {
         if (key.startsWith("ai.channel.")) return "channels";
         if (key.startsWith("ai.risk.")) return "security";
+        if (key.startsWith("ai.model-outbound.")) return "advanced";
         if (key.startsWith("ai.memory.embedding-")) return "advanced";
         if (key.startsWith("ai.memory.") || key.startsWith("ai.sop.")) return "advanced";
         if (key.startsWith("ai.")) {
@@ -94,6 +96,7 @@ public final class SettingPresentation {
             return parts.length > 2 ? "channel:" + parts[2] : "channels";
         }
         if (key.startsWith("ai.risk.")) return "rules";
+        if (key.startsWith("ai.model-outbound.")) return "runtime";
         if (key.startsWith("ai.memory.embedding-")) return "embedding";
         if (key.startsWith("ai.memory.")) return "memory";
         if (key.startsWith("ai.sop.")) return "sop";

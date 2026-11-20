@@ -10,53 +10,33 @@ import java.util.List;
  */
 public class OutboundAddressPolicy {
 
-    private record Cidr(byte[] network, int prefix) {
-        boolean matches(byte[] candidate) {
-            if (candidate.length != network.length) {
-                return false;
-            }
-            int fullBytes = prefix / 8;
-            int remainingBits = prefix % 8;
-            for (int i = 0; i < fullBytes; i++) {
-                if (candidate[i] != network[i]) {
-                    return false;
-                }
-            }
-            if (remainingBits == 0) {
-                return true;
-            }
-            int mask = 0xFF << (8 - remainingBits);
-            return (candidate[fullBytes] & mask) == (network[fullBytes] & mask);
-        }
-    }
-
-    private static final List<Cidr> BLOCKED_IPV4 = List.of(
-            cidr("0.0.0.0", 8),
-            cidr("10.0.0.0", 8),
-            cidr("100.64.0.0", 10),
-            cidr("127.0.0.0", 8),
-            cidr("169.254.0.0", 16),
-            cidr("172.16.0.0", 12),
-            cidr("192.0.0.0", 24),
-            cidr("192.0.2.0", 24),
-            cidr("192.88.99.0", 24),
-            cidr("192.168.0.0", 16),
-            cidr("198.18.0.0", 15),
-            cidr("198.51.100.0", 24),
-            cidr("203.0.113.0", 24),
-            cidr("224.0.0.0", 4),
-            cidr("240.0.0.0", 4)
+    private static final List<CidrRange> BLOCKED_IPV4 = List.of(
+            CidrRange.parse("0.0.0.0/8"),
+            CidrRange.parse("10.0.0.0/8"),
+            CidrRange.parse("100.64.0.0/10"),
+            CidrRange.parse("127.0.0.0/8"),
+            CidrRange.parse("169.254.0.0/16"),
+            CidrRange.parse("172.16.0.0/12"),
+            CidrRange.parse("192.0.0.0/24"),
+            CidrRange.parse("192.0.2.0/24"),
+            CidrRange.parse("192.88.99.0/24"),
+            CidrRange.parse("192.168.0.0/16"),
+            CidrRange.parse("198.18.0.0/15"),
+            CidrRange.parse("198.51.100.0/24"),
+            CidrRange.parse("203.0.113.0/24"),
+            CidrRange.parse("224.0.0.0/4"),
+            CidrRange.parse("240.0.0.0/4")
     );
 
-    private static final List<Cidr> BLOCKED_IPV6 = List.of(
-            cidr("::", 128),
-            cidr("::1", 128),
-            cidr("fc00::", 7),
-            cidr("fe80::", 10),
-            cidr("fec0::", 10),
-            cidr("ff00::", 8),
-            cidr("2001:db8::", 32),
-            cidr("100::", 64)
+    private static final List<CidrRange> BLOCKED_IPV6 = List.of(
+            CidrRange.parse("::/128"),
+            CidrRange.parse("::1/128"),
+            CidrRange.parse("fc00::/7"),
+            CidrRange.parse("fe80::/10"),
+            CidrRange.parse("fec0::/10"),
+            CidrRange.parse("ff00::/8"),
+            CidrRange.parse("2001:db8::/32"),
+            CidrRange.parse("100::/64")
     );
 
     /** Any address in the set being blocked rejects the whole request. */
@@ -83,72 +63,19 @@ public class OutboundAddressPolicy {
         if (bytes.length != 16) {
             return false;
         }
-        Integer embeddedIpv4 = embeddedIpv4(bytes);
+        byte[] embeddedIpv4 = CidrRange.embeddedIpv4(bytes);
         if (embeddedIpv4 != null) {
-            byte[] v4 = new byte[] {
-                    (byte) (embeddedIpv4 >>> 24),
-                    (byte) (embeddedIpv4 >>> 16),
-                    (byte) (embeddedIpv4 >>> 8),
-                    embeddedIpv4.byteValue()
-            };
-            return !matchesAny(v4, BLOCKED_IPV4);
+            return !matchesAny(embeddedIpv4, BLOCKED_IPV4);
         }
         return !matchesAny(bytes, BLOCKED_IPV6);
     }
 
-    /**
-     * Extracts the IPv4 address carried by an IPv4-mapped, NAT64 or 6to4 IPv6 address.
-     * Those transition prefixes route to the embedded IPv4 target, so checking only the
-     * IPv6 range would let {@code ::ffff:127.0.0.1} through.
-     */
-    private static Integer embeddedIpv4(byte[] bytes) {
-        // ::ffff:0:0/96
-        if (isZero(bytes, 0, 10) && (bytes[10] & 0xFF) == 0xFF && (bytes[11] & 0xFF) == 0xFF) {
-            return ipv4At(bytes, 12);
-        }
-        // 64:ff9b::/96 (NAT64)
-        if ((bytes[0] & 0xFF) == 0x00 && (bytes[1] & 0xFF) == 0x64
-                && (bytes[2] & 0xFF) == 0xFF && (bytes[3] & 0xFF) == 0x9B
-                && isZero(bytes, 4, 12)) {
-            return ipv4At(bytes, 12);
-        }
-        // 2002::/16 (6to4)
-        if ((bytes[0] & 0xFF) == 0x20 && (bytes[1] & 0xFF) == 0x02) {
-            return ipv4At(bytes, 2);
-        }
-        return null;
-    }
-
-    private static int ipv4At(byte[] bytes, int offset) {
-        return ((bytes[offset] & 0xFF) << 24)
-                | ((bytes[offset + 1] & 0xFF) << 16)
-                | ((bytes[offset + 2] & 0xFF) << 8)
-                | (bytes[offset + 3] & 0xFF);
-    }
-
-    private static boolean isZero(byte[] bytes, int from, int to) {
-        for (int i = from; i < to; i++) {
-            if (bytes[i] != 0) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean matchesAny(byte[] bytes, List<Cidr> ranges) {
-        for (Cidr range : ranges) {
-            if (range.matches(bytes)) {
+    private static boolean matchesAny(byte[] candidate, List<CidrRange> ranges) {
+        for (CidrRange range : ranges) {
+            if (range.matches(candidate)) {
                 return true;
             }
         }
         return false;
-    }
-
-    private static Cidr cidr(String address, int prefix) {
-        try {
-            return new Cidr(InetAddress.getByName(address).getAddress(), prefix);
-        } catch (Exception e) {
-            throw new IllegalStateException("Invalid built-in CIDR " + address, e);
-        }
     }
 }

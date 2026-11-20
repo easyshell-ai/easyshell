@@ -7,6 +7,8 @@ import com.easyshell.server.util.CryptoUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.core5.http.HttpEntity;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
@@ -14,9 +16,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -33,7 +33,6 @@ import java.util.Set;
 @Slf4j
 @Service
 public class ProviderModelDiscoveryService {
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(8);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(15);
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static final int MAX_MODELS = 2_000;
@@ -43,15 +42,18 @@ public class ProviderModelDiscoveryService {
     private final CryptoUtils cryptoUtils;
     private final ObjectMapper objectMapper;
     private final CopilotAuthService copilotAuthService;
+    private final ModelOutboundPolicy modelOutboundPolicy;
 
     public ProviderModelDiscoveryService(SystemConfigRepository systemConfigRepository,
                                          CryptoUtils cryptoUtils,
                                          ObjectMapper objectMapper,
-                                         @Lazy CopilotAuthService copilotAuthService) {
+                                         @Lazy CopilotAuthService copilotAuthService,
+                                         ModelOutboundPolicy modelOutboundPolicy) {
         this.systemConfigRepository = systemConfigRepository;
         this.cryptoUtils = cryptoUtils;
         this.objectMapper = objectMapper;
         this.copilotAuthService = copilotAuthService;
+        this.modelOutboundPolicy = modelOutboundPolicy;
     }
 
     public record ConnectionSpec(String protocol, String baseUrl, String apiKey) { }
@@ -200,43 +202,46 @@ public class ProviderModelDiscoveryService {
     }
 
     private JsonNode send(HttpRequest request, String failurePrefix) {
+        modelOutboundPolicy.assertAllowed(request.uri());
+        HttpGet get = new HttpGet(request.uri());
+        request.headers().map().forEach((name, values) ->
+                values.forEach(value -> get.addHeader(name, value)));
         try {
-            HttpResponse<InputStream> response = client().send(request, HttpResponse.BodyHandlers.ofInputStream());
-            if (response.statusCode() != 200) {
-                drain(response.body());
-                throw new BusinessException(502, failurePrefix + ": HTTP " + response.statusCode());
-            }
-            byte[] body = readBounded(response.body());
-            return objectMapper.readTree(body);
+            return modelOutboundPolicy.discoveryClient().execute(get, response -> {
+                int status = response.getCode();
+                if (status != 200) {
+                    drain(response.getEntity());
+                    throw new BusinessException(502, failurePrefix + ": HTTP " + status);
+                }
+                return objectMapper.readTree(readBounded(response.getEntity()));
+            });
         } catch (BusinessException e) {
             throw e;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new BusinessException(502, failurePrefix + ": 请求被中断");
         } catch (IOException | IllegalArgumentException e) {
             log.warn("Model discovery request failed: {}", e.getMessage());
             throw new BusinessException(502, failurePrefix + ": 无法连接或响应格式无效");
         }
     }
 
-    private HttpClient client() {
-        return HttpClient.newBuilder()
-                .connectTimeout(CONNECT_TIMEOUT)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
-    }
-
-    private byte[] readBounded(InputStream input) throws IOException {
-        try (input; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192];
-            int total = 0;
-            int read;
-            while ((read = input.read(buffer)) >= 0) {
-                total += read;
-                if (total > MAX_RESPONSE_BYTES) throw new BusinessException(502, "模型列表响应过大");
-                output.write(buffer, 0, read);
+    private byte[] readBounded(HttpEntity entity) throws IOException {
+        if (entity == null) {
+            return new byte[0];
+        }
+        try (InputStream input = entity.getContent()) {
+            if (input == null) {
+                return new byte[0];
             }
-            return output.toByteArray();
+            try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[8192];
+                int total = 0;
+                int read;
+                while ((read = input.read(buffer)) >= 0) {
+                    total += read;
+                    if (total > MAX_RESPONSE_BYTES) throw new BusinessException(502, "模型列表响应过大");
+                    output.write(buffer, 0, read);
+                }
+                return output.toByteArray();
+            }
         } catch (BusinessException e) {
             throw e;
         } catch (IOException e) {
@@ -244,9 +249,12 @@ public class ProviderModelDiscoveryService {
         }
     }
 
-    private void drain(InputStream input) {
-        try (input) {
-            input.readNBytes(4096);
+    private void drain(HttpEntity entity) {
+        if (entity == null) {
+            return;
+        }
+        try (InputStream input = entity.getContent()) {
+            if (input != null) input.readNBytes(4096);
         } catch (IOException ignored) {
             // Error bodies are never surfaced or logged: they may contain provider secrets.
         }

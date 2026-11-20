@@ -783,6 +783,7 @@
       "system_session_timeout": "User session timeout (seconds)",
       "ai_enabled": "AI feature master switch",
       "ai_default_provider": "Default AI provider",
+      "ai_model_outbound_allowlist": "Model-only outbound allowlist (comma-separated CIDRs; empty by default; add private ranges explicitly for internal models)",
       "ai_openai_api_key": "OpenAI API Key (encrypted)",
       "ai_openai_model": "OpenAI default model",
       "ai_openai_base_url": "OpenAI API endpoint",

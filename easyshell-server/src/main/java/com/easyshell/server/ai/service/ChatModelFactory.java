@@ -18,13 +18,14 @@ import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.lang.Nullable;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.reactive.function.client.WebClient;
 
+import java.net.InetAddress;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
@@ -38,18 +39,23 @@ public class ChatModelFactory {
     private final AgenticConfigService agenticConfigService;
     private final CopilotAuthService copilotAuthService;
     private final ProviderConnectionService providerConnections;
+    private final ModelOutboundPolicy modelOutboundPolicy;
 
     @org.springframework.beans.factory.annotation.Autowired
     public ChatModelFactory(SystemConfigRepository systemConfigRepository,
                             CryptoUtils cryptoUtils,
                             AgenticConfigService agenticConfigService,
                             @Lazy CopilotAuthService copilotAuthService,
-                            ProviderConnectionService providerConnections) {
+                            ProviderConnectionService providerConnections,
+                            ModelOutboundPolicy modelOutboundPolicy) {
         this.systemConfigRepository = systemConfigRepository;
         this.cryptoUtils = cryptoUtils;
         this.agenticConfigService = agenticConfigService;
         this.copilotAuthService = copilotAuthService;
         this.providerConnections = providerConnections;
+        this.modelOutboundPolicy = modelOutboundPolicy == null
+                ? new ModelOutboundPolicy(() -> "", InetAddress::getAllByName, null)
+                : modelOutboundPolicy;
     }
 
     /** Compatibility constructor for isolated tests and legacy tooling. */
@@ -57,7 +63,7 @@ public class ChatModelFactory {
                             CryptoUtils cryptoUtils,
                             AgenticConfigService agenticConfigService,
                             @Lazy CopilotAuthService copilotAuthService) {
-        this(systemConfigRepository, cryptoUtils, agenticConfigService, copilotAuthService, null);
+        this(systemConfigRepository, cryptoUtils, agenticConfigService, copilotAuthService, null, null);
     }
 
     private final Map<String, ChatModel> modelCache = new ConcurrentHashMap<>();
@@ -221,10 +227,12 @@ public class ChatModelFactory {
             resolvedTemperature = Math.min(1.0, Math.max(0.0, resolvedTemperature));
             String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
                     ? "https://api.anthropic.com" : connection.baseUrl();
+            modelOutboundPolicy.assertAllowed(baseUrl);
             var api = AnthropicApi.builder()
                     .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
                     .baseUrl(baseUrl)
                     .restClientBuilder(restClientWithTimeout())
+                    .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                     .build();
             return new AiCallAdmission(systemConfigRepository).guard(
                     AnthropicChatModel.builder()
@@ -238,9 +246,14 @@ public class ChatModelFactory {
         if ("OLLAMA".equals(connection.protocol())) {
             String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
                     ? "http://localhost:11434" : connection.baseUrl();
+            modelOutboundPolicy.assertAllowed(baseUrl);
             return new AiCallAdmission(systemConfigRepository).guard(
                     OllamaChatModel.builder()
-                            .ollamaApi(OllamaApi.builder().baseUrl(baseUrl).build())
+                            .ollamaApi(OllamaApi.builder()
+                                    .baseUrl(baseUrl)
+                                    .restClientBuilder(restClientWithTimeout())
+                                    .webClientBuilder(modelOutboundPolicy.webClientBuilder())
+                                    .build())
                             .defaultOptions(OllamaChatOptions.builder()
                                     .model(connection.modelId())
                                     .temperature(resolvedTemperature).topP(topP).numPredict(maxTokens)
@@ -252,10 +265,12 @@ public class ChatModelFactory {
                 : "https://api.openai.com";
         String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
                 ? defaultBase : connection.baseUrl();
+        modelOutboundPolicy.assertAllowed(baseUrl);
         var api = OpenAiApi.builder()
                 .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
                 .baseUrl(baseUrl)
                 .restClientBuilder(restClientWithTimeout())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
         return new AiCallAdmission(systemConfigRepository).guard(
                 OpenAiChatModel.builder()
@@ -277,11 +292,13 @@ public class ChatModelFactory {
         String apiKey = decryptConfig("ai.openai.api-key");
         String baseUrl = getConfigValue("ai.openai.base-url", "https://api.openai.com");
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.openai.model", defaultModel("openai"));
+        modelOutboundPolicy.assertAllowed(baseUrl);
 
         var api = OpenAiApi.builder()
                 .apiKey(apiKey)
                 .baseUrl(baseUrl)
                 .restClientBuilder(restClientWithTimeout())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
 
         return OpenAiChatModel.builder()
@@ -297,9 +314,14 @@ public class ChatModelFactory {
         var options = resolveOptions("anthropic", temperature);
         String apiKey = decryptConfig("ai.anthropic.api-key");
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.anthropic.model", defaultModel("anthropic"));
+        String baseUrl = AnthropicApi.DEFAULT_BASE_URL;
+        modelOutboundPolicy.assertAllowed(baseUrl);
 
         var api = AnthropicApi.builder()
                 .apiKey(apiKey)
+                .baseUrl(baseUrl)
+                .restClientBuilder(restClientWithTimeout())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
 
         return AnthropicChatModel.builder()
@@ -315,9 +337,12 @@ public class ChatModelFactory {
         var options = resolveOptions("ollama", temperature);
         String baseUrl = getConfigValue("ai.ollama.base-url", "http://localhost:11434");
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.ollama.model", defaultModel("ollama"));
+        modelOutboundPolicy.assertAllowed(baseUrl);
 
         var api = OllamaApi.builder()
                 .baseUrl(baseUrl)
+                .restClientBuilder(restClientWithTimeout())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
 
         return OllamaChatModel.builder()
@@ -335,11 +360,13 @@ public class ChatModelFactory {
         String baseUrl = getConfigValue("ai.gemini.base-url",
                 "https://generativelanguage.googleapis.com/v1beta/openai/");
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.gemini.model", defaultModel("gemini"));
+        modelOutboundPolicy.assertAllowed(baseUrl);
 
         var api = OpenAiApi.builder()
                 .apiKey(apiKey)
                 .baseUrl(baseUrl)
                 .restClientBuilder(restClientWithTimeout())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
 
         return OpenAiChatModel.builder()
@@ -357,6 +384,7 @@ public class ChatModelFactory {
         String bearerToken = copilotAuthService.getCopilotBearerToken();
         String baseUrl = copilotAuthService.getCopilotApiBaseUrl();
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.github-copilot.model", defaultModel("github-copilot"));
+        modelOutboundPolicy.assertAllowed(baseUrl);
 
         if (requiresResponsesApi(model)) {
             log.info("Using Copilot Responses API (/responses) for model: {}", model);
@@ -370,6 +398,7 @@ public class ChatModelFactory {
                 .completionsPath("/chat/completions")
                 .headers(copilotHeaders())
                 .restClientBuilder(restClientWithTimeout())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
 
         return OpenAiChatModel.builder()
@@ -495,14 +524,24 @@ public class ChatModelFactory {
     }
 
     /**
-     * Create a RestClient.Builder with configured connect and read timeouts.
-     * LLM API calls can take 30-120s; default Reactor Netty timeout (~10s) is too short.
+     * Create a RestClient.Builder with the model outbound policy's pinned DNS resolver and
+     * configured connect/read timeouts. LLM API calls can take 30-120s.
      */
     private RestClient.Builder restClientWithTimeout() {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(30));
-        factory.setReadTimeout(Duration.ofSeconds(180));
-        return RestClient.builder().requestFactory(factory);
+        return modelOutboundPolicy.restClientBuilder();
+    }
+
+    /** Used by the AI config connection test, which builds a one-off model. */
+    public void validateModelEndpoint(String baseUrl) {
+        modelOutboundPolicy.assertAllowed(baseUrl);
+    }
+
+    public RestClient.Builder modelRestClientBuilder() {
+        return modelOutboundPolicy.restClientBuilder();
+    }
+
+    public WebClient.Builder modelWebClientBuilder() {
+        return modelOutboundPolicy.webClientBuilder();
     }
 
     /**

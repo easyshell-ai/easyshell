@@ -782,6 +782,7 @@
       "system_session_timeout": "用户会话超时时间（秒）",
       "ai_enabled": "AI 功能总开关",
       "ai_default_provider": "默认 AI 供应商",
+      "ai_model_outbound_allowlist": "模型连接专用出站允许名单（CIDR，逗号分隔；默认空，内网模型需显式加入）",
       "ai_openai_api_key": "OpenAI API Key（加密存储）",
       "ai_openai_model": "OpenAI 默认模型",
       "ai_openai_base_url": "OpenAI API 端点",

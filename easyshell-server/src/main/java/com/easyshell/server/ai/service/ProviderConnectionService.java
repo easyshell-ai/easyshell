@@ -43,6 +43,7 @@ public class ProviderConnectionService {
     private final SystemConfigRepository systemConfigRepository;
     private final CryptoUtils cryptoUtils;
     private final ObjectMapper json;
+    private final ModelOutboundPolicy modelOutboundPolicy;
     private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -586,12 +587,17 @@ public class ProviderConnectionService {
     }
 
     private String validateBaseUrl(String baseUrl, String protocol) {
+        String value;
         if (baseUrl == null || baseUrl.isBlank()) {
-            return "OLLAMA".equals(protocol) ? "http://localhost:11434"
+            value = "OLLAMA".equals(protocol) ? "http://localhost:11434"
                     : "GEMINI_COMPATIBLE".equals(protocol) ? "https://generativelanguage.googleapis.com/v1beta/openai"
                     : "ANTHROPIC_MESSAGES".equals(protocol) ? "https://api.anthropic.com" : null;
+        } else {
+            value = baseUrl.trim();
         }
-        String value = baseUrl.trim();
+        if (value == null) {
+            return null;
+        }
         URI uri;
         try {
             uri = URI.create(value);
@@ -601,6 +607,9 @@ public class ProviderConnectionService {
         if (!Set.of("http", "https").contains(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
             throw new BusinessException(400, "连接地址必须是 HTTP(S) URL 且不能包含用户信息");
         }
+        // Saved connection targets obey the same model-only policy; the web-fetch policy is
+        // untouched and the allowlist defaults to empty.
+        modelOutboundPolicy.assertAllowed(uri);
         return value;
     }
 

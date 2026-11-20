@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.util.CryptoUtils;
@@ -11,13 +12,16 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -29,13 +33,14 @@ class ProviderConnectionServiceTest {
     @Mock private ProviderModelDiscoveryService discovery;
     @Mock private SystemConfigRepository systemConfigRepository;
     @Mock private CryptoUtils cryptoUtils;
+    @Mock private ModelOutboundPolicy modelOutboundPolicy;
 
     private ProviderConnectionService service;
 
     @BeforeEach
     void setUp() {
         service = new ProviderConnectionService(repository, discovery, systemConfigRepository,
-                cryptoUtils, new ObjectMapper());
+                cryptoUtils, new ObjectMapper(), modelOutboundPolicy);
     }
 
     @Test
@@ -108,6 +113,16 @@ class ProviderConnectionServiceTest {
         service.requireProviderReference("conn_a", "model-a");
         assertThatThrownBy(() -> service.requireProviderReference("conn_a", "other"))
                 .hasMessageContaining("目录");
+    }
+
+    @Test
+    void privateModelEndpointIsRejectedBeforeDiscovery() {
+        doThrow(new BusinessException(400, "blocked by model outbound policy"))
+                .when(modelOutboundPolicy).assertAllowed(any(URI.class));
+
+        assertThatThrownBy(() -> service.preview("OLLAMA", "http://127.0.0.1:11434", ""))
+                .hasMessageContaining("blocked by model outbound policy");
+        verifyNoInteractions(discovery);
     }
 
     @Test

@@ -420,7 +420,13 @@ public class AiConfigController {
             case "openai" -> {
                 String baseUrl = testValue(request.getBaseUrl(), "ai.openai.base-url", "https://api.openai.com");
                 String model = testValue(request.getModel(), "ai.openai.model", "gpt-4o");
-                var api = OpenAiApi.builder().apiKey(apiKey).baseUrl(baseUrl).build();
+                chatModelFactory.validateModelEndpoint(baseUrl);
+                var api = OpenAiApi.builder()
+                        .apiKey(apiKey)
+                        .baseUrl(baseUrl)
+                        .restClientBuilder(chatModelFactory.modelRestClientBuilder())
+                        .webClientBuilder(chatModelFactory.modelWebClientBuilder())
+                        .build();
                 yield OpenAiChatModel.builder()
                         .openAiApi(api)
                         .defaultOptions(OpenAiChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens()).build())
@@ -428,7 +434,14 @@ public class AiConfigController {
             }
             case "anthropic" -> {
                 String model = testValue(request.getModel(), "ai.anthropic.model", "claude-sonnet-4-20250514");
-                var api = AnthropicApi.builder().apiKey(apiKey).build();
+                String baseUrl = AnthropicApi.DEFAULT_BASE_URL;
+                chatModelFactory.validateModelEndpoint(baseUrl);
+                var api = AnthropicApi.builder()
+                        .apiKey(apiKey)
+                        .baseUrl(baseUrl)
+                        .restClientBuilder(chatModelFactory.modelRestClientBuilder())
+                        .webClientBuilder(chatModelFactory.modelWebClientBuilder())
+                        .build();
                 yield AnthropicChatModel.builder()
                         .anthropicApi(api)
                         .defaultOptions(AnthropicChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens()).build())
@@ -437,7 +450,12 @@ public class AiConfigController {
             case "ollama" -> {
                 String baseUrl = testValue(request.getBaseUrl(), "ai.ollama.base-url", "http://localhost:11434");
                 String model = testValue(request.getModel(), "ai.ollama.model", "llama3");
-                var api = OllamaApi.builder().baseUrl(baseUrl).build();
+                chatModelFactory.validateModelEndpoint(baseUrl);
+                var api = OllamaApi.builder()
+                        .baseUrl(baseUrl)
+                        .restClientBuilder(chatModelFactory.modelRestClientBuilder())
+                        .webClientBuilder(chatModelFactory.modelWebClientBuilder())
+                        .build();
                 yield OllamaChatModel.builder()
                         .ollamaApi(api)
                         .defaultOptions(OllamaChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).numPredict(options.maxTokens()).build())
@@ -446,7 +464,13 @@ public class AiConfigController {
             case "gemini" -> {
                 String baseUrl = testValue(request.getBaseUrl(), "ai.gemini.base-url", "https://generativelanguage.googleapis.com/v1beta/openai/");
                 String model = testValue(request.getModel(), "ai.gemini.model", "gemini-2.0-flash");
-                var api = OpenAiApi.builder().apiKey(apiKey).baseUrl(baseUrl).build();
+                chatModelFactory.validateModelEndpoint(baseUrl);
+                var api = OpenAiApi.builder()
+                        .apiKey(apiKey)
+                        .baseUrl(baseUrl)
+                        .restClientBuilder(chatModelFactory.modelRestClientBuilder())
+                        .webClientBuilder(chatModelFactory.modelWebClientBuilder())
+                        .build();
                 yield OpenAiChatModel.builder()
                         .openAiApi(api)
                         .defaultOptions(OpenAiChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens()).build())
@@ -456,6 +480,7 @@ public class AiConfigController {
                 String bearerToken = copilotAuthService.getCopilotBearerToken();
                 String baseUrl = copilotAuthService.getCopilotApiBaseUrl();
                 String model = testValue(request.getModel(), "ai.github-copilot.model", "gpt-4o");
+                chatModelFactory.validateModelEndpoint(baseUrl);
                 if (ChatModelFactory.requiresResponsesApi(model)) {
                     yield new com.easyshell.server.ai.service.CopilotResponsesChatModel(baseUrl, bearerToken, model, options.maxTokens());
                 }
@@ -464,7 +489,14 @@ public class AiConfigController {
                 copilotHeaders.add("Editor-Plugin-Version", "copilot.vim/1.16.0");
                 copilotHeaders.add("Copilot-Integration-Id", "vscode-chat");
                 copilotHeaders.add("User-Agent", "EasyShell/1.2.0");
-                var api = OpenAiApi.builder().apiKey(bearerToken).baseUrl(baseUrl).completionsPath("/chat/completions").headers(copilotHeaders).build();
+                var api = OpenAiApi.builder()
+                        .apiKey(bearerToken)
+                        .baseUrl(baseUrl)
+                        .completionsPath("/chat/completions")
+                        .headers(copilotHeaders)
+                        .restClientBuilder(chatModelFactory.modelRestClientBuilder())
+                        .webClientBuilder(chatModelFactory.modelWebClientBuilder())
+                        .build();
                 yield OpenAiChatModel.builder()
                         .openAiApi(api)
                         .defaultOptions(ChatModelFactory.copilotOptions(model, options))

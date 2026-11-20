@@ -1,15 +1,19 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.tool.web.OutboundAddressPolicy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @DisplayName("Provider model discovery URLs")
 class ProviderModelDiscoveryServiceTest {
@@ -66,7 +70,8 @@ class ProviderModelDiscoveryServiceTest {
         });
         server.start();
         try {
-            var service = new ProviderModelDiscoveryService(null, null, new ObjectMapper(), null);
+            var service = new ProviderModelDiscoveryService(null, null, new ObjectMapper(), null,
+                    policy("127.0.0.1/32"));
             var models = service.discover(new ProviderModelDiscoveryService.ConnectionSpec(
                     "OPENAI_CHAT_COMPATIBLE", "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
                     "expected-key"));
@@ -79,23 +84,30 @@ class ProviderModelDiscoveryServiceTest {
     }
 
     @Test
-    void unauthorizedDiscoveryFailsWithStatusCodeOnly() throws Exception {
+    void privateDiscoveryIsDeniedBeforeConnectingByDefault() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", exchange -> {
-            byte[] bytes = "provider-secret-body".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(401, bytes.length);
+            requests.incrementAndGet();
+            byte[] bytes = "{\"data\":[]}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
             try (var out = exchange.getResponseBody()) { out.write(bytes); }
         });
         server.start();
         try {
-            var service = new ProviderModelDiscoveryService(null, null, new ObjectMapper(), null);
+            var service = new ProviderModelDiscoveryService(null, null, new ObjectMapper(), null, policy(""));
             assertThatThrownBy(() -> service.discover(new ProviderModelDiscoveryService.ConnectionSpec(
                     "OPENAI_CHAT_COMPATIBLE", "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
-                    "wrong-key")))
-                    .hasMessageContaining("HTTP 401")
-                    .hasMessageNotContaining("provider-secret-body");
+                    "key")))
+                    .hasMessageContaining(ModelOutboundPolicy.ALLOWLIST_KEY);
+            assertEquals(0, requests.get());
         } finally {
             server.stop(0);
         }
+    }
+
+    private static ModelOutboundPolicy policy(String allowlist) {
+        return new ModelOutboundPolicy(() -> allowlist, InetAddress::getAllByName,
+                new OutboundAddressPolicy());
     }
 }

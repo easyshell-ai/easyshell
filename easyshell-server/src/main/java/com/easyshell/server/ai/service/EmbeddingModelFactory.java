@@ -35,6 +35,7 @@ public class EmbeddingModelFactory {
     private final CryptoUtils cryptoUtils;
     private final AgenticConfigService agenticConfigService;
     private final ProviderConnectionService providerConnections;
+    private final ModelOutboundPolicy modelOutboundPolicy;
 
     private final Map<String, EmbeddingModel> modelCache = new ConcurrentHashMap<>();
 
@@ -82,8 +83,13 @@ public class EmbeddingModelFactory {
             case "OLLAMA" -> {
                 String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
                         ? "http://localhost:11434" : connection.baseUrl();
+                modelOutboundPolicy.assertAllowed(baseUrl);
                 yield OllamaEmbeddingModel.builder()
-                        .ollamaApi(OllamaApi.builder().baseUrl(baseUrl).build())
+                        .ollamaApi(OllamaApi.builder()
+                                .baseUrl(baseUrl)
+                                .restClientBuilder(modelOutboundPolicy.restClientBuilder())
+                                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
+                                .build())
                         .defaultOptions(OllamaEmbeddingOptions.builder().model(model).build())
                         .build();
             }
@@ -93,9 +99,12 @@ public class EmbeddingModelFactory {
                         : "https://api.openai.com";
                 String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
                         ? defaultBase : connection.baseUrl();
+                modelOutboundPolicy.assertAllowed(baseUrl);
                 var api = OpenAiApi.builder()
                         .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
                         .baseUrl(baseUrl)
+                        .restClientBuilder(modelOutboundPolicy.restClientBuilder())
+                        .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                         .build();
                 yield new OpenAiEmbeddingModel(api, MetadataMode.EMBED,
                         OpenAiEmbeddingOptions.builder().model(model).build(),
@@ -120,10 +129,13 @@ public class EmbeddingModelFactory {
     private OpenAiEmbeddingModel createOpenAiEmbeddingModel(String model) {
         String apiKey = decryptConfig("ai.openai.api-key");
         String baseUrl = getConfigValue("ai.openai.base-url", "https://api.openai.com");
+        modelOutboundPolicy.assertAllowed(baseUrl);
 
         var api = OpenAiApi.builder()
                 .apiKey(apiKey)
                 .baseUrl(baseUrl)
+                .restClientBuilder(modelOutboundPolicy.restClientBuilder())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
 
         return new OpenAiEmbeddingModel(
@@ -142,10 +154,13 @@ public class EmbeddingModelFactory {
     private OpenAiEmbeddingModel createDashScopeEmbeddingModel(String model) {
         String apiKey = decryptConfig("ai.openai.api-key");
         String baseUrl = getConfigValue("ai.openai.base-url", "https://dashscope.aliyuncs.com/compatible-mode/");
+        modelOutboundPolicy.assertAllowed(baseUrl);
 
         var api = OpenAiApi.builder()
                 .apiKey(apiKey)
                 .baseUrl(baseUrl)
+                .restClientBuilder(modelOutboundPolicy.restClientBuilder())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
 
         return new OpenAiEmbeddingModel(
@@ -159,9 +174,12 @@ public class EmbeddingModelFactory {
 
     private OllamaEmbeddingModel createOllamaEmbeddingModel(String model) {
         String baseUrl = getConfigValue("ai.ollama.base-url", "http://localhost:11434");
+        modelOutboundPolicy.assertAllowed(baseUrl);
 
         var api = OllamaApi.builder()
                 .baseUrl(baseUrl)
+                .restClientBuilder(modelOutboundPolicy.restClientBuilder())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
 
         return OllamaEmbeddingModel.builder()
@@ -179,10 +197,13 @@ public class EmbeddingModelFactory {
         String apiKey = decryptConfig("ai.gemini.api-key");
         String baseUrl = getConfigValue("ai.gemini.base-url",
                 "https://generativelanguage.googleapis.com/v1beta/openai/");
+        modelOutboundPolicy.assertAllowed(baseUrl);
 
         var api = OpenAiApi.builder()
                 .apiKey(apiKey)
                 .baseUrl(baseUrl)
+                .restClientBuilder(modelOutboundPolicy.restClientBuilder())
+                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                 .build();
 
         return new OpenAiEmbeddingModel(

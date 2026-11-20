@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.config.AgenticConfigService;
+import com.easyshell.server.ai.tool.web.OutboundAddressPolicy;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
@@ -11,7 +12,9 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.prompt.Prompt;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Optional;
@@ -38,6 +41,41 @@ class ChatModelSettingsWireTest {
                 assertThrows(BusinessException.class, () -> retained.call(new Prompt("blocked synthetic")));
                 assertThrows(BusinessException.class, delayed::blockLast);
             }
+        }
+    }
+
+    @Test void loopbackModelEndpointRequiresExplicitAllowlist() {
+        var values = new ConcurrentHashMap<String, String>();
+        values.put("ai.enabled", "true");
+        values.put("ai.ollama.base-url", "http://127.0.0.1:11434");
+        values.put("ai.ollama.model", "fixture-model");
+        values.put("ai.model-outbound.allowlist", "");
+
+        var factory = factory(values);
+        var error = assertThrows(BusinessException.class, () -> factory.getChatModel("ollama"));
+        assertTrue(error.getMessage().contains(ModelOutboundPolicy.ALLOWLIST_KEY));
+    }
+
+    @Test void allowlistedLoopbackModelEndpointIsConstructed() {
+        var values = new ConcurrentHashMap<String, String>();
+        values.put("ai.enabled", "true");
+        values.put("ai.ollama.base-url", "http://127.0.0.1:11434");
+        values.put("ai.ollama.model", "fixture-model");
+        values.put("ai.model-outbound.allowlist", "127.0.0.1/32");
+
+        var factory = factory(values);
+        assertNotNull(factory.getChatModel("ollama"));
+    }
+
+    @Test void publicProviderDefaultsDoNotNeedAnAllowlist() {
+        for (String provider : java.util.List.of("openai", "anthropic", "gemini")) {
+            var values = new ConcurrentHashMap<String, String>();
+            values.put("ai.enabled", "true");
+            values.put("ai." + provider + ".api-key", "synthetic-ciphertext");
+            values.put("ai.model-outbound.allowlist", "");
+
+            var factory = factory(values);
+            assertNotNull(factory.getChatModel(provider), provider + " public default must remain usable");
         }
     }
 
@@ -139,6 +177,7 @@ class ChatModelSettingsWireTest {
     }
 
     static ChatModelFactory factory(Map<String, String> values) {
+        values.putIfAbsent(ModelOutboundPolicy.ALLOWLIST_KEY, "127.0.0.1/32");
         var repository = mock(SystemConfigRepository.class);
         when(repository.findByConfigKey(anyString())).thenAnswer(invocation -> {
             String value = values.get(invocation.getArgument(0));
@@ -150,6 +189,18 @@ class ChatModelSettingsWireTest {
         var copilot = mock(CopilotAuthService.class);
         when(copilot.getCopilotBearerToken()).thenReturn("synthetic-copilot-token");
         when(copilot.getCopilotApiBaseUrl()).thenReturn("http://127.0.0.1:1");
-        return new ChatModelFactory(repository, crypto, mock(AgenticConfigService.class), copilot);
+        var policy = new ModelOutboundPolicy(
+                () -> values.getOrDefault(ModelOutboundPolicy.ALLOWLIST_KEY, ""),
+                ChatModelSettingsWireTest::resolveForTest,
+                new OutboundAddressPolicy());
+        return new ChatModelFactory(repository, crypto, mock(AgenticConfigService.class), copilot, null, policy);
+    }
+
+    /** Keeps construction tests offline: public names resolve to a synthetic public address. */
+    private static InetAddress[] resolveForTest(String host) throws UnknownHostException {
+        if ("127.0.0.1".equals(host) || "::1".equals(host) || "localhost".equals(host)) {
+            return InetAddress.getAllByName(host);
+        }
+        return new InetAddress[] {InetAddress.getByName("93.184.216.34")};
     }
 }

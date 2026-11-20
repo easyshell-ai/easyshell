@@ -92,6 +92,17 @@ class SettingsPolicyTest {
         assertThrows(BusinessException.class, () -> SettingCatalog.validate("ai.openai.max-tokens", "1.5"));
     }
 
+    @Test void modelOutboundAllowlistIsValidatedAsCidrList() {
+        SettingCatalog.validate("ai.model-outbound.allowlist", "10.0.0.0/8, 127.0.0.1/32, ::1/128");
+        SettingCatalog.validate("ai.model-outbound.allowlist", "");
+        assertThrows(BusinessException.class,
+                () -> SettingCatalog.validate("ai.model-outbound.allowlist", "10.0.0.0/33"));
+        assertThrows(BusinessException.class,
+                () -> SettingCatalog.validate("ai.model-outbound.allowlist", "not-a-cidr"));
+        assertEquals("advanced", SettingCatalog.definition("ai.model-outbound.allowlist").ownerPage());
+        assertEquals("", SettingCatalog.definition("ai.model-outbound.allowlist").defaultValue());
+    }
+
     @Test void refreshOnlyOccursAfterCommitAndNeverOnRollback() {
         var repository = mock(SystemConfigRepository.class);
         when(repository.save(any())).thenAnswer(i -> i.getArgument(0));

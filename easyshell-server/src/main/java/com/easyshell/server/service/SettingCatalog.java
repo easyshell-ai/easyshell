@@ -1,6 +1,7 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.ai.service.ModelOutboundPolicy;
 import com.easyshell.server.model.vo.SettingDefinitionVO;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -32,6 +33,8 @@ public final class SettingCatalog {
         readOnly("system.session.timeout", "integer", "3600", "No consumer; JWT expiry is deployment configuration", "NOT_APPLIED");
         live("ai.enabled", "boolean", null, null, List.of(), "Chat and embedding call admission", "NEXT_CALL_OR_SUBSCRIPTION", "GENERIC", "AI_CONFIG");
         live("ai.default.provider", "enum", null, null, sorted(PROVIDERS), "ChatModelFactory", "NEXT_MODEL_RESOLUTION", "GENERIC", "AI_CONFIG");
+        live(ModelOutboundPolicy.ALLOWLIST_KEY, "string", null, null, List.of(),
+                "ModelOutboundPolicy (private/reserved model endpoints only)", "NEXT_MODEL_RESOLUTION", "GENERIC");
         for (String provider : sorted(PROVIDERS)) {
             String prefix = "ai." + provider + ".";
             live(prefix + "model", "string", null, null, List.of(), "ChatModelFactory", "NEXT_MODEL_RESOLUTION_AFTER_COMMIT", "GENERIC", "AI_CONFIG");
@@ -219,6 +222,15 @@ public final class SettingCatalog {
                     var array = JSON.readTree(value);
                     if (!array.isArray()) fail(key, "must be a JSON string array");
                     for (var item : array) if (!item.isTextual()) fail(key, "must be a JSON string array");
+                }
+                case "string" -> {
+                    if (ModelOutboundPolicy.ALLOWLIST_KEY.equals(d.key())) {
+                        try {
+                            ModelOutboundPolicy.validateAllowlist(value);
+                        } catch (IllegalArgumentException invalid) {
+                            fail(key, invalid.getMessage());
+                        }
+                    }
                 }
                 case "cron" -> org.springframework.scheduling.support.CronExpression.parse(value);
                 default -> { }

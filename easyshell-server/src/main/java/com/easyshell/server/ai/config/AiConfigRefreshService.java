@@ -25,6 +25,7 @@ public class AiConfigRefreshService {
             "ai.gemini.",
             "ai.github-copilot.",
             "ai.default.",
+            "ai.model-outbound.",
             "ai.memory.embedding",
             "ai.model-defaults."
     );
