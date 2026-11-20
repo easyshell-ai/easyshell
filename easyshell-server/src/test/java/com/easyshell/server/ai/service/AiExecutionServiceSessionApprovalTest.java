@@ -51,4 +51,17 @@ class AiExecutionServiceSessionApprovalTest {
         assertThat(service.getPendingApprovalsForSession("missing")).isEmpty();
         assertThat(service.getPendingApprovalsForSession(null)).isEmpty();
     }
+
+    @Test void treeApprovalsMatchEverySessionInTheScope() {
+        when(tasks.findByApprovalStatusInOrderByCreatedAtDesc(List.of("pending", "expired"))).thenReturn(List.of(
+                task("root", "chat_1", false), task("child", "child_1", false), task("other", "chat_2", false)));
+
+        var result = service.getPendingApprovalsForSessions(List.of("chat_1", "child_1"));
+
+        assertThat(result).extracting(com.easyshell.server.ai.model.vo.PendingApprovalVO::id)
+                .containsExactly("root", "child");
+        assertThat(result).extracting(com.easyshell.server.ai.model.vo.PendingApprovalVO::sessionId)
+                .containsExactly("chat_1", "child_1");
+        assertThat(service.getPendingApprovalsForSessions(List.of())).isEmpty();
+    }
 }

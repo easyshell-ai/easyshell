@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -111,29 +112,55 @@ public class AiExecutionService {
     /** Session-scoped pending/expired approvals, derived from the frozen dispatch provenance. */
     public List<com.easyshell.server.ai.model.vo.PendingApprovalVO> getPendingApprovalsForSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) return List.of();
+        return approvalCandidates(Set.of(sessionId)).stream()
+                .map(candidate -> approvalView(candidate.task(), sessionId))
+                .toList();
+    }
+
+    /** Pending/expired approvals for a session tree, resolved once from the frozen provenance. */
+    public List<com.easyshell.server.ai.model.vo.PendingApprovalVO> getPendingApprovalsForSessions(
+            java.util.Collection<String> sessionIds) {
+        if (sessionIds == null || sessionIds.isEmpty()) return List.of();
+        return approvalCandidates(sessionIds).stream()
+                .map(candidate -> approvalView(candidate.task(), candidate.sessionId()))
+                .toList();
+    }
+
+    private record ApprovalCandidate(Task task, String sessionId) {}
+
+    private List<ApprovalCandidate> approvalCandidates(java.util.Collection<String> sessionIds) {
+        var scope = new java.util.HashSet<>(sessionIds);
+        if (scope.isEmpty()) return List.of();
         var cutoff = java.time.LocalDateTime.now().minusMinutes(15);
-        return taskRepository.findByApprovalStatusInOrderByCreatedAtDesc(List.of("pending", "expired")).stream()
-                .filter(task -> !"expired".equals(task.getApprovalStatus())
-                        || task.getCreatedAt() == null || task.getCreatedAt().isAfter(cutoff))
-                .filter(task -> {
-                    try {
-                        var provenance = provenanceCodec.decode(task.getProvenanceJson());
-                        return sessionId.equals(provenance.sessionId())
-                                || (provenance.source() != null && sessionId.equals(provenance.source().id()));
-                    } catch (RuntimeException invalidOrLegacy) {
-                        return false;
-                    }
-                }).map(task -> {
-                    var confirmation = confirmationSummary(task.getId());
-                    return new com.easyshell.server.ai.model.vo.PendingApprovalVO(
-                            task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
-                            task.getCreatedAt() == null ? null : task.getCreatedAt().toString(), sessionId,
-                            confirmation == null ? null : confirmation.id(),
-                            confirmation == null ? task.getApprovalStatus() : confirmation.status(),
-                            confirmation == null || confirmation.expiresAt() == null ? null : confirmation.expiresAt().toString(),
-                            confirmation != null && confirmation.confirmable(),
-                            confirmation == null ? null : confirmation.dispatchedTaskId());
-                }).toList();
+        var result = new java.util.ArrayList<ApprovalCandidate>();
+        for (Task task : taskRepository.findByApprovalStatusInOrderByCreatedAtDesc(List.of("pending", "expired"))) {
+            if ("expired".equals(task.getApprovalStatus()) && task.getCreatedAt() != null
+                    && !task.getCreatedAt().isAfter(cutoff)) continue;
+            try {
+                var provenance = provenanceCodec.decode(task.getProvenanceJson());
+                String matched = provenance.sessionId();
+                if (matched == null || !scope.contains(matched)) {
+                    matched = provenance.source() == null ? null : provenance.source().id();
+                    if (matched == null || !scope.contains(matched)) continue;
+                }
+                result.add(new ApprovalCandidate(task, matched));
+            } catch (RuntimeException invalidOrLegacy) {
+                // Invalid or legacy provenance never authorizes an approval projection.
+            }
+        }
+        return result;
+    }
+
+    private com.easyshell.server.ai.model.vo.PendingApprovalVO approvalView(Task task, String sessionId) {
+        var confirmation = confirmationSummary(task.getId());
+        return new com.easyshell.server.ai.model.vo.PendingApprovalVO(
+                task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
+                task.getCreatedAt() == null ? null : task.getCreatedAt().toString(), sessionId,
+                confirmation == null ? null : confirmation.id(),
+                confirmation == null ? task.getApprovalStatus() : confirmation.status(),
+                confirmation == null || confirmation.expiresAt() == null ? null : confirmation.expiresAt().toString(),
+                confirmation != null && confirmation.confirmable(),
+                confirmation == null ? null : confirmation.dispatchedTaskId());
     }
 
     private com.easyshell.server.model.vo.TaskDetailVO.Confirmation confirmationSummary(String taskId) {

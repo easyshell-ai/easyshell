@@ -10,6 +10,7 @@ import com.easyshell.server.ai.orchestrator.PlanConfirmationManager;
 import com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.AiChatService;
+import com.easyshell.server.ai.service.AiChatSnapshotService;
 import com.easyshell.server.ai.service.AiChatSubmissionService;
 import com.easyshell.server.ai.service.AiExecutionService;
 import com.easyshell.server.common.result.R;
@@ -41,6 +42,7 @@ public class AiChatController {
     private final PlatformOperationConfirmationManager platformOperationConfirmationManager;
     private final AiIterationMessageRepository aiIterationMessageRepository;
     private final AiChatSubmissionService aiChatSubmissionService;
+    private final AiChatSnapshotService aiChatSnapshotService;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.easyshell.server.ai.service.AiChatContinuationService continuations;
@@ -52,19 +54,29 @@ public class AiChatController {
     public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService,
                             PlanConfirmationManager planConfirmationManager,
                             PlatformOperationConfirmationManager platformOperationConfirmationManager,
-                            AiIterationMessageRepository iterations, AiChatSubmissionService submissions) {
+                            AiIterationMessageRepository iterations, AiChatSubmissionService submissions,
+                            AiChatSnapshotService aiChatSnapshotService) {
         this.aiChatService = aiChatService;
         this.aiExecutionService = aiExecutionService;
         this.planConfirmationManager = planConfirmationManager;
         this.platformOperationConfirmationManager = platformOperationConfirmationManager;
         this.aiIterationMessageRepository = iterations;
         this.aiChatSubmissionService = submissions;
+        this.aiChatSnapshotService = aiChatSnapshotService;
+    }
+
+    public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService,
+                            PlanConfirmationManager planConfirmationManager,
+                            PlatformOperationConfirmationManager platformOperationConfirmationManager,
+                            AiIterationMessageRepository iterations, AiChatSubmissionService submissions) {
+        this(aiChatService, aiExecutionService, planConfirmationManager, platformOperationConfirmationManager,
+                iterations, submissions, null);
     }
 
     public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService, PlanConfirmationManager planConfirmationManager,
                             AiIterationMessageRepository iterations, AiChatSubmissionService submissions) {
         this(aiChatService, aiExecutionService, planConfirmationManager,
-                new PlatformOperationConfirmationManager(null), iterations, submissions);
+                new PlatformOperationConfirmationManager(null), iterations, submissions, null);
     }
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.core.env.Environment environment = new org.springframework.core.env.StandardEnvironment();
@@ -217,6 +229,16 @@ public class AiChatController {
         Long userId = (Long) auth.getPrincipal();
         aiChatService.requireSessionOwner(sessionId, userId);
         return R.ok(aiExecutionService.getPendingApprovalsForSession(sessionId));
+    }
+
+    /** One polling projection for the chat page: approvals, questions and personal work state. */
+    @GetMapping("/sessions/{sessionId}/snapshot")
+    @PreAuthorize("hasRole('USER')")
+    public R<AiChatSnapshotService.Snapshot> getSessionSnapshot(
+            @PathVariable String sessionId, Authentication auth) {
+        Long userId = (Long) auth.getPrincipal();
+        aiChatService.requireSessionOwner(sessionId, userId);
+        return R.ok(aiChatSnapshotService.snapshot(sessionId, userId));
     }
 
     @PostMapping("/approve/{taskId}")

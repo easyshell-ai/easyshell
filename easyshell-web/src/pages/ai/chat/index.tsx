@@ -13,15 +13,13 @@ import ChatInput from './ChatInput';
 import ProcessModal from './ProcessModal';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { useResourceSessionAdmission } from './useResourceSessionAdmission';
-import { useSessionApprovals } from '../../../hooks/useSessionApprovals';
+import { useChatSnapshot } from '../../../hooks/useChatSnapshot';
 import SessionInfoPanel from './SessionInfoPanel';
 import ProjectKnowledgePanel from './ProjectKnowledgePanel';
 import SessionShellInline from './SessionShellInline';
 import SessionProcessInline from './SessionProcessInline';
 import SessionTodoStrip from './SessionTodoStrip';
 import ChatQuestionsDock from './ChatQuestionsDock';
-import { useChatQuestions } from '../../../hooks/useChatQuestions';
-import { useChatWork } from '../../../hooks/useChatWork';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatTrace } from '../../../api/ai';
@@ -47,10 +45,9 @@ const AiChat: React.FC = () => {
   const routeSessionId = new URLSearchParams(location.search).get('session') || null;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
-  const sessionApprovals = useSessionApprovals(chat.currentSessionId, chat.isStreaming);
-  const chatQuestions = useChatQuestions(chat.currentSessionId, chat.isStreaming);
-  const chatWork = useChatWork();
-  useEffect(() => { if (chat.isStreaming) void chatWork.refresh(); }, [chat.isStreaming, chatWork.refresh]);
+  const chatSnapshot = useChatSnapshot(chat.currentSessionId, chat.isStreaming);
+  const refreshChatSnapshot = chatSnapshot.refresh;
+  useEffect(() => { if (chat.isStreaming) void refreshChatSnapshot(); }, [chat.isStreaming, refreshChatSnapshot]);
   const childAnchorAt = useMemo(() => {
     if (!chat.currentSessionId) return null;
     return chat.sessions.filter(session => session.parentSessionId === chat.currentSessionId
@@ -389,7 +386,7 @@ const AiChat: React.FC = () => {
   };
 
   const selectSessionFromUi = (sessionId: string) => {
-    void chatWork.act(sessionId, 'VIEW');
+    void chatSnapshot.act(sessionId, 'VIEW');
     handleSelectSession(sessionId);
   };
 
@@ -424,10 +421,10 @@ const AiChat: React.FC = () => {
     if (!canUseLegacyActions()) return;
     if (chat.pendingApprovals.some(approval => approval.taskId === taskId)) {
       void chat.handleApprove(taskId);
-      void sessionApprovals.refresh();
+      void chatSnapshot.refresh();
       return;
     }
-    void sessionApprovals.approve(taskId).then(approved => {
+    void chatSnapshot.approve(taskId).then(approved => {
       if (approved) chat.handleContinueAfterApproval();
     });
   };
@@ -435,14 +432,14 @@ const AiChat: React.FC = () => {
     if (!canUseLegacyActions()) return;
     if (chat.pendingApprovals.some(approval => approval.taskId === taskId)) {
       void chat.handleReject(taskId);
-      void sessionApprovals.refresh();
+      void chatSnapshot.refresh();
       return;
     }
-    void sessionApprovals.reject(taskId);
+    void chatSnapshot.reject(taskId);
   };
   const mergedApprovals = [
     ...chat.pendingApprovals,
-    ...sessionApprovals.approvals
+    ...chatSnapshot.approvals
       .filter(approval => !chat.pendingApprovals.some(pending => pending.taskId === approval.id))
       .map(approval => ({ taskId: approval.id, description: approval.name,
         status: approval.approvalStatus === 'expired' || approval.confirmationStatus === 'expired' ? 'expired' as const : 'pending' as const,
@@ -747,8 +744,8 @@ const AiChat: React.FC = () => {
             onNewChat={handleNewChat}
             onDeleteSession={chat.handleDeleteSession}
             onUpdateSession={chat.handleUpdateSession}
-            workStates={chatWork.states}
-            onWorkAction={(id, action) => { void chatWork.act(id, action); }}
+            workStates={chatSnapshot.workStates}
+            onWorkAction={(id, action) => { void chatSnapshot.act(id, action); }}
           />
         </Drawer>
       ) : (
@@ -771,8 +768,8 @@ const AiChat: React.FC = () => {
           onNewChat={handleNewChat}
           onDeleteSession={chat.handleDeleteSession}
           onUpdateSession={chat.handleUpdateSession}
-          workStates={chatWork.states}
-          onWorkAction={(id, action) => { void chatWork.act(id, action); }}
+          workStates={chatSnapshot.workStates}
+          onWorkAction={(id, action) => { void chatSnapshot.act(id, action); }}
         />
         <div className="workspace-resize-handle is-left" role="separator" aria-orientation="vertical"
           aria-label={t('workspace.resizeSidebar', { defaultValue: '调整侧栏宽度' })}
@@ -879,7 +876,7 @@ const AiChat: React.FC = () => {
           streamingSegments={chat.streamingSegments}
           isStreaming={chat.isStreaming}
           pendingApprovals={mergedApprovals}
-          approvalLoading={chat.approvalLoading || sessionApprovals.loading}
+          approvalLoading={chat.approvalLoading || chatSnapshot.loading}
           pendingPlatformOperations={chat.pendingPlatformOperations}
           onPlatformOperation={(...args) => { if (canUseLegacyActions() && !childReadOnly) void chat.handlePlatformOperation(...args); }}
           planConfirmationStatus={chat.planConfirmationStatus}
@@ -887,7 +884,7 @@ const AiChat: React.FC = () => {
           parallelProgress={chat.parallelProgress}
           planConfirmLoading={chat.planConfirmLoading}
           currentSessionId={chat.currentSessionId || ''}
-          questionHistory={chatQuestions.history}
+          questionHistory={chatSnapshot.history}
           messagesEndRef={chat.messagesEndRef}
           userScrolledUp={chat.userScrolledUp}
           onMessagesScroll={chat.handleMessagesScroll}
@@ -913,9 +910,9 @@ const AiChat: React.FC = () => {
           onRejectCheckpoint={(...args) => { if (canUseLegacyActions()) chat.handleRejectCheckpoint(...args); }}
           checkpointLoading={chat.checkpointLoading}
         />
-        <ChatQuestionsDock questions={chatQuestions.questions} currentSessionId={chat.currentSessionId}
-          runEnded={chatQuestions.runEnded}
-          answering={chatQuestions.answering} onDecide={chatQuestions.decide} />
+        <ChatQuestionsDock questions={chatSnapshot.questions} currentSessionId={chat.currentSessionId}
+          runEnded={chatSnapshot.runEnded}
+          answering={chatSnapshot.answering} onDecide={chatSnapshot.decide} />
         {childReadOnly ? <div className="workspace-input" style={{ padding: 16 }}>
           <span>{t('workspace.childReadOnly', { defaultValue: '子 Agent 会话只读，请在主会话中调整任务。' })}</span>
           <Button danger disabled={!chat.isStreaming} onClick={chat.handleStop} style={{ marginInlineStart: 12 }}>
@@ -951,7 +948,7 @@ const AiChat: React.FC = () => {
             <div className="workspace-approval-dock" aria-label={t('workspace.pendingApprovalsTitle', { defaultValue: '待审批' })}>
               {mergedApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval}
                 onApprove={handleApproveTask} onReject={handleRejectTask}
-                loading={chat.approvalLoading || sessionApprovals.loading} />)}
+                loading={chat.approvalLoading || chatSnapshot.loading} />)}
             </div>
           )}
           <ChatInput
@@ -1028,8 +1025,8 @@ const AiChat: React.FC = () => {
           />}
           {rightMode === 'shell' && <SessionShellInline
             sessionId={chat.currentSessionId}
-            approvals={sessionApprovals.approvals}
-            approvalLoading={sessionApprovals.loading}
+            approvals={chatSnapshot.approvals}
+            approvalLoading={chatSnapshot.loading}
             onApprove={handleApproveTask}
             onReject={handleRejectTask}
           />}
