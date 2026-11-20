@@ -8,6 +8,7 @@ The container runtime must kill the PID namespace when this PID 1 exits.
 
 import collections
 import fcntl
+import functools
 import hashlib
 import hmac
 import json
@@ -30,14 +31,40 @@ from socketserver import ThreadingMixIn
 MAX_BODY = 60 * 1024
 MAX_PIPE = 65536
 STARTUP_SECONDS = 15
-COMMAND = (
-    "/opt/java/openjdk/bin/java", "-Xms16m", "-Xmx256m", "-XX:+UseSerialGC",
-    "-XX:+ExitOnOutOfMemoryError", "-XX:ActiveProcessorCount=2",
-    "-Duser.home=/tmp", "-Djava.io.tmpdir=/tmp", "-Dtruffle.UseFallbackRuntime=true",
-    "-Dpolyglot.engine.WarnInterpreterOnly=false",
-    "-Dpolyglot.engine.resourcePath=/opt/code-worker/resources",
-    "-cp", "/opt/code-worker/lib/*", "com.easyshell.codeworker.IsolationWorker",
-)
+TASK_HEAP_MIN_MB = 64
+TASK_HEAP_MAX_MB = 512
+DEFAULT_TASK_HEAP_MB = 256
+
+
+def build_command(heap_mb=DEFAULT_TASK_HEAP_MB):
+    """Fix the child argv; only a bounded per-task heap is deployment-selectable."""
+    if type(heap_mb) is not int or not TASK_HEAP_MIN_MB <= heap_mb <= TASK_HEAP_MAX_MB:
+        raise ValueError("invalid task heap")
+    return (
+        "/opt/java/openjdk/bin/java", "-Xms16m", f"-Xmx{heap_mb}m", "-XX:+UseSerialGC",
+        "-XX:+ExitOnOutOfMemoryError", "-XX:ActiveProcessorCount=2",
+        "-Duser.home=/tmp", "-Djava.io.tmpdir=/tmp", "-Dtruffle.UseFallbackRuntime=true",
+        "-Dpolyglot.engine.WarnInterpreterOnly=false",
+        "-Dpolyglot.engine.resourcePath=/opt/code-worker/resources",
+        "-cp", "/opt/code-worker/lib/*", "com.easyshell.codeworker.IsolationWorker",
+    )
+
+
+COMMAND = build_command()
+
+
+def task_heap_mb(raw=None):
+    """Read the optional per-task heap; invalid limits fail startup, never fall back."""
+    if raw is None:
+        raw = os.environ.get("EASYSHELL_CODE_TASK_HEAP_MB")
+    if raw is None:
+        return DEFAULT_TASK_HEAP_MB
+    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,3}", raw):
+        raise ValueError("invalid task heap")
+    heap = int(raw)
+    if not TASK_HEAP_MIN_MB <= heap <= TASK_HEAP_MAX_MB:
+        raise ValueError("invalid task heap")
+    return heap
 
 
 class ApiError(Exception):
@@ -632,7 +659,7 @@ def main(input):
     )
 
 
-def startup_checks():
+def startup_checks(command=COMMAND):
     if os.getpid() != 1 or os.getuid() == 0 or os.geteuid() == 0:
         raise RuntimeError("nonroot PID 1 required")
     with open("/proc/self/status", encoding="ascii") as stream:
@@ -640,7 +667,7 @@ def startup_checks():
     if (any(int(values[key].strip(), 16) for key in ("CapEff", "CapPrm", "CapInh", "CapBnd"))
             or values["NoNewPrivs"].strip() != "1"):
         raise RuntimeError("capabilities must be dropped and no-new-privileges set")
-    java = subprocess.run([COMMAND[0], "-version"], env={}, capture_output=True, timeout=5, check=True)
+    java = subprocess.run([command[0], "-version"], env={}, capture_output=True, timeout=5, check=True)
     if not re.search(rb'version "21[.\"]', java.stderr):
         raise RuntimeError("Java 21 required")
     with open("/opt/code-worker/resources/easyshell-resource-version.txt", encoding="ascii") as stream:
@@ -653,14 +680,14 @@ def startup_checks():
         listener.listen(4)
         for language, source in runtime_probes(listener.getsockname()[1]):
             result = run_child({"language": language, "source": source, "input": True, "timeoutMs": 5000},
-                               threading.Event())
+                               threading.Event(), command=command)
             if result != {"status": "succeeded", "output": True}:
                 raise RuntimeError("runtime policy probe failed")
         # Graal rejects thread creation at the host boundary; that exception is
         # deliberately normalized by ExecutionCore and cannot be caught in Python.
         result = run_child({"language": "python", "source":
                             "def main(i):\n import threading\n threading.Thread(target=lambda: None).start()\n return True",
-                            "input": True, "timeoutMs": 5000}, threading.Event())
+                            "input": True, "timeoutMs": 5000}, threading.Event(), command=command)
         if result != {"status": "failed", "errorCode": "EXECUTION_FAILED"}:
             raise RuntimeError("thread policy probe failed")
 
@@ -683,12 +710,15 @@ def main():
     os.umask(0o077)
     service = server = None
     try:
+        heap = task_heap_mb()
+        command = build_command(heap)
         token = load_token(os.environ.get("EASYSHELL_SANDBOX_KEY_FILE", "/run/secrets/code-sandbox-key"))
-        startup_checks()
+        startup_checks(command)
         service = Service(os.environ.get("EASYSHELL_CODE_JOURNAL", "/var/lib/easyshell-code/tasks.sqlite"),
                           concurrency=int(os.environ.get("EASYSHELL_SANDBOX_CONCURRENCY", "2")),
                           queue_size=int(os.environ.get("EASYSHELL_SANDBOX_QUEUE", "8")),
-                          capacity=int(os.environ.get("EASYSHELL_CODE_METADATA_CAPACITY", "10000")))
+                          capacity=int(os.environ.get("EASYSHELL_CODE_METADATA_CAPACITY", "10000")),
+                          runner=functools.partial(run_child, command=command))
         server = Server(("0.0.0.0", 8080), service, token,
                         os.environ.get("EASYSHELL_CODE_PRINCIPAL", "easyshell-server"))
         def stop(*_):
