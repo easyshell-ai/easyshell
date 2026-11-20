@@ -21,6 +21,40 @@ public class TextProcessTool {
 
     private static final int REGEX_TIMEOUT_SECONDS = 5;
 
+    private static final java.util.concurrent.ThreadPoolExecutor REGEX_EXECUTOR =
+            new java.util.concurrent.ThreadPoolExecutor(2, 4, 30, TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(32),
+                    runnable -> {
+                        Thread thread = new Thread(runnable, "text-regex-worker");
+                        thread.setDaemon(true);
+                        return thread;
+                    },
+                    new ThreadPoolExecutor.AbortPolicy());
+
+    private static final class RegexTimeoutException extends RuntimeException {
+        RegexTimeoutException() { super("regex timeout"); }
+    }
+
+    /** ReDoS guard: regex engines do not respond to interruption, so fail in charAt instead. */
+    private static final class DeadlineText implements CharSequence {
+        private final CharSequence delegate;
+        private final long deadlineNanos;
+        DeadlineText(CharSequence delegate, long deadlineNanos) {
+            this.delegate = delegate;
+            this.deadlineNanos = deadlineNanos;
+        }
+        private void check() {
+            if (System.nanoTime() > deadlineNanos) throw new RegexTimeoutException();
+        }
+        @Override public int length() { check(); return delegate.length(); }
+        @Override public char charAt(int index) { check(); return delegate.charAt(index); }
+        @Override public CharSequence subSequence(int start, int end) {
+            check();
+            return new DeadlineText(delegate.subSequence(start, end), deadlineNanos);
+        }
+        @Override public String toString() { check(); return delegate.toString(); }
+    }
+
     @Tool(description = "使用正则表达式从文本中提取内容。返回所有匹配项。")
     public String extractByRegex(
             @ToolParam(description = "要搜索的文本") String text,
@@ -32,28 +66,40 @@ public class TextProcessTool {
 
             int effectiveGroup = Math.max(0, group);
 
-            // Execute regex with timeout to prevent ReDoS
-            ExecutorService executor = Executors.newSingleThreadExecutor();
-            Future<String> future = executor.submit(() -> {
-                Pattern pattern = Pattern.compile(regex);
-                Matcher matcher = pattern.matcher(text);
-                List<String> matches = new ArrayList<>();
-                while (matcher.find()) {
-                    if (effectiveGroup <= matcher.groupCount()) {
-                        matches.add(matcher.group(effectiveGroup));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(REGEX_TIMEOUT_SECONDS);
+            Future<String> future;
+            try {
+                future = REGEX_EXECUTOR.submit(() -> {
+                    try {
+                        Pattern pattern = Pattern.compile(regex);
+                        Matcher matcher = pattern.matcher(new DeadlineText(text, deadline));
+                        List<String> matches = new ArrayList<>();
+                        while (matcher.find()) {
+                            if (effectiveGroup <= matcher.groupCount()) {
+                                matches.add(matcher.group(effectiveGroup));
+                            }
+                            if (matches.size() >= 1000) break; // Safety limit
+                        }
+                        return formatMatches(matches);
+                    } catch (StackOverflowError overflow) {
+                        throw new RegexTimeoutException();
                     }
-                    if (matches.size() >= 1000) break; // Safety limit
-                }
-                return formatMatches(matches);
-            });
+                });
+            } catch (java.util.concurrent.RejectedExecutionException busy) {
+                return "正则表达式服务繁忙，请稍后再试。";
+            }
 
             try {
-                return future.get(REGEX_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return future.get(REGEX_TIMEOUT_SECONDS + 1, TimeUnit.SECONDS);
             } catch (TimeoutException e) {
                 future.cancel(true);
                 return "正则表达式执行超时（" + REGEX_TIMEOUT_SECONDS + "秒），可能是表达式过于复杂导致回溯过多。请简化正则表达式。";
-            } finally {
-                executor.shutdownNow();
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof RegexTimeoutException) {
+                    return "正则表达式执行超时（" + REGEX_TIMEOUT_SECONDS + "秒），可能是表达式过于复杂导致回溯过多。请简化正则表达式。";
+                }
+                throw (e.getCause() instanceof RuntimeException runtime)
+                        ? runtime : new IllegalStateException("regex worker failed", e.getCause());
             }
         } catch (Exception e) {
             return "正则提取失败：" + e.getMessage();
