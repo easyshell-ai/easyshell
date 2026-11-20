@@ -1037,10 +1037,12 @@ public class OrchestratorEngine {
         int iteration = 0;
         int consecutiveErrors = 0;
         int totalToolCalls = 0;
+        boolean repeatedStop = false;
+        RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
 
         OrchestrationRun run = OrchestrationRun.current();
         if (context != null) events.accept(AgentEvent.session(context.sessionId()));
-        while (!isRunCancelled()) {
+        subLoop: while (!isRunCancelled()) {
             if (context != null && ResourceScopes.isBound(context.scope())) {
                 if (scopedToolAccess == null) throw new IllegalStateException("Scope revalidator unavailable");
                 scopedToolAccess.requireBoundReadable(context);
@@ -1119,6 +1121,13 @@ public class OrchestratorEngine {
                 String invocationId = run == null ? java.util.UUID.randomUUID().toString() : run.newToolInvocationId();
                 events.accept(AgentEvent.toolCall(tc.name(), tc.arguments(), agent.getName(), invocationId));
                 if (context != null) {
+                    var repeated = repeatedCalls.check(tc.name(), tc.arguments(), context, questionService);
+                    if (repeated.stop()) {
+                        toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), repeated.message()));
+                        events.accept(AgentEvent.thinking("Repeated tool call stopped by user", agent.getName()));
+                        repeatedStop = true;
+                        break;
+                    }
                     persistIterationMessage(context.sessionId(), iteration, "tool_call",
                             null, tc.name(), tc.arguments(), null, agent.getName(), null);
                 }
@@ -1150,6 +1159,7 @@ public class OrchestratorEngine {
             }
 
             messages.add(ToolResponseMessage.builder().responses(toolResponses).build());
+            if (repeatedStop) break subLoop;
 
             if (consecutiveErrors >= maxErrors) {
                 if (run != null) run.fail();
@@ -1219,6 +1229,8 @@ public class OrchestratorEngine {
         int iteration = 0;
         int consecutiveErrors = 0;
         int totalToolCalls = 0;
+        boolean repeatedStop = false;
+        RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
 
         agentLoop: while (!request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());
@@ -1289,6 +1301,13 @@ public class OrchestratorEngine {
                 }
 
                 sink.next(AgentEvent.toolCall(tc.name(), tc.arguments(), "planner", invocationId));
+                var repeated = repeatedCalls.check(tc.name(), tc.arguments(), request.getToolContext(), questionService);
+                if (repeated.stop()) {
+                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), repeated.message()));
+                    sink.next(AgentEvent.thinking("Repeated tool call stopped by user", "planner"));
+                    repeatedStop = true;
+                    break;
+                }
                 try {
                     requireResourceScope(request.getToolContext());
                     String toolResult = request.getRun().call(() -> com.easyshell.server.ai.tool.scope.ServerToolInvocation
@@ -1310,6 +1329,7 @@ public class OrchestratorEngine {
             }
 
             plannerMessages.add(ToolResponseMessage.builder().responses(toolResponses).build());
+            if (repeatedStop) break agentLoop;
             if (consecutiveErrors >= maxErrors) {
                 sink.next(AgentEvent.thinking("Planning cannot advance after repeated tool failures; continuing direct execution", "planner"));
                 break;
