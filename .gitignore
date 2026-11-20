@@ -90,3 +90,12 @@ easyshell-agent/agent
 
 # Local-only audit reports (contain reproduction steps, never publish)
 .local/
+
+# Development, design and handover docs stay local (not pushed)
+docs/*
+!docs/images/
+AGENTS.md
+SPEC-*.md
+easyshell-server/DISPATCH_APPROVAL_FOUNDATION.md
+easyshell-server/NON_HOST_V3_DESIGN.md
+easyshell-web/LITE-EDITION-VERIFICATION.md
