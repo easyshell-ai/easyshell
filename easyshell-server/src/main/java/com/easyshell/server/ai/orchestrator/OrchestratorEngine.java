@@ -565,6 +565,7 @@ public class OrchestratorEngine {
         int totalToolCalls = 0;
         boolean repeatedStop = false;
         RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
+        ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService);
         StringBuilder fullResponseText = new StringBuilder();
 
         ToolCallingChatOptions chatOptions = ToolCallingChatOptions.builder()
@@ -657,83 +658,74 @@ public class OrchestratorEngine {
                     .build();
             messages.add(assistantMsg);
 
-            List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
-            int iterationErrors = 0;
-
-            for (AssistantMessage.ToolCall tc : toolCalls) {
-                if (request.getRun().isCancelled()) break;
-
-                totalToolCalls++;
-                String toolName = tc.name();
-                String toolArgs = tc.arguments();
-                String invocationId = request.getRun().newToolInvocationId();
-
-                ToolCallback callback = toolMap.get(toolName);
-                if (callback == null) {
-                    String errorMsg = i18n("ai.error.unknown_tool", toolName);
-                    AgentEvent unknownResult = AgentEvent.toolResult(toolName, errorMsg, "assistant");
-                    unknownResult.setCallId(invocationId);
-                    sink.next(unknownResult);
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, errorMsg));
-                    iterationErrors++;
-                    consecutiveErrors++;
-                    continue;
+            final int currentIteration = iteration;
+            int[] consecutive = {consecutiveErrors};
+            int[] totalCalls = {totalToolCalls};
+            int[] errors = {0};
+            ToolDispatchLoop.Host host = new ToolDispatchLoop.Host() {
+                @Override public boolean cancelled() { return request.getRun().isCancelled(); }
+                @Override public String newInvocationId() { return request.getRun().newToolInvocationId(); }
+                @Override public void beforeCall(AssistantMessage.ToolCall call, String invocationId) {
+                    totalCalls[0]++;
+                    sink.next(AgentEvent.toolCall(call.name(), call.arguments(), "assistant", invocationId));
+                    sink.next(AgentEvent.thinking("Executing: " + call.name(), "assistant"));
                 }
-
-                sink.next(AgentEvent.toolCall(toolName, toolArgs, "assistant", invocationId));
-                RepeatedToolCallGuard.Decision repeated = repeatedCalls.check(
-                        toolName, toolArgs, request.getToolContext(), questionService);
-                if (repeated.stop()) {
-                    String stopMessage = repeated.message();
-                    AgentEvent stoppedResult = AgentEvent.toolResult(toolName, stopMessage, "assistant");
-                    stoppedResult.setCallId(invocationId);
-                    sink.next(stoppedResult);
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, stopMessage));
-                    repeatedStop = true;
-                    break;
-                }
-                sink.next(AgentEvent.thinking("Executing: " + toolName, "assistant"));
-
-                long startTime = System.currentTimeMillis();
-                try {
+                @Override public String execute(ToolCallback callback, String arguments, String invocationId) throws Exception {
                     requireResourceScope(request.getToolContext());
-                    String result = request.getRun().call(() -> com.easyshell.server.ai.tool.scope.ServerToolInvocation
-                            .call(invocationId, () -> callback.call(toolArgs)));
+                    return request.getRun().call(() -> com.easyshell.server.ai.tool.scope.ServerToolInvocation
+                            .call(invocationId, () -> callback.call(arguments)));
+                }
+                @Override public void afterSuccess(AssistantMessage.ToolCall call, ToolCallback callback,
+                                                  String invocationId, String result, long elapsed) {
                     AgentEvent resultEvent = AgentEvent.toolResult(callback, result, invocationId, "assistant");
                     request.getRun().recordTrustedToolResult(resultEvent.getWorkflowDraftResult());
-                    if (request.getRun().isCancelled()) break;
-                    long elapsed = System.currentTimeMillis() - startTime;
-
                     sink.next(resultEvent);
-                    sink.next(AgentEvent.thinking(toolName + " done (" + elapsed + "ms)", "assistant"));
-
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName,
-                            result != null ? result : ""));
-                    consecutiveErrors = 0;
-
-                    persistIterationMessage(request.getSessionId(), iteration, "tool_call",
-                            null, toolName, toolArgs, null, "assistant", null);
-                    persistIterationMessage(request.getSessionId(), iteration, "tool_result",
-                            null, toolName, null, result, "assistant", elapsed);
-                } catch (Exception e) {
-                    if (request.getRun().isCancelled()) break;
-                    long elapsed = System.currentTimeMillis() - startTime;
-                    String errorMsg = i18n("ai.error.tool_failed", e.getMessage());
-                    AgentEvent failedResult = AgentEvent.toolResult(toolName, errorMsg, "assistant");
+                    sink.next(AgentEvent.thinking(call.name() + " done (" + elapsed + "ms)", "assistant"));
+                    persistIterationMessage(request.getSessionId(), currentIteration, "tool_call",
+                            null, call.name(), call.arguments(), null, "assistant", null);
+                    persistIterationMessage(request.getSessionId(), currentIteration, "tool_result",
+                            null, call.name(), null, result, "assistant", elapsed);
+                    consecutive[0] = 0;
+                }
+                @Override public void afterFailure(AssistantMessage.ToolCall call, String invocationId,
+                                                   String error, long elapsed) {
+                    AgentEvent failedResult = AgentEvent.toolResult(call.name(), error, "assistant");
                     failedResult.setCallId(invocationId);
                     sink.next(failedResult);
-                    sink.next(AgentEvent.thinking(toolName + " failed (" + elapsed + "ms)", "assistant"));
-
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, errorMsg));
-                    iterationErrors++;
-                    consecutiveErrors++;
-
-                    persistIterationMessage(request.getSessionId(), iteration, "tool_call",
-                            null, toolName, toolArgs, null, "assistant", null);
-                    persistIterationMessage(request.getSessionId(), iteration, "tool_result",
-                            errorMsg, toolName, null, errorMsg, "assistant", elapsed);
+                    sink.next(AgentEvent.thinking(call.name() + " failed (" + elapsed + "ms)", "assistant"));
+                    persistIterationMessage(request.getSessionId(), currentIteration, "tool_call",
+                            null, call.name(), call.arguments(), null, "assistant", null);
+                    persistIterationMessage(request.getSessionId(), currentIteration, "tool_result",
+                            error, call.name(), null, error, "assistant", elapsed);
+                    errors[0]++;
+                    consecutive[0]++;
                 }
-            }
+                @Override public void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error) {
+                    totalCalls[0]++;
+                    AgentEvent unknownResult = AgentEvent.toolResult(call.name(), error, "assistant");
+                    unknownResult.setCallId(invocationId);
+                    sink.next(unknownResult);
+                    errors[0]++;
+                    consecutive[0]++;
+                }
+                @Override public void onRepeatedStop(AssistantMessage.ToolCall call, String invocationId, String message) {
+                    AgentEvent stoppedResult = AgentEvent.toolResult(call.name(), message, "assistant");
+                    stoppedResult.setCallId(invocationId);
+                    sink.next(stoppedResult);
+                }
+                @Override public String unknownResponse(String toolName) {
+                    return i18n("ai.error.unknown_tool", toolName);
+                }
+                @Override public String failureResponse(Exception failure) {
+                    return i18n("ai.error.tool_failed", failure.getMessage());
+                }
+            };
+            ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, toolMap, request.getToolContext(), host);
+            List<ToolResponseMessage.ToolResponse> toolResponses = batch.responses();
+            int iterationErrors = errors[0];
+            consecutiveErrors = consecutive[0];
+            totalToolCalls = totalCalls[0];
+            repeatedStop = batch.stopped();
 
             if (repeatedStop) {
                 sink.next(AgentEvent.thinking("Repeated tool call stopped by user", "assistant"));
@@ -1039,6 +1031,7 @@ public class OrchestratorEngine {
         int totalToolCalls = 0;
         boolean repeatedStop = false;
         RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
+        ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService);
 
         OrchestrationRun run = OrchestrationRun.current();
         if (context != null) events.accept(AgentEvent.session(context.sessionId()));
@@ -1106,57 +1099,61 @@ public class OrchestratorEngine {
                         iterText.toString(), null, null, null, agent.getName(), null);
             }
 
-            List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
-            for (AssistantMessage.ToolCall tc : toolCalls) {
-                if (isRunCancelled()) break;
-                totalToolCalls++;
-
-                ToolCallback callback = toolMap.get(tc.name());
-                if (callback == null) {
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), "Unknown tool: " + tc.name()));
-                    consecutiveErrors++;
-                    continue;
+            final int currentIteration = iteration;
+            int[] consecutive = {consecutiveErrors};
+            int[] totalCalls = {totalToolCalls};
+            int[] errors = {0};
+            ToolDispatchLoop.Host host = new ToolDispatchLoop.Host() {
+                @Override public boolean cancelled() { return isRunCancelled(); }
+                @Override public String newInvocationId() { return run == null
+                        ? java.util.UUID.randomUUID().toString() : run.newToolInvocationId(); }
+                @Override public void beforeCall(AssistantMessage.ToolCall call, String invocationId) {
+                    totalCalls[0]++;
+                    events.accept(AgentEvent.toolCall(call.name(), call.arguments(), agent.getName(), invocationId));
+                    if (context != null) persistIterationMessage(context.sessionId(), currentIteration,
+                            "tool_call", null, call.name(), call.arguments(), null, agent.getName(), null);
                 }
-
-                String invocationId = run == null ? java.util.UUID.randomUUID().toString() : run.newToolInvocationId();
-                events.accept(AgentEvent.toolCall(tc.name(), tc.arguments(), agent.getName(), invocationId));
-                if (context != null) {
-                    var repeated = repeatedCalls.check(tc.name(), tc.arguments(), context, questionService);
-                    if (repeated.stop()) {
-                        toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), repeated.message()));
-                        events.accept(AgentEvent.thinking("Repeated tool call stopped by user", agent.getName()));
-                        repeatedStop = true;
-                        break;
-                    }
-                    persistIterationMessage(context.sessionId(), iteration, "tool_call",
-                            null, tc.name(), tc.arguments(), null, agent.getName(), null);
+                @Override public String execute(ToolCallback callback, String arguments, String invocationId) throws Exception {
+                    return run == null
+                            ? com.easyshell.server.ai.tool.scope.ServerToolInvocation.call(invocationId, () -> callback.call(arguments))
+                            : run.call(() -> com.easyshell.server.ai.tool.scope.ServerToolInvocation
+                            .call(invocationId, () -> callback.call(arguments)));
                 }
-                long toolStarted = System.currentTimeMillis();
-                try {
-                    String toolResult = run == null ? com.easyshell.server.ai.tool.scope.ServerToolInvocation.call(invocationId, () -> callback.call(tc.arguments()))
-                            : run.call(() -> com.easyshell.server.ai.tool.scope.ServerToolInvocation.call(invocationId, () -> callback.call(tc.arguments())));
-                    if (isRunCancelled()) break;
-                    events.accept(AgentEvent.toolResult(callback, toolResult, invocationId, agent.getName()));
-                    if (context != null) {
-                        persistIterationMessage(context.sessionId(), iteration, "tool_result",
-                                null, tc.name(), null, toolResult, agent.getName(), System.currentTimeMillis() - toolStarted);
-                    }
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), toolResult != null ? toolResult : ""));
-                    consecutiveErrors = 0;
-                } catch (Exception e) {
-                    if (isRunCancelled()) break;
-                    AgentEvent failed = AgentEvent.toolResult(tc.name(), "Delegated tool failed", agent.getName());
+                @Override public void afterSuccess(AssistantMessage.ToolCall call, ToolCallback callback,
+                                                  String invocationId, String result, long elapsed) {
+                    events.accept(AgentEvent.toolResult(callback, result, invocationId, agent.getName()));
+                    if (context != null) persistIterationMessage(context.sessionId(), currentIteration,
+                            "tool_result", null, call.name(), null, result, agent.getName(), elapsed);
+                    consecutive[0] = 0;
+                }
+                @Override public void afterFailure(AssistantMessage.ToolCall call, String invocationId,
+                                                   String ignored, long elapsed) {
+                    AgentEvent failed = AgentEvent.toolResult(call.name(), "Delegated tool failed", agent.getName());
                     failed.setCallId(invocationId);
                     events.accept(failed);
-                    if (context != null) {
-                        persistIterationMessage(context.sessionId(), iteration, "tool_result",
-                                null, tc.name(), null, "Delegated tool failed", agent.getName(),
-                                System.currentTimeMillis() - toolStarted);
-                    }
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), "Error: " + e.getMessage()));
-                    consecutiveErrors++;
+                    if (context != null) persistIterationMessage(context.sessionId(), currentIteration,
+                            "tool_result", null, call.name(), null, "Delegated tool failed", agent.getName(), elapsed);
+                    errors[0]++;
+                    consecutive[0]++;
                 }
-            }
+                @Override public void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error) {
+                    totalCalls[0]++;
+                    errors[0]++;
+                    consecutive[0]++;
+                }
+                @Override public void onRepeatedStop(AssistantMessage.ToolCall call, String invocationId, String message) {
+                    events.accept(AgentEvent.thinking("Repeated tool call stopped by user", agent.getName()));
+                }
+                @Override public String unknownResponse(String toolName) { return "Unknown tool: " + toolName; }
+                @Override public String failureResponse(Exception failure) {
+                    return "Error: " + (failure.getMessage() == null ? "delegated tool failed" : failure.getMessage());
+                }
+            };
+            ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, toolMap, context, host);
+            List<ToolResponseMessage.ToolResponse> toolResponses = batch.responses();
+            consecutiveErrors = consecutive[0];
+            totalToolCalls = totalCalls[0];
+            repeatedStop = batch.stopped();
 
             messages.add(ToolResponseMessage.builder().responses(toolResponses).build());
             if (repeatedStop) break subLoop;
@@ -1231,6 +1228,7 @@ public class OrchestratorEngine {
         int totalToolCalls = 0;
         boolean repeatedStop = false;
         RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
+        ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService);
 
         agentLoop: while (!request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());
@@ -1283,50 +1281,57 @@ public class OrchestratorEngine {
                     .build();
             plannerMessages.add(assistantMsg);
 
-            List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
-            for (AssistantMessage.ToolCall tc : toolCalls) {
-                if (request.getRun().isCancelled()) return null;
-                totalToolCalls++;
-
-                String invocationId = request.getRun().newToolInvocationId();
-                ToolCallback callback = plannerToolMap.get(tc.name());
-                if (callback == null) {
-                    String errorMsg = "Unknown tool: " + tc.name();
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), errorMsg));
-                    AgentEvent unknownResult = AgentEvent.toolResult(tc.name(), errorMsg, "planner");
-                    unknownResult.setCallId(invocationId);
-                    sink.next(unknownResult);
-                    consecutiveErrors++;
-                    continue;
+            int[] consecutive = {consecutiveErrors};
+            int[] totalCalls = {totalToolCalls};
+            int[] errors = {0};
+            ToolDispatchLoop.Host host = new ToolDispatchLoop.Host() {
+                @Override public boolean cancelled() { return request.getRun().isCancelled(); }
+                @Override public String newInvocationId() { return request.getRun().newToolInvocationId(); }
+                @Override public void beforeCall(AssistantMessage.ToolCall call, String invocationId) {
+                    totalCalls[0]++;
+                    sink.next(AgentEvent.toolCall(call.name(), call.arguments(), "planner", invocationId));
                 }
-
-                sink.next(AgentEvent.toolCall(tc.name(), tc.arguments(), "planner", invocationId));
-                var repeated = repeatedCalls.check(tc.name(), tc.arguments(), request.getToolContext(), questionService);
-                if (repeated.stop()) {
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), repeated.message()));
-                    sink.next(AgentEvent.thinking("Repeated tool call stopped by user", "planner"));
-                    repeatedStop = true;
-                    break;
-                }
-                try {
+                @Override public String execute(ToolCallback callback, String arguments, String invocationId) throws Exception {
                     requireResourceScope(request.getToolContext());
-                    String toolResult = request.getRun().call(() -> com.easyshell.server.ai.tool.scope.ServerToolInvocation
-                            .call(invocationId, () -> callback.call(tc.arguments())));
-                    AgentEvent resultEvent = AgentEvent.toolResult(callback, toolResult, invocationId, "planner");
+                    return request.getRun().call(() -> com.easyshell.server.ai.tool.scope.ServerToolInvocation
+                            .call(invocationId, () -> callback.call(arguments)));
+                }
+                @Override public void afterSuccess(AssistantMessage.ToolCall call, ToolCallback callback,
+                                                  String invocationId, String result, long elapsed) {
+                    AgentEvent resultEvent = AgentEvent.toolResult(callback, result, invocationId, "planner");
                     request.getRun().recordTrustedToolResult(resultEvent.getWorkflowDraftResult());
-                    if (request.getRun().isCancelled()) return null;
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), toolResult != null ? toolResult : ""));
                     sink.next(resultEvent);
-                    consecutiveErrors = 0;
-                } catch (Exception e) {
-                    if (request.getRun().isCancelled()) return null;
-                    toolResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), "Error: " + e.getMessage()));
-                    AgentEvent failedResult = AgentEvent.toolResult(tc.name(), "Error: " + e.getMessage(), "planner");
+                    consecutive[0] = 0;
+                }
+                @Override public void afterFailure(AssistantMessage.ToolCall call, String invocationId,
+                                                   String error, long elapsed) {
+                    AgentEvent failedResult = AgentEvent.toolResult(call.name(), error, "planner");
                     failedResult.setCallId(invocationId);
                     sink.next(failedResult);
-                    consecutiveErrors++;
+                    errors[0]++;
+                    consecutive[0]++;
                 }
-            }
+                @Override public void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error) {
+                    totalCalls[0]++;
+                    AgentEvent unknownResult = AgentEvent.toolResult(call.name(), error, "planner");
+                    unknownResult.setCallId(invocationId);
+                    sink.next(unknownResult);
+                    errors[0]++;
+                    consecutive[0]++;
+                }
+                @Override public void onRepeatedStop(AssistantMessage.ToolCall call, String invocationId, String message) {
+                    sink.next(AgentEvent.thinking("Repeated tool call stopped by user", "planner"));
+                }
+                @Override public String unknownResponse(String toolName) { return "Unknown tool: " + toolName; }
+                @Override public String failureResponse(Exception failure) { return "Error: " + failure.getMessage(); }
+            };
+            ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, plannerToolMap,
+                    request.getToolContext(), host);
+            if (request.getRun().isCancelled()) return null;
+            List<ToolResponseMessage.ToolResponse> toolResponses = batch.responses();
+            consecutiveErrors = consecutive[0];
+            totalToolCalls = totalCalls[0];
+            repeatedStop = batch.stopped();
 
             plannerMessages.add(ToolResponseMessage.builder().responses(toolResponses).build());
             if (repeatedStop) break agentLoop;

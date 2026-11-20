@@ -1,0 +1,86 @@
+package com.easyshell.server.ai.orchestrator;
+
+import com.easyshell.server.ai.service.AiChatQuestionService;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.tool.ToolCallback;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * One place for executing a model turn's tool calls: repeated-call guard, success/failure
+ * accounting and response shaping. Event names and persistence stay with the host loop.
+ */
+final class ToolDispatchLoop {
+
+    record Batch(List<ToolResponseMessage.ToolResponse> responses, int iterationErrors, boolean stopped) { }
+
+    interface Host {
+        boolean cancelled();
+        String newInvocationId();
+        void beforeCall(AssistantMessage.ToolCall call, String invocationId);
+        String execute(ToolCallback callback, String arguments, String invocationId) throws Exception;
+        void afterSuccess(AssistantMessage.ToolCall call, ToolCallback callback, String invocationId,
+                          String result, long elapsed);
+        void afterFailure(AssistantMessage.ToolCall call, String invocationId, String error, long elapsed);
+        void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error);
+        void onRepeatedStop(AssistantMessage.ToolCall call, String invocationId, String message);
+        String unknownResponse(String toolName);
+        String failureResponse(Exception failure);
+    }
+
+    private final RepeatedToolCallGuard repeatedCalls;
+    private final AiChatQuestionService questions;
+
+    ToolDispatchLoop(RepeatedToolCallGuard repeatedCalls, AiChatQuestionService questions) {
+        this.repeatedCalls = repeatedCalls;
+        this.questions = questions;
+    }
+
+    Batch dispatch(List<AssistantMessage.ToolCall> toolCalls, Map<String, ToolCallback> toolMap,
+                   AiToolContext context, Host host) {
+        List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
+        int errors = 0;
+        for (AssistantMessage.ToolCall call : toolCalls) {
+            if (host.cancelled()) break;
+            ToolCallback callback = toolMap.get(call.name());
+            String invocationId = host.newInvocationId();
+            if (callback == null) {
+                String error = host.unknownResponse(call.name());
+                host.onUnknown(call, invocationId, error);
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
+                errors++;
+                continue;
+            }
+            host.beforeCall(call, invocationId);
+            RepeatedToolCallGuard.Decision repeated = context == null
+                    ? new RepeatedToolCallGuard.Decision(false, null)
+                    : repeatedCalls.check(call.name(), call.arguments(), context, questions);
+            if (repeated.stop()) {
+                host.onRepeatedStop(call, invocationId, repeated.message());
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), repeated.message()));
+                return new Batch(responses, errors, true);
+            }
+            long started = System.currentTimeMillis();
+            try {
+                String result = host.execute(callback, call.arguments(), invocationId);
+                if (host.cancelled()) break;
+                host.afterSuccess(call, callback, invocationId, result,
+                        System.currentTimeMillis() - started);
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(),
+                        result == null ? "" : result));
+                errors = 0;
+            } catch (Exception failure) {
+                if (host.cancelled()) break;
+                String error = host.failureResponse(failure);
+                host.afterFailure(call, invocationId, error, System.currentTimeMillis() - started);
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
+                errors++;
+            }
+        }
+        return new Batch(responses, errors, false);
+    }
+}
