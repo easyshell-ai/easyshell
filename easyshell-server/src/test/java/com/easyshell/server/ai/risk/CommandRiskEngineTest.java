@@ -36,6 +36,21 @@ class CommandRiskEngineTest {
     }
 
     @Test
+    void reusesRulesSnapshotUntilConfigurationChanges() {
+        engine.classifyCommand("ls");
+        var first = (Object) org.springframework.test.util.ReflectionTestUtils.getField(engine, "cachedRules");
+        engine.classifyCommand("pwd");
+        var same = org.springframework.test.util.ReflectionTestUtils.getField(engine, "cachedRules");
+        assertThat(same).isSameAs(first);
+
+        lenient().when(configService.getStringList(eq("ai.risk.low-commands"),
+                org.mockito.ArgumentMatchers.anyList())).thenReturn(java.util.List.of("mytool"));
+        engine.classifyCommand("mytool --version");
+        var rebuilt = org.springframework.test.util.ReflectionTestUtils.getField(engine, "cachedRules");
+        assertThat(rebuilt).isNotSameAs(first);
+    }
+
+    @Test
     void bareReadCommandsCannotHideWritesOrCommandSubstitution() {
         for (String command : java.util.List.of(
                 "echo hello > /tmp/not-read-only", "df -h >> /tmp/not-read-only",

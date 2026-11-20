@@ -20,6 +20,10 @@ public class CommandRiskEngine {
     private record RiskRules(Set<String> banned, Set<String> high, Set<String> low, Set<String> lowCompound,
                              List<String> customHigh, List<String> customLow, List<String> customLowCompound,
                              Map<String, Pattern> wordPatterns) { }
+    private record RulesKey(RiskBuiltinProperties builtin, Set<String> banned,
+                            List<String> customHigh, List<String> customLow, List<String> customLowCompound) { }
+    private volatile RiskRules cachedRules;
+    private volatile RulesKey cachedRulesKey;
 
     private record CachedBuiltins(RiskBuiltinProperties source, Set<String> banned, Set<String> high,
                                   Set<String> low, Set<String> lowCompound) { }
@@ -994,11 +998,16 @@ public class CommandRiskEngine {
     public boolean builtinFromDeployment() { return builtinProperties.configured(); }
 
     private RiskRules buildRules() {
-        Set<String> banned = new LinkedHashSet<>(builtinBannedPatterns());
-        banned.addAll(configService.getStringSet("ai.risk.banned-commands", Collections.emptySet()));
+        RiskBuiltinProperties builtin = builtinProperties;
+        Set<String> bannedConfig = configService.getStringSet("ai.risk.banned-commands", Collections.emptySet());
         List<String> customHigh = List.copyOf(configService.getStringList("ai.risk.high-commands", Collections.emptyList()));
         List<String> customLow = List.copyOf(configService.getStringList("ai.risk.low-commands", Collections.emptyList()));
         List<String> customLowCompound = List.copyOf(configService.getStringList("ai.risk.low-compound-commands", Collections.emptyList()));
+        RulesKey key = new RulesKey(builtin, bannedConfig, customHigh, customLow, customLowCompound);
+        RiskRules cached = cachedRules;
+        if (cached != null && key.equals(cachedRulesKey)) return cached;
+        Set<String> banned = new LinkedHashSet<>(builtinBannedPatterns());
+        banned.addAll(bannedConfig);
         Set<String> high = new LinkedHashSet<>(builtinHighCommands());
         high.addAll(customHigh);
         Set<String> low = new LinkedHashSet<>(builtinLowCommands());
@@ -1012,8 +1021,11 @@ public class CommandRiskEngine {
                 wordPatterns.put(lower, Pattern.compile("(?i)\\b" + Pattern.quote(lower) + "\\b"));
             }
         }
-        return new RiskRules(Set.copyOf(banned), Set.copyOf(high), Set.copyOf(low),
+        RiskRules built = new RiskRules(Set.copyOf(banned), Set.copyOf(high), Set.copyOf(low),
                 Set.copyOf(lowCompound), customHigh, customLow, customLowCompound, Map.copyOf(wordPatterns));
+        cachedRules = built;
+        cachedRulesKey = key;
+        return built;
     }
 
     private Set<String> getAllBannedPatterns() { return buildRules().banned(); }
