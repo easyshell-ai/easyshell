@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Real JPA transaction manager, JDBC claim writes and Flyway on one uniquely named H2 database. */
 @DataJpaTest(properties = {"spring.jpa.hibernate.ddl-auto=none", "spring.jpa.show-sql=false",
-        "spring.flyway.enabled=true"})
+        "spring.flyway.enabled=true", "spring.flyway.locations=classpath:db/migration"})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({WorkflowRecoveryClaimService.class, WorkflowRecoveryClaimServiceTransactionTest.Config.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)

@@ -44,7 +44,7 @@ import static org.mockito.Mockito.*;
 
 /** Real H2/JPA transactions and production draft CAS; no workflow engine, agent or Redis required. */
 @DataJpaTest(properties = {"spring.jpa.hibernate.ddl-auto=none", "spring.jpa.show-sql=false",
-        "spring.flyway.enabled=true"})
+        "spring.flyway.enabled=true", "spring.flyway.locations=classpath:db/migration"})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class WorkflowDraftApplicationServiceTransactionTest {

@@ -103,7 +103,8 @@ class ResourceDispatchIntegrationTest {
         assertThat(jobs.findByTaskId(actual.getId())).hasSize(1);
         assertThat(jobs.findByTaskId(actual.getId()).get(0).getTargetGeneration()).isEqualTo(7);
         assertThat(jobs.findByTaskId(actual.getId()).get(0).isBoundRequired()).isTrue();
-        verify(socket).dispatchJob(eq(host),any(),anyString(),eq(60),eq(7L),eq(true));
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() ->
+                verify(socket).dispatchJob(eq(host),any(),anyString(),eq(60),eq(7L),eq(true)));
         assertThat(confirmations.findByPendingTaskId(pending.getId()).orElseThrow().getConsumedAt()).isNotNull();
         assertThatThrownBy(() -> service.confirmExecution(pending.getId(),42L)).isInstanceOf(BusinessException.class);
     }
