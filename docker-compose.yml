@@ -158,6 +158,8 @@ services:
       CODE_WORKER_ENABLED: "true"
       CODE_WORKER_BACKEND: lite
       EASYSHELL_AI_ATTACHMENTS_DIRECTORY: /var/lib/easyshell/chat-attachments
+      # Host provisioning needs a private runtime directory owned by the non-root app user.
+      EASYSHELL_PROVISION_RUNTIME_DIR: /var/lib/easyshell/provision-runtime
       CODE_WORKER_ENDPOINT: http://easyshell-code-sandbox:8080
       CODE_WORKER_API_KEY_FILE: /run/secrets/code-sandbox-key
       CODE_WORKER_MAX_CONCURRENCY: ${EASYSHELL_CODE_CONCURRENCY:-2}
