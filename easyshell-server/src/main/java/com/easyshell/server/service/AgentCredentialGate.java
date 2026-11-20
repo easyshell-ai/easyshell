@@ -30,8 +30,16 @@ public class AgentCredentialGate {
             if (credential.expectedGeneration() != identity.generation()) {
                 throw new BusinessException(401, "Agent generation changed");
             }
-        } else if (!credentials.permitsLegacyLocked(credential.agentId())) {
-            throw new BusinessException(401, "Legacy agent credential rejected");
+        } else {
+            // Legacy tokens can also carry a generation claim (new issuance); compare it so
+            // a token signed before retirement is useless after reactivation.
+            if (credential.expectedGeneration() != null
+                    && !credential.expectedGeneration().equals(identity.generation())) {
+                throw new BusinessException(401, "Agent generation changed");
+            }
+            if (!credentials.permitsLegacyLocked(credential.agentId())) {
+                throw new BusinessException(401, "Legacy agent credential rejected");
+            }
         }
         return identity;
     }

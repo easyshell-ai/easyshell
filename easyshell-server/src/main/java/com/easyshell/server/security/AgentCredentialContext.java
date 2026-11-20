@@ -11,7 +11,7 @@ public record AgentCredentialContext(String agentId, Kind kind, Long expectedGen
     public AgentCredentialContext {
         if (agentId == null || agentId.isBlank() || agentId.length() > 64 || kind == null || expiresAt == null
                 || (kind == Kind.BOUND && (expectedGeneration == null || expectedGeneration <= 0))
-                || (kind == Kind.LEGACY && expectedGeneration != null)) {
+                || (expectedGeneration != null && expectedGeneration <= 0)) {
             throw new IllegalArgumentException("Invalid agent credential context");
         }
     }

@@ -26,4 +26,10 @@ public class AgentRegisterRequest {
     /** Install-specific random proof, delivered only over pinned SSH/SFTP. Never log. */
     @lombok.ToString.Exclude
     private String installationProof;
+
+    /**
+     * Only honoured when the caller is an authenticated user account. Agent credentials must
+     * not be able to resurrect a host that was deleted from the console.
+     */
+    private Boolean reactivate;
 }

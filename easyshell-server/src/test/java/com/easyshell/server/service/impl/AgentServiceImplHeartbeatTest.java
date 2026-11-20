@@ -20,7 +20,8 @@ class AgentServiceImplHeartbeatTest {
         var metrics = mock(MetricSnapshotRepository.class);
         var service = new AgentServiceImpl(agents, metrics, mock(com.easyshell.server.service.HostIdentityService.class),
                 mock(com.easyshell.server.security.AgentCredentialGenerationValidator.class),
-                mock(com.easyshell.server.service.AgentCredentialGate.class));
+                mock(com.easyshell.server.service.AgentCredentialGate.class),
+                mock(com.easyshell.server.service.AuditLogService.class));
         Agent agent = new Agent();
         agent.setId("host");
         when(agents.findById("host")).thenReturn(Optional.of(agent));
@@ -40,7 +41,8 @@ class AgentServiceImplHeartbeatTest {
         var metrics = mock(MetricSnapshotRepository.class);
         var service = new AgentServiceImpl(agents, metrics, mock(com.easyshell.server.service.HostIdentityService.class),
                 mock(com.easyshell.server.security.AgentCredentialGenerationValidator.class),
-                mock(com.easyshell.server.service.AgentCredentialGate.class));
+                mock(com.easyshell.server.service.AgentCredentialGate.class),
+                mock(com.easyshell.server.service.AuditLogService.class));
         Agent agent = new Agent();
         agent.setId("host");
         when(agents.findById("host")).thenReturn(Optional.of(agent));

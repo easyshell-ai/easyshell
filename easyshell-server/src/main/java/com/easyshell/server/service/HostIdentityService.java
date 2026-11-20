@@ -38,6 +38,15 @@ public class HostIdentityService {
         return new Identity(locked.agentId(), next, true);
     }
 
+    /**
+     * A retired identity is one that existed before (generation &gt; 0) but is not active.
+     * The insert performed by {@link #lock(String)} leaves generation 0, so a never-seen id
+     * is distinguishable from a host that was deleted in the console.
+     */
+    public boolean retired(Identity locked) {
+        return locked != null && locked.generation() > 0 && !locked.active();
+    }
+
     /** Retire without deleting the ledger row. Caller must hold the lock. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void retire(Identity locked) {

@@ -40,7 +40,21 @@ class AgentCredentialGateTest {
         when(credentials.permitsLegacyLocked("host")).thenReturn(true);
         assertEquals(8, gate.lockCurrent(legacy).generation());
         assertNull(legacy.expectedGeneration());
-        assertThrows(IllegalArgumentException.class, () -> new AgentCredentialContext("host", AgentCredentialContext.Kind.LEGACY, 8L, Instant.now()));
+        assertEquals(8L, new AgentCredentialContext("host", AgentCredentialContext.Kind.LEGACY, 8L,
+                Instant.now().plusSeconds(60)).expectedGeneration());
+        assertThrows(IllegalArgumentException.class, () -> new AgentCredentialContext("host",
+                AgentCredentialContext.Kind.LEGACY, -1L, Instant.now()));
+    }
+
+    @Test void legacyTokenGenerationMustMatchTheLiveGeneration() {
+        var legacy = new AgentCredentialContext("host", AgentCredentialContext.Kind.LEGACY, 3L,
+                Instant.now().plusSeconds(60));
+        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
+        when(credentials.permitsLegacyLocked("host")).thenReturn(true);
+        assertEquals(3, gate.lockCurrent(legacy).generation());
+
+        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
+        assertThrows(BusinessException.class, () -> gate.lockCurrent(legacy));
     }
 
     @Test void configIsCopiedAfterIdentityValidation() {

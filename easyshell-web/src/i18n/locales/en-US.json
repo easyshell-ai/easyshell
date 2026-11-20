@@ -1752,6 +1752,7 @@
     "credentialOwnershipUnknown": "Historical credentials cannot be bound to a current host by IP alone. Verify the host identity before taking action.",
     "remoteUninstallUnavailable": "Remote uninstall is temporarily unavailable. Deleting a record does not uninstall the remote agent.",
     "deleteDoesNotUninstall": "Deleting this record does not uninstall the remote agent.",
+    "deleteRevokesCredentials": "Deleting retires the host identity and invalidates old agent credentials. Reconnecting requires a signed-in account to confirm reactivation.",
     "detail": "Host Details",
     "online": "Online",
     "offline": "Offline",

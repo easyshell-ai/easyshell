@@ -70,14 +70,29 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         request.setAttribute(ATTR_AGENT_ID, identity.agentId());
                     }
                 } else if (JwtUtils.TOKEN_TYPE_AGENT.equals(type)) {
-                    String agentId = jwtUtils.parseToken(token).getSubject();
-                    if (!generationValidator.permitsLegacy(agentId)) {
+                    var claims = jwtUtils.parseToken(token);
+                    String agentId = claims.getSubject();
+                    Object generationClaim = claims.get(AgentCredentialGenerationValidator.GENERATION_CLAIM);
+                    Long claimedGeneration = null;
+                    if (generationClaim != null) {
+                        if (!(generationClaim instanceof Integer || generationClaim instanceof Long)) {
+                            throw new IllegalArgumentException("Invalid agent generation claim");
+                        }
+                        claimedGeneration = ((Number) generationClaim).longValue();
+                        if (claimedGeneration <= 0) {
+                            throw new IllegalArgumentException("Invalid agent generation claim");
+                        }
+                    }
+                    var acceptedGeneration = generationValidator.acceptedLegacyGeneration(agentId, claimedGeneration,
+                            claims.getIssuedAt() == null ? null : claims.getIssuedAt().toInstant());
+                    if (acceptedGeneration.isEmpty() || !generationValidator.permitsLegacy(agentId)
+                            || claims.getExpiration() == null) {
                         SecurityContextHolder.clearContext();
                     } else {
                         var authorities = List.of(new SimpleGrantedAuthority("ROLE_AGENT"));
                         var authentication = new UsernamePasswordAuthenticationToken(agentId, null, authorities);
                         authentication.setDetails(new AgentCredentialContext(agentId, AgentCredentialContext.Kind.LEGACY,
-                                null, jwtUtils.parseToken(token).getExpiration().toInstant()));
+                                acceptedGeneration.getAsLong(), claims.getExpiration().toInstant()));
                         SecurityContextHolder.getContext().setAuthentication(authentication);
                         request.setAttribute(ATTR_AGENT_ID, agentId);
                     }

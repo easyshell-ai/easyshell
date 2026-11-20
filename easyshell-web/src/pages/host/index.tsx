@@ -626,7 +626,7 @@ const Host: React.FC = () => {
               <Tooltip title={t('host.remoteUninstallUnavailable', { defaultValue: 'Remote uninstall is temporarily unavailable. Deleting a record does not uninstall the remote agent.' })}>
                 <span><Button type="link" size="small" danger disabled icon={<DisconnectOutlined />}>{t('host.uninstall')}</Button></span>
               </Tooltip>
-              {<Popconfirm title={t('host.confirmDeleteHost')} description={t('host.deleteDoesNotUninstall', { defaultValue: 'Deleting this record does not uninstall the remote agent.' })} onConfirm={() => handleDeleteHost(record.agentId!)} okText={t('common.confirm')} cancelText={t('common.cancel')} okButtonProps={{ danger: true }}>
+              {<Popconfirm title={t('host.confirmDeleteHost')} description={<span>{t('host.deleteDoesNotUninstall', { defaultValue: 'Deleting this record does not uninstall the remote agent.' })}<br />{t('host.deleteRevokesCredentials')}</span>} onConfirm={() => handleDeleteHost(record.agentId!)} okText={t('common.confirm')} cancelText={t('common.cancel')} okButtonProps={{ danger: true }}>
                 <Button type="link" size="small" danger icon={<DeleteOutlined />}>{t('host.deleteHost')}</Button>
               </Popconfirm>}
             </Space>

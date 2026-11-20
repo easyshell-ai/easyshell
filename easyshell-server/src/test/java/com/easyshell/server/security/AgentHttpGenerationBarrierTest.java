@@ -33,7 +33,8 @@ class AgentHttpGenerationBarrierTest {
     private final MetricSnapshotRepository metrics = mock(MetricSnapshotRepository.class);
     private final SystemConfigService configs = mock(SystemConfigService.class);
     private final AgentCredentialGate gate = new AgentCredentialGate(identities, validator, configs);
-    private final AgentServiceImpl service = new AgentServiceImpl(agents, metrics, identities, validator, gate);
+    private final AgentServiceImpl service = new AgentServiceImpl(agents, metrics, identities, validator, gate,
+            mock(AuditLogService.class));
     private final AgentController controller = new AgentController(service, mock(TaskService.class), mock(JobRepository.class),
             configs, mock(JwtUtils.class), mock(TaskRepository.class), mock(TaskTargetSnapshotRepository.class), mock(HostAclService.class));
 

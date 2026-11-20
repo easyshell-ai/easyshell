@@ -9,6 +9,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.HostIdentityService;
+import com.easyshell.server.service.RegistrationAuthority;
 import com.easyshell.server.security.AgentCredentialGenerationValidator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,21 +32,40 @@ public class AgentServiceImpl implements AgentService {
     private final HostIdentityService hostIdentityService;
     private final AgentCredentialGenerationValidator credentialValidator;
     private final com.easyshell.server.service.AgentCredentialGate credentialGate;
+    private final com.easyshell.server.service.AuditLogService auditLogService;
 
     /** Bounded by host count; prevents one metric row per heartbeat on a 30s cadence. */
     private final ConcurrentHashMap<String, LocalDateTime> lastSnapshot = new ConcurrentHashMap<>();
 
     @Override
     @Transactional
-    public Agent register(AgentRegisterRequest request, String remoteIp) {
+    public AgentService.Registration register(AgentRegisterRequest request, String remoteIp,
+                                              RegistrationAuthority authority) {
+        if (authority == null) {
+            throw new BusinessException(401, "Registration authority required");
+        }
+        if (!authority.isUser() && request.getReactivate() != null) {
+            throw new BusinessException(400, "reactivate is only allowed for an authenticated user");
+        }
+
         HostIdentityService.Identity identity = hostIdentityService.lock(request.getAgentId());
         // Binding and retirement acquire this same row lock. Keep the downgrade check and
         // registration in one transaction, including when bootstrapping with a shared secret.
         if (!credentialValidator.permitsLegacyLocked(request.getAgentId())) {
             throw new BusinessException(403, "Bound agent identity cannot register with legacy credentials");
         }
+
+        boolean retired = hostIdentityService.retired(identity);
+        if (retired) {
+            if (!authority.isUser() || !Boolean.TRUE.equals(request.getReactivate())) {
+                throw new BusinessException(409, "Host was deleted; reauthorize it from the console");
+            }
+            auditLogService.logSync(authority.userId(), authority.username(), "AGENT_REACTIVATE",
+                    "agent", request.getAgentId(), "Retired host identity reactivated", null, "success");
+        }
+
         Agent agent = agentRepository.findById(request.getAgentId()).orElse(null);
-        hostIdentityService.activate(identity);
+        HostIdentityService.Identity activated = hostIdentityService.activate(identity);
 
         if (agent == null) {
             agent = new Agent();
@@ -71,7 +91,7 @@ public class AgentServiceImpl implements AgentService {
         agent.setStatus(1);
         agent.setLastHeartbeat(LocalDateTime.now());
 
-        return agentRepository.save(agent);
+        return new AgentService.Registration(agentRepository.save(agent), activated.generation());
     }
 
     @Override

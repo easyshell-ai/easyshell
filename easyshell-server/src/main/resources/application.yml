@@ -107,6 +107,9 @@ easyshell:
   agent:
     # Shared secret a brand new agent must present to obtain its first token.
     register-secret: ${AGENT_REGISTER_SECRET:}
+    # Unversioned legacy agent tokens are accepted only until this instant, and only while
+    # the host identity is still at generation 1. Remove this compatibility after 30 days.
+    legacy-token-cutoff: ${EASYSHELL_AGENT_LEGACY_TOKEN_CUTOFF:2026-11-20T00:00:00Z}
     # Only trust X-Forwarded-* when the server really sits behind a trusted proxy.
     trust-proxy-headers: ${AGENT_TRUST_PROXY_HEADERS:false}
   websocket:

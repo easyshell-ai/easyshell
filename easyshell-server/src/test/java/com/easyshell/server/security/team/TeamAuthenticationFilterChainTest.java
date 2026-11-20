@@ -83,6 +83,7 @@ class TeamAuthenticationFilterChainTest {
         when(users.findById(7L)).thenReturn(Optional.of(user));
         when(generations.read(7L)).thenReturn(3L);
         when(agents.permitsLegacy(any())).thenReturn(true);
+        when(agents.acceptedLegacyGeneration(any(), any(), any())).thenReturn(java.util.OptionalLong.of(1));
         mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
     }
 

@@ -50,6 +50,10 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
     private final AgentCredentialGenerationValidator generationValidator;
     private com.easyshell.server.service.HostIdentityService hostIdentities;
 
+    @org.springframework.beans.factory.annotation.Value("${easyshell.agent.legacy-token-cutoff:"
+            + AgentCredentialGenerationValidator.DEFAULT_LEGACY_TOKEN_CUTOFF + "}")
+    private String legacyTokenCutoff;
+
     @org.springframework.beans.factory.annotation.Autowired
     public void setHostIdentities(com.easyshell.server.service.HostIdentityService hostIdentities) {
         this.hostIdentities = hostIdentities;
@@ -89,9 +93,35 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
                 }
                 // Even GLOBAL/LEGACY connections are fenced to the installation at handshake.
                 var generation = hostIdentities.activeGeneration(subject);
-                if (generation.isEmpty() || claims.getExpiration() == null
-                        || (boundAgent != null && boundAgent.generation() != generation.getAsLong())) {
+                if (generation.isEmpty() || claims.getExpiration() == null) {
                     return reject(response, path, "installation unavailable");
+                }
+                if (boundAgent != null) {
+                    if (boundAgent.generation() != generation.getAsLong()) {
+                        return reject(response, path, "installation unavailable");
+                    }
+                } else {
+                    Object generationClaim = claims.get(AgentCredentialGenerationValidator.GENERATION_CLAIM);
+                    Long claimedGeneration = null;
+                    if (generationClaim != null) {
+                        if (!(generationClaim instanceof Integer || generationClaim instanceof Long)) {
+                            return reject(response, path, "invalid agent generation claim");
+                        }
+                        claimedGeneration = ((Number) generationClaim).longValue();
+                        if (claimedGeneration <= 0) {
+                            return reject(response, path, "invalid agent generation claim");
+                        }
+                    }
+                    if (claimedGeneration != null) {
+                        if (claimedGeneration != generation.getAsLong()) {
+                            return reject(response, path, "installation generation changed");
+                        }
+                    } else if (generation.getAsLong() != 1 || claims.getIssuedAt() == null
+                            || !claims.getIssuedAt().toInstant().isBefore(legacyCutoff())) {
+                        // Unversioned legacy tokens are only accepted during the migration
+                        // window, before any retirement has bumped the generation.
+                        return reject(response, path, "legacy token generation missing");
+                    }
                 }
                 attributes.put(ATTR_AGENT_GENERATION, generation.getAsLong());
                 attributes.put(ATTR_AGENT_EXPIRES_AT, claims.getExpiration().toInstant());
@@ -176,6 +206,14 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
             }
         }
         return null;
+    }
+
+    private java.time.Instant legacyCutoff() {
+        String value = legacyTokenCutoff;
+        if (value == null || value.isBlank()) {
+            value = AgentCredentialGenerationValidator.DEFAULT_LEGACY_TOKEN_CUTOFF;
+        }
+        return java.time.OffsetDateTime.parse(value.trim()).toInstant();
     }
 
     private String lastSegment(String path) {

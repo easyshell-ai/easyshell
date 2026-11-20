@@ -15,10 +15,13 @@ import org.springframework.web.socket.WebSocketHandler;
 import jakarta.servlet.FilterChain;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -44,6 +47,8 @@ class JwtAuthenticationFilterTest {
         when(userRepository.findById(7L)).thenReturn(Optional.of(user("alice", "admin", 1)));
         generationValidator = mock(AgentCredentialGenerationValidator.class);
         when(generationValidator.permitsLegacy(any())).thenReturn(true);
+        when(generationValidator.acceptedLegacyGeneration(anyString(), any(), any()))
+                .thenReturn(OptionalLong.of(1));
         generations = mock(com.easyshell.server.repository.UserRefreshGenerationRepository.class);
         when(generations.read(7L)).thenReturn(3L);
         filter = new JwtAuthenticationFilter(jwtUtils,
@@ -107,7 +112,7 @@ class JwtAuthenticationFilterTest {
 
     @Test
     void agentToken_authenticatesAgentSubject() throws Exception {
-        String token = jwtUtils.generateAgentToken("ag_demo_host_01");
+        String token = jwtUtils.generateAgentToken("ag_demo_host_01", 1);
 
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader("Authorization", "Bearer " + token);
@@ -118,7 +123,7 @@ class JwtAuthenticationFilterTest {
         assertThat(auth.getPrincipal()).isEqualTo("ag_demo_host_01");
         var credential = AgentCredentialContext.require(auth);
         assertThat(credential.kind()).isEqualTo(AgentCredentialContext.Kind.LEGACY);
-        assertThat(credential.expectedGeneration()).isNull();
+        assertThat(credential.expectedGeneration()).isEqualTo(1L);
         assertThat(credential.expiresAt()).isEqualTo(jwtUtils.parseToken(token).getExpiration().toInstant());
         assertThat(auth.getAuthorities())
                 .extracting(a -> a.getAuthority())
@@ -129,8 +134,27 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    void legacyTokenWithoutCurrentGenerationIsRejected() throws Exception {
+        String token = jwtUtils.generateAgentToken("host", 2);
+        when(generationValidator.acceptedLegacyGeneration(eq("host"), eq(2L), any()))
+                .thenReturn(OptionalLong.empty());
+        invokeWithToken(token);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    @Test
+    void legacyTokenGenerationIsCarriedIntoTheCredentialContext() throws Exception {
+        String token = jwtUtils.generateAgentToken("host", 3);
+        when(generationValidator.acceptedLegacyGeneration(eq("host"), eq(3L), any()))
+                .thenReturn(OptionalLong.of(3));
+        invokeWithToken(token);
+        var credential = AgentCredentialContext.require(SecurityContextHolder.getContext().getAuthentication());
+        assertThat(credential.expectedGeneration()).isEqualTo(3L);
+    }
+
+    @Test
     void numericAgentSubject_isNotAuthenticatedAsUser() throws Exception {
-        invokeWithToken(jwtUtils.generateAgentToken("7"));
+        invokeWithToken(jwtUtils.generateAgentToken("7", 1));
         var auth = SecurityContextHolder.getContext().getAuthentication();
         assertThat(auth.getPrincipal()).isEqualTo("7");
         assertThat(auth.getAuthorities()).extracting(a -> a.getAuthority()).containsExactly("ROLE_AGENT");

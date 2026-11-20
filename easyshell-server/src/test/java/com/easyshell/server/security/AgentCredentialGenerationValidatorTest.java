@@ -1,7 +1,9 @@
 package com.easyshell.server.security;
 
 import io.jsonwebtoken.Claims;
+import java.time.Instant;
 import java.util.Date;
+import java.util.OptionalLong;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -25,6 +27,33 @@ class AgentCredentialGenerationValidatorTest {
         assertFalse(validator.permitsLegacy("host"));
         jdbc.execute("DROP TABLE agent_bound_key");
         assertFalse(validator.permitsLegacy("host"));
+    }
+
+    @Test
+    void unversionedLegacyTokensSurviveOnlyGenerationOneAndTheCutoff() {
+        String url = "jdbc:h2:mem:legacy_window_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
+        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+        var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
+        var validator = new AgentCredentialGenerationValidator(mock(JwtUtils.class), jdbc);
+        jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES ('host', 1, 1)");
+
+        Instant beforeCutoff = Instant.parse("2026-01-01T00:00:00Z");
+        Instant afterCutoff = Instant.parse("2026-12-01T00:00:00Z");
+        assertEquals(OptionalLong.of(1), validator.acceptedLegacyGeneration("host", null, beforeCutoff));
+        assertTrue(validator.acceptedLegacyGeneration("host", null, afterCutoff).isEmpty());
+        assertTrue(validator.acceptedLegacyGeneration("host", null, null).isEmpty());
+        assertEquals(OptionalLong.of(1), validator.acceptedLegacyGeneration("host", 1L, afterCutoff));
+        assertTrue(validator.acceptedLegacyGeneration("host", 2L, afterCutoff).isEmpty());
+
+        jdbc.update("UPDATE host_identity SET generation = 2 WHERE agent_id = 'host'");
+        assertTrue(validator.acceptedLegacyGeneration("host", null, beforeCutoff).isEmpty());
+        assertEquals(OptionalLong.of(2), validator.acceptedLegacyGeneration("host", 2L, beforeCutoff));
+
+        jdbc.update("UPDATE host_identity SET active = 0 WHERE agent_id = 'host'");
+        assertTrue(validator.acceptedLegacyGeneration("host", 2L, beforeCutoff).isEmpty());
+        assertTrue(validator.acceptedLegacyGeneration("missing", 2L, beforeCutoff).isEmpty());
+        assertTrue(new AgentCredentialGenerationValidator(mock(JwtUtils.class), mock(JdbcTemplate.class))
+                .acceptedLegacyGeneration("host", 1L, beforeCutoff).isEmpty());
     }
 
     @Test

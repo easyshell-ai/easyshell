@@ -1,11 +1,15 @@
 package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.dto.AgentRegisterRequest;
+import com.easyshell.server.model.vo.AgentRegisterVO;
 import com.easyshell.server.repository.*;
 import com.easyshell.server.security.*;
 import com.easyshell.server.service.*;
+import com.easyshell.server.service.provision.RegistrationDetectionService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -23,8 +27,10 @@ class AgentControllerTest {
     private final JobRepository jobs = mock(JobRepository.class);
     private final TaskService taskService = mock(TaskService.class);
     private final JobSendLedger ledger = mock(JobSendLedger.class);
-    private final AgentController controller = new AgentController(mock(AgentService.class), taskService,
-            jobs, mock(SystemConfigService.class), mock(JwtUtils.class), mock(TaskRepository.class),
+    private final AgentService agentService = mock(AgentService.class);
+    private final JwtUtils jwtUtils = mock(JwtUtils.class);
+    private final AgentController controller = new AgentController(agentService, taskService,
+            jobs, mock(SystemConfigService.class), jwtUtils, mock(TaskRepository.class),
             mock(TaskTargetSnapshotRepository.class), mock(HostAclService.class));
     private final UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
             "host", null, List.of(new SimpleGrantedAuthority("ROLE_AGENT")));
@@ -53,6 +59,51 @@ class AgentControllerTest {
         request.removeAttribute(JwtAuthenticationFilter.ATTR_BOUND_AGENT_TOKEN);
         request.addHeader("Authorization", "Bearer expired-token");
         assertThrows(BusinessException.class, () -> controller.register(new AgentRegisterRequest(), null, request));
+    }
+
+    @Test void agentRegistrationUsesTheActivatedGenerationForTheIssuedToken() {
+        ReflectionTestUtils.setField(controller, "registrationDetection", mock(RegistrationDetectionService.class));
+        var agent = new com.easyshell.server.model.entity.Agent();
+        agent.setId("host");
+        when(agentService.register(any(), anyString(), any()))
+                .thenReturn(new AgentService.Registration(agent, 3));
+        when(jwtUtils.generateAgentToken("host", 3)).thenReturn("issued-token");
+
+        var request = new AgentRegisterRequest();
+        request.setAgentId("host");
+        request.setHostname("host");
+        request.setIp("192.0.2.10");
+        R<AgentRegisterVO> response = controller.register(request, auth, new MockHttpServletRequest());
+
+        assertEquals("issued-token", response.getData().getAgentToken());
+        var authority = ArgumentCaptor.forClass(RegistrationAuthority.class);
+        verify(agentService).register(eq(request), anyString(), authority.capture());
+        assertEquals(RegistrationAuthority.Kind.LEGACY_TOKEN, authority.getValue().kind());
+    }
+
+    @Test void userRegistrationCarriesTheActingAccountIntoTheService() {
+        ReflectionTestUtils.setField(controller, "registrationDetection", mock(RegistrationDetectionService.class));
+        ReflectionTestUtils.setField(controller, "liteUsers", mock(LiteUserAccess.class));
+        var agent = new com.easyshell.server.model.entity.Agent();
+        agent.setId("host");
+        when(agentService.register(any(), anyString(), any()))
+                .thenReturn(new AgentService.Registration(agent, 2));
+        when(jwtUtils.generateAgentToken("host", 2)).thenReturn("issued-token");
+        var userAuth = new UsernamePasswordAuthenticationToken(7L, "alice",
+                List.of(new SimpleGrantedAuthority("ROLE_USER")));
+
+        var request = new AgentRegisterRequest();
+        request.setAgentId("host");
+        request.setHostname("host");
+        request.setIp("192.0.2.10");
+        request.setReactivate(true);
+        controller.register(request, userAuth, new MockHttpServletRequest());
+
+        var authority = ArgumentCaptor.forClass(RegistrationAuthority.class);
+        verify(agentService).register(eq(request), anyString(), authority.capture());
+        assertEquals(RegistrationAuthority.Kind.USER, authority.getValue().kind());
+        assertEquals(7L, authority.getValue().userId());
+        assertEquals("alice", authority.getValue().username());
     }
 
     @Test void pollingNeverReturnsUnclaimedJobsEvenForMatchingAuthenticatedAgent() {

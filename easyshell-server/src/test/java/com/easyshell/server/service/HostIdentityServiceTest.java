@@ -36,4 +36,12 @@ class HostIdentityServiceTest {
                 () -> service.activate(new HostIdentityService.Identity("agent", Long.MAX_VALUE, false)));
         verifyNoInteractions(jdbc);
     }
+
+    @Test
+    void retiredDistinguishesNeverExistedFromATombstone() {
+        assertFalse(service.retired(new HostIdentityService.Identity("agent", 0, false)));
+        assertTrue(service.retired(new HostIdentityService.Identity("agent", 4, false)));
+        assertFalse(service.retired(new HostIdentityService.Identity("agent", 4, true)));
+        assertFalse(service.retired(null));
+    }
 }

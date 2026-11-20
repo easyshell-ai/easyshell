@@ -60,7 +60,7 @@ class WebSocketAuthInterceptorTest {
 
     @Test
     void legacyAgentRejectedAfterBindingOrLedgerFailure() {
-        String token = jwtUtils.generateAgentToken("host");
+        String token = jwtUtils.generateAgentToken("host", 3);
         when(generationValidator.permitsLegacy("host")).thenReturn(true, false)
                 .thenThrow(new IllegalStateException("database unavailable"));
         assertThat(handshake("/ws/agent/host", token, null, null)).isTrue();
@@ -96,28 +96,40 @@ class WebSocketAuthInterceptorTest {
 
     @Test
     void agentToken_isRejectedOnUserChannel() {
-        String token = jwtUtils.generateAgentToken("ag_demo_host_01");
+        String token = jwtUtils.generateAgentToken("ag_demo_host_01", 3);
         assertThat(handshake("/ws/terminal/ag_demo_host_01", token, null, null))
                 .isFalse();
     }
 
     @Test
+    void legacyTokenWithoutGenerationIsRejectedAfterGenerationOne() {
+        String token = jwtUtils.generateAgentToken("ag_demo_host_01");
+        assertThat(handshake("/ws/agent/ag_demo_host_01", token, null, null)).isFalse();
+    }
+
+    @Test
+    void legacyTokenWithStaleGenerationIsRejected() {
+        String token = jwtUtils.generateAgentToken("ag_demo_host_01", 2);
+        assertThat(handshake("/ws/agent/ag_demo_host_01", token, null, null)).isFalse();
+    }
+
+    @Test
     void numericAgentSubject_isStillRejectedOnUserChannel() {
-        String token = jwtUtils.generateAgentToken("7");
+        String token = jwtUtils.generateAgentToken("7", 3);
         assertThat(handshake("/ws/task/log/1", token, null, null)).isFalse();
         verifyNoInteractions(userRepository);
     }
 
     @Test
     void agentTokenForDifferentAgent_isRejected() {
-        String token = jwtUtils.generateAgentToken("ag_other_host");
+        String token = jwtUtils.generateAgentToken("ag_other_host", 3);
         assertThat(handshake("/ws/agent/ag_demo_host_01", token, null, null))
                 .isFalse();
     }
 
     @Test
     void validAgentToken_isAccepted() {
-        String token = jwtUtils.generateAgentToken("ag_demo_host_01");
+        String token = jwtUtils.generateAgentToken("ag_demo_host_01", 3);
         Map<String, Object> attributes = new java.util.HashMap<>();
         assertThat(handshake("/ws/agent/ag_demo_host_01", token, attributes, null)).isTrue();
         assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_AGENT_ID))

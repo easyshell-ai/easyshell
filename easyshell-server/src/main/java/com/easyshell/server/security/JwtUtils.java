@@ -98,17 +98,39 @@ public class JwtUtils {
     }
 
     /**
-     * Agent credentials: the subject is the agentId (not a numeric user id).
+     * Legacy token fixture helper: no {@code host_generation} claim, accepted only while the
+     * identity is still at generation 1 and the token predates the compatibility cutoff.
+     * Production issuance uses {@link #generateAgentToken(String, long)}.
      */
+    @Deprecated
     public String generateAgentToken(String agentId) {
-        return Jwts.builder()
+        return agentToken(agentId, null);
+    }
+
+    /**
+     * Agent credentials carry the host generation they were issued for. A token signed
+     * before a retirement can no longer authenticate after the identity is reactivated with
+     * a higher generation.
+     */
+    public String generateAgentToken(String agentId, long generation) {
+        if (agentId == null || agentId.isBlank() || agentId.length() > 64 || generation <= 0) {
+            throw new IllegalArgumentException("Invalid agent token identity");
+        }
+        return agentToken(agentId, generation);
+    }
+
+    private String agentToken(String agentId, Long generation) {
+        var builder = Jwts.builder()
                 .subject(agentId)
                 .claim("type", TOKEN_TYPE_AGENT)
                 .id(UUID.randomUUID().toString())
                 .issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + agentTokenExpire))
-                .signWith(getSigningKey())
-                .compact();
+                .signWith(getSigningKey());
+        if (generation != null) {
+            builder.claim(AgentCredentialGenerationValidator.GENERATION_CLAIM, generation);
+        }
+        return builder.compact();
     }
 
     /** Only trusted issuance services should call this after verifying the agent's proof. */

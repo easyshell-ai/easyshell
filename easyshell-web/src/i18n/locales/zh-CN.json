@@ -1750,6 +1750,7 @@
     "credentialOwnershipUnknown": "历史凭据不能仅凭 IP 绑定到当前主机，请核实主机身份后操作。",
     "remoteUninstallUnavailable": "远程卸载暂不可用。删除记录不会卸载远程 Agent。",
     "deleteDoesNotUninstall": "删除此记录不会卸载远程 Agent。",
+    "deleteRevokesCredentials": "删除后该主机身份会退役，旧 Agent 凭据立即失效；重新接入需要登录账号确认 reactivate。",
     "detail": "主机详情",
     "online": "在线",
     "offline": "离线",

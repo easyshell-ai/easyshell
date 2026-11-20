@@ -5,7 +5,6 @@ import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.dto.AgentHeartbeatRequest;
 import com.easyshell.server.model.dto.AgentRegisterRequest;
 import com.easyshell.server.model.dto.JobResultRequest;
-import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.vo.AgentRegisterVO;
 import com.easyshell.server.repository.JobRepository;
@@ -13,7 +12,9 @@ import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.security.JwtAuthenticationFilter;
+import com.easyshell.server.security.AuditUsers;
 import com.easyshell.server.service.AgentService;
+import com.easyshell.server.service.RegistrationAuthority;
 import com.easyshell.server.service.SystemConfigService;
 import com.easyshell.server.service.TaskService;
 import com.easyshell.server.service.HostAclService;
@@ -87,7 +88,14 @@ public class AgentController {
         String principalAgentId = authenticatedAgentId(auth);
         boolean isAgentCredential = principalAgentId != null;
 
-        if (!isAgentCredential && !isAdministrator(auth) && !hasValidRegisterSecret(httpRequest)) {
+        RegistrationAuthority authority;
+        if (isAgentCredential) {
+            authority = RegistrationAuthority.legacyToken();
+        } else if (isAdministrator(auth)) {
+            authority = RegistrationAuthority.user(AuditUsers.id(auth), AuditUsers.name(auth));
+        } else if (hasValidRegisterSecret(httpRequest)) {
+            authority = RegistrationAuthority.registerSecret();
+        } else {
             throw new BusinessException(401, "Agent credentials required");
         }
         if (isAgentCredential && !principalAgentId.equals(request.getAgentId())) {
@@ -95,11 +103,11 @@ public class AgentController {
         }
 
         String clientIp = extractClientIp(httpRequest);
-        Agent agent = agentService.register(request, clientIp);
+        AgentService.Registration registration = agentService.register(request, clientIp, authority);
         registrationDetection.registered(request.getAgentId(), request.getInstallationProof());
-        String agentToken = jwtUtils.generateAgentToken(request.getAgentId());
+        String agentToken = jwtUtils.generateAgentToken(request.getAgentId(), registration.generation());
         log.info("Issued agent token for {}", request.getAgentId());
-        return R.ok(new AgentRegisterVO(agent, agentToken));
+        return R.ok(new AgentRegisterVO(registration.agent(), agentToken));
     }
 
     @PostMapping("/heartbeat")
