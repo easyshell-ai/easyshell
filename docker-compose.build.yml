@@ -34,6 +34,10 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD_FILE: /secrets/db_password
       MYSQL_DATABASE: ${MYSQL_DATABASE:-easyshell}
+      # First initialisation creates this non-root business account; upgrades use the
+      # easyshell-db-user one-shot below.
+      MYSQL_USER: easyshell
+      MYSQL_PASSWORD_FILE: /secrets/db_app_password
     ports:
       # Loopback only: the database needs no network exposure.
       - "127.0.0.1:${MYSQL_PORT:-13306}:3306"
