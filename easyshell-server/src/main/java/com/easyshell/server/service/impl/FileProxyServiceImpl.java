@@ -20,6 +20,7 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -33,6 +34,7 @@ public class FileProxyServiceImpl implements FileProxyService {
 
     private record PendingRequest(String agentId, CompletableFuture<String> future) {}
     private record DownloadRequest(String agentId, BlockingQueue<String> queue) {}
+    private record UploadChunk(byte[] data, String sha256) {}
 
     private final Map<String, PendingRequest> pendingRequests = new ConcurrentHashMap<>();
     // For download: accumulate chunks
@@ -253,16 +255,22 @@ public class FileProxyServiceImpl implements FileProxyService {
             startMsg.put("requestId", requestId);
             startMsg.put("path", destPath);
             startMsg.put("size", size);
+            startMsg.put("protocol", 2);
             sendToAgent(agentId, startMsg);
-            checkResponseSuccess(startFuture.get(OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            String startResponse = startFuture.get(OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            checkResponseSuccess(startResponse);
             pendingRequests.remove(requestId);
 
+            // A server-side retry appends the chunk again on an agent that does not implement
+            // the checksummed protocol, so retries stay disabled for those agents.
+            boolean protocol2 = supportsUploadProtocol2(startResponse);
             int totalChunks = size == 0 ? 1 : (int) ((size + CHUNK_SIZE - 1) / CHUNK_SIZE);
+            MessageDigest fileDigest = MessageDigest.getInstance("SHA-256");
             try (java.io.InputStream input = file.getInputStream()) {
                 int index = 0;
                 while (index < totalChunks) {
                     int batchEnd = Math.min(index + UPLOAD_CONFIRM_WINDOW, totalChunks);
-                    List<byte[]> batch = new ArrayList<>();
+                    List<UploadChunk> batch = new ArrayList<>();
                     for (int i = index; i < batchEnd; i++) {
                         int length = (int) Math.min(CHUNK_SIZE, size - (long) i * CHUNK_SIZE);
                         byte[] chunk = new byte[Math.max(0, length)];
@@ -272,15 +280,23 @@ public class FileProxyServiceImpl implements FileProxyService {
                             if (next < 0) throw new IOException("Unexpected end of upload");
                             read += next;
                         }
-                        batch.add(chunk);
+                        fileDigest.update(chunk);
+                        batch.add(new UploadChunk(chunk, hexDigest(chunk)));
                     }
+                    // The digest is final only once the last chunk of the file has been read.
+                    String fileSha256 = batchEnd == totalChunks
+                            ? HexFormat.of().formatHex(fileDigest.digest())
+                            : null;
                     List<CompletableFuture<String>> futures = new ArrayList<>();
                     for (int i = index; i < batchEnd; i++) {
-                        futures.add(sendUploadChunk(agentId, requestId, i, batch.get(i - index), i == totalChunks - 1));
+                        boolean last = i == totalChunks - 1;
+                        futures.add(sendUploadChunk(agentId, requestId, i, batch.get(i - index), last,
+                                last ? fileSha256 : null));
                     }
                     for (int i = index; i < batchEnd; i++) {
-                        awaitUploadChunk(agentId, requestId, i, batch.get(i - index), i == totalChunks - 1,
-                                futures.get(i - index));
+                        boolean last = i == totalChunks - 1;
+                        awaitUploadChunk(agentId, requestId, i, batch.get(i - index), last,
+                                last ? fileSha256 : null, futures.get(i - index), protocol2);
                     }
                     index = batchEnd;
                 }
@@ -296,8 +312,25 @@ public class FileProxyServiceImpl implements FileProxyService {
         }
     }
 
+    private static String hexDigest(byte[] data) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    /**
+     * Only an agent that acknowledges protocol 2 may receive chunk retries: for older
+     * agents a retry appends the same bytes to the file a second time.
+     */
+    private boolean supportsUploadProtocol2(String responseJson) {
+        try {
+            JsonNode node = objectMapper.readTree(responseJson);
+            return node.has("uploadProtocol") && node.get("uploadProtocol").asInt() >= 2;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private CompletableFuture<String> sendUploadChunk(String agentId, String requestId, int index,
-                                                       byte[] chunk, boolean last) {
+                                                       UploadChunk chunk, boolean last, String fileSha256) {
         String key = requestId + "_chunk_" + index;
         CompletableFuture<String> future = new CompletableFuture<>();
         pendingRequests.put(key, new PendingRequest(agentId, future));
@@ -305,14 +338,18 @@ public class FileProxyServiceImpl implements FileProxyService {
         chunkMsg.put("type", "file_upload_chunk");
         chunkMsg.put("requestId", requestId);
         chunkMsg.put("index", index);
-        chunkMsg.put("data", Base64.getEncoder().encodeToString(chunk));
+        chunkMsg.put("data", Base64.getEncoder().encodeToString(chunk.data()));
+        chunkMsg.put("sha256", chunk.sha256());
         chunkMsg.put("final", last);
+        if (fileSha256 != null) {
+            chunkMsg.put("fileSha256", fileSha256);
+        }
         sendToAgent(agentId, chunkMsg);
         return future;
     }
 
-    private void awaitUploadChunk(String agentId, String requestId, int index, byte[] chunk, boolean last,
-                                  CompletableFuture<String> future) throws Exception {
+    private void awaitUploadChunk(String agentId, String requestId, int index, UploadChunk chunk, boolean last,
+                                  String fileSha256, CompletableFuture<String> future, boolean protocol2) throws Exception {
         String key = requestId + "_chunk_" + index;
         int retries = 0;
         while (true) {
@@ -322,11 +359,18 @@ public class FileProxyServiceImpl implements FileProxyService {
                 return;
             } catch (TimeoutException | BusinessException failure) {
                 pendingRequests.remove(key);
+                if (!protocol2) {
+                    if (failure instanceof TimeoutException) {
+                        throw new BusinessException(504,
+                                "Agent version is too old for safe upload retries; upgrade the agent and retry");
+                    }
+                    throw failure;
+                }
                 retries++;
                 if (retries >= MAX_CHUNK_RETRIES) throw failure;
                 log.warn("Upload chunk {} failed (attempt {}/{}); retrying", index, retries, MAX_CHUNK_RETRIES);
             }
-            future = sendUploadChunk(agentId, requestId, index, chunk, last);
+            future = sendUploadChunk(agentId, requestId, index, chunk, last, fileSha256);
         }
     }
 

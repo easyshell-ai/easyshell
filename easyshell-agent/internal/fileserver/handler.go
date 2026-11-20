@@ -2,10 +2,13 @@ package fileserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"os"
@@ -64,28 +67,69 @@ func isProtectedPath(path string, root string) bool {
 	return false
 }
 
+// uploadPhase tracks an upload session's lifecycle. Only uploadReceiving accepts chunks;
+// once the session enters uploadCommitting the reaper and late chunks must leave it alone.
+type uploadPhase int
+
+const (
+	uploadReceiving uploadPhase = iota
+	uploadCommitting
+	uploadCommitted
+	uploadFailed
+	uploadCleaned
+)
+
+const (
+	uploadProtocolLegacy = 1
+	uploadProtocolHashed = 2
+
+	uploadReceiptLimit = 256
+	uploadReceiptTTL   = 10 * time.Minute
+)
+
 type uploadState struct {
-	mu           sync.Mutex
-	file         *os.File
-	tempPath     string
-	destPath     string
-	received     int64
-	expected     int64
-	lastActivity time.Time
+	// Lock order: state.mu may be held while taking uploadsMu (to unlink the session from
+	// the handler), but uploadsMu must NEVER be held while taking state.mu. The reaper
+	// copies the map under uploadsMu and releases it before touching a state.mu; the chunk
+	// handler takes state.mu first and only then uploadsMu.
+	mu sync.Mutex
+
+	file          *os.File
+	tempPath      string
+	destPath      string
+	requestedPath string
+	protocol      int
+	phase         uploadPhase
+	received      int64
+	expected      int64
+	nextIndex     int
+	chunkSHA      [][32]byte
+	fileHash      hash.Hash
+	lastActivity  time.Time
+}
+
+// uploadReceipt remembers the commit result so a final chunk whose acknowledgement was
+// lost can be retransmitted without reporting a committed upload as failed.
+type uploadReceipt struct {
+	result    FileOperationResult
+	expiresAt time.Time
 }
 
 type Handler struct {
-	config    *SecurityConfig
-	uploads   map[string]*uploadState
-	uploadsMu sync.Mutex
+	config     *SecurityConfig
+	uploads    map[string]*uploadState
+	uploadsMu  sync.Mutex
+	receipts   map[string]uploadReceipt
+	receiptsMu sync.Mutex
 }
 
 const ChunkSize = 256 * 1024
 
 func NewHandler(config *SecurityConfig) *Handler {
 	return &Handler{
-		config:  config,
-		uploads: make(map[string]*uploadState),
+		config:   config,
+		uploads:  make(map[string]*uploadState),
+		receipts: make(map[string]uploadReceipt),
 	}
 }
 
@@ -298,17 +342,34 @@ func (h *Handler) handleUploadStart(data []byte, reqID string, send func(interfa
 		return
 	}
 
-	h.uploadsMu.Lock()
-	h.uploads[reqID] = &uploadState{
-		file:         tempFile,
-		tempPath:     tempFile.Name(),
-		destPath:     absPath,
-		expected:     req.Size,
-		lastActivity: time.Now(),
+	protocol := req.Protocol
+	if protocol < uploadProtocolHashed {
+		protocol = uploadProtocolLegacy
 	}
+
+	state := &uploadState{
+		file:          tempFile,
+		tempPath:      tempFile.Name(),
+		destPath:      absPath,
+		requestedPath: req.Path,
+		protocol:      protocol,
+		phase:         uploadReceiving,
+		expected:      req.Size,
+		lastActivity:  time.Now(),
+	}
+	if protocol >= uploadProtocolHashed {
+		state.fileHash = sha256.New()
+	}
+
+	h.uploadsMu.Lock()
+	h.uploads[reqID] = state
 	h.uploadsMu.Unlock()
 
-	send(FileOperationResult{Type: "file_result", RequestID: reqID, Success: true})
+	result := FileOperationResult{Type: "file_result", RequestID: reqID, Success: true}
+	if protocol >= uploadProtocolHashed {
+		result.UploadProtocol = uploadProtocolHashed
+	}
+	send(result)
 }
 
 func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interface{})) {
@@ -323,66 +384,265 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 	h.uploadsMu.Unlock()
 
 	if !ok {
+		// The commit acknowledgement may have been lost. Only the final chunk is replayed:
+		// answering an arbitrary retry with the commit receipt would confirm bytes that the
+		// server may never have sent.
+		if req.Final {
+			if receipt, found := h.lookupReceipt(reqID); found {
+				send(receipt)
+				return
+			}
+		}
 		h.sendError(reqID, "upload session not found", send)
 		return
 	}
 
 	state.mu.Lock()
 	state.lastActivity = time.Now()
+
+	if state.phase != uploadReceiving {
+		state.mu.Unlock()
+		if req.Final {
+			if receipt, found := h.lookupReceipt(reqID); found {
+				send(receipt)
+				return
+			}
+		}
+		h.sendError(reqID, "upload session is not receiving", send)
+		return
+	}
+
 	decoded, err := base64.StdEncoding.DecodeString(req.Data)
 	if err != nil {
+		h.discardUploadLocked(reqID, state)
 		state.mu.Unlock()
 		h.sendError(reqID, "invalid base64 chunk", send)
 		return
 	}
 
+	digest := sha256.Sum256(decoded)
+
+	if state.protocol >= uploadProtocolHashed {
+		want := strings.ToLower(strings.TrimSpace(req.SHA256))
+		if want == "" {
+			h.discardUploadLocked(reqID, state)
+			state.mu.Unlock()
+			h.sendError(reqID, "missing chunk checksum", send)
+			return
+		}
+		if want != hex.EncodeToString(digest[:]) {
+			h.discardUploadLocked(reqID, state)
+			state.mu.Unlock()
+			h.sendError(reqID, "chunk checksum mismatch", send)
+			return
+		}
+
+		switch {
+		case req.Index == state.nextIndex:
+			// Expected chunk; append below.
+		case req.Index >= 0 && req.Index < state.nextIndex:
+			if state.chunkSHA[req.Index] != digest {
+				h.discardUploadLocked(reqID, state)
+				state.mu.Unlock()
+				h.sendError(reqID, "chunk replay does not match the bytes already written", send)
+				return
+			}
+			// Same bytes at the same index: confirm without appending them again.
+			index := req.Index
+			state.mu.Unlock()
+			send(FileOperationResult{Type: "file_result", RequestID: reqID, Index: &index, Success: true})
+			return
+		default:
+			expected := state.nextIndex
+			h.discardUploadLocked(reqID, state)
+			state.mu.Unlock()
+			h.sendError(reqID, fmt.Sprintf("out-of-order upload chunk %d (expected %d)", req.Index, expected), send)
+			return
+		}
+	}
+
 	n, err := state.file.Write(decoded)
 	if err != nil {
+		h.discardUploadLocked(reqID, state)
 		state.mu.Unlock()
 		h.sendError(reqID, "write error: "+err.Error(), send)
 		return
 	}
+	if n != len(decoded) {
+		h.discardUploadLocked(reqID, state)
+		state.mu.Unlock()
+		h.sendError(reqID, "short write", send)
+		return
+	}
 	state.received += int64(n)
+	if state.protocol >= uploadProtocolHashed {
+		state.chunkSHA = append(state.chunkSHA, digest)
+		_, _ = state.fileHash.Write(decoded)
+		state.nextIndex++
+	}
 
 	// The declared size is only a hint: enforce both it and the configured maximum on the
-	// bytes actually received, otherwise a client can write unbounded data to disk.
-	if state.expected > 0 && state.received > state.expected {
-		state.file.Close()
-		h.uploadsMu.Lock()
-		delete(h.uploads, reqID)
-		h.uploadsMu.Unlock()
-		_ = os.Remove(state.tempPath)
+	// bytes actually received, otherwise a client can write unbounded data to disk. This
+	// also covers expected == 0, where any byte is already too much.
+	if state.received > state.expected {
+		expected := state.expected
+		h.discardUploadLocked(reqID, state)
 		state.mu.Unlock()
-		h.sendError(reqID, fmt.Sprintf("upload exceeds declared size of %d bytes", state.expected), send)
+		h.sendError(reqID, fmt.Sprintf("upload exceeds declared size of %d bytes", expected), send)
 		return
 	}
 	if err := h.config.ValidateFileSize(state.received); err != nil {
-		state.file.Close()
-		h.uploadsMu.Lock()
-		delete(h.uploads, reqID)
-		h.uploadsMu.Unlock()
-		_ = os.Remove(state.tempPath)
+		h.discardUploadLocked(reqID, state)
 		state.mu.Unlock()
 		h.sendError(reqID, err.Error(), send)
 		return
 	}
 
 	if req.Final {
-		state.file.Close()
-		h.uploadsMu.Lock()
-		delete(h.uploads, reqID)
-		h.uploadsMu.Unlock()
-
-		if err := os.Rename(state.tempPath, state.destPath); err != nil {
+		if err := h.commitUploadLocked(reqID, state, &req); err != nil {
 			state.mu.Unlock()
-			h.sendError(reqID, "failed to commit file: "+err.Error(), send)
+			h.sendError(reqID, err.Error(), send)
 			return
 		}
+		index := req.Index
+		result := FileOperationResult{Type: "file_result", RequestID: reqID, Index: &index, Success: true}
+		h.rememberReceipt(reqID, result)
+		state.mu.Unlock()
+		send(result)
+		return
 	}
-	state.mu.Unlock()
-
 	index := req.Index
+	state.mu.Unlock()
 	send(FileOperationResult{Type: "file_result", RequestID: reqID, Index: &index, Success: true})
+}
+
+// commitUploadLocked performs the final checks and moves the temp file into place. The
+// caller must hold state.mu and the session must be in uploadReceiving.
+func (h *Handler) commitUploadLocked(reqID string, state *uploadState, req *FileUploadChunkRequest) error {
+	state.phase = uploadCommitting
+
+	if state.received != state.expected {
+		received, expected := state.received, state.expected
+		h.discardUploadLocked(reqID, state)
+		return fmt.Errorf("upload size mismatch: received %d bytes, expected %d", received, expected)
+	}
+
+	if state.protocol >= uploadProtocolHashed {
+		actual := hex.EncodeToString(state.fileHash.Sum(nil))
+		expected := strings.ToLower(strings.TrimSpace(req.FileSHA256))
+		if expected == "" {
+			h.discardUploadLocked(reqID, state)
+			return errors.New("missing file checksum")
+		}
+		if actual != expected {
+			h.discardUploadLocked(reqID, state)
+			return errors.New("file checksum mismatch")
+		}
+	}
+
+	if err := state.file.Sync(); err != nil {
+		h.discardUploadLocked(reqID, state)
+		return fmt.Errorf("failed to sync file: %w", err)
+	}
+	if err := state.file.Close(); err != nil {
+		state.file = nil
+		h.discardUploadLocked(reqID, state)
+		return fmt.Errorf("failed to close file: %w", err)
+	}
+	state.file = nil
+
+	// The destination was validated at upload_start; re-validate it now so a parent
+	// directory swapped for a symlink in the meantime cannot redirect the commit.
+	validated, err := h.config.ValidateWriteTarget(state.requestedPath)
+	if err != nil {
+		h.discardUploadLocked(reqID, state)
+		return fmt.Errorf("destination rejected: %w", err)
+	}
+	if validated != state.destPath {
+		h.discardUploadLocked(reqID, state)
+		return errors.New("destination changed during upload")
+	}
+
+	if err := os.Rename(state.tempPath, state.destPath); err != nil {
+		h.discardUploadLocked(reqID, state)
+		return fmt.Errorf("failed to commit file: %w", err)
+	}
+
+	state.phase = uploadCommitted
+	h.removeUpload(reqID, state)
+	return nil
+}
+
+// removeUpload unlinks id only when it still points at state, so a late reaper cannot
+// delete a newer session that happened to reuse the same request id.
+func (h *Handler) removeUpload(id string, state *uploadState) {
+	h.uploadsMu.Lock()
+	if h.uploads[id] == state {
+		delete(h.uploads, id)
+	}
+	h.uploadsMu.Unlock()
+}
+
+// discardUploadLocked closes and removes a failed session. The caller must hold state.mu.
+func (h *Handler) discardUploadLocked(id string, state *uploadState) {
+	state.phase = uploadFailed
+	if state.file != nil {
+		_ = state.file.Close()
+		state.file = nil
+	}
+	_ = os.Remove(state.tempPath)
+	h.removeUpload(id, state)
+}
+
+func (h *Handler) rememberReceipt(id string, result FileOperationResult) {
+	h.receiptsMu.Lock()
+	defer h.receiptsMu.Unlock()
+
+	now := time.Now()
+	for key, receipt := range h.receipts {
+		if now.After(receipt.expiresAt) {
+			delete(h.receipts, key)
+		}
+	}
+	for len(h.receipts) >= uploadReceiptLimit {
+		oldestKey := ""
+		var oldest time.Time
+		for key, receipt := range h.receipts {
+			if oldestKey == "" || receipt.expiresAt.Before(oldest) {
+				oldestKey, oldest = key, receipt.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(h.receipts, oldestKey)
+	}
+	h.receipts[id] = uploadReceipt{result: result, expiresAt: now.Add(uploadReceiptTTL)}
+}
+
+func (h *Handler) lookupReceipt(id string) (FileOperationResult, bool) {
+	h.receiptsMu.Lock()
+	defer h.receiptsMu.Unlock()
+
+	receipt, ok := h.receipts[id]
+	if !ok {
+		return FileOperationResult{}, false
+	}
+	if time.Now().After(receipt.expiresAt) {
+		delete(h.receipts, id)
+		return FileOperationResult{}, false
+	}
+	return receipt.result, true
+}
+
+func (h *Handler) pruneReceipts(now time.Time) {
+	h.receiptsMu.Lock()
+	defer h.receiptsMu.Unlock()
+	for key, receipt := range h.receipts {
+		if now.After(receipt.expiresAt) {
+			delete(h.receipts, key)
+		}
+	}
 }
 
 func (h *Handler) handleMkdir(data []byte, reqID string, send func(interface{})) {
@@ -493,24 +753,35 @@ func (h *Handler) StartUploadReaper(ctx context.Context) {
 }
 
 func (h *Handler) cleanupUploads(now time.Time, idle time.Duration) {
-	var stale []*uploadState
+	// Snapshot under uploadsMu and release it before touching any state.mu. Taking state.mu
+	// while holding uploadsMu deadlocks against the chunk handler, which holds state.mu and
+	// then takes uploadsMu to unlink a failed session.
 	h.uploadsMu.Lock()
+	snapshot := make(map[string]*uploadState, len(h.uploads))
 	for id, state := range h.uploads {
-		state.mu.Lock()
-		if now.Sub(state.lastActivity) > idle {
-			stale = append(stale, state)
-			delete(h.uploads, id)
-		}
-		state.mu.Unlock()
+		snapshot[id] = state
 	}
 	h.uploadsMu.Unlock()
-	for _, state := range stale {
+
+	for id, state := range snapshot {
 		state.mu.Lock()
-		_ = state.file.Close()
+		if state.phase != uploadReceiving || now.Sub(state.lastActivity) <= idle {
+			state.mu.Unlock()
+			continue
+		}
+		state.phase = uploadCleaned
+		if state.file != nil {
+			_ = state.file.Close()
+			state.file = nil
+		}
 		_ = os.Remove(state.tempPath)
 		state.mu.Unlock()
+
+		h.removeUpload(id, state)
 		slog.Info("cleaned up abandoned upload session", "path", state.tempPath)
 	}
+
+	h.pruneReceipts(now)
 }
 
 func (h *Handler) CleanupStaleTempFiles() {

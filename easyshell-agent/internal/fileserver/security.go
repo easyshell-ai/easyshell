@@ -142,14 +142,28 @@ func resolveExisting(path string) (string, []string, error) {
 }
 
 // checkResolved applies every rule that must hold for the *real* location of a path:
-// containment in the file root and the blacklist (both of which were previously only
-// checked against the literal, pre-symlink path).
+// containment in the file root, the blacklist and the whitelist (all of which were
+// previously only checked against the literal, pre-symlink path). Write targets share this
+// function, so uploads, mkdir and rename destinations are subject to the same whitelist.
 func (sc *SecurityConfig) checkResolved(resolved string) error {
 	if !sc.withinRoot(resolved) {
 		return ErrSymlinkTraversal
 	}
 	if sc.isBlacklisted(resolved) {
 		return ErrAccessDenied
+	}
+	if len(sc.WhitelistPaths) > 0 {
+		allowed := false
+		for _, w := range sc.WhitelistPaths {
+			wClean := filepath.Clean(w)
+			if resolved == wClean || strings.HasPrefix(resolved, wClean+string(os.PathSeparator)) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return ErrAccessDenied
+		}
 	}
 	return nil
 }
@@ -195,20 +209,6 @@ func (sc *SecurityConfig) ValidatePath(requestedPath string) (string, error) {
 	// keep working for paths that do not exist yet.
 	if sc.isBlacklisted(absPath) {
 		return "", ErrAccessDenied
-	}
-
-	if len(sc.WhitelistPaths) > 0 {
-		allowed := false
-		for _, w := range sc.WhitelistPaths {
-			wClean := filepath.Clean(w)
-			if strings.HasPrefix(absPath, wClean+string(os.PathSeparator)) || absPath == wClean {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return "", ErrAccessDenied
-		}
 	}
 
 	return absPath, nil
