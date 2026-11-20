@@ -74,6 +74,46 @@ class DagValidatorTest {
     }
 
     @Test
+    @DisplayName("validate 聚合全部阶段的问题：两个重载返回同一份 issue 序列")
+    void validateAggregatesEveryValidationStage() {
+        WorkflowNode begin = node("begin", "start");
+        WorkflowNode duplicate = node("dup", "script-exec");
+        duplicate.setOutputVar("begin");
+        WorkflowNode duplicateAgain = node("dup", "notify");
+        WorkflowNode gate = node("gate", "condition");
+        gate.getConfig().put("expression", "nodes.ghost.output.x > 1");
+        WorkflowNode pause = node("pause", "wait");
+        pause.getConfig().put("durationSec", 0);
+        WorkflowNode finish = node("finish", "end");
+        WorkflowNode orphan = node("orphan", "notify");
+
+        WorkflowEdge dangling = new WorkflowEdge();
+        dangling.setId("dangling");
+        dangling.setFrom("dup");
+        dangling.setTo("ghost");
+
+        WorkflowDefinition def = definition(
+                List.of(begin, duplicate, duplicateAgain, gate, pause, finish, orphan),
+                List.of(edge("begin", "dup"), edge("dup", "gate"), edge("gate", "pause"),
+                        edge("pause", "finish"), edge("finish", "orphan"), dangling));
+        com.easyshell.server.workflow.model.VariableSpec spec =
+                new com.easyshell.server.workflow.model.VariableSpec();
+        spec.setType("secret");
+        def.getVariables().put("token", spec);
+
+        List<ValidationIssue> issues = validator.validate(def);
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
+        validator.validate(def, sink);
+
+        assertThat(sink.issues()).extracting(ValidationIssue::code)
+                .containsExactlyElementsOf(issues.stream().map(ValidationIssue::code).toList());
+        assertThat(issues).extracting(ValidationIssue::code)
+                .contains("NODE_KEY_DUPLICATE", "EDGE_ENDPOINT_MISSING", "GRAPH_END_INVALID",
+                        "VARIABLE_TYPE_UNKNOWN", "EXPRESSION_REFERENCE_NOT_ANCESTOR",
+                        "NODE_CONFIG_INVALID", "NODE_KEY_OUTPUT_VAR_CONFLICT");
+    }
+
+    @Test
     void strictAiRequiresExplicitAbortAndNoRetries() {
         for (String type : List.of("llm", "ai-analyze")) {
             WorkflowNode ai = node("ai", type);

@@ -10,6 +10,8 @@ import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.entity.WorkflowApproval;
+import com.easyshell.server.model.entity.WorkflowNodeRun;
+import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.repository.TaskRepository;
@@ -284,15 +286,29 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
     }
 
     private String prepareOrReuseTask(NodeContext ctx) {
+        LockedAttempt locked = findReusableTask(ctx);
+        if (locked.reusableTaskId() != null) {
+            return locked.reusableTaskId();
+        }
+        CreatedTask created = createTask(ctx, locked.run(), locked.attempt());
+        if (created == null) {
+            return null;
+        }
+        bindNode(ctx, locked.attempt(), created.task(), created.agentIds());
+        return created.task().getId();
+    }
+
+    /** 锁定 run/attempt；已有绑定 task 时只验证既有证据并复用，绝不重派。 */
+    private LockedAttempt findReusableTask(NodeContext ctx) {
         WorkflowNode node = ctx.node();
         String runId = ctx.run().getId();
-        var run = runRepository.lockById(runId)
+        WorkflowRun run = runRepository.lockById(runId)
                 .orElseThrow(() -> new NodeCancelledException("运行不存在，停止派发"));
         entityManager.refresh(run, LockModeType.PESSIMISTIC_WRITE);
         if (ctx.isCancelled() || !"running".equals(run.getStatus()) || !Boolean.FALSE.equals(run.getCancelRequested())) {
             throw new NodeCancelledException("运行已取消或不在运行中，停止派发");
         }
-        var attempt = nodeRunRepository.lockRunningAttempt(ctx.nodeRun().getId(), runId,
+        WorkflowNodeRun attempt = nodeRunRepository.lockRunningAttempt(ctx.nodeRun().getId(), runId,
                 node.getKey(), ctx.nodeRun().getAttempt())
                 .orElseThrow(() -> new NodeFailedException("ATTEMPT_NOT_RUNNING", "节点 attempt 已不在运行中"));
         entityManager.refresh(attempt, LockModeType.PESSIMISTIC_WRITE);
@@ -301,17 +317,69 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                 || !Objects.equals(ctx.nodeRun().getAttempt(), attempt.getAttempt())) {
             throw new NodeFailedException("ATTEMPT_NOT_RUNNING", "节点 attempt 已不在运行中");
         }
-        if (attempt.getTaskId() != null) {
-            var provenance = provenanceRepository.findComplete(runId)
-                    .orElseThrow(() -> new IllegalStateException("Unknown run provenance"));
-            if (!"HOST".equals(provenance.kind()) || ctx.run().getVersionId() == null
-                    || provenance.versionId() != ctx.run().getVersionId()
-                    || !provenance.taskIds().contains(attempt.getTaskId())
-                    || targetSnapshots.findComplete(attempt.getTaskId()).isEmpty()) {
-                throw new IllegalStateException("Invalid bound task provenance");
-            }
-            return attempt.getTaskId();
+        String reusableTaskId = attempt.getTaskId() == null
+                ? null : validateReuse(runId, ctx.run().getVersionId(), attempt.getTaskId());
+        return new LockedAttempt(run, attempt, reusableTaskId);
+    }
+
+    /** 复用前核对不可变 provenance 与目标快照；不符即失败，不能用重派补救。 */
+    private String validateReuse(String runId, Long versionId, String taskId) {
+        var provenance = provenanceRepository.findComplete(runId)
+                .orElseThrow(() -> new IllegalStateException("Unknown run provenance"));
+        if (!"HOST".equals(provenance.kind()) || versionId == null
+                || provenance.versionId() != versionId
+                || !provenance.taskIds().contains(taskId)
+                || targetSnapshots.findComplete(taskId).isEmpty()) {
+            throw new IllegalStateException("Invalid bound task provenance");
         }
+        return taskId;
+    }
+
+    /** 校验版本/审批与节点配置，渲染、风险预判并创建唯一 task；挂起审批时返回 null。 */
+    private CreatedTask createTask(NodeContext ctx, WorkflowRun run, WorkflowNodeRun attempt) {
+        WorkflowNode node = ctx.node();
+        String runId = run.getId();
+        WorkflowApproval dispatchApproval = validateVersionAndApproval(ctx, run, attempt);
+        DispatchConfig config = validateDispatchConfig(ctx, node);
+        RenderedScript rendered = renderScript(ctx, config);
+        enforceProvisionalRiskPolicy(ctx, config, rendered);
+        Set<String> agentIds = resolveTargets(ctx, node);
+
+        if (rendered.exactApprovals() && dispatchApproval == null
+                && rendered.risk().getOverallRisk() != RiskLevel.LOW) {
+            suspendForDispatchApproval(ctx, run, attempt, config, rendered, agentIds);
+            return null;
+        }
+
+        // ⑧ 派发授权（final 化以便进 lambda：默认无授权，唯一例外是已审批的 approval 祖先）
+        Optional<WorkflowApproval> approvedAuthority = rendered.exactApprovals()
+                ? Optional.ofNullable(dispatchApproval) : Optional.empty();
+        DispatchAuthority authority =
+                approvedAuthority.isPresent() ? DispatchAuthority.HUMAN_APPROVED : null;
+        String evidenceRef = approvedAuthority.isPresent()
+                ? "workflow_approval:" + runId + ":" + approvedAuthority.get().getId() : null;
+
+        TaskCreateRequest request = new TaskCreateRequest();
+        request.setName(execTokenName(ctx));
+        // 渲染后全文直接派发：绝不再传 parameters，否则 ScriptParameterUtils 会做第二次
+        // 无引用裸替换，把 L1/L2/L3 全部绕开（§2.3 契约②的防护对象）
+        request.setScriptContent(rendered.rendered().rendered());
+        request.setScriptType(config.scriptType());
+        request.setAgentIds(new ArrayList<>(agentIds));
+        request.setTimeoutSeconds(node.configInt("timeoutSeconds", 3600));
+
+        ctx.nodeRun().setInputJson(inputJson(rendered.values(), config.rawParams()));
+        ctx.nodeRun().setRawParams(String.join(",", config.rawParams()));
+
+        if (ctx.isCancelled()) throw new NodeCancelledException("节点已取消，停止派发");
+        Task task = taskService.createAndDispatch(request, ctx.run().getStartedBy(), authority, evidenceRef);
+        return new CreatedTask(task, agentIds);
+    }
+
+    private WorkflowApproval validateVersionAndApproval(NodeContext ctx, WorkflowRun run,
+                                                        WorkflowNodeRun attempt) {
+        WorkflowNode node = ctx.node();
+        String runId = run.getId();
         if (properties.getApproval().isDispatchEnabled()
                 && !provenanceService.matchesExecutionDefinition(runId, ctx.definition())) {
             throw new NodeFailedException("WORKFLOW_VERSION_MISMATCH", "执行定义与不可变版本不一致");
@@ -329,6 +397,10 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                 throw new NodeFailedException("DISPATCH_APPROVAL_REJECTED", "派发审批尚未批准、已拒绝或过期");
             }
         }
+        return dispatchApproval;
+    }
+
+    private DispatchConfig validateDispatchConfig(NodeContext ctx, WorkflowNode node) {
         Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
         Object taskTimeout = config.get("timeoutSeconds");
         if (taskTimeout != null && (!(taskTimeout instanceof Number number)
@@ -352,7 +424,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                 throw new NodeFailedException("AI_OUTPUT_RAW_FORBIDDEN", "AI/LLM/classifier 祖先下禁止使用 rawParams");
             }
             Set<String> gates = dagValidator.dominatingApprovals(ctx.definition(), node.getKey());
-            boolean approved = approvalRepository.findByRunId(runId).stream().anyMatch(a ->
+            boolean approved = approvalRepository.findByRunId(ctx.run().getId()).stream().anyMatch(a ->
                     gates.contains(a.getNodeKey()) && "approval".equals(a.getNodeType())
                             && "approved".equals(a.getStatus()) && a.getDecidedBy() != null);
             if (!approved) {
@@ -361,6 +433,13 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         }
         String onUnsafeValue = node.configString("onUnsafeValue", "reject");
         String riskPolicy = node.getRiskPolicy() != null ? node.getRiskPolicy() : node.configString("riskPolicy", "block");
+        return new DispatchConfig(script, scriptType, parameters, rawParams, onUnsafeValue, riskPolicy);
+    }
+
+    private RenderedScript renderScript(NodeContext ctx, DispatchConfig config) {
+        String script = config.script();
+        Map<String, String> parameters = config.parameters();
+        Set<String> rawParams = config.rawParams();
 
         // ① 静态检查：槽位格式 / 槽位 ⊆ parameters / raw 声明
         // 只有"像槽位但不合规格"的才拒绝（合规格的 {{MSG}} 不拦）
@@ -402,7 +481,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             String value = entry.getValue();
             boolean raw = rawParams.contains(name);
             if (WorkflowValuePolicy.check(name, value, raw) == WorkflowValuePolicy.ValueDisposition.REJECT) {
-                String disposition = switch (onUnsafeValue == null ? "reject" : onUnsafeValue) {
+                String disposition = switch (config.onUnsafeValue() == null ? "reject" : config.onUnsafeValue()) {
                     case "raw" -> raw ? "accept" : "reject";
                     case "truncate" -> "truncate";
                     default -> "reject";
@@ -435,8 +514,14 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
 
         // ⑥ L4 风险门禁预判 + riskPolicy 三态（真正的门禁在 createAndDispatch 里）
         RiskAssessment risk = riskEngine.assessScript(rendered.rendered());
-        Optional<WorkflowApproval> riskAuthority = findApprovedAuthority(ctx);
         boolean exactApprovals = properties.getApproval().isDispatchEnabled();
+        return new RenderedScript(rendered, values, risk, exactApprovals);
+    }
+
+    private void enforceProvisionalRiskPolicy(NodeContext ctx, DispatchConfig config, RenderedScript rendered) {
+        RiskAssessment risk = rendered.risk();
+        Optional<WorkflowApproval> riskAuthority = findApprovedAuthority(ctx);
+        boolean exactApprovals = rendered.exactApprovals();
         if (exactApprovals && risk.getOverallRisk() == RiskLevel.BANNED) {
             throw new NodeFailedException("RISK_BLOCKED", "工作流禁止派发封禁命令");
         }
@@ -451,9 +536,9 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                 throw new NodeFailedException("RISK_BLOCKED",
                         "高风险工作流派发审批绑定尚不可用，当前无法执行");
             }
-            if (level == RiskLevel.MEDIUM && !"allow_medium".equals(riskPolicy)) {
+            if (level == RiskLevel.MEDIUM && !"allow_medium".equals(config.riskPolicy())) {
                 throw new NodeFailedException("RISK_BLOCKED",
-                        "中风险脚本被 riskPolicy=" + riskPolicy + " 拒绝；如需执行请改为 allow_medium"
+                        "中风险脚本被 riskPolicy=" + config.riskPolicy() + " 拒绝；如需执行请改为 allow_medium"
                                 + "；当前工作流派发审批绑定尚不可用");
             }
             if (level == RiskLevel.MEDIUM) {
@@ -461,84 +546,65 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                         "工作流派发审批绑定尚不可用，无法为中风险脚本创建可执行的审批");
             }
         }
+    }
 
-        // ⑦ 目标解析（host-list 执行前校验，§2.7）
-        Set<String> agentIds = resolveTargets(ctx, node);
-
-        if (exactApprovals && dispatchApproval == null && risk.getOverallRisk() != RiskLevel.LOW) {
-            try {
-                DispatchIntentHmac.fromEnvironment();
-            } catch (IllegalArgumentException unavailable) {
-                throw new BusinessException(503, "DISPATCH_CONFIRMATION_UNAVAILABLE: 派发确认密钥未配置或无效");
-            }
-            if (risk.getOverallRisk() == RiskLevel.MEDIUM && !"allow_medium".equals(riskPolicy)
-                    && !"strict".equals(riskPolicy)) {
-                throw new NodeFailedException("RISK_BLOCKED", "节点风险策略不允许申请派发审批");
-            }
-            if (provenanceService.verifiedIdentity(runId) != WorkflowRunProvenanceService.VerifiedIdentity.LEGACY) {
-                throw new NodeFailedException("APPROVAL_PROVENANCE_UNKNOWN", "运行版本来源无法验证");
-            }
-            List<DispatchIntentHmac.Target> targets = new ArrayList<>();
-            for (String id : agentIds.stream().sorted().toList()) {
-                var identity = identities.lock(id);
-                if (!identity.active() || identity.generation() <= 0 || !agentRepository.existsById(id)) {
-                    throw new BusinessException(409, "HOST_IDENTITY_INVALID");
-                }
-                targets.add(new DispatchIntentHmac.Target(id, identity.generation()));
-            }
-            if (ctx.isCancelled()) throw new NodeCancelledException("节点已取消，停止审批");
-            var intent = new WorkflowDispatchApprovalBindingService.Intent(runId, attempt.getId(), attempt.getAttempt(),
-                    run.getStartedBy(), rendered.rendered(), targets, node.configInt("timeoutSeconds", 3600), scriptType);
-            String detail;
-            try {
-                Map<String, Object> payload = new java.util.LinkedHashMap<>();
-                payload.put("scriptPreview", sensitiveDataFilter.filter(rendered.rendered()));
-                payload.put("scriptType", scriptType);
-                payload.put("targets", targets);
-                payload.put("timeoutSeconds", intent.timeoutSec());
-                payload.put("riskLevel", risk.getOverallRisk().name());
-                String unsigned = objectMapper.writeValueAsString(payload);
-                DispatchIntentHmac hmac = DispatchIntentHmac.fromEnvironment();
-                payload.put("detailHmac", hmac.intentHmac(intent.runId(), intent.nodeRunId(), intent.attempt(),
-                         intent.userId(), hmac.scriptHmac(unsigned), intent.targets(), intent.timeoutSec(), scriptType));
-                detail = objectMapper.writeValueAsString(payload);
-            } catch (Exception failure) {
-                throw new NodeFailedException("APPROVAL_DETAIL_INVALID", "无法生成审批快照");
-            }
-            long id = dispatchSuspensions.suspend(node.getKey(), intent, properties.getApproval().getDefaultTimeoutSec(), detail);
-            ctx.nodeRun().setApprovalId(id);
-            return null;
+    private void suspendForDispatchApproval(NodeContext ctx, WorkflowRun run, WorkflowNodeRun attempt,
+                                            DispatchConfig config, RenderedScript rendered,
+                                            Set<String> agentIds) {
+        WorkflowNode node = ctx.node();
+        String runId = run.getId();
+        try {
+            DispatchIntentHmac.fromEnvironment();
+        } catch (IllegalArgumentException unavailable) {
+            throw new BusinessException(503, "DISPATCH_CONFIRMATION_UNAVAILABLE: 派发确认密钥未配置或无效");
         }
+        if (rendered.risk().getOverallRisk() == RiskLevel.MEDIUM && !"allow_medium".equals(config.riskPolicy())
+                && !"strict".equals(config.riskPolicy())) {
+            throw new NodeFailedException("RISK_BLOCKED", "节点风险策略不允许申请派发审批");
+        }
+        if (provenanceService.verifiedIdentity(runId) != WorkflowRunProvenanceService.VerifiedIdentity.LEGACY) {
+            throw new NodeFailedException("APPROVAL_PROVENANCE_UNKNOWN", "运行版本来源无法验证");
+        }
+        List<DispatchIntentHmac.Target> targets = new ArrayList<>();
+        for (String id : agentIds.stream().sorted().toList()) {
+            var identity = identities.lock(id);
+            if (!identity.active() || identity.generation() <= 0 || !agentRepository.existsById(id)) {
+                throw new BusinessException(409, "HOST_IDENTITY_INVALID");
+            }
+            targets.add(new DispatchIntentHmac.Target(id, identity.generation()));
+        }
+        if (ctx.isCancelled()) throw new NodeCancelledException("节点已取消，停止审批");
+        var intent = new WorkflowDispatchApprovalBindingService.Intent(runId, attempt.getId(), attempt.getAttempt(),
+                run.getStartedBy(), rendered.rendered().rendered(), targets, node.configInt("timeoutSeconds", 3600), config.scriptType());
+        String detail;
+        try {
+            Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("scriptPreview", sensitiveDataFilter.filter(rendered.rendered().rendered()));
+            payload.put("scriptType", config.scriptType());
+            payload.put("targets", targets);
+            payload.put("timeoutSeconds", intent.timeoutSec());
+            payload.put("riskLevel", rendered.risk().getOverallRisk().name());
+            String unsigned = objectMapper.writeValueAsString(payload);
+            DispatchIntentHmac hmac = DispatchIntentHmac.fromEnvironment();
+            payload.put("detailHmac", hmac.intentHmac(intent.runId(), intent.nodeRunId(), intent.attempt(),
+                     intent.userId(), hmac.scriptHmac(unsigned), intent.targets(), intent.timeoutSec(), config.scriptType()));
+            detail = objectMapper.writeValueAsString(payload);
+        } catch (Exception failure) {
+            throw new NodeFailedException("APPROVAL_DETAIL_INVALID", "无法生成审批快照");
+        }
+        long id = dispatchSuspensions.suspend(node.getKey(), intent, properties.getApproval().getDefaultTimeoutSec(), detail);
+        ctx.nodeRun().setApprovalId(id);
+    }
 
-        // ⑧ 派发授权（final 化以便进 lambda：默认无授权，唯一例外是已审批的 approval 祖先）
-        Optional<WorkflowApproval> approvedAuthority = exactApprovals ? Optional.ofNullable(dispatchApproval) : Optional.empty();
-        DispatchAuthority authority =
-                approvedAuthority.isPresent() ? DispatchAuthority.HUMAN_APPROVED : null;
-        String evidenceRef = approvedAuthority.isPresent()
-                ? "workflow_approval:" + runId + ":" + approvedAuthority.get().getId() : null;
-
-        TaskCreateRequest request = new TaskCreateRequest();
-        request.setName(execTokenName(ctx));
-        // 渲染后全文直接派发：绝不再传 parameters，否则 ScriptParameterUtils 会做第二次
-        // 无引用裸替换，把 L1/L2/L3 全部绕开（§2.3 契约②的防护对象）
-        request.setScriptContent(rendered.rendered());
-        request.setScriptType(scriptType);
-        request.setAgentIds(new ArrayList<>(agentIds));
-        request.setTimeoutSeconds(node.configInt("timeoutSeconds", 3600));
-
-        ctx.nodeRun().setInputJson(inputJson(values, rawParams));
-        ctx.nodeRun().setRawParams(String.join(",", rawParams));
-
-        if (ctx.isCancelled()) throw new NodeCancelledException("节点已取消，停止派发");
-        Task task = taskService.createAndDispatch(request, ctx.run().getStartedBy(), authority, evidenceRef);
+    /** 绑定 task 到 attempt 并登记 provenance；失败回滚整次派发。 */
+    private void bindNode(NodeContext ctx, WorkflowNodeRun attempt, Task task, Set<String> agentIds) {
         if (taskRepository.markWorkflowSource(task.getId()) != 1 ||
                 nodeRunRepository.bindTask(attempt.getId(), task.getId()) != 1) {
             throw new IllegalStateException("Unable to bind task to running attempt");
         }
-        provenanceService.associateTask(runId, task.getId());
+        provenanceService.associateTask(ctx.run().getId(), task.getId());
         if (ctx.isCancelled()) throw new NodeCancelledException("节点已取消，回滚派发");
         ctx.nodeRun().setAgentVersions(agentVersionsJson(agentIds));
-        return task.getId();
     }
 
     @Override
@@ -764,5 +830,19 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             return null;
         }
         return value.length() <= max ? value : value.substring(0, max) + "...";
+    }
+
+    private record LockedAttempt(WorkflowRun run, WorkflowNodeRun attempt, String reusableTaskId) {
+    }
+
+    private record DispatchConfig(String script, String scriptType, Map<String, String> parameters,
+                                  Set<String> rawParams, String onUnsafeValue, String riskPolicy) {
+    }
+
+    private record RenderedScript(RenderResult rendered, Map<String, String> values,
+                                  RiskAssessment risk, boolean exactApprovals) {
+    }
+
+    private record CreatedTask(Task task, Set<String> agentIds) {
     }
 }

@@ -36,6 +36,14 @@ import java.util.regex.Pattern;
  * 节点类型未知、连线端点不存在、自连/重复连线、类型不兼容的连线（把手契约：
  * 非 condition 节点 1 出、condition 最多 2 出）、nodeKey/outputVar 格式与冲突、
  * 同一 outputVar 多写者、表达式静态分析、表达式引用非祖先节点、变量类型未知。</p>
+ *
+ * <p><b>新增节点类型时必须同步修改</b>：{@link NodeType}（枚举与 code）、
+ * {@link #validateEdgeContracts}（出边数量与 handle 契约）、
+ * {@link #validateStartAndEnd}（仅 start/end 等入口出口约束）、
+ * {@link #templateFields}（该类型参与 ${path} 引用校验的模板字段）、
+ * {@link #validateExpressions}（AI 祖先 / rawParams 门禁）、
+ * {@link #validateNodeTypeConfigs}（节点自身配置校验）、对应 {@code NodeExecutor},
+ * 以及前端类型与契约测试。新增只影响单节点配置的类型只改后三项。</p>
  */
 @Slf4j
 @Component
@@ -162,7 +170,28 @@ public class DagValidator {
             return;
         }
 
-        // ① 节点：重复 key / key 格式 / 类型未知
+        // 各阶段只向自己的 sink 写 issue，再按原顺序汇总到调用方 sink；
+        // aliases / outEdges 由前一阶段填充，后续阶段复用同一份扫描结果。
+        Map<String, String> aliases = new HashMap<>();
+        Map<String, List<WorkflowEdge>> outEdges = new HashMap<>();
+        aggregate(sink, validateNodeKeys(def));
+        aggregate(sink, validateOutputVars(def, aliases));
+        aggregate(sink, validateEdges(def, outEdges));
+        aggregate(sink, validateEdgeContracts(def, outEdges));
+        aggregate(sink, validateStartAndEnd(def, outEdges));
+        aggregate(sink, validateGraphTopology(def, outEdges));
+        aggregate(sink, validateVariables(def));
+        aggregate(sink, validateExpressions(def, ancestorMap(def), aliases));
+        aggregate(sink, validateNodeTypeConfigs(def));
+    }
+
+    private static void aggregate(ValidationIssue.Sink sink, List<ValidationIssue> issues) {
+        issues.forEach(sink::add);
+    }
+
+    /** ① 节点：重复 key / key 格式 / 类型未知。 */
+    private List<ValidationIssue> validateNodeKeys(WorkflowDefinition def) {
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
         Set<String> keys = new HashSet<>();
         Set<String> duplicateKeys = new LinkedHashSet<>();
         for (WorkflowNode node : def.getNodes()) {
@@ -182,9 +211,14 @@ public class DagValidator {
         for (String key : duplicateKeys) {
             sink.error("NODE_KEY_DUPLICATE", "nodeKey 重复: " + key, key);
         }
+        return sink.issues();
+    }
 
+    /** ② outputVar：格式、与 nodeKey 冲突、多写者；同时把写者表交给表达式阶段做别名解析。 */
+    private List<ValidationIssue> validateOutputVars(WorkflowDefinition def, Map<String, String> aliases) {
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
         // ② outputVar：格式、与 nodeKey 冲突、多写者
-        Map<String, String> outputVarWriters = new HashMap<>();
+        Map<String, String> outputVarWriters = aliases;
         for (WorkflowNode node : def.getNodes()) {
             String outputVar = node.getOutputVar();
             if (outputVar == null || outputVar.isBlank()) {
@@ -211,11 +245,15 @@ public class DagValidator {
                                 + "（M1 限制单写者，fan-in 合并在 M2）", node.getKey());
             }
         }
+        return sink.issues();
+    }
 
-        // ③ 连线：端点存在 / 自连 / 重复 / 把手契约（类型不兼容）
+    /** ③ 连线：端点存在 / 自连 / 重复 / 把手契约（类型不兼容）。 */
+    private List<ValidationIssue> validateEdges(WorkflowDefinition def,
+                                                Map<String, List<WorkflowEdge>> outEdges) {
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
         Set<String> edgeIds = new HashSet<>();
         Set<String> edgePairs = new HashSet<>();
-        Map<String, List<WorkflowEdge>> outEdges = new HashMap<>();
         for (WorkflowEdge edge : def.getEdges()) {
             if (edge.getId() != null && !edgeIds.add(edge.getId())) {
                 sink.error("EDGE_ID_DUPLICATE", "连线 id 重复: " + edge.getId(), null);
@@ -241,6 +279,13 @@ public class DagValidator {
             }
             outEdges.computeIfAbsent(edge.getFrom(), k -> new ArrayList<>()).add(edge);
         }
+        return sink.issues();
+    }
+
+    /** ③ 出边契约：condition 的 true/false 把手、classifier 动态 handle、end 无出边、其余节点 1 出。 */
+    private List<ValidationIssue> validateEdgeContracts(WorkflowDefinition def,
+                                                        Map<String, List<WorkflowEdge>> outEdges) {
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
         for (WorkflowNode node : def.getNodes()) {
             List<WorkflowEdge> outs = outEdges.getOrDefault(node.getKey(), List.of());
             NodeType type = node.nodeType();
@@ -300,8 +345,13 @@ public class DagValidator {
                         type.code() + " 节点是 1 入 1 出，不允许 " + outs.size() + " 条出边", node.getKey());
             }
         }
+        return sink.issues();
+    }
 
-        // ③-b start / end 拓扑（工作流 2.0 §2.1 + 2.1 classifier 动态 handle）
+    /** ③-b start / end 拓扑（工作流 2.0 §2.1 + 2.1 classifier 动态 handle）。 */
+    private List<ValidationIssue> validateStartAndEnd(WorkflowDefinition def,
+                                                      Map<String, List<WorkflowEdge>> outEdges) {
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
         List<WorkflowNode> startNodes = def.getNodes().stream()
                 .filter(n -> n.nodeType() == NodeType.START).toList();
         List<WorkflowNode> endNodes = def.getNodes().stream()
@@ -340,8 +390,13 @@ public class DagValidator {
                 }
             }
         }
+        return sink.issues();
+    }
 
-        // ④ 环 / 入口 / 出口 / 孤立节点
+    /** ④ 环 / 入口 / 出口 / 孤立节点。 */
+    private List<ValidationIssue> validateGraphTopology(WorkflowDefinition def,
+                                                        Map<String, List<WorkflowEdge>> outEdges) {
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
         // 有环时环错误优先报告，但入口/出口判定仍然独立成立（有环图也可能有入口），
         // 因此两项检查不放在 else 分支里——错误信息要能一次说完全部结构问题
         List<String> cycle = findCyclePath(def);
@@ -365,8 +420,12 @@ public class DagValidator {
                 sink.warning("NODE_ISOLATED", "孤立节点（无入边也无出边）: " + node.getKey(), node.getKey());
             }
         }
+        return sink.issues();
+    }
 
-        // ⑤ 变量规格
+    /** ⑤ 变量规格。 */
+    private List<ValidationIssue> validateVariables(WorkflowDefinition def) {
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
         if (def.getVariables() != null) {
             for (Map.Entry<String, VariableSpec> entry : def.getVariables().entrySet()) {
                 VariableSpec spec = entry.getValue();
@@ -384,10 +443,14 @@ public class DagValidator {
                 }
             }
         }
+        return sink.issues();
+    }
 
-        // ⑥ 表达式：语法 / 禁用 token / 引用非祖先节点（含 transform/end 模板与 AI input）
-        Map<String, Set<String>> ancestors = ancestorMap(def);
-        Map<String, String> aliases = outputVarWriters;
+    /** ⑥ 表达式：语法 / 禁用 token / 引用非祖先节点（含 transform/end 模板与 AI input）。 */
+    private List<ValidationIssue> validateExpressions(WorkflowDefinition def,
+                                                      Map<String, Set<String>> ancestors,
+                                                      Map<String, String> aliases) {
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
         for (WorkflowNode node : def.getNodes()) {
             List<String> expressions = new ArrayList<>();
             if (node.nodeType() == NodeType.CONDITION) {
@@ -448,8 +511,12 @@ public class DagValidator {
                 }
             }
         }
+        return sink.issues();
+    }
 
-        // ⑦ 各节点类型执行器补充校验（脚本槽位、wait 时长、approval 配置等）
+    /** ⑦ 各节点类型执行器补充校验（脚本槽位、wait 时长、approval 配置等）。 */
+    private List<ValidationIssue> validateNodeTypeConfigs(WorkflowDefinition def) {
+        ValidationIssue.Sink sink = new ValidationIssue.Sink();
         for (WorkflowNode node : def.getNodes()) {
             if ((node.nodeType() == NodeType.LLM || node.nodeType() == NodeType.AI_ANALYZE)
                     && "json_schema_v1".equals(node.configString("outputMode"))) {
@@ -475,6 +542,7 @@ public class DagValidator {
                 validateLlmConfig(node, sink);
             }
         }
+        return sink.issues();
     }
 
     /** classifier：input 必填；1..10 个合法且唯一的类别；动态 handle 由 ③ 校验。 */

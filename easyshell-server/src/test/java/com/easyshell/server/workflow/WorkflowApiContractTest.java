@@ -498,6 +498,41 @@ class WorkflowApiContractTest {
     }
 
     @Test
+    @DisplayName("POST /{id}/validate：非法定义返回 valid=false，并保留多阶段 issue 的字段")
+    void validate_reportsAggregatedIssues() throws Exception {
+        long id = createWorkflow();
+        String invalidDefinition = """
+                {
+                  "schemaVersion": 1,
+                  "variables": { "threshold": { "type": "secret" } },
+                  "nodes": [
+                    { "key": "dup", "type": "wait", "name": "重复一", "position": { "x": 0, "y": 0 },
+                      "config": { "durationSec": 0 } },
+                    { "key": "dup", "type": "notify", "name": "重复二", "position": { "x": 200, "y": 0 },
+                      "config": { "channels": ["telegram"], "messageTemplate": "x" } }
+                  ],
+                  "edges": [
+                    { "id": "e1", "from": "dup", "to": "ghost" }
+                  ]
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/workflow/{id}/validate", id)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"definition\":" + invalidDefinition + "}")
+                        .header("Authorization", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.valid").value(false))
+                .andExpect(jsonPath("$.data.issues[*].severity", org.hamcrest.Matchers.hasItem("ERROR")))
+                .andExpect(jsonPath("$.data.issues[*].code", org.hamcrest.Matchers.hasItem("NODE_KEY_DUPLICATE")))
+                .andExpect(jsonPath("$.data.issues[*].code", org.hamcrest.Matchers.hasItem("EDGE_ENDPOINT_MISSING")))
+                .andExpect(jsonPath("$.data.issues[*].code", org.hamcrest.Matchers.hasItem("VARIABLE_TYPE_UNKNOWN")))
+                .andExpect(jsonPath("$.data.issues[*].code", org.hamcrest.Matchers.hasItem("NODE_CONFIG_INVALID")))
+                .andExpect(jsonPath("$.data.issues[*].message",
+                        org.hamcrest.Matchers.hasItem(org.hamcrest.Matchers.containsString("nodeKey"))));
+    }
+
+    @Test
     @DisplayName("POST /{id}/validate：空 body → 400 WORKFLOW_PARAM_INVALID（不是 500）")
     void validate_missingBody_is400() throws Exception {
         long id = createWorkflow();

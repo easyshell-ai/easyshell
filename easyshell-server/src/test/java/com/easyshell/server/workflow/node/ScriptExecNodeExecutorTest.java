@@ -531,6 +531,42 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    void recoveryRejectsNonHostBoundTaskProvenanceWithoutRedispatch() {
+        WorkflowRun run = newRun();
+        WorkflowNodeRun nodeRun = newNodeRun(run, "wnr-wrong-provenance-kind");
+        executor.execute(context(run, nodeRun, node("df -h", null), new VariableStore()));
+        org.mockito.Mockito.doReturn(java.util.Optional.of(
+                        new WorkflowRunProvenanceRepository.Provenance(1L, "a".repeat(64), "PURE", List.of())))
+                .when(provenanceRepository).findComplete(run.getId());
+
+        assertThatThrownBy(() -> executor.execute(context(run, newNodeRunReference(run, nodeRun.getId()),
+                node("df -h", null), new VariableStore())))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Invalid bound task provenance");
+        assertThat(taskRepository.count()).isEqualTo(1);
+        assertThat(jobRepository.count()).isEqualTo(1);
+        assertThat(socketWrites.get()).isEqualTo(1);
+    }
+
+    @Test
+    void terminalAttemptIsNeitherReusedNorRedispatched() {
+        WorkflowRun run = newRun();
+        WorkflowNodeRun nodeRun = newNodeRun(run, "wnr-terminal-attempt");
+        executor.execute(context(run, nodeRun, node("df -h", null), new VariableStore()));
+        nodeRun.setStatus("succeeded");
+        nodeRunRepository.saveAndFlush(nodeRun);
+
+        assertThatThrownBy(() -> executor.execute(context(run, newNodeRunReference(run, nodeRun.getId()),
+                node("df -h", null), new VariableStore())))
+                .isInstanceOf(NodeFailedException.class)
+                .satisfies(e -> assertThat(((NodeFailedException) e).getCode())
+                        .isEqualTo("ATTEMPT_NOT_RUNNING"));
+        assertThat(taskRepository.count()).isEqualTo(1);
+        assertThat(jobRepository.count()).isEqualTo(1);
+        assertThat(socketWrites.get()).isEqualTo(1);
+    }
+
+    @Test
     void lowRiskScriptCannotDispatchWithoutHostExecuteGrant() {
         org.mockito.Mockito.when(acl.allowedForGeneration(42L, "ag-gate", 1L,
                 HostAclService.Permission.EXECUTE)).thenReturn(false);
