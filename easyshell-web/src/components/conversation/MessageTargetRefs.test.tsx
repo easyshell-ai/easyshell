@@ -1,10 +1,12 @@
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, beforeAll, expect, it } from 'vitest';
 import MessageTargetRefs from './MessageTargetRefs';
 import type { ChatTargetRef } from '../../types';
 import '../../i18n';
+import { i18nReady } from '../../i18n';
 
 afterEach(cleanup);
+beforeAll(async () => { await i18nReady; });
 const ref: ChatTargetRef = { type: 'HOST', id: 'retired-host', name: 'Old host name', generation: 7,
   sourceClusterId: '42', sourceClusterName: 'Old cluster', membershipRevision: 11 };
 
