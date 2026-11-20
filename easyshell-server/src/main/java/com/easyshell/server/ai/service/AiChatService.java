@@ -45,6 +45,9 @@ import java.util.*;
 @RequiredArgsConstructor
 public class AiChatService {
 
+    @org.springframework.beans.factory.annotation.Value("${ai.chat.sync-timeout:PT10M}")
+    private java.time.Duration syncTimeout = java.time.Duration.ofMinutes(10);
+
     private final ChatModelFactory chatModelFactory;
     private final AiChatSessionRepository sessionRepository;
     private final AiChatMessageRepository messageRepository;
@@ -374,13 +377,10 @@ public class AiChatService {
         PreparedRun prepared = prepareChatRun(request, userId, sourceIp);
         List<AgentEvent> events;
         try {
-            events = prepared.source().collectList()
-                    .timeout(java.time.Duration.ofMinutes(10)).block();
-        } catch (RuntimeException failure) {
-            if (!isTimeout(failure)) throw failure;
-            var active = prepared.lifetime().getRun();
-            if (active != null) active.cancel();
-            throw new com.easyshell.server.common.exception.BusinessException(504, "Chat timed out");
+            events = awaitChat(prepared.source(), syncTimeout, () -> {
+                var active = prepared.lifetime().getRun();
+                if (active != null) active.cancel();
+            });
         } finally {
             if (prepared.lifetime().getRun() != null) prepared.finalized().join();
             else prepared.finalized().complete(null);
@@ -395,12 +395,18 @@ public class AiChatService {
     }
 
     static boolean isTimeout(Throwable failure) {
-        Throwable current = failure;
-        while (current != null) {
-            if (current instanceof java.util.concurrent.TimeoutException) return true;
-            current = current.getCause();
+        return reactor.core.Exceptions.unwrap(failure) instanceof java.util.concurrent.TimeoutException;
+    }
+
+    static List<AgentEvent> awaitChat(reactor.core.publisher.Flux<AgentEvent> source,
+                                      java.time.Duration timeout, Runnable cancel) {
+        try {
+            return source.collectList().timeout(timeout).block();
+        } catch (RuntimeException failure) {
+            if (!isTimeout(failure)) throw failure;
+            cancel.run();
+            throw new com.easyshell.server.common.exception.BusinessException(504, "Chat timed out");
         }
-        return false;
     }
 
     /** Both bound transports share the existing lease, run and quiescence finalizer. */
