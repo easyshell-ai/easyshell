@@ -16,7 +16,10 @@ public class CommandRiskEngine {
     private final AgenticConfigService configService;
     private RiskBuiltinProperties builtinProperties = new RiskBuiltinProperties();
     private volatile CachedBuiltins cachedBuiltins;
-    private final java.util.concurrent.ConcurrentHashMap<String, Pattern> compiledPatterns = new java.util.concurrent.ConcurrentHashMap<>();
+    private final ThreadLocal<RiskRules> activeRules = new ThreadLocal<>();
+
+    private record RiskRules(Set<String> banned, Set<String> high, Set<String> low, Set<String> lowCompound,
+                             Map<String, Pattern> wordPatterns) { }
 
     private record CachedBuiltins(RiskBuiltinProperties source, Set<String> banned, Set<String> high,
                                   Set<String> low, Set<String> lowCompound) { }
@@ -190,6 +193,10 @@ public class CommandRiskEngine {
     );
 
     public RiskAssessment assessScript(String scriptContent) {
+        boolean owner = activeRules.get() == null;
+        if (owner) activeRules.set(buildRules());
+        try {
+
         if (scriptContent == null || scriptContent.isBlank()) {
             return RiskAssessment.of(RiskLevel.LOW, Collections.emptyList());
         }
@@ -255,9 +262,16 @@ public class CommandRiskEngine {
                 .orElse(RiskLevel.LOW);
 
         return RiskAssessment.of(maxRisk, commandRisks);
+            } finally {
+            if (owner) activeRules.remove();
+        }
     }
 
     public RiskLevel classifyCommand(String command) {
+        boolean owner = activeRules.get() == null;
+        if (owner) activeRules.set(buildRules());
+        try {
+
         if (command == null || command.isBlank()) {
             return RiskLevel.LOW;
         }
@@ -299,6 +313,9 @@ public class CommandRiskEngine {
         if (builtIn.explicit() && builtIn.level() != RiskLevel.LOW) return builtIn.level();
         if (customLow || customCompound) return RiskLevel.LOW;
         return builtIn.level();
+            } finally {
+            if (owner) activeRules.remove();
+        }
     }
 
     private record BuiltInRisk(RiskLevel level, boolean explicit) { }
@@ -916,11 +933,9 @@ public class CommandRiskEngine {
         String lowerPattern = pattern.toLowerCase();
         if (!pattern.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            String key = "w:" + lowerPattern;
-            Pattern compiled = compiledPatterns.get(key);
+            Pattern compiled = currentRules().wordPatterns().get(lowerPattern);
             if (compiled == null) {
                 compiled = Pattern.compile("(?i)\\b" + Pattern.quote(lowerPattern) + "\\b");
-                compiledPatterns.putIfAbsent(key, compiled);
             }
             return compiled.matcher(lowerCmd).find();
         }
@@ -935,11 +950,9 @@ public class CommandRiskEngine {
     private boolean matchesPatternInScript(String scriptLower, String patternLower) {
         if (!patternLower.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            String key = "s:" + patternLower;
-            Pattern compiled = compiledPatterns.get(key);
+            Pattern compiled = currentRules().wordPatterns().get(patternLower);
             if (compiled == null) {
                 compiled = Pattern.compile("\\b" + Pattern.quote(patternLower) + "\\b");
-                compiledPatterns.putIfAbsent(key, compiled);
             }
             return compiled.matcher(scriptLower).find();
         }
@@ -987,29 +1000,38 @@ public class CommandRiskEngine {
 
     public boolean builtinFromDeployment() { return builtinProperties.configured(); }
 
-    private Set<String> getAllBannedPatterns() {
-        Set<String> all = new LinkedHashSet<>(builtinBannedPatterns());
-        all.addAll(configService.getStringSet("ai.risk.banned-commands", Collections.emptySet()));
-        return all;
+    private RiskRules buildRules() {
+        Set<String> banned = new LinkedHashSet<>(builtinBannedPatterns());
+        banned.addAll(configService.getStringSet("ai.risk.banned-commands", Collections.emptySet()));
+        Set<String> high = new LinkedHashSet<>(builtinHighCommands());
+        high.addAll(configService.getStringSet("ai.risk.high-commands", Collections.emptySet()));
+        Set<String> low = new LinkedHashSet<>(builtinLowCommands());
+        low.addAll(configService.getStringSet("ai.risk.low-commands", Collections.emptySet()));
+        Set<String> lowCompound = new LinkedHashSet<>(builtinLowCompoundCommands());
+        lowCompound.addAll(configService.getStringSet("ai.risk.low-compound-commands", Collections.emptySet()));
+        Map<String, Pattern> wordPatterns = new HashMap<>();
+        for (String pattern : banned) {
+            if (pattern != null && !pattern.contains(" ")) {
+                String lower = pattern.toLowerCase(java.util.Locale.ROOT);
+                wordPatterns.put(lower, Pattern.compile("(?i)\\b" + Pattern.quote(lower) + "\\b"));
+            }
+        }
+        return new RiskRules(Set.copyOf(banned), Set.copyOf(high), Set.copyOf(low),
+                Set.copyOf(lowCompound), Map.copyOf(wordPatterns));
     }
 
-    private Set<String> getAllLowCommands() {
-        Set<String> all = new LinkedHashSet<>(builtinLowCommands());
-        all.addAll(configService.getStringSet("ai.risk.low-commands", Collections.emptySet()));
-        return all;
+    private RiskRules currentRules() {
+        RiskRules rules = activeRules.get();
+        return rules != null ? rules : buildRules();
     }
 
-    private Set<String> getAllLowCompoundCommands() {
-        Set<String> all = new LinkedHashSet<>(builtinLowCompoundCommands());
-        all.addAll(configService.getStringSet("ai.risk.low-compound-commands", Collections.emptySet()));
-        return all;
-    }
+    private Set<String> getAllBannedPatterns() { return currentRules().banned(); }
 
-    private Set<String> getAllHighCommands() {
-        Set<String> all = new LinkedHashSet<>(builtinHighCommands());
-        all.addAll(configService.getStringSet("ai.risk.high-commands", Collections.emptySet()));
-        return all;
-    }
+    private Set<String> getAllLowCommands() { return currentRules().low(); }
+
+    private Set<String> getAllLowCompoundCommands() { return currentRules().lowCompound(); }
+
+    private Set<String> getAllHighCommands() { return currentRules().high(); }
 
     public Set<String> getEffectiveBannedPatterns() {
         return getAllBannedPatterns();
