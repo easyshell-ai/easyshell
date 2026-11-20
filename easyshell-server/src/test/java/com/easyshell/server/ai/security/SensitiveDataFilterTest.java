@@ -115,6 +115,12 @@ class SensitiveDataFilterTest {
     }
 
     @Test
+    void malformedStructuredInputNeverReturnsTheRawSecret() {
+        String filtered = filter.filter("{\"token\":\"raw-secret-value\"");
+        assertThat(filtered).doesNotContain("raw-secret-value");
+    }
+
+    @Test
     void hostileDepthAndLongUnterminatedStringsAreBounded() {
         assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
             String nested = "Result:{\"token\":" + "[".repeat(100_000) + "hidden";
