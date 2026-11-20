@@ -407,7 +407,9 @@ public class AiChatService {
             ContinuationPayload payload = continuations.payload(row);
             AiToolContext context = payload.toolContext(row.sessionId(), row.userId());
             TaskType taskType = TaskType.valueOf(payload.taskType());
-            List<String> toolNames = orchestratorEngine.filteredToolNames(context, payload.enableTools(), taskType);
+            List<String> toolNames = payload.subAgent() == null
+                    ? orchestratorEngine.filteredToolNames(context, payload.enableTools(), taskType)
+                    : orchestratorEngine.subAgentToolNames(context, payload.subAgent().permissions());
             String agentHash = payload.subAgent() == null
                     ? orchestratorEngine.agentHash(payload.agentKey()) : payload.subAgent().hash();
             String fingerprint = continuations.fingerprint(context, payload.agentKey(),

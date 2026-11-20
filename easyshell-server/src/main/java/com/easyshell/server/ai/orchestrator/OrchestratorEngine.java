@@ -636,6 +636,10 @@ public class OrchestratorEngine {
         executeAgenticLoop(chatModel, filteredCallbacks, toolMap, messages, request, sink, cancelled, resume);
     }
 
+    public List<String> subAgentToolNames(AiToolContext context, String permissions) {
+        return names(filterToolsByPermissions(executionCallbacks(context, true), permissions));
+    }
+
     public List<String> filteredToolNames(AiToolContext context, boolean enableTools, TaskType taskType) {
         if (!enableTools) return List.of();
         return names(toolSetSelector.selectTools(taskType, executionCallbacks(context, true)));
