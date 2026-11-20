@@ -182,7 +182,7 @@ class AiChatQuestionServiceTest {
                 List.of(), List.of(), List.of(), "call-1", List.of(),
                 new com.easyshell.server.ai.orchestrator.ContinuationPayload.LoopPayload(1, 0, 1, ""),
                 new com.easyshell.server.ai.orchestrator.ContinuationPayload.GuardPayload(
-                        java.util.Map.of(), List.of()));
+                        java.util.Map.of(), List.of()), null);
     }
 
     private void insert(String id, String sessionId, String state, String schema) {

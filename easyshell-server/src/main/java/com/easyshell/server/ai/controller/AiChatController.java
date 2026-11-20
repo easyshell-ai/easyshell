@@ -42,6 +42,12 @@ public class AiChatController {
     private final AiIterationMessageRepository aiIterationMessageRepository;
     private final AiChatSubmissionService aiChatSubmissionService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.ai.service.AiChatContinuationService continuations;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.ai.service.ContinuationResumer continuationResumer;
+
     @org.springframework.beans.factory.annotation.Autowired
     public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService,
                             PlanConfirmationManager planConfirmationManager,
@@ -215,20 +221,27 @@ public class AiChatController {
 
     @PostMapping("/approve/{taskId}")
     @PreAuthorize("hasRole('USER')")
-    public R<Void> approveExecution(@PathVariable String taskId,
+    public R<java.util.Map<String, Object>> approveExecution(@PathVariable String taskId,
                                      Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
         aiExecutionService.approveExecution(taskId, userId);
-        return R.ok();
+        return R.ok(riskDecision(taskId));
     }
 
     @PostMapping("/reject/{taskId}")
     @PreAuthorize("hasRole('USER')")
-    public R<Void> rejectExecution(@PathVariable String taskId,
+    public R<java.util.Map<String, Object>> rejectExecution(@PathVariable String taskId,
                                      Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
         aiExecutionService.rejectExecution(taskId, userId);
-        return R.ok();
+        return R.ok(riskDecision(taskId));
+    }
+
+    private java.util.Map<String, Object> riskDecision(String taskId) {
+        var row = continuations == null ? null : continuations.findByWaitRef(taskId);
+        boolean suspended = row != null && "RISK_CONFIRMATION".equals(row.waitKind())
+                && !"WAITING".equals(row.state());
+        return java.util.Map.of("suspended", suspended);
     }
 
     @PostMapping("/sessions/{sessionId}/process-data")
@@ -241,23 +254,31 @@ public class AiChatController {
     }
 
     @PostMapping("/sessions/{sessionId}/plan/confirm")
-    public R<Void> confirmPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
-        aiChatService.requireSessionRunnable(sessionId, (Long) auth.getPrincipal());
+    public R<java.util.Map<String, Object>> confirmPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
+        Long userId = (Long) auth.getPrincipal();
+        aiChatService.requireSessionRunnable(sessionId, userId);
         requirePlanId(body);
-        if (!planConfirmationManager.confirm(sessionId, body.planId(), (Long) auth.getPrincipal())) {
-            throw new BusinessException(409, "Plan is no longer awaiting confirmation");
+        if (planConfirmationManager.confirm(sessionId, body.planId(), userId)) {
+            return R.ok(java.util.Map.of("suspended", false));
         }
-        return R.ok();
+        var ready = continuations == null ? null : continuations.decidePlan(sessionId, body.planId(), userId, true);
+        if (ready == null) throw new BusinessException(409, "Plan is no longer awaiting confirmation");
+        String runId = continuationResumer == null ? null : continuationResumer.tryResume(ready.id());
+        return R.ok(java.util.Map.of("suspended", true, "resumedRunId", runId == null ? "" : runId));
     }
 
     @PostMapping("/sessions/{sessionId}/plan/reject")
-    public R<Void> rejectPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
-        aiChatService.requireSessionRunnable(sessionId, (Long) auth.getPrincipal());
+    public R<java.util.Map<String, Object>> rejectPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
+        Long userId = (Long) auth.getPrincipal();
+        aiChatService.requireSessionRunnable(sessionId, userId);
         requirePlanId(body);
-        if (!planConfirmationManager.reject(sessionId, body.planId(), (Long) auth.getPrincipal())) {
-            throw new BusinessException(409, "Plan is no longer awaiting confirmation");
+        if (planConfirmationManager.reject(sessionId, body.planId(), userId)) {
+            return R.ok(java.util.Map.of("suspended", false));
         }
-        return R.ok();
+        var ready = continuations == null ? null : continuations.decidePlan(sessionId, body.planId(), userId, false);
+        if (ready == null) throw new BusinessException(409, "Plan is no longer awaiting confirmation");
+        String runId = continuationResumer == null ? null : continuationResumer.tryResume(ready.id());
+        return R.ok(java.util.Map.of("suspended", true, "resumedRunId", runId == null ? "" : runId));
     }
 
     public record PlanDecisionRequest(String planId) {}

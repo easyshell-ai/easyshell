@@ -274,19 +274,24 @@ export function updateChatSession(sessionId: string, data: AiChatSessionUpdate):
   return request.patch(`/v1/ai/chat/sessions/${sessionId}`, data);
 }
 
-export function approveExecution(taskId: string): Promise<ApiResponse<null>> {
+export interface ChatDecisionResult {
+  suspended?: boolean;
+  resumedRunId?: string | null;
+}
+
+export function approveExecution(taskId: string): Promise<ApiResponse<ChatDecisionResult>> {
   return request.post(`/v1/ai/chat/approve/${taskId}`);
 }
 
-export function rejectExecution(taskId: string): Promise<ApiResponse<null>> {
+export function rejectExecution(taskId: string): Promise<ApiResponse<ChatDecisionResult>> {
   return request.post(`/v1/ai/chat/reject/${taskId}`);
 }
 
-export function confirmPlan(sessionId: string, planId: string): Promise<ApiResponse<null>> {
+export function confirmPlan(sessionId: string, planId: string): Promise<ApiResponse<ChatDecisionResult>> {
   return request.post(`/v1/ai/chat/sessions/${sessionId}/plan/confirm`, { planId });
 }
 
-export function rejectPlan(sessionId: string, planId: string): Promise<ApiResponse<null>> {
+export function rejectPlan(sessionId: string, planId: string): Promise<ApiResponse<ChatDecisionResult>> {
   return request.post(`/v1/ai/chat/sessions/${sessionId}/plan/reject`, { planId });
 }
 

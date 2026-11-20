@@ -969,6 +969,9 @@ export function useAiChat(options?: {
       if (res.code === 200) {
         stream.pendingApprovals = stream.pendingApprovals.map(a => a.taskId === taskId && a.status === 'pending' ? { ...a, status: 'approved' as const } : a);
         notifyStream(stream);
+        if (res.data?.suspended && currentSessionIdRef.current) window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+          detail: { sessionId: currentSessionIdRef.current, runId: res.data.resumedRunId || null },
+        }));
         if (visible()) message.success(t('chat.executionConfirmed'));
       } else if (visible()) {
         message.error(res.message || t('common.error'));
@@ -993,6 +996,9 @@ export function useAiChat(options?: {
       if (res.code === 200) {
         stream.pendingApprovals = stream.pendingApprovals.map(a => a.taskId === taskId && a.status === 'pending' ? { ...a, status: 'rejected' as const } : a);
         notifyStream(stream);
+        if (res.data?.suspended && currentSessionIdRef.current) window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+          detail: { sessionId: currentSessionIdRef.current, runId: res.data.resumedRunId || null },
+        }));
         if (visible()) message.success(t('chat.executionCancelled'));
       } else if (visible()) {
         message.error(res.message || t('common.error'));
@@ -1807,6 +1813,9 @@ export function useAiChat(options?: {
         stream.planId = undefined;
         stream.planConfirmationStatus = 'confirmed';
         notifyStream(stream);
+        if (res.data?.suspended && currentSessionIdRef.current) window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+          detail: { sessionId: currentSessionIdRef.current, runId: res.data.resumedRunId || null },
+        }));
       }
       if (visible() && res.code !== 200) message.error(t('common.error'));
     } catch {
@@ -1828,6 +1837,9 @@ export function useAiChat(options?: {
         stream.planId = undefined;
         stream.planConfirmationStatus = 'rejected';
         notifyStream(stream);
+        if (res.data?.suspended && currentSessionIdRef.current) window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+          detail: { sessionId: currentSessionIdRef.current, runId: res.data.resumedRunId || null },
+        }));
       }
       if (visible() && res.code !== 200) message.error(t('common.error'));
     } catch {

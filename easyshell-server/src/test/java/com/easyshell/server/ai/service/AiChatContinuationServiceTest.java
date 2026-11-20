@@ -28,6 +28,10 @@ class AiChatContinuationServiceTest {
         jdbc = new JdbcTemplate(source);
         db.support.ChatQuestionSchema.DDL.forEach(jdbc::execute);
         db.support.ChatContinuationSchema.DDL.forEach(jdbc::execute);
+        jdbc.execute("CREATE TABLE dispatch_confirmation(pending_task_id varchar PRIMARY KEY, submitted_by bigint, "
+                + "status varchar, expires_at timestamp)");
+        jdbc.execute("CREATE TABLE ai_chat_run_snapshot(session_id varchar, run_id varchar, finished boolean, "
+                + "created_at timestamp)");
         var transactions = new DataSourceTransactionManager(source);
         service = new AiChatContinuationService(jdbc, new com.fasterxml.jackson.databind.ObjectMapper(), transactions);
         transaction = new org.springframework.transaction.support.TransactionTemplate(transactions);
@@ -40,12 +44,50 @@ class AiChatContinuationServiceTest {
                 new ContinuationPayload.ScopePayload("GLOBAL", null, List.of(), null, List.of()),
                 List.of(), List.of(), List.of(), "call-1", List.of(),
                 new ContinuationPayload.LoopPayload(2, 0, 1, "text"),
-                new ContinuationPayload.GuardPayload(Map.of(), List.of()));
+                new ContinuationPayload.GuardPayload(Map.of(), List.of()), null);
     }
 
     private String create(String session, String ref) {
         return service.createWaiting(session, 1L, "run-1", "MAIN", "QUESTION", ref, "call-1",
                 "askUser", payload(), "fingerprint", LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+    }
+
+    @Test void riskSuspensionRequiresTheOwnerAndAPendingUnexpiredConfirmation() {
+        jdbc.update("INSERT INTO dispatch_confirmation(pending_task_id,submitted_by,status,expires_at) "
+                + "VALUES('task_1',1,'pending',DATEADD('MINUTE',10,CURRENT_TIMESTAMP))");
+        var context = new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ip", "chat_1",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+
+        assertThat(service.pendingDispatch(context, "task_1")).isNotNull();
+        assertThat(service.pendingDispatch(new com.easyshell.server.ai.tool.scope.AiToolContext(
+                2L, "ip", "chat_1", new com.easyshell.server.ai.tool.scope.AiToolContext.Global()), "task_1"))
+                .isNull();
+        jdbc.update("UPDATE dispatch_confirmation SET status='approved' WHERE pending_task_id='task_1'");
+        assertThat(service.pendingDispatch(context, "task_1")).isNull();
+    }
+
+    @Test void planDecisionMovesOnlyTheMatchingWaitingRecordToReady() {
+        String id = service.createWaiting("chat_1", 1L, "run-1", "PLAN_CONFIRM", "PLAN_CONFIRMATION",
+                "plan-1", "", "plan", payload(), "fingerprint",
+                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+
+        assertThat(service.decidePlan("chat_1", "plan-1", 2L, true)).isNull();
+        var ready = service.decidePlan("chat_1", "plan-1", 1L, true);
+        assertThat(ready).isNotNull();
+        assertThat(service.find(id).state()).isEqualTo("READY");
+        assertThat(service.find(id).answerJson()).contains("CONFIRMED");
+        assertThat(service.decidePlan("chat_1", "plan-1", 1L, true)).isNull();
+    }
+
+    @Test void expiredPlanBecomesReadyForTheModelToRejectIt() {
+        String id = service.createWaiting("chat_1", 1L, "run-1", "PLAN_CONFIRM", "PLAN_CONFIRMATION",
+                "plan-1", "", "plan", payload(), "fingerprint",
+                LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1));
+
+        assertThat(service.expireDue()).isZero();
+        assertThat(service.find(id).state()).isEqualTo("READY");
+        assertThat(service.find(id).answerJson()).contains("EXPIRED");
+        assertThat(service.find(id).payloadJson()).isNotNull();
     }
 
     @Test void onlyOneConcurrentClaimMovesReadyToResuming() {

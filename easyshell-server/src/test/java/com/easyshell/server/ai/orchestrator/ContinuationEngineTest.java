@@ -66,7 +66,7 @@ class ContinuationEngineTest {
                 Map.of("call-1", "hosts"),
                 TaskType.EXECUTE,
                 new ContinuationPayload.GuardPayload(Map.of(), List.of()),
-                List.of(new UserMessage("question")));
+                List.of(new UserMessage("question")), null);
     }
 
     @Test void replayUsesSavedResultsAndNeverReExecutesLaterCalls() throws Exception {
@@ -89,6 +89,83 @@ class ContinuationEngineTest {
         assertThat(tools.getResponses().get(2).responseData()).contains("NOT_EXECUTED");
         assertThat(events).anyMatch(event -> event.getType() == AgentEvent.Type.TOOL_RESULT);
         verify(callback, never()).call(anyString());
+    }
+
+    private void stubSelector(OrchestratorEngine engine) {
+        var selector = (com.easyshell.server.ai.adaptive.ToolSetSelector)
+                ReflectionTestUtils.getField(engine, "toolSetSelector");
+        when(selector.selectTools(any(), any())).thenAnswer(call -> call.getArgument(1));
+    }
+
+    private ContinuationResume planResume(String answer, ExecutionPlan plan) {
+        return new ContinuationResume("c1", "PLAN_CONFIRMATION", "", "plan", answer,
+                0, 0, 0, "", List.of(), Map.of(), TaskType.EXECUTE,
+                new ContinuationPayload.GuardPayload(Map.of(), List.of()), List.of(new UserMessage("go")), plan);
+    }
+
+    @Test void confirmedPlanResumesDirectlyIntoThePlanExecutor() throws Exception {
+        var engine = engine();
+        var plan = ExecutionPlan.builder().summary("plan").requiresConfirmation(true)
+                .steps(List.of(ExecutionPlan.PlanStep.builder().index(0).description("step").agent("operations").build()))
+                .build();
+        var request = request();
+        request.setEnableTools(false);
+        request.setResume(planResume("{\"status\":\"CONFIRMED\"}", plan));
+        var executor = mock(PlanExecutor.class);
+        ReflectionTestUtils.setField(engine, "planExecutor", executor);
+        stubSelector(engine);
+        var events = new ArrayList<AgentEvent>();
+
+        Flux.<AgentEvent>create(sink -> engine.executeResumed(mock(org.springframework.ai.chat.model.ChatModel.class),
+                request, null, sink, new java.util.concurrent.atomic.AtomicBoolean(false)))
+                .doOnNext(events::add).blockLast();
+
+        verify(executor).executePlan(eq(plan), eq(request), any(), any());
+        assertThat(events).extracting(AgentEvent::getType)
+                .contains(AgentEvent.Type.PLAN_CONFIRMED, AgentEvent.Type.DONE);
+    }
+
+    @Test void rejectedSuspendedPlanNeverRunsTheExecutor() throws Exception {
+        var engine = engine();
+        var plan = ExecutionPlan.builder().summary("plan").requiresConfirmation(true).steps(List.of()).build();
+        var request = request();
+        request.setEnableTools(false);
+        request.setResume(planResume("{\"status\":\"REJECTED\"}", plan));
+        var executor = mock(PlanExecutor.class);
+        ReflectionTestUtils.setField(engine, "planExecutor", executor);
+        stubSelector(engine);
+        var events = new ArrayList<AgentEvent>();
+
+        Flux.<AgentEvent>create(sink -> engine.executeResumed(mock(org.springframework.ai.chat.model.ChatModel.class),
+                request, null, sink, new java.util.concurrent.atomic.AtomicBoolean(false)))
+                .doOnNext(events::add).blockLast();
+
+        verifyNoInteractions(executor);
+        assertThat(events).extracting(AgentEvent::getType)
+                .containsExactly(AgentEvent.Type.PLAN_REJECTED, AgentEvent.Type.DONE);
+    }
+
+    @Test void riskConfirmationSuspensionUsesTheDispatchTaskAsTheWaitRef() throws Exception {
+        var engine = engine();
+        when(continuations.pendingDispatch(any(), eq("task_1")))
+                .thenReturn(new AiChatContinuationService.PendingDispatch("task_1", "run-1",
+                        LocalDateTime.now().plusMinutes(10)));
+        var request = request();
+        var messages = new ArrayList<Message>(List.of(new UserMessage("run it")));
+        var suspension = new ToolDispatchLoop.Suspension("RISK_CONFIRMATION", "task_1",
+                new AssistantMessage.ToolCall("call-1", "function", "executeScript", "{}"), List.of());
+        var events = new ArrayList<AgentEvent>();
+        Flux.<AgentEvent>create(sink -> engine.suspendMainLoop(suspension, List.of(),
+                List.of(suspension.pendingCall()), messages, request, sink, 1, 0, 1,
+                new StringBuilder("running"), new RepeatedToolCallGuard(0, Set.of())))
+                .doOnNext(events::add).blockLast();
+
+        assertThat(events).extracting(AgentEvent::getType)
+                .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
+        assertThat(request.getRun().isWaitingInput()).isTrue();
+        verify(continuations).createWaiting(eq("chat_1"), eq(1L), eq("run-1"), eq("MAIN"),
+                eq("RISK_CONFIRMATION"), eq("task_1"), eq("call-1"), eq("executeScript"),
+                any(), eq("fingerprint"), any());
     }
 
     @Test void suspensionPersistsPayloadAndCompletesTheStreamAsWaiting() throws Exception {

@@ -75,6 +75,8 @@ class PersonalConfirmationDispatchTest {
     @MockitoBean JobSendLedger sendLedger;
     @MockitoBean com.easyshell.server.security.JwtUtils jwtUtils;
     @MockitoBean com.easyshell.server.security.AgentCredentialGenerationValidator credentialGenerations;
+    @MockitoBean com.easyshell.server.ai.service.AiChatContinuationService continuations;
+    @MockitoBean com.easyshell.server.ai.service.ContinuationResumer continuationResumer;
 
     @BeforeEach void setup() {
         var user = new User(); user.setId(42L); user.setUsername("alice");
@@ -93,6 +95,30 @@ class PersonalConfirmationDispatchTest {
         r.setScriptType("bash"); r.setAgentIds(List.of("personal-host")); r.setTimeoutSeconds(60);
         return service.submitForConfirmation(r, 42L, "manual", null);
     }
+    @Test void suspendedRiskConfirmationMarksTheContinuationReadyAfterDispatch() {
+        var pending = submit();
+        when(continuations.markRiskReady(eq(pending.getId()), anyString()))
+                .thenReturn(new com.easyshell.server.ai.service.AiChatContinuationService.Ready(
+                        "continuation-1", "RISK_CONFIRMATION"));
+
+        service.confirmExecution(pending.getId(), 42L);
+
+        verify(continuations).markRiskReady(eq(pending.getId()), contains("DISPATCHED"));
+        verify(continuationResumer).tryResume("continuation-1");
+    }
+
+    @Test void suspendedRiskRejectionMarksTheContinuationReadyAfterCommit() {
+        var pending = submit();
+        when(continuations.markRiskReady(eq(pending.getId()), anyString()))
+                .thenReturn(new com.easyshell.server.ai.service.AiChatContinuationService.Ready(
+                        "continuation-1", "RISK_CONFIRMATION"));
+
+        service.rejectExecution(pending.getId(), 42L);
+
+        verify(continuations).markRiskReady(eq(pending.getId()), contains("REJECTED"));
+        verify(continuationResumer).tryResume("continuation-1");
+    }
+
     @Test void confirmedBashCreatesOneRealTaskAndJobsAndRejectsReplay() {
         var pending = submit();
         var actual = service.confirmExecution(pending.getId(), 42L);

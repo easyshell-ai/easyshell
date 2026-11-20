@@ -44,6 +44,9 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setApprovalWaiter(ApprovalWaiter approvalWaiter) { this.approvalWaiter = approvalWaiter; }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.ai.service.AiChatContinuationService continuations;
+
     public ScopedOperationToolFactory(ScopedToolAccess access, TaskService tasks,
             TaskTargetSnapshotRepository snapshots, ScopedOperationCallStore calls,
             ObjectMapper mapper, SensitiveDataFilter filter) {
@@ -134,7 +137,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                     return output.encode(Map.of("status", "WAITING_CONFIRMATION", "confirmationTaskId",
                             Objects.requireNonNull(pending.getId())));
                 });
-                return awaitConfirmation(result);
+                return continuations != null && continuations.suspendEnabled() ? result : awaitConfirmation(result);
             } catch (BusinessException failed) {
                 if (com.easyshell.server.service.DispatchProvenanceService.SCOPE_CHANGED.equals(failed.getMessage())) {
                     return output.encode(Map.of("status", "SCOPE_CHANGED",

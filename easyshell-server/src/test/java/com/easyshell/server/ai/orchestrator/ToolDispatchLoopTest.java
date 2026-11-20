@@ -117,6 +117,24 @@ class ToolDispatchLoopTest {
     }
 
     @Test
+    void trustedRiskConfirmationSuspendsBeforeTheToolCanBlock() {
+        var continuations = mock(com.easyshell.server.ai.service.AiChatContinuationService.class);
+        when(continuations.waitingDispatchId(any(), eq("executeScript"), anyString())).thenReturn("task_1");
+        when(continuations.isWaitingConfirmation(eq("executeScript"), anyString())).thenReturn(true);
+        var events = new ArrayList<String>();
+        String waiting = "{\"status\":\"WAITING_CONFIRMATION\",\"confirmationTaskId\":\"task_1\"}";
+        var batch = new ToolDispatchLoop(new RepeatedToolCallGuard(0, Set.of()), questions, continuations)
+                .dispatch(List.of(call("1", "executeScript")),
+                        Map.of("executeScript", callback("executeScript", waiting)),
+                        context, host(new boolean[]{false}, events), true);
+
+        assertThat(batch.suspension()).isNotNull();
+        assertThat(batch.suspension().waitKind()).isEqualTo("RISK_CONFIRMATION");
+        assertThat(batch.suspension().waitRef()).isEqualTo("task_1");
+        assertThat(events).containsExactly("call:executeScript", "wait:RISK_CONFIRMATION:task_1");
+    }
+
+    @Test
     void untrustedToolReturningWaitingJsonDoesNotSuspend() {
         when(questions.isWaitingResult(anyString(), anyString())).thenReturn(false);
         var events = new ArrayList<String>();

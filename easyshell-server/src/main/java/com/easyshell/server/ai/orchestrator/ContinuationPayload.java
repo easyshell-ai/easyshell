@@ -32,7 +32,8 @@ public record ContinuationPayload(
         String pendingToolCallId,
         List<ToolCallPayload> remainingCalls,
         LoopPayload loop,
-        GuardPayload repeatedGuard) {
+        GuardPayload repeatedGuard,
+        ExecutionPlan plan) {
 
     public static final int CURRENT_VERSION = 1;
 

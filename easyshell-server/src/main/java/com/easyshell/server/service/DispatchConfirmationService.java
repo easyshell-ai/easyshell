@@ -54,6 +54,8 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     private DispatchProvenanceService provenanceService;
     private ApprovalWaiter approvalWaiter;
     private com.easyshell.server.ai.service.ChatNotificationService notifications;
+    private com.easyshell.server.ai.service.AiChatContinuationService continuations;
+    private com.easyshell.server.ai.service.ContinuationResumer continuationResumer;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setProvenanceService(DispatchProvenanceService provenanceService) { this.provenanceService = provenanceService; }
@@ -64,6 +66,17 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setNotifications(com.easyshell.server.ai.service.ChatNotificationService notifications) {
         this.notifications = notifications;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setContinuations(com.easyshell.server.ai.service.AiChatContinuationService continuations) {
+        this.continuations = continuations;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    void setContinuationResumer(com.easyshell.server.ai.service.ContinuationResumer continuationResumer) {
+        this.continuationResumer = continuationResumer;
     }
 
     public DispatchConfirmationService(DispatchConfirmationRepository confirmations, TaskRepository tasks,
@@ -220,6 +233,8 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         audit.logSync(actor, username, "DISPATCH_CONFIRMATION_APPROVE", "task", pendingTaskId,
                 "confirmation=" + c.getId() + ", dispatchedTask=" + executed.getId(), null, "success");
         notifyWaiter(pendingTaskId, new ApprovalWaiter.Outcome(ApprovalWaiter.Status.APPROVED, executed.getId()));
+        resumeRiskAfterCommit(pendingTaskId, "{\"status\":\"DISPATCHED\",\"taskId\":\""
+                + executed.getId() + "\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}");
         if (notifications != null) notifications.resolveRequest(c.getId());
         return executed;
     }
@@ -244,6 +259,8 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         audit.logSync(actor, username, "DISPATCH_CONFIRMATION_REJECT", "task", pendingTaskId,
                 "confirmation=" + c.getId(), null, "success");
         notifyWaiter(pendingTaskId, new ApprovalWaiter.Outcome(ApprovalWaiter.Status.REJECTED, null));
+        resumeRiskAfterCommit(pendingTaskId, "{\"status\":\"REJECTED\",\"confirmationTaskId\":\""
+                + pendingTaskId + "\"}");
         if (notifications != null) notifications.resolveRequest(c.getId());
     }
 
@@ -263,7 +280,24 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
             audit.logSync(c.getSubmittedBy(), c.getSubmittedUsername(), "DISPATCH_CONFIRMATION_EXPIRE", "task",
                     c.getPendingTaskId(), "confirmation=" + c.getId() + ", source=system_expiry", null, "expired");
             notifyWaiter(c.getPendingTaskId(), new ApprovalWaiter.Outcome(ApprovalWaiter.Status.EXPIRED, null));
+            resumeRiskAfterCommit(c.getPendingTaskId(), "{\"status\":\"EXPIRED\",\"confirmationTaskId\":\""
+                    + c.getPendingTaskId() + "\"}");
             if (notifications != null) notifications.resolveRequest(c.getId());
+        }
+    }
+
+    /** Same transaction marks the suspended run READY; the new run starts only after commit. */
+    private void resumeRiskAfterCommit(String pendingTaskId, String answerJson) {
+        if (continuations == null) return;
+        var ready = continuations.markRiskReady(pendingTaskId, answerJson);
+        if (ready == null || continuationResumer == null) return;
+        String continuationId = ready.id();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { continuationResumer.tryResume(continuationId); }
+            });
+        } else {
+            continuationResumer.tryResume(continuationId);
         }
     }
 

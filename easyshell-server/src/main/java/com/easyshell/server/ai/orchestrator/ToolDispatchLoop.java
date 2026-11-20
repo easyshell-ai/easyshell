@@ -43,10 +43,17 @@ final class ToolDispatchLoop {
 
     private final RepeatedToolCallGuard repeatedCalls;
     private final AiChatQuestionService questions;
+    private final com.easyshell.server.ai.service.AiChatContinuationService continuations;
 
     ToolDispatchLoop(RepeatedToolCallGuard repeatedCalls, AiChatQuestionService questions) {
+        this(repeatedCalls, questions, null);
+    }
+
+    ToolDispatchLoop(RepeatedToolCallGuard repeatedCalls, AiChatQuestionService questions,
+                     com.easyshell.server.ai.service.AiChatContinuationService continuations) {
         this.repeatedCalls = repeatedCalls;
         this.questions = questions;
+        this.continuations = continuations;
     }
 
     Batch dispatch(List<AssistantMessage.ToolCall> toolCalls, Map<String, ToolCallback> toolMap,
@@ -97,8 +104,19 @@ final class ToolDispatchLoop {
                             new Suspension("QUESTION", pendingId, call,
                                     List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
                 }
+                String pendingTaskId = allowSuspension && continuations != null
+                        ? continuations.waitingDispatchId(context, call.name(), result) : null;
+                if (pendingTaskId != null) {
+                    host.onSuspended(call, invocationId, "RISK_CONFIRMATION", pendingTaskId);
+                    return new Batch(responses, errors, false,
+                            new Suspension("RISK_CONFIRMATION", pendingTaskId, call,
+                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                }
                 if (questions != null && questions.isWaitingResult(call.name(), result)) {
                     result = questions.awaitCreated(context, call.name(), result);
+                } else if (continuations != null && continuations.isWaitingConfirmation(call.name(), result)) {
+                    String id = continuations.waitingDispatchId(context, call.name(), result);
+                    if (id != null) result = continuations.awaitConfirmation(id, 300);
                 }
                 host.afterSuccess(call, callback, invocationId, result,
                         System.currentTimeMillis() - started);

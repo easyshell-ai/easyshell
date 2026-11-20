@@ -42,6 +42,7 @@ public class ContinuationResumer {
     @Scheduled(fixedDelayString = "${ai.chat.continuation-retry-ms:5000}")
     public void retryReady() {
         if (!continuations.suspendEnabled()) return;
+        continuations.expireDue();
         for (String id : continuations.readyIds(50)) {
             try {
                 tryResume(id);

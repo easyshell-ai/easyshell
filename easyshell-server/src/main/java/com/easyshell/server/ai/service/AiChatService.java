@@ -423,7 +423,8 @@ public class AiChatService {
                     row.pendingToolCallId(), row.pendingToolName(), row.answerJson(),
                     payload.loop().iteration(), payload.loop().consecutiveErrors(),
                     payload.loop().totalToolCalls(), payload.loop().fullResponseText(),
-                    payload.turnToolCalls(), completed, taskType, payload.repeatedGuard(), messages);
+                    payload.turnToolCalls(), completed, taskType, payload.repeatedGuard(), messages,
+                    payload.plan());
 
             request = new OrchestratorRequest();
             request.setSessionId(row.sessionId());

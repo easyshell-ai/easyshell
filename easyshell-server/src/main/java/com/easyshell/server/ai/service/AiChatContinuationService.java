@@ -50,6 +50,9 @@ public class AiChatContinuationService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ChatNotificationService notifications;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApprovalWaiter approvalWaiter;
+
     public AiChatContinuationService(JdbcTemplate jdbc, ObjectMapper json,
                                      PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
@@ -65,6 +68,7 @@ public class AiChatContinuationService {
                       LocalDateTime createdAt, LocalDateTime expiresAt) { }
 
     public record Ready(String id, String waitKind) { }
+    public record PendingDispatch(String pendingTaskId, String runId, LocalDateTime expiresAt) { }
 
     public boolean suspendEnabled() { return suspendEnabled; }
 
@@ -101,6 +105,12 @@ public class AiChatContinuationService {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    public Row findByWaitRef(String waitRef) {
+        List<Row> rows = jdbc.query("SELECT * FROM ai_chat_continuation WHERE wait_ref=? "
+                + "ORDER BY created_at DESC LIMIT 1", (rs, n) -> row(rs), waitRef);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     public Row findActiveBySession(String sessionId) {
         List<Row> rows = jdbc.query("SELECT * FROM ai_chat_continuation WHERE session_id=? "
                 + "AND state IN ('WAITING','READY','RESUMING') ORDER BY created_at DESC LIMIT 1",
@@ -125,6 +135,100 @@ public class AiChatContinuationService {
         }
     }
 
+    public String activeRunId(String sessionId) {
+        List<String> rows = jdbc.query("SELECT run_id FROM ai_chat_run_snapshot WHERE session_id=? AND finished=FALSE "
+                + "ORDER BY created_at DESC LIMIT 1", (rs, n) -> rs.getString(1), sessionId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public boolean isWaitingConfirmation(String toolName, String result) {
+        if (!"executeScript".equals(toolName) || result == null || result.isBlank()) return false;
+        try {
+            return "WAITING_CONFIRMATION".equals(json.readTree(result).path("status").asText());
+        } catch (Exception invalid) {
+            return false;
+        }
+    }
+
+    public String waitingDispatchId(AiToolContext context, String toolName, String result) {
+        if (!isWaitingConfirmation(toolName, result)) return null;
+        try {
+            String pendingTaskId = json.readTree(result).path("confirmationTaskId").asText(null);
+            PendingDispatch pending = pendingDispatch(context, pendingTaskId);
+            return pending == null ? null : pending.pendingTaskId();
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    /** Trusted-origin gate for risk-confirmation suspension. */
+    public PendingDispatch pendingDispatch(AiToolContext context, String pendingTaskId) {
+        if (context == null || pendingTaskId == null || pendingTaskId.isBlank()) return null;
+        List<PendingDispatch> rows = jdbc.query("SELECT pending_task_id,submitted_by,status,expires_at "
+                        + "FROM dispatch_confirmation WHERE pending_task_id=?",
+                (rs, n) -> new PendingDispatch(rs.getString(1), null,
+                        rs.getTimestamp(4).toLocalDateTime()), pendingTaskId);
+        if (rows.isEmpty()) return null;
+        PendingDispatch row = rows.get(0);
+        if (row.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) return null;
+        Integer owner = jdbc.queryForObject("SELECT submitted_by FROM dispatch_confirmation WHERE pending_task_id=?",
+                Integer.class, pendingTaskId);
+        String status = jdbc.queryForObject("SELECT status FROM dispatch_confirmation WHERE pending_task_id=?",
+                String.class, pendingTaskId);
+        if (owner == null || owner.longValue() != context.userId() || !"pending".equals(status)) return null;
+        return new PendingDispatch(row.pendingTaskId(), activeRunId(context.sessionId()), row.expiresAt());
+    }
+
+    /** Same transaction as the risk decision; returns null when no suspended risk record matches. */
+    public Ready markRiskReady(String pendingTaskId, String answerJson) {
+        return markReady(pendingTaskId, "RISK_CONFIRMATION", answerJson);
+    }
+
+    /** Plan decision endpoint: validates actor/session/plan and moves WAITING to READY. */
+    public Ready decidePlan(String sessionId, String planId, Long userId, boolean accepted) {
+        return transaction.execute(status -> {
+            List<Row> rows = jdbc.query("SELECT * FROM ai_chat_continuation WHERE wait_ref=? FOR UPDATE",
+                    (rs, n) -> row(rs), planId);
+            if (rows.isEmpty()) return null;
+            Row row = rows.get(0);
+            if (!"PLAN_CONFIRM".equals(row.loopKind()) || !"PLAN_CONFIRMATION".equals(row.waitKind())
+                    || !WAITING.equals(row.state()) || !Objects.equals(row.sessionId(), sessionId)
+                    || !Objects.equals(row.userId(), userId)) return null;
+            if (!row.expiresAt().isAfter(LocalDateTime.now(ZoneOffset.UTC))) {
+                jdbc.update("UPDATE ai_chat_continuation SET state='READY',answer_json=?,version=version+1 "
+                                + "WHERE id=? AND state='WAITING'", "{\"status\":\"EXPIRED\"}", row.id());
+                return new Ready(row.id(), row.waitKind());
+            }
+            int updated = jdbc.update("UPDATE ai_chat_continuation SET state='READY',answer_json=?,"
+                            + "version=version+1 WHERE id=? AND state='WAITING' AND version=?",
+                    accepted ? "{\"status\":\"CONFIRMED\"}" : "{\"status\":\"REJECTED\"}", row.id(), row.version());
+            return updated == 1 ? new Ready(row.id(), row.waitKind()) : null;
+        });
+    }
+
+    /** Blocking fallback for sub-agent/planner loops until stage 4 suspends them too. */
+    public String awaitConfirmation(String pendingTaskId, long timeoutSeconds) {
+        if (approvalWaiter == null) return "{\"status\":\"WAITING_DETACHED\",\"confirmationTaskId\":\""
+                + pendingTaskId + "\"}";
+        var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        com.easyshell.server.ai.service.ApprovalWaiter.Outcome outcome = null;
+        while (System.nanoTime() < deadline) {
+            if (run != null && run.isCancelled()) return "{\"status\":\"CANCELLED\",\"confirmationTaskId\":\""
+                    + pendingTaskId + "\"}";
+            var next = approvalWaiter.await(pendingTaskId, Duration.ofSeconds(1));
+            if (next.status() != ApprovalWaiter.Status.TIMEOUT) { outcome = next; break; }
+        }
+        if (outcome == null) outcome = new ApprovalWaiter.Outcome(ApprovalWaiter.Status.TIMEOUT, null);
+        return switch (outcome.status()) {
+            case APPROVED -> "{\"status\":\"DISPATCHED\",\"taskId\":\"" + outcome.taskId()
+                    + "\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
+            case REJECTED -> "{\"status\":\"REJECTED\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
+            case EXPIRED -> "{\"status\":\"EXPIRED\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
+            default -> "{\"status\":\"WAITING_DETACHED\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
+        };
+    }
+
     /** Same transaction as the question lock; answer and READY commit or roll back together. */
     public Row lockedByWaitRef(String waitRef) {
         List<Row> rows = jdbc.query("SELECT * FROM ai_chat_continuation WHERE wait_ref=? FOR UPDATE",
@@ -140,11 +244,16 @@ public class AiChatContinuationService {
 
     /** Runs inside the question answer transaction, so the answer and READY transition commit together. */
     public Ready markReady(String waitRef, String answerJson) {
+        return markReady(waitRef, null, answerJson);
+    }
+
+    public Ready markReady(String waitRef, String expectedWaitKind, String answerJson) {
         List<Row> rows = jdbc.query("SELECT * FROM ai_chat_continuation WHERE wait_ref=? FOR UPDATE",
                 (rs, n) -> row(rs), waitRef);
         if (rows.isEmpty()) return null;
         Row row = rows.get(0);
         if (!WAITING.equals(row.state())) return null;
+        if (expectedWaitKind != null && !expectedWaitKind.equals(row.waitKind())) return null;
         int updated = jdbc.update("UPDATE ai_chat_continuation SET state='READY',answer_json=?,"
                         + "version=version+1,resolved_at=NULL WHERE id=? AND state='WAITING' AND version=?",
                 answerJson, row.id(), row.version());
@@ -231,10 +340,15 @@ public class AiChatContinuationService {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         int expired = 0;
         for (Row row : waiting) {
-            if (!row.expiresAt().isAfter(now)) {
-                markExpired(row.id());
-                expired++;
+            if (row.expiresAt().isAfter(now)) continue;
+            if ("RISK_CONFIRMATION".equals(row.waitKind())) continue; // dispatch_confirmation owns this deadline
+            if ("PLAN_CONFIRMATION".equals(row.waitKind())) {
+                jdbc.update("UPDATE ai_chat_continuation SET state='READY',answer_json=?,version=version+1 "
+                                + "WHERE id=? AND state='WAITING'", "{\"status\":\"EXPIRED\"}", row.id());
+                continue;
             }
+            markExpired(row.id());
+            expired++;
         }
         return expired;
     }

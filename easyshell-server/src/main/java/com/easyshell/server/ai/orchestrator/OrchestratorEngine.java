@@ -472,6 +472,42 @@ public class OrchestratorEngine {
 
             if (plan != null && plan.getSteps() != null && !plan.getSteps().isEmpty()) {
                 request.setExecutionPlan(plan);
+                if (plan.isRequiresConfirmation() && continuations != null
+                        && continuations.suspendEnabled() && request.getResume() == null) {
+                    String planId = java.util.UUID.randomUUID().toString();
+                    int timeout = agenticConfigService.getInt("ai.plan.confirmation-timeout", 300);
+                    try {
+                        var payload = new ContinuationPayload(ContinuationPayload.CURRENT_VERSION,
+                                request.getToolContext().sourceIp(), request.getExecutionMode().name(),
+                                request.getAgentKey(), request.getProvider(), request.getModel(),
+                                request.isEnableTools(), taskType.name(),
+                                ContinuationPayload.scope(request.getToolContext().scope()),
+                                ContinuationPayload.messages(messages), List.of(), List.of(), "",
+                                List.of(),
+                                new ContinuationPayload.LoopPayload(0, 0, 0, ""),
+                                new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan);
+                        continuations.createWaiting(request.getSessionId(), request.getUserId(),
+                                continuations.activeRunId(request.getSessionId()), "PLAN_CONFIRM",
+                                "PLAN_CONFIRMATION", planId, "", "plan", payload,
+                                request.getContinuationFingerprint(),
+                                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)
+                                        .plusSeconds(Math.max(60, timeout)));
+                        run.markWaitingInput();
+                        sink.next(AgentEvent.plan(plan));
+                        sink.next(AgentEvent.planAwaitConfirmation(plan, planId));
+                        sink.next(AgentEvent.awaitingInput("PLAN_CONFIRMATION", planId, null));
+                        sink.next(AgentEvent.done(request.getSessionId()));
+                        sink.complete();
+                        return;
+                    } catch (RuntimeException failure) {
+                        log.error("Plan confirmation suspension failed for session {}",
+                                request.getSessionId(), failure);
+                        run.fail();
+                        sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", "Provider request failed")));
+                        sink.complete();
+                        return;
+                    }
+                }
                 if (plan.isRequiresConfirmation()) {
                     CompletableFuture<Boolean> confirmation = null;
                     try {
@@ -560,7 +596,7 @@ public class OrchestratorEngine {
         }
     }
 
-    private void executeResumed(ChatModel chatModel, OrchestratorRequest request,
+    void executeResumed(ChatModel chatModel, OrchestratorRequest request,
                               com.easyshell.server.ai.agent.AgentDefinitionCatalog.Slot slot,
                               FluxSink<AgentEvent> sink, AtomicBoolean cancelled) {
         ContinuationResume resume = request.getResume();
@@ -574,6 +610,25 @@ public class OrchestratorEngine {
             request.setContinuationFingerprint(continuations.fingerprint(request.getToolContext(),
                     request.getAgentKey(), agentHash(slot), names(filteredCallbacks),
                     request.getProvider(), request.getModel()));
+        }
+        if (resume.plan() != null) {
+            boolean confirmed = resume.pendingAnswer() != null
+                    && resume.pendingAnswer().contains("CONFIRMED");
+            if (!confirmed) {
+                sink.next(AgentEvent.planRejected(request.getSessionId()));
+                sink.next(AgentEvent.done(request.getSessionId()));
+                sink.complete();
+                return;
+            }
+            request.setExecutionPlan(resume.plan());
+            sink.next(AgentEvent.plan(resume.plan()));
+            sink.next(AgentEvent.planConfirmed(request.getSessionId()));
+            planExecutor.executePlan(resume.plan(), request, sink, cancelled);
+            if (request.getRun().isCancelled()) return;
+            emitApprovalIfNeeded(request.getResponseContent(), sink);
+            sink.next(AgentEvent.done(request.getSessionId()));
+            sink.complete();
+            return;
         }
         executeAgenticLoop(chatModel, filteredCallbacks, toolMap, messages, request, sink, cancelled, resume);
     }
@@ -633,7 +688,7 @@ public class OrchestratorEngine {
         if (resume != null && resume.repeatedGuard() != null) {
             repeatedCalls.restore(resume.repeatedGuard().counts(), resume.repeatedGuard().prompted());
         }
-        ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService);
+        ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService, continuations);
         StringBuilder fullResponseText = new StringBuilder(
                 resume == null ? "" : Objects.toString(resume.fullResponseText(), ""));
 
@@ -943,11 +998,26 @@ public class OrchestratorEngine {
                                  OrchestratorRequest request, FluxSink<AgentEvent> sink,
                                  int iteration, int consecutiveErrors, int totalToolCalls,
                                  StringBuilder fullResponseText, RepeatedToolCallGuard guard) {
-        var pending = questionService == null ? null
-                : questionService.pendingQuestion(request.getToolContext(), suspension.waitRef());
-        if (continuations == null || pending == null || request.getContinuationFingerprint() == null) {
-            log.warn("Cannot suspend session {}: continuation={} pending={} fingerprint={}",
-                    request.getSessionId(), continuations != null, pending != null,
+        String suspendedRunId = null;
+        java.time.LocalDateTime expiresAt = null;
+        if ("RISK_CONFIRMATION".equals(suspension.waitKind())) {
+            var pending = continuations == null ? null
+                    : continuations.pendingDispatch(request.getToolContext(), suspension.waitRef());
+            if (pending != null) {
+                suspendedRunId = pending.runId();
+                expiresAt = pending.expiresAt();
+            }
+        } else {
+            var pending = questionService == null ? null
+                    : questionService.pendingQuestion(request.getToolContext(), suspension.waitRef());
+            if (pending != null) {
+                suspendedRunId = pending.runId();
+                expiresAt = pending.expiresAt();
+            }
+        }
+        if (continuations == null || expiresAt == null || request.getContinuationFingerprint() == null) {
+            log.warn("Cannot suspend session {}: continuation={} expiry={} fingerprint={}",
+                    request.getSessionId(), continuations != null, expiresAt != null,
                     request.getContinuationFingerprint() != null);
             request.getRun().fail();
             sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", "Provider request failed")));
@@ -974,11 +1044,11 @@ public class OrchestratorEngine {
                     completed.stream().map(ContinuationPayload::response).toList(),
                     suspension.pendingCall().id(),
                     suspension.remainingCalls().stream().map(ContinuationPayload::call).toList(),
-                    loop, guardState);
+                    loop, guardState, null);
             continuations.createWaiting(request.getSessionId(), request.getUserId(),
-                    pending.runId() == null ? "" : pending.runId(), "MAIN", suspension.waitKind(),
+                    suspendedRunId == null ? "" : suspendedRunId, "MAIN", suspension.waitKind(),
                     suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
-                    payload, request.getContinuationFingerprint(), pending.expiresAt());
+                    payload, request.getContinuationFingerprint(), expiresAt);
             request.getRun().markWaitingInput();
             sink.next(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(),
                     suspension.pendingCall().id()));
@@ -1256,7 +1326,7 @@ public class OrchestratorEngine {
         int totalToolCalls = 0;
         boolean repeatedStop = false;
         RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
-        ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService);
+        ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService, continuations);
 
         OrchestrationRun run = OrchestrationRun.current();
         if (context != null) events.accept(AgentEvent.session(context.sessionId()));
@@ -1457,7 +1527,7 @@ public class OrchestratorEngine {
         int totalToolCalls = 0;
         boolean repeatedStop = false;
         RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
-        ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService);
+        ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService, continuations);
 
         agentLoop: while (!request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());

@@ -21,4 +21,5 @@ public record ContinuationResume(
         Map<String, String> completedResponses,
         TaskType taskType,
         ContinuationPayload.GuardPayload repeatedGuard,
-        List<Message> messages) { }
+        List<Message> messages,
+        ExecutionPlan plan) { }
