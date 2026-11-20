@@ -82,7 +82,9 @@ public class AiDelegatedSessionService {
             lifetime.start(work -> Schedulers.boundedElastic().schedule(work), () -> {
                 try {
                     writer.requireExecution(child);
-                    String text = engine.executeAsSubAgent(frozen, prompt, models, child, sink::next, async);
+                    String text = async
+                            ? engine.executeAsSubAgent(frozen, prompt, models, child, sink::next, true)
+                            : engine.executeAsSubAgent(frozen, prompt, models, child, sink::next);
                     if (!lifetime.isWaitingInput()) lifetime.response(text);
                     sink.next(AgentEvent.done(child.sessionId()));
                     sink.complete();

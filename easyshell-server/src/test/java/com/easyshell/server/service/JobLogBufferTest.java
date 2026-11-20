@@ -69,7 +69,8 @@ class JobLogBufferTest {
         start.countDown();
         assertThat(done.await(30, TimeUnit.SECONDS)).isTrue();
         flushing.set(false);
-        pool.shutdownNow();
+        pool.shutdown();
+        assertThat(pool.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
         buffer.flushAll();
 
         List<String> lines = new ArrayList<>();

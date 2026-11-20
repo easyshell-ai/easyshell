@@ -50,7 +50,7 @@ class AiDelegatedSessionServiceTest {
         var completed = new CountDownLatch(1);
         when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
         when(writer.complete(eq(child), anyString(), anyString())).thenAnswer(call -> { completed.countDown(); return 42L; });
-        when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any())).thenAnswer(call -> {
+        when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any(), eq(true))).thenAnswer(call -> {
             entered.countDown();
             assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
             AgentDefinition frozen = call.getArgument(0);
@@ -107,7 +107,7 @@ class AiDelegatedSessionServiceTest {
         var exited = new CountDownLatch(1);
         when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
         when(writer.complete(eq(child), anyString(), anyString())).thenAnswer(call -> { exited.countDown(); return 42L; });
-        when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any())).thenAnswer(call -> {
+        when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any(), eq(true))).thenAnswer(call -> {
             OrchestrationRun current = OrchestrationRun.current();
             entered.countDown();
             current.bind(() -> reactor.core.publisher.Flux.never()).blockLast();
