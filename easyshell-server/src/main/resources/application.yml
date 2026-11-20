@@ -162,6 +162,16 @@ easyshell:
       pdf-render-max-total-pixels: ${EASYSHELL_AI_ATTACHMENT_PDF_RENDER_MAX_TOTAL_PIXELS:16000000}
       parse-concurrency: ${EASYSHELL_AI_ATTACHMENT_PARSE_CONCURRENCY:2}
       parse-timeout-ms: ${EASYSHELL_AI_ATTACHMENT_PARSE_TIMEOUT_MS:30000}
+      # PDF parsing runs in a separate short-lived JVM with a bounded heap and a private
+      # per-job working directory. Java cannot disable networking in that child; keep
+      # outbound isolation at the container/OS layer. The child inherits no environment
+      # variables or application configuration.
+      worker-java: ${EASYSHELL_AI_ATTACHMENT_WORKER_JAVA:}
+      worker-heap: ${EASYSHELL_AI_ATTACHMENT_WORKER_HEAP:256m}
+      worker-directory: ${EASYSHELL_AI_ATTACHMENT_WORKER_DIRECTORY:}
+      worker-max-text-output-bytes: ${EASYSHELL_AI_ATTACHMENT_WORKER_MAX_TEXT_OUTPUT_BYTES:2097152}
+      worker-max-render-output-bytes: ${EASYSHELL_AI_ATTACHMENT_WORKER_MAX_RENDER_OUTPUT_BYTES:67108864}
+      worker-max-page-output-bytes: ${EASYSHELL_AI_ATTACHMENT_WORKER_MAX_PAGE_OUTPUT_BYTES:25165824}
     provider-registry:
       # Explicitly imports configured legacy five-provider slots once; tests disable this.
       auto-migrate: ${PROVIDER_REGISTRY_AUTO_MIGRATE:true}

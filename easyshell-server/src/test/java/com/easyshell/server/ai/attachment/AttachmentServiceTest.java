@@ -26,6 +26,8 @@ class AttachmentServiceTest {
     private final UserRepository accounts = mock(UserRepository.class);
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
     private final Map<String, AiChatAttachment> stored = new HashMap<>();
+    private LiteUserAccess users;
+    private AttachmentParseProcess parser;
     private AttachmentService service;
 
     @BeforeEach void setup() {
@@ -33,9 +35,10 @@ class AttachmentServiceTest {
             var user = new User(); user.setId(id); user.setStatus(1);
             when(accounts.findById(id)).thenReturn(Optional.of(user));
         }
-        var users = new LiteUserAccess(accounts);
-        service = new AttachmentService(attachments, messages, users, new AiSessionAccess(sessions, users),
-                new SensitiveDataFilter(), new AttachmentStorage(directory.toString()));
+        users = new LiteUserAccess(accounts);
+        parser = parser(AttachmentParseWorker.class.getName(), directory.resolve("parse-jobs"),
+                2L * 1024 * 1024, 64L * 1024 * 1024, 16L * 1024 * 1024);
+        service = serviceWith(parser);
         when(attachments.saveAndFlush(any())).thenAnswer(call -> {
             AiChatAttachment item = call.getArgument(0); stored.put(item.getId(), item); return item;
         });
@@ -45,8 +48,25 @@ class AttachmentServiceTest {
                 stored.values().stream().filter(item -> java.util.Objects.equals(item.getMessageId(), call.getArgument(0))).toList());
     }
 
+    private AttachmentService serviceWith(AttachmentParseProcess process) {
+        return new AttachmentService(attachments, messages, users, new AiSessionAccess(sessions, users),
+                new SensitiveDataFilter(), new AttachmentStorage(directory.toString()), process);
+    }
+
+    private static AttachmentParseProcess parser(String main, Path jobRoot, long maxTextOutputBytes,
+                                                 long maxRenderOutputBytes, long maxPageOutputBytes) {
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        return new AttachmentParseProcess(new AttachmentParseProcess.Settings(java.toString(), "128m",
+                System.getProperty("java.class.path"), main, jobRoot, maxTextOutputBytes,
+                maxRenderOutputBytes, maxPageOutputBytes));
+    }
+
     private AttachmentService.View upload(String name, String type, byte[] content) {
-        return service.upload(new MockMultipartFile("file", name, type, content), null, 1L);
+        return upload(service, name, type, content);
+    }
+
+    private AttachmentService.View upload(AttachmentService target, String name, String type, byte[] content) {
+        return target.upload(new MockMultipartFile("file", name, type, content), null, 1L);
     }
 
     @Test void realUploadDownloadAndFilteredTextAreAvailableAcrossActiveAccounts() throws Exception {
@@ -248,6 +268,26 @@ class AttachmentServiceTest {
 
         assertThatThrownBy(() -> upload("busy.pdf", "application/pdf", pdf))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(503));
+    }
+
+    @Test
+    @Timeout(20)
+    void parseTimeoutKillsWorkerAndReleasesThePermitOnlyAfterExit() throws Exception {
+        var fixture = parser(AttachmentParseWorkerFixture.Sleep.class.getName(),
+                directory.resolve("timeout-jobs"), 2L * 1024 * 1024, 64L * 1024 * 1024, 16L * 1024 * 1024);
+        var timedService = serviceWith(fixture);
+        org.springframework.test.util.ReflectionTestUtils.setField(timedService, "parseTimeoutMs", 400L);
+        var permits = new java.util.concurrent.Semaphore(1);
+        org.springframework.test.util.ReflectionTestUtils.setField(timedService, "parseSemaphore", permits);
+
+        long started = System.nanoTime();
+        var view = upload(timedService, "slow.pdf", "application/pdf", onePagePdf());
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+        assertThat(view.text()).contains("解析超时");
+        assertThat(permits.availablePermits()).isEqualTo(1);
+        assertThat(fixture.activeProcessCount()).isZero();
+        assertThat(elapsedMs).isLessThan(15_000L);
     }
 
     private org.springframework.web.multipart.MultipartFile fileBacked(String name, String type, Path path)

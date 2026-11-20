@@ -28,7 +28,7 @@ class AttachmentServiceSshKeyTest {
     private final AiSessionAccess sessions = mock(AiSessionAccess.class);
     private final AttachmentStorage storage = mock(AttachmentStorage.class);
     private final AttachmentService service = new AttachmentService(repository, messages, users, sessions,
-            new SensitiveDataFilter(), storage);
+            new SensitiveDataFilter(), storage, mock(AttachmentParseProcess.class));
 
     private AiChatAttachment attachment() {
         AiChatAttachment attachment = new AiChatAttachment();
