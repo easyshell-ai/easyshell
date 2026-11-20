@@ -85,12 +85,12 @@ class WorkflowEndpointMappingTest {
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
         assertThat(mappedPathVariables)
-                .as("each mapped path-variable endpoint must have a concrete 403 case")
+                .as("each mapped path-variable endpoint must have a concrete denial case")
                 .containsExactlyInAnyOrderElementsOf(forbiddenFixture);
         assertThat(forbiddenFixture).hasSize(14);
 
         Method deniedTest = WorkflowControllerTest.class
-                .getDeclaredMethod("pathVariableEndpoint_nonOwner_isDenied", String.class);
+                .getDeclaredMethod("pathVariableEndpoint_unauthenticated_isDenied", String.class);
         assertThat(deniedTest.getAnnotation(ParameterizedTest.class)).isNotNull();
         MethodSource source = deniedTest.getAnnotation(MethodSource.class);
         assertThat(source).isNotNull();

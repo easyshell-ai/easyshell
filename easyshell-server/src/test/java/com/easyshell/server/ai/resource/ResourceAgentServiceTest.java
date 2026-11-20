@@ -245,7 +245,7 @@ class ResourceAgentServiceTest {
         var disabled = new User(); disabled.setId(1L); disabled.setStatus(0);
         when(accounts.findById(1L)).thenReturn(Optional.of(disabled));
         assertThatThrownBy(() -> service.revalidateReadScope(expected))
-                .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getCode()).isEqualTo(401));
+                .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getCode()).isEqualTo(403));
         disabled.setStatus(1);
         jdbc.update("DELETE FROM cluster WHERE id=7");
         assertThatThrownBy(() -> service.revalidateReadScope(expected))
@@ -365,9 +365,13 @@ class ResourceAgentServiceTest {
     @Test void internalReadForUserIdRejectsDisabledMissingAndAnonymousActorBeforeResourceLookup() {
         var disabled = new User(); disabled.setId(3L); disabled.setStatus(0);
         when(accounts.findById(3L)).thenReturn(Optional.of(disabled));
-        for (Long actor : Arrays.asList(null, 0L, -1L, 3L, 99L)) {
+        for (Long actor : Arrays.asList(null, 0L, -1L)) {
             assertThatThrownBy(() -> service.readForUserId("any", actor, null))
                     .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getCode()).isEqualTo(401));
+        }
+        for (Long actor : Arrays.asList(3L, 99L)) {
+            assertThatThrownBy(() -> service.readForUserId("any", actor, null))
+                    .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getCode()).isEqualTo(403));
         }
         verifyNoInteractions(resources, hosts, clusters, memberships, templates);
     }

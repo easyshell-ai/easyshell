@@ -140,13 +140,14 @@ class HostGeoServiceTest {
     void anonymousAgentDisabledAndMissingAccountsCannotReadInventory() {
         var anonymous = new AnonymousAuthenticationToken("key", "anonymousUser",
                 AuthorityUtils.createAuthorityList("ROLE_ANONYMOUS"));
-        for (Authentication identity : List.of(anonymous, auth("agent:host"), auth(9L),
+        for (Authentication identity : List.of(anonymous, auth("agent:host"),
                 UsernamePasswordAuthenticationToken.unauthenticated(7L, null))) {
             assertEquals(401, assertThrows(BusinessException.class, () -> service.read("host", identity)).getCode());
         }
+        assertEquals(403, assertThrows(BusinessException.class, () -> service.read("host", auth(9L))).getCode());
         assertThrows(BusinessException.class, () -> service.read("host", null));
         accounts.findById(7L).orElseThrow().setStatus(0);
-        assertEquals(401, assertThrows(BusinessException.class, () -> service.read("host", auth(7L))).getCode());
+        assertEquals(403, assertThrows(BusinessException.class, () -> service.read("host", auth(7L))).getCode());
         verifyNoInteractions(agents, identities, provider);
     }
 

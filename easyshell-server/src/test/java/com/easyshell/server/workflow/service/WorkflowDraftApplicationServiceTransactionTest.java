@@ -84,7 +84,6 @@ class WorkflowDraftApplicationServiceTransactionTest {
         LiteUserAccess activeUsers = new LiteUserAccess(users);
         audit = mock(AuditLogService.class);
         var access = new WorkflowAccess(workflows, null, audit);
-        ReflectionTestUtils.setField(access, "users", activeUsers);
         var definitions = new WorkflowDefinitionService(workflows, versions, null, null, null, null,
                 audit, mapper, transactionManager);
         validators = Validation.buildDefaultValidatorFactory();

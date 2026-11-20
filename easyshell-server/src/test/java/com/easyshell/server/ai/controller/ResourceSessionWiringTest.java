@@ -141,9 +141,9 @@ class ResourceSessionWiringTest {
             return null;
         });
         var denied = mvc.perform(get("/api/v1/ai/resource-agents/missing").with(authentication(actor(disabled))))
-                .andExpect(status().isUnauthorized())
+                .andExpect(status().isForbidden())
                 .andReturn();
-        assertThat(mapper.readTree(denied.getResponse().getContentAsString()).path("code").asInt()).isEqualTo(401);
+        assertThat(mapper.readTree(denied.getResponse().getContentAsString()).path("code").asInt()).isEqualTo(403);
     }
 
     @Test void callbackFailureRollsBackFlushedSessionOnSharedTransactionManager() {

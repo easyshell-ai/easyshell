@@ -32,6 +32,7 @@ class SecurityConfigIsolationTest {
     @MockBean AgentCredentialGenerationValidator agents;
     @MockBean HostAclStartupBarrier startup;
     @MockBean SetupService setup;
+    @MockBean com.easyshell.server.security.CurrentUserArgumentResolver currentUserArgumentResolver;
 
     @BeforeEach
     void startupComplete() {
