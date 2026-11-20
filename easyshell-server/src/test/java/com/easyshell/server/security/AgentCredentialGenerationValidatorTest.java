@@ -50,7 +50,9 @@ class AgentCredentialGenerationValidatorTest {
         assertEquals(OptionalLong.of(2), validator.acceptedLegacyGeneration("host", 2L, beforeCutoff));
 
         jdbc.update("UPDATE host_identity SET active = 0 WHERE agent_id = 'host'");
-        assertTrue(validator.acceptedLegacyGeneration("host", 2L, beforeCutoff).isEmpty());
+        // Authentication still identifies the retired installation so /register can answer
+        // with its explicit 409; every operational endpoint rechecks active under the lock.
+        assertEquals(OptionalLong.of(2), validator.acceptedLegacyGeneration("host", 2L, beforeCutoff));
         assertTrue(validator.acceptedLegacyGeneration("missing", 2L, beforeCutoff).isEmpty());
         assertTrue(new AgentCredentialGenerationValidator(mock(JwtUtils.class), mock(JdbcTemplate.class))
                 .acceptedLegacyGeneration("host", 1L, beforeCutoff).isEmpty());

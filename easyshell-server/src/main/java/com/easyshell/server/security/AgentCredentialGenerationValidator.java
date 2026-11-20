@@ -75,7 +75,7 @@ public class AgentCredentialGenerationValidator {
         if (agentId == null || agentId.isBlank() || agentId.length() > 64) return OptionalLong.empty();
         try {
             List<Long> generations = jdbc.query(
-                    "SELECT generation FROM host_identity WHERE agent_id = ? AND active = 1 AND generation > 0",
+                    "SELECT generation FROM host_identity WHERE agent_id = ? AND generation > 0",
                     (rs, row) -> rs.getLong(1), agentId);
             if (generations.size() != 1) return OptionalLong.empty();
             long current = generations.get(0);
