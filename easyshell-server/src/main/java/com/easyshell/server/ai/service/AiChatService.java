@@ -374,7 +374,11 @@ public class AiChatService {
         PreparedRun prepared = prepareChatRun(request, userId, sourceIp);
         List<AgentEvent> events;
         try {
-            events = prepared.source().collectList().block();
+            events = prepared.source().collectList().block(java.time.Duration.ofMinutes(10));
+        } catch (IllegalStateException timedOut) {
+            var active = prepared.lifetime().getRun();
+            if (active != null) active.cancel();
+            throw new com.easyshell.server.common.exception.BusinessException(504, "Chat timed out");
         } finally {
             if (prepared.lifetime().getRun() != null) prepared.finalized().join();
             else prepared.finalized().complete(null);
