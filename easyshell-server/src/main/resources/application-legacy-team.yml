@@ -1,0 +1,8 @@
+# Local demo launcher pins this profile on the command line. Keep the historical
+# default migration chain and Hibernate update behavior unchanged for that environment.
+spring:
+  flyway:
+    locations: classpath:db/migration
+  jpa:
+    hibernate:
+      ddl-auto: update

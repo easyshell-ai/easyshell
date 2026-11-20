@@ -27,6 +27,7 @@ spring:
   # H2(MODE=MySQL) 上执行 V1_2_0__workflow_engine.sql，与生产同一份 DDL
   flyway:
     enabled: true
+    locations: classpath:db/migration
     baseline-on-migrate: true
     validate-on-migrate: true
 

@@ -23,7 +23,7 @@ spring:
 
   jpa:
     hibernate:
-      ddl-auto: ${JPA_DDL_AUTO:update}
+      ddl-auto: ${JPA_DDL_AUTO:none}
     open-in-view: false
     properties:
       hibernate:
@@ -39,6 +39,7 @@ spring:
   # No unpublished intermediate ACL/birth-marker migrations ship in this application.
   flyway:
     enabled: true
+    locations: classpath:db/finalmigration
     # Existing released 1.1.2 databases skip its CREATE statements; empty databases run both SQL files.
     baseline-version: 1.1.2
     # 工作流运行、审批及审计数据须永久保留；回退须另行设计，不以删表代替。
