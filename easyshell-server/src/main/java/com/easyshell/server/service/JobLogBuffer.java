@@ -33,6 +33,7 @@ public class JobLogBuffer {
 
     private static final class Buffer {
         private final StringBuilder text = new StringBuilder();
+        private final java.util.concurrent.locks.ReentrantLock flushLock = new java.util.concurrent.locks.ReentrantLock();
     }
 
     public boolean isEnabled() {
@@ -55,24 +56,32 @@ public class JobLogBuffer {
     }
 
     public void flush(String jobId) {
-        AtomicReference<String> drained = new AtomicReference<>();
-        buffers.computeIfPresent(jobId, (id, buffer) -> {
-            synchronized (buffer) {
-                if (buffer.text.length() == 0) return buffer;
-                drained.set(buffer.text.toString());
-                buffer.text.setLength(0);
-            }
-            // Remove the empty shell atomically with the drain. A concurrent append
-            // creates a fresh buffer only after this compute returns.
-            return null;
-        });
-        String text = drained.get();
-        if (text == null || text.isEmpty()) return;
+        Buffer current = buffers.get(jobId);
+        if (current == null || !current.flushLock.tryLock()) {
+            // Another flush owns this job; its next scheduled run will pick up new lines.
+            return;
+        }
         try {
-            jobs.appendOutputAtomically(jobId, text, "\n", maxOutputLength);
-        } catch (RuntimeException failure) {
-            log.warn("Failed to flush buffered log for job {}: {}", jobId, failure.getClass().getSimpleName());
-            requeue(jobId, text);
+            AtomicReference<String> drained = new AtomicReference<>();
+            buffers.computeIfPresent(jobId, (id, buffer) -> {
+                if (buffer != current) return buffer;
+                synchronized (buffer) {
+                    if (buffer.text.length() == 0) return buffer;
+                    drained.set(buffer.text.toString());
+                    buffer.text.setLength(0);
+                }
+                return null;
+            });
+            String text = drained.get();
+            if (text == null || text.isEmpty()) return;
+            try {
+                jobs.appendOutputAtomically(jobId, text, "\n", maxOutputLength);
+            } catch (RuntimeException failure) {
+                log.warn("Failed to flush buffered log for job {}: {}", jobId, failure.getClass().getSimpleName());
+                requeue(jobId, text);
+            }
+        } finally {
+            current.flushLock.unlock();
         }
     }
 

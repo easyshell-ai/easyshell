@@ -75,6 +75,15 @@ class JobLogBufferTest {
         List<String> lines = new ArrayList<>();
         for (String batch : written) java.util.Collections.addAll(lines, batch.split("\n"));
         assertThat(lines).hasSize(writers * perWriter).doesNotHaveDuplicates();
+        for (int writer = 0; writer < writers; writer++) {
+            int expected = 0;
+            for (String line : lines) {
+                if (!line.startsWith("w" + writer + "-")) continue;
+                int value = Integer.parseInt(line.substring(line.indexOf('-') + 1));
+                assertThat(value).as("writer %d order", writer).isEqualTo(expected++);
+            }
+            assertThat(expected).isEqualTo(perWriter);
+        }
     }
 
     @Test
@@ -92,6 +101,25 @@ class JobLogBufferTest {
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
         verify(jobs, times(2)).appendOutputAtomically(eq("job"), text.capture(), eq("\n"), eq(262144));
         assertThat(text.getAllValues()).containsExactly("one\ntwo", "one\ntwo");
+    }
+
+    @Test
+    void failedBatchIsWrittenBeforeLinesAppendedWhileItWasRetried() {
+        var jobs = mock(JobRepository.class);
+        List<String> written = new ArrayList<>();
+        when(jobs.appendOutputAtomically(eq("job"), anyString(), eq("\n"), eq(262144)))
+                .thenThrow(new RuntimeException("temporary"))
+                .thenAnswer(invocation -> {
+                    written.add(invocation.getArgument(1, String.class));
+                    return 1;
+                });
+        var buffer = new JobLogBuffer(jobs, true, 262144);
+        buffer.append("job", "old-1");
+        buffer.flush("job");
+        buffer.append("job", "new-1");
+        buffer.flush("job");
+
+        assertThat(written).containsExactly("old-1\nnew-1");
     }
 
     @Test
