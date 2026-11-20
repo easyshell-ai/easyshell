@@ -16,7 +16,6 @@ public class CommandRiskEngine {
     private final AgenticConfigService configService;
     private RiskBuiltinProperties builtinProperties = new RiskBuiltinProperties();
     private volatile CachedBuiltins cachedBuiltins;
-    private final ThreadLocal<RiskRules> activeRules = new ThreadLocal<>();
 
     private record RiskRules(Set<String> banned, Set<String> high, Set<String> low, Set<String> lowCompound,
                              List<String> customHigh, List<String> customLow, List<String> customLowCompound,
@@ -194,15 +193,13 @@ public class CommandRiskEngine {
     );
 
     public RiskAssessment assessScript(String scriptContent) {
-        boolean owner = activeRules.get() == null;
-        if (owner) activeRules.set(buildRules());
-        try {
+        RiskRules rules = buildRules();
 
         if (scriptContent == null || scriptContent.isBlank()) {
             return RiskAssessment.of(RiskLevel.LOW, Collections.emptyList());
         }
 
-        List<String> bannedMatches = findBannedPatterns(scriptContent);
+        List<String> bannedMatches = findBannedPatterns(scriptContent, rules);
         if (!bannedMatches.isEmpty()) {
             return RiskAssessment.banned(bannedMatches);
         }
@@ -242,7 +239,7 @@ public class CommandRiskEngine {
                     level = RiskLevel.LOW;
                     reason = "解释器 -c 载荷均为只读命令";
                 } else {
-                    level = classifyCommand(cmd);
+                    level = classifyCommand(cmd, rules);
                     reason = buildReason(cmd, level);
                 }
                 commandRisks.add(CommandRisk.builder()
@@ -263,23 +260,21 @@ public class CommandRiskEngine {
                 .orElse(RiskLevel.LOW);
 
         return RiskAssessment.of(maxRisk, commandRisks);
-            } finally {
-            if (owner) activeRules.remove();
         }
-    }
 
     public RiskLevel classifyCommand(String command) {
-        boolean owner = activeRules.get() == null;
-        if (owner) activeRules.set(buildRules());
-        try {
+        return classifyCommand(command, buildRules());
+    }
+
+    private RiskLevel classifyCommand(String command, RiskRules rules) {
 
         if (command == null || command.isBlank()) {
             return RiskLevel.LOW;
         }
         String trimmed = command.trim();
 
-        for (String pattern : getAllBannedPatterns()) {
-            if (matchesPattern(trimmed, pattern)) {
+        for (String pattern : rules.banned()) {
+            if (matchesPattern(trimmed, pattern, rules)) {
                 return RiskLevel.BANNED;
             }
         }
@@ -301,9 +296,9 @@ public class CommandRiskEngine {
         }
 
         BuiltInRisk builtIn = classifyBuiltIn(trimmed);
-        boolean customHigh = matchesCustomHigh(trimmed);
-        boolean customLow = matchesCustomLow(trimmed);
-        boolean customCompound = matchesCustomLowCompound(trimmed);
+        boolean customHigh = matchesCustomHigh(trimmed, rules);
+        boolean customLow = matchesCustomLow(trimmed, rules);
+        boolean customCompound = matchesCustomLowCompound(trimmed, rules);
 
         // Built-in BANNED, write redirection, substitution and obfuscation always win.
         if (builtIn.level() == RiskLevel.BANNED) return RiskLevel.BANNED;
@@ -314,10 +309,7 @@ public class CommandRiskEngine {
         if (builtIn.explicit() && builtIn.level() != RiskLevel.LOW) return builtIn.level();
         if (customLow || customCompound) return RiskLevel.LOW;
         return builtIn.level();
-            } finally {
-            if (owner) activeRules.remove();
         }
-    }
 
     private record BuiltInRisk(RiskLevel level, boolean explicit) { }
 
@@ -380,9 +372,9 @@ public class CommandRiskEngine {
         return new BuiltInRisk(RiskLevel.MEDIUM, false);
     }
 
-    private boolean matchesCustomHigh(String command) {
+    private boolean matchesCustomHigh(String command, RiskRules rules) {
         String base = extractBaseCommand(command);
-        for (String high : currentRules().customHigh()) {
+        for (String high : rules.customHigh()) {
             String rule = high == null ? "" : high.trim();
             if (rule.isEmpty()) continue;
             if (base.equals(rule) || command.equals(rule) || command.startsWith(rule + " ")
@@ -391,9 +383,9 @@ public class CommandRiskEngine {
         return false;
     }
 
-    private boolean matchesCustomLow(String command) {
+    private boolean matchesCustomLow(String command, RiskRules rules) {
         String base = extractBaseCommand(command);
-        for (String low : currentRules().customLow()) {
+        for (String low : rules.customLow()) {
             String rule = low == null ? "" : low.trim();
             if (rule.isEmpty() || !base.equals(rule)) continue;
             // A read-only base command is still not LOW when a write/output modifier is present.
@@ -407,8 +399,8 @@ public class CommandRiskEngine {
      * a single-word rule only matches the exact command, and a multi-word prefix may extend
      * only with shell-inert tokens. A broad prefix must not turn arbitrary arguments into LOW.
      */
-    private boolean matchesCustomLowCompound(String command) {
-        for (String compound : currentRules().customLowCompound()) {
+    private boolean matchesCustomLowCompound(String command, RiskRules rules) {
+        for (String compound : rules.customLowCompound()) {
             String rule = compound == null ? "" : compound.trim();
             if (rule.isEmpty()) continue;
             if (command.equals(rule)) return true;
@@ -852,12 +844,12 @@ public class CommandRiskEngine {
         return false;
     }
 
-    private List<String> findBannedPatterns(String scriptContent) {
+    private List<String> findBannedPatterns(String scriptContent, RiskRules rules) {
         List<String> matches = new ArrayList<>();
         String lower = scriptContent.toLowerCase();
 
-        for (String pattern : getAllBannedPatterns()) {
-            if (matchesPatternInScript(lower, pattern.toLowerCase())) {
+        for (String pattern : rules.banned()) {
+            if (matchesPatternInScript(lower, pattern.toLowerCase(), rules)) {
                 matches.add(pattern);
             }
         }
@@ -929,12 +921,12 @@ public class CommandRiskEngine {
      * For multi-word patterns (like "rm -rf /", "nc -e"), uses substring matching since
      * they are specific enough to not cause false positives.
      */
-    private boolean matchesPattern(String command, String pattern) {
+    private boolean matchesPattern(String command, String pattern, RiskRules rules) {
         String lowerCmd = command.toLowerCase();
         String lowerPattern = pattern.toLowerCase();
         if (!pattern.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            Pattern compiled = currentRules().wordPatterns().get(lowerPattern);
+            Pattern compiled = rules.wordPatterns().get(lowerPattern);
             if (compiled == null) {
                 compiled = Pattern.compile("(?i)\\b" + Pattern.quote(lowerPattern) + "\\b");
             }
@@ -948,10 +940,10 @@ public class CommandRiskEngine {
      * Check if a full script (multi-line) contains a banned pattern.
      * Same word-boundary logic as matchesPattern but applied to the full script content.
      */
-    private boolean matchesPatternInScript(String scriptLower, String patternLower) {
+    private boolean matchesPatternInScript(String scriptLower, String patternLower, RiskRules rules) {
         if (!patternLower.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            Pattern compiled = currentRules().wordPatterns().get(patternLower);
+            Pattern compiled = rules.wordPatterns().get(patternLower);
             if (compiled == null) {
                 compiled = Pattern.compile("\\b" + Pattern.quote(patternLower) + "\\b");
             }
@@ -1024,18 +1016,13 @@ public class CommandRiskEngine {
                 Set.copyOf(lowCompound), customHigh, customLow, customLowCompound, Map.copyOf(wordPatterns));
     }
 
-    private RiskRules currentRules() {
-        RiskRules rules = activeRules.get();
-        return rules != null ? rules : buildRules();
-    }
+    private Set<String> getAllBannedPatterns() { return buildRules().banned(); }
 
-    private Set<String> getAllBannedPatterns() { return currentRules().banned(); }
+    private Set<String> getAllLowCommands() { return buildRules().low(); }
 
-    private Set<String> getAllLowCommands() { return currentRules().low(); }
+    private Set<String> getAllLowCompoundCommands() { return buildRules().lowCompound(); }
 
-    private Set<String> getAllLowCompoundCommands() { return currentRules().lowCompound(); }
-
-    private Set<String> getAllHighCommands() { return currentRules().high(); }
+    private Set<String> getAllHighCommands() { return buildRules().high(); }
 
     public Set<String> getEffectiveBannedPatterns() {
         return getAllBannedPatterns();
