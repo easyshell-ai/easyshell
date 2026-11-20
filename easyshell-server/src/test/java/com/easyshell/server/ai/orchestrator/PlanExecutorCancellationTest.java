@@ -32,7 +32,7 @@ class PlanExecutorCancellationTest {
         executor.setAgentExecutionResolver(new com.easyshell.server.ai.agent.AgentExecutionResolver(settings));
         var request = new OrchestratorRequest();
         request.setRun(new OrchestrationRun());
-        when(engine.delegateSubAgent(any(), anyString(), eq("inspect"), same(request))).thenReturn("done");
+        when(engine.delegateSubAgent(any(), anyString(), eq("inspect"), same(request), eq(true))).thenReturn("done");
         var step = ExecutionPlan.PlanStep.builder().index(1).agent("execute").description("inspect").build();
         try {
             executor.executePlan(ExecutionPlan.builder().steps(List.of(step)).build(), request,
@@ -40,7 +40,7 @@ class PlanExecutorCancellationTest {
             assertThat(step.getStatus()).isEqualTo("completed");
             assertThat(step.getResult()).isEqualTo("done");
             var captured = org.mockito.ArgumentCaptor.forClass(AgentDefinition.class);
-            verify(engine).delegateSubAgent(captured.capture(), anyString(), eq("inspect"), same(request));
+            verify(engine).delegateSubAgent(captured.capture(), anyString(), eq("inspect"), same(request), eq(true));
             assertThat(captured.getValue().getName()).isEqualTo("operations");
             verifyNoInteractions(definitions);
         } finally {
@@ -63,7 +63,7 @@ class PlanExecutorCancellationTest {
         OrchestratorRequest request = new OrchestratorRequest();
         request.setRun(run);
         request.setUserId(1L);
-        when(engine.delegateSubAgent(any(), anyString(), anyString(), eq(request))).thenAnswer(invocation -> {
+        when(engine.delegateSubAgent(any(), anyString(), anyString(), eq(request), anyBoolean())).thenAnswer(invocation -> {
             run.cancel();
             return "late";
         });
@@ -80,7 +80,7 @@ class PlanExecutorCancellationTest {
             run.quiescence().get(1, TimeUnit.SECONDS);
             assertThat(first.getResult()).isNull();
             assertThat(next.getResult()).isNull();
-            verify(engine, times(1)).delegateSubAgent(any(), anyString(), anyString(), eq(request));
+            verify(engine, times(1)).delegateSubAgent(any(), anyString(), anyString(), eq(request), anyBoolean());
             verifyNoInteractions(reviewer);
         } finally {
             ((ExecutorService) org.springframework.test.util.ReflectionTestUtils.getField(executor, "parallelExecutor")).shutdownNow();

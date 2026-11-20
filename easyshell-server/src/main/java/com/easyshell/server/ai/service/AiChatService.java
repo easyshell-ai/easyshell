@@ -136,6 +136,10 @@ public class AiChatService {
                             if (runId != null) chatRuns.bindAssistantMessage(runId, savedMessage.getId());
                         }
                     }
+                    if (request.getResume() != null && continuations != null && !run.isWaitingInput()) {
+                        String status = run.isFailed() ? "FAILED" : run.isCancelled() ? "CANCELLED" : "COMPLETED";
+                        continuations.childFinished(request.getResume().continuationId(), status, run.response());
+                    }
                 } catch (Exception failure) {
                     run.fail();
                     log.error("AI_RESPONSE_PERSIST_FAILED session={} exceptionClass={}", sid, failure.getClass().getName());
@@ -428,7 +432,7 @@ public class AiChatService {
                     payload.loop().iteration(), payload.loop().consecutiveErrors(),
                     payload.loop().totalToolCalls(), payload.loop().fullResponseText(),
                     payload.turnToolCalls(), completed, taskType, payload.repeatedGuard(), messages,
-                    payload.plan(), payload.subAgent());
+                    payload.plan(), payload.subAgent(), payload.delegationStep());
 
             request = new OrchestratorRequest();
             request.setSessionId(row.sessionId());

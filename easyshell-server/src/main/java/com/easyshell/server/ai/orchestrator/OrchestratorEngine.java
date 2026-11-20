@@ -128,6 +128,11 @@ public class OrchestratorEngine {
     /** Internal plan/review callers share the same persistent delegation admission as the tool. */
     public String delegateSubAgent(AgentDefinition definition, String prompt, String description,
                                    OrchestratorRequest request) {
+        return delegateSubAgent(definition, prompt, description, request, true);
+    }
+
+    public String delegateSubAgent(AgentDefinition definition, String prompt, String description,
+                                   OrchestratorRequest request, boolean allowSuspension) {
         AiToolContext context = request.getToolContext();
         if (context == null || !Objects.equals(context.sessionId(), request.getSessionId())
                 || !Objects.equals(context.userId(), request.getUserId())
@@ -135,15 +140,25 @@ public class OrchestratorEngine {
                 || !Objects.equals(context.sourceIp(), request.getSourceIp())) {
             throw new IllegalArgumentException("Trusted parent tool context required for delegation");
         }
-        return delegateSubAgent(definition, prompt, description, context);
+        return delegateSubAgent(definition, prompt, description, context, allowSuspension);
     }
 
     public String delegateSubAgent(AgentDefinition definition, String prompt, String description, AiToolContext context) {
+        return delegateSubAgent(definition, prompt, description, context, true);
+    }
+
+    public String delegateSubAgent(AgentDefinition definition, String prompt, String description,
+                                   AiToolContext context, boolean allowSuspension) {
         if (delegatedSessions == null) throw new IllegalStateException("Persistent delegation service unavailable");
         var frozen = agentExecutionResolver == null ? definition
                 : agentExecutionResolver.delegation(definition.getName(), definition);
         if (frozen == null) throw new IllegalArgumentException("Unsupported delegation agent type; choose expert, operations, security");
-        var result = delegatedSessions.delegate(context, frozen, description, prompt, false);
+        var result = delegatedSessions.delegate(context, frozen, description, prompt, false, allowSuspension);
+        if ("WAITING_INPUT".equals(result.status())) {
+            var child = continuations == null ? null : continuations.findActiveBySession(result.childSessionId());
+            if (child == null) throw new IllegalStateException("Delegated child wait record missing");
+            throw new DelegationWaitException(result.childSessionId(), result.runId(), child.id());
+        }
         if (!"COMPLETED".equals(result.status())) {
             throw new IllegalStateException("Delegated execution " + result.status() + "; childSessionId="
                     + result.childSessionId() + "; runId=" + result.runId());
@@ -485,7 +500,7 @@ public class OrchestratorEngine {
                                 ContinuationPayload.messages(messages), List.of(), List.of(), "",
                                 List.of(),
                                 new ContinuationPayload.LoopPayload(0, 0, 0, ""),
-                                new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan, null);
+                                new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan, null, -1);
                         continuations.createWaiting(request.getSessionId(), request.getUserId(),
                                 continuations.activeRunId(request.getSessionId()), "PLAN_CONFIRM",
                                 "PLAN_CONFIRMATION", planId, "", "plan", payload,
@@ -554,6 +569,10 @@ public class OrchestratorEngine {
                 }
                 if (run.isCancelled() || sink.isCancelled()) return;
                 planExecutor.executePlan(plan, request, sink, cancelled);
+                if (request.getDelegationWait() != null) {
+                    suspendParentPlan(plan, messages, request, sink);
+                    return;
+                }
                 if (run.isCancelled()) return;
                 emitApprovalIfNeeded(request.getResponseContent(), sink);
 
@@ -613,6 +632,19 @@ public class OrchestratorEngine {
             request.setContinuationFingerprint(continuations.fingerprint(request.getToolContext(),
                     request.getAgentKey(), resumeAgentHash, names(filteredCallbacks),
                     request.getProvider(), request.getModel()));
+        }
+        if (resume.plan() != null && resume.delegationStep() >= 0) {
+            planExecutor.executePlanFromStep(resume.plan(), request, sink, cancelled,
+                    resume.delegationStep(), resume.pendingAnswer());
+            if (request.getDelegationWait() != null) {
+                suspendParentPlan(resume.plan(), messages, request, sink);
+                return;
+            }
+            if (request.getRun().isCancelled()) return;
+            emitApprovalIfNeeded(request.getResponseContent(), sink);
+            sink.next(AgentEvent.done(request.getSessionId()));
+            sink.complete();
+            return;
         }
         if (resume.plan() != null) {
             boolean confirmed = resume.pendingAnswer() != null
@@ -999,6 +1031,47 @@ public class OrchestratorEngine {
         return answer != null && answer.contains("继续") && !answer.contains("停止");
     }
 
+    void suspendParentPlan(ExecutionPlan plan, List<Message> messages,
+                                   OrchestratorRequest request, FluxSink<AgentEvent> sink) {
+        OrchestratorRequest.DelegationWait wait = request.getDelegationWait();
+        var child = continuations == null ? null : continuations.find(wait.childContinuationId());
+        if (continuations == null || child == null || request.getContinuationFingerprint() == null) {
+            request.getRun().fail();
+            sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", "Provider request failed")));
+            sink.complete();
+            return;
+        }
+        try {
+            String waitRef = "child:" + wait.childContinuationId();
+            var payload = new ContinuationPayload(ContinuationPayload.CURRENT_VERSION,
+                    request.getToolContext().sourceIp(), request.getExecutionMode().name(),
+                    request.getAgentKey(), request.getProvider(), request.getModel(),
+                    request.isEnableTools(),
+                    request.getContinuationTaskType() == null ? TaskType.EXECUTE.name()
+                            : request.getContinuationTaskType().name(),
+                    ContinuationPayload.scope(request.getToolContext().scope()),
+                    ContinuationPayload.messages(messages), List.of(), List.of(),
+                    "plan-step-" + wait.stepIndex(), List.of(),
+                    new ContinuationPayload.LoopPayload(0, 0, 0, ""),
+                    new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan, null,
+                    wait.stepIndex());
+            String parentId = continuations.createWaiting(request.getSessionId(), request.getUserId(),
+                    continuations.activeRunId(request.getSessionId()), "MAIN", "QUESTION", waitRef,
+                    "plan-step-" + wait.stepIndex(), "delegateTask", payload,
+                    request.getContinuationFingerprint(), child.expiresAt(), null);
+            continuations.linkParent(wait.childContinuationId(), parentId);
+            request.getRun().markWaitingInput();
+            sink.next(AgentEvent.awaitingInput("QUESTION", waitRef, "plan-step-" + wait.stepIndex()));
+            sink.next(AgentEvent.done(request.getSessionId()));
+            sink.complete();
+        } catch (RuntimeException failure) {
+            log.error("Plan suspension failed for session {}", request.getSessionId(), failure);
+            request.getRun().fail();
+            sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", "Provider request failed")));
+            sink.complete();
+        }
+    }
+
     void suspendMainLoop(ToolDispatchLoop.Suspension suspension,
                                  List<ToolResponseMessage.ToolResponse> completed,
                                  List<AssistantMessage.ToolCall> turnCalls, List<Message> messages,
@@ -1051,7 +1124,7 @@ public class OrchestratorEngine {
                     completed.stream().map(ContinuationPayload::response).toList(),
                     suspension.pendingCall().id(),
                     suspension.remainingCalls().stream().map(ContinuationPayload::call).toList(),
-                    loop, guardState, null, null);
+                    loop, guardState, null, null, -1);
             continuations.createWaiting(request.getSessionId(), request.getUserId(),
                     suspendedRunId == null ? "" : suspendedRunId, "MAIN", suspension.waitKind(),
                     suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
@@ -1107,7 +1180,7 @@ public class OrchestratorEngine {
                 suspension.remainingCalls().stream().map(ContinuationPayload::call).toList(),
                 new ContinuationPayload.LoopPayload(iteration, consecutiveErrors, totalToolCalls,
                         fullResponseText.toString()),
-                new ContinuationPayload.GuardPayload(guard.counts(), guard.prompted()), null, spec);
+                new ContinuationPayload.GuardPayload(guard.counts(), guard.prompted()), null, spec, -1);
         String fingerprint = continuations.fingerprint(context, agent.getName(), spec.hash(),
                 names(filteredCallbacks), resolved.provider(), resolved.model());
         continuations.createWaiting(context.sessionId(), context.userId(),

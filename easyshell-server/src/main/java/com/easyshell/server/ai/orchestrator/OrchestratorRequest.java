@@ -61,4 +61,10 @@ public class OrchestratorRequest {
     private com.easyshell.server.ai.adaptive.TaskType continuationTaskType;
     @com.fasterxml.jackson.annotation.JsonIgnore
     private String continuationFingerprint;
+    /** Set by PlanExecutor when a synchronous child stops for input. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private DelegationWait delegationWait;
+
+    public record DelegationWait(int stepIndex, String childSessionId, String childRunId,
+                                 String childContinuationId) { }
 }

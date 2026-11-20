@@ -44,7 +44,7 @@ class AiChatContinuationServiceTest {
                 new ContinuationPayload.ScopePayload("GLOBAL", null, List.of(), null, List.of()),
                 List.of(), List.of(), List.of(), "call-1", List.of(),
                 new ContinuationPayload.LoopPayload(2, 0, 1, "text"),
-                new ContinuationPayload.GuardPayload(Map.of(), List.of()), null, null);
+                new ContinuationPayload.GuardPayload(Map.of(), List.of()), null, null, -1);
     }
 
     private String create(String session, String ref) {
@@ -64,6 +64,22 @@ class AiChatContinuationServiceTest {
                 .isNull();
         jdbc.update("UPDATE dispatch_confirmation SET status='approved' WHERE pending_task_id='task_1'");
         assertThat(service.pendingDispatch(context, "task_1")).isNull();
+    }
+
+    @Test void finishedChildMakesTheWaitingParentReadyWithItsResult() {
+        String child = service.createWaiting("child", 1L, "run-child", "SUBAGENT", "QUESTION",
+                "q1", "call-1", "askUser", payload(), "child-fp",
+                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+        String parent = service.createWaiting("parent", 1L, "run-parent", "MAIN", "QUESTION",
+                "child:" + child, "plan-step-1", "delegateTask", payload(), "parent-fp",
+                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+        service.linkParent(child, parent);
+
+        assertThat(service.childFinished(child, "COMPLETED", "child answer")).isEqualTo(parent);
+
+        var row = service.find(parent);
+        assertThat(row.state()).isEqualTo("READY");
+        assertThat(row.answerJson()).contains("COMPLETED").contains("child answer");
     }
 
     @Test void planDecisionMovesOnlyTheMatchingWaitingRecordToReady() {

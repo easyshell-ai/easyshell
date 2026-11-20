@@ -66,7 +66,7 @@ class ContinuationEngineTest {
                 Map.of("call-1", "hosts"),
                 TaskType.EXECUTE,
                 new ContinuationPayload.GuardPayload(Map.of(), List.of()),
-                List.of(new UserMessage("question")), null, null);
+                List.of(new UserMessage("question")), null, null, -1);
     }
 
     @Test void replayUsesSavedResultsAndNeverReExecutesLaterCalls() throws Exception {
@@ -101,7 +101,7 @@ class ContinuationEngineTest {
         return new ContinuationResume("c1", "PLAN_CONFIRMATION", "", "plan", answer,
                 0, 0, 0, "", List.of(), Map.of(), TaskType.EXECUTE,
                 new ContinuationPayload.GuardPayload(Map.of(), List.of()), List.of(new UserMessage("go")),
-                plan, null);
+                plan, null, -1);
     }
 
     @Test void confirmedPlanResumesDirectlyIntoThePlanExecutor() throws Exception {
@@ -174,6 +174,33 @@ class ContinuationEngineTest {
         verify(continuations).createWaiting(eq("child"), eq(1L), eq("run-child"), eq("SUBAGENT"),
                 eq("QUESTION"), eq("q1"), eq("call-1"), eq("askUser"), any(), any(), any(),
                 eq("parent-1"));
+    }
+
+    @Test void synchronousPlanSuspendsTheParentOnTheChildWaitRecord() throws Exception {
+        var engine = engine();
+        var request = request();
+        request.setDelegationWait(new OrchestratorRequest.DelegationWait(2, "child", "run-child", "child-c1"));
+        when(continuations.find("child-c1")).thenReturn(new AiChatContinuationService.Row(
+                "child-c1", "child", 1L, "run-child", "SUBAGENT", "QUESTION", "q1", "call-1",
+                "askUser", "WAITING", 1L, 1, "{}", "fp", null, null,
+                LocalDateTime.now(), LocalDateTime.now().plusMinutes(10)));
+        when(continuations.createWaiting(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any())).thenReturn("parent-c1");
+        var plan = ExecutionPlan.builder().summary("plan").steps(List.of(
+                ExecutionPlan.PlanStep.builder().index(2).description("step").agent("operations").build())).build();
+        var events = new ArrayList<AgentEvent>();
+
+        Flux.<AgentEvent>create(sink -> engine.suspendParentPlan(plan,
+                new ArrayList<>(List.of(new UserMessage("go"))), request, sink))
+                .doOnNext(events::add).blockLast();
+
+        assertThat(events).extracting(AgentEvent::getType)
+                .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
+        assertThat(request.getRun().isWaitingInput()).isTrue();
+        verify(continuations).linkParent("child-c1", "parent-c1");
+        verify(continuations).createWaiting(eq("chat_1"), eq(1L), any(), eq("MAIN"), eq("QUESTION"),
+                eq("child:child-c1"), eq("plan-step-2"), eq("delegateTask"), any(), eq("fingerprint"),
+                any(), isNull());
     }
 
     @Test void riskConfirmationSuspensionUsesTheDispatchTaskAsTheWaitRef() throws Exception {

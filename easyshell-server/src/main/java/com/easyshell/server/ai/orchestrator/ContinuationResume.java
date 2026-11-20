@@ -23,4 +23,5 @@ public record ContinuationResume(
         ContinuationPayload.GuardPayload repeatedGuard,
         List<Message> messages,
         ExecutionPlan plan,
-        ContinuationPayload.SubAgentSpec subAgent) { }
+        ContinuationPayload.SubAgentSpec subAgent,
+        int delegationStep) { }

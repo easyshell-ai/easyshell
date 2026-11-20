@@ -34,7 +34,8 @@ public record ContinuationPayload(
         LoopPayload loop,
         GuardPayload repeatedGuard,
         ExecutionPlan plan,
-        SubAgentSpec subAgent) {
+        SubAgentSpec subAgent,
+        int delegationStep) {
 
     public static final int CURRENT_VERSION = 1;
 

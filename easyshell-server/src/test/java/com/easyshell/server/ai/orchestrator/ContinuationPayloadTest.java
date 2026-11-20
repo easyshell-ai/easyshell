@@ -35,7 +35,7 @@ class ContinuationPayloadTest {
                 "call-1",
                 List.of(new ContinuationPayload.ToolCallPayload("call-2", "function", "listHosts", "{}")),
                 new ContinuationPayload.LoopPayload(3, 1, 2, "answer"),
-                new ContinuationPayload.GuardPayload(Map.of("k", 2), List.of("k")), null, null);
+                new ContinuationPayload.GuardPayload(Map.of("k", 2), List.of("k")), null, null, -1);
     }
 
     @Test void serializesMessagesWithoutSpringAiObjectsAndRoundTrips() throws Exception {

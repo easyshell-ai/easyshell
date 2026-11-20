@@ -114,6 +114,35 @@ public class AiChatContinuationService {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    public void linkParent(String childContinuationId, String parentContinuationId) {
+        jdbc.update("UPDATE ai_chat_continuation SET parent_continuation_id=? WHERE id=?",
+                parentContinuationId, childContinuationId);
+    }
+
+    /** A resumed child run finished: hand its result to the waiting parent plan. */
+    public String childFinished(String childContinuationId, String status, String content) {
+        if (childContinuationId == null) return null;
+        return transaction.execute(tx -> {
+            Row child = find(childContinuationId);
+            if (child == null || child.parentContinuationId() == null) return null;
+            Row parent = find(child.parentContinuationId());
+            if (parent == null || !WAITING.equals(parent.state())
+                    || !"SUBAGENT".equals(child.loopKind())) return null;
+            String answer = "{\"status\":\"" + status + "\",\"content\":"
+                    + writeString(content == null ? "" : content) + "}";
+            Ready ready = markReady(parent.waitRef(), "QUESTION", answer);
+            return ready == null ? null : ready.id();
+        });
+    }
+
+    private String writeString(String value) {
+        try {
+            return json.writeValueAsString(value);
+        } catch (Exception failure) {
+            throw new IllegalStateException("Cannot encode child result", failure);
+        }
+    }
+
     public Row findByWaitRef(String waitRef) {
         List<Row> rows = jdbc.query("SELECT * FROM ai_chat_continuation WHERE wait_ref=? "
                 + "ORDER BY created_at DESC LIMIT 1", (rs, n) -> row(rs), waitRef);

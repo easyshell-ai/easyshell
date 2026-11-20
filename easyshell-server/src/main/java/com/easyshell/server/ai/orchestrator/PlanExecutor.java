@@ -65,13 +65,26 @@ public class PlanExecutor {
 
     public void executePlan(ExecutionPlan plan, OrchestratorRequest request,
                             FluxSink<AgentEvent> sink, AtomicBoolean cancelled) {
+        executePlan(plan, request, sink, cancelled, -1, null);
+    }
+
+    /** Continue a simple plan after a delegated child waited and finished. */
+    public void executePlanFromStep(ExecutionPlan plan, OrchestratorRequest request,
+                                    FluxSink<AgentEvent> sink, AtomicBoolean cancelled,
+                                    int stepIndex, String childResult) {
+        executePlan(plan, request, sink, cancelled, stepIndex, childResult);
+    }
+
+    private void executePlan(ExecutionPlan plan, OrchestratorRequest request,
+                             FluxSink<AgentEvent> sink, AtomicBoolean cancelled,
+                             int resumeStep, String childResult) {
         if (isDagPlan(plan)) {
+            if (resumeStep >= 0) throw new IllegalStateException("DAG plans cannot resume a delegated child step");
             dagExecutor.executeDag(plan, request, sink, cancelled);
         } else {
-            executeSimplePlan(plan, request, sink, cancelled);
+            executeSimplePlan(plan, request, sink, cancelled, resumeStep, childResult);
         }
-
-        if (request.getRun().isCancelled()) return;
+        if (request.getDelegationWait() != null || request.getRun().isCancelled()) return;
         // Aggregate all step results into responseContent for persistence
         StringBuilder aggregatedResponse = new StringBuilder();
         for (ExecutionPlan.PlanStep step : plan.getSteps()) {
@@ -120,7 +133,8 @@ public class PlanExecutor {
     }
 
     private void executeSimplePlan(ExecutionPlan plan, OrchestratorRequest request,
-                                   FluxSink<AgentEvent> sink, AtomicBoolean cancelled) {
+                                   FluxSink<AgentEvent> sink, AtomicBoolean cancelled,
+                                   int resumeStep, String childResult) {
         String failureStrategy = agenticConfigService.get("ai.plan.failure-strategy", "ask_user");
         int maxRetries = agenticConfigService.getInt("ai.plan.max-step-retries", 2);
 
@@ -139,7 +153,20 @@ public class PlanExecutor {
             if (groupKey == Integer.MIN_VALUE || groupSteps.size() == 1) {
                 for (ExecutionPlan.PlanStep step : groupSteps) {
                     if (request.getRun().isCancelled() || aborted) break;
-                    boolean success = executeStepWithRetry(step, request, sink, cancelled, maxRetries);
+                    if (resumeStep >= 0 && step.getIndex() < resumeStep) continue;
+                    if (resumeStep >= 0 && step.getIndex() == resumeStep) {
+                        applyDelegatedResult(step, childResult);
+                        sink.next(AgentEvent.stepComplete(step.getIndex(), step.getAgent()));
+                        continue;
+                    }
+                    boolean success;
+                    try {
+                        success = executeStepWithRetry(step, request, sink, cancelled, maxRetries);
+                    } catch (DelegationWaitException wait) {
+                        request.setDelegationWait(new OrchestratorRequest.DelegationWait(step.getIndex(),
+                                wait.childSessionId(), wait.childRunId(), wait.childContinuationId()));
+                        return;
+                    }
                     if (!success) {
                         if ("abort".equals(failureStrategy) || "ask_user".equals(failureStrategy)) {
                             sink.next(AgentEvent.thinking(i18n("ai.plan.abort"), "system"));
@@ -148,6 +175,12 @@ public class PlanExecutor {
                     }
                 }
             } else {
+                if (resumeStep >= 0) {
+                    groupSteps = groupSteps.stream()
+                            .filter(step -> step.getIndex() > resumeStep)
+                            .toList();
+                    if (groupSteps.isEmpty()) continue;
+                }
                 aborted = !executeParallelGroup(groupKey, groupSteps, request, sink, cancelled, maxRetries, failureStrategy);
             }
         }
@@ -158,7 +191,7 @@ public class PlanExecutor {
         for (ExecutionPlan.PlanStep step : steps) {
             int key = step.getParallelGroup() != null ? step.getParallelGroup() : Integer.MIN_VALUE;
             if (key == Integer.MIN_VALUE) {
-                grouped.computeIfAbsent(Integer.MIN_VALUE - step.getIndex(), k -> new ArrayList<>()).add(step);
+                grouped.computeIfAbsent(Integer.MIN_VALUE + step.getIndex(), k -> new ArrayList<>()).add(step);
             } else {
                 grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(step);
             }
@@ -254,7 +287,8 @@ public class PlanExecutor {
         try {
             // Build enriched prompt with host context and step tools
             String enrichedPrompt = SubAgentPromptBuilder.buildSubAgentPrompt(step, request);
-            String result = request.getRun().call(() -> orchestratorEngine.delegateSubAgent(agentDef, enrichedPrompt, step.getDescription(), request));
+            String result = request.getRun().call(() -> orchestratorEngine.delegateSubAgent(agentDef,
+                    enrichedPrompt, step.getDescription(), request, step.getParallelGroup() == null));
             if (!request.getRun().accept(() -> {
                 step.setResult(result);
                 step.setStatus("completed");
@@ -262,6 +296,8 @@ public class PlanExecutor {
             })) return false;
             sink.next(AgentEvent.stepComplete(step.getIndex(), agentDef.getName()));
             return true;
+        } catch (DelegationWaitException wait) {
+            throw wait;
         } catch (Exception e) {
             if (request.getRun().isCancelled()) return false;
             log.error("Step {} execution failed: {}", step.getIndex(), e.getMessage());
@@ -275,6 +311,19 @@ public class PlanExecutor {
         }
     }
 
+
+    private void applyDelegatedResult(ExecutionPlan.PlanStep step, String childResult) {
+        String content = childResult == null ? "" : childResult;
+        try {
+            var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(content);
+            if (node.hasNonNull("content")) content = node.path("content").asText("");
+        } catch (Exception ignored) {
+            // The child result is usually its final text; keep it verbatim if not JSON.
+        }
+        String finalContent = content;
+        step.setResult(finalContent);
+        step.setStatus("completed");
+    }
 
     private String buildSummary(ExecutionPlan plan) {
         long completed = plan.getSteps().stream().filter(s -> "completed".equals(s.getStatus())).count();

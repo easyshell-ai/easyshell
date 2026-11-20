@@ -66,6 +66,11 @@ public class AiDelegatedSessionService {
 
     public Result delegate(AiToolContext parent, AgentDefinition definition, String description,
                            String prompt, boolean async) {
+        return delegate(parent, definition, description, prompt, async, async);
+    }
+
+    public Result delegate(AiToolContext parent, AgentDefinition definition, String description,
+                           String prompt, boolean async, boolean allowChildSuspension) {
         var frozen = new AgentDefinition();
         BeanUtils.copyProperties(definition, frozen);
         var child = writer.create(parent, frozen, description, prompt);
@@ -82,7 +87,7 @@ public class AiDelegatedSessionService {
             lifetime.start(work -> Schedulers.boundedElastic().schedule(work), () -> {
                 try {
                     writer.requireExecution(child);
-                    String text = async
+                    String text = allowChildSuspension
                             ? engine.executeAsSubAgent(frozen, prompt, models, child, sink::next, true)
                             : engine.executeAsSubAgent(frozen, prompt, models, child, sink::next);
                     if (!lifetime.isWaitingInput()) lifetime.response(text);
@@ -134,8 +139,8 @@ public class AiDelegatedSessionService {
         });
         if (!async) finalized.join();
         var snapshot = async ? started : runs.snapshot(started.runId());
-        String status = async ? snapshot.status() : lifetime.isFailed() ? "FAILED"
-                : lifetime.isCancelled() ? "CANCELLED" : "COMPLETED";
+        String status = async ? snapshot.status() : lifetime.isWaitingInput() ? "WAITING_INPUT"
+                : lifetime.isFailed() ? "FAILED" : lifetime.isCancelled() ? "CANCELLED" : "COMPLETED";
         return new Result(child.sessionId(), snapshot.runId(), status, snapshot.content());
     }
 
