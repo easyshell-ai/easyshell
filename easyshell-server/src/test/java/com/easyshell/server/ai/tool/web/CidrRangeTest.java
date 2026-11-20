@@ -44,6 +44,8 @@ class CidrRangeTest {
     void rejectsHostnamesBadPrefixesAndZoneIds() {
         assertThrows(IllegalArgumentException.class, () -> CidrRange.parse("example.com/24"));
         assertThrows(IllegalArgumentException.class, () -> CidrRange.parse("0x7f.1"));
+        assertThrows(IllegalArgumentException.class, () -> CidrRange.parse("999.999.999.999/24"));
+        assertThrows(IllegalArgumentException.class, () -> CidrRange.parse("010.0.0.1/8"));
         assertThrows(IllegalArgumentException.class, () -> CidrRange.parse("10.0.0.0/33"));
         assertThrows(IllegalArgumentException.class, () -> CidrRange.parse("::1/129"));
         assertThrows(IllegalArgumentException.class, () -> CidrRange.parse("10.0.0.0/-1"));
