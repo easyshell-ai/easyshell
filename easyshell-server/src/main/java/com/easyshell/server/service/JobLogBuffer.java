@@ -9,16 +9,19 @@ import org.springframework.stereotype.Service;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Coalesces job log lines per job before one atomic append. Pushes stay per line. */
 @Slf4j
 @Service
 public class JobLogBuffer {
     private static final int FLUSH_BYTES = 64 * 1024;
+    private static final int MAX_RETRY_BYTES = 1024 * 1024;
     private final JobRepository jobs;
     private final boolean enabled;
     private final int maxOutputLength;
-    private final Map<String, StringBuilder> buffers = new ConcurrentHashMap<>();
+    private final Map<String, Buffer> buffers = new ConcurrentHashMap<>();
 
     public JobLogBuffer(JobRepository jobs,
                         @Value("${easyshell.task-log.batch.enabled:true}") boolean enabled,
@@ -28,35 +31,64 @@ public class JobLogBuffer {
         this.maxOutputLength = maxOutputLength;
     }
 
+    private static final class Buffer {
+        private final StringBuilder text = new StringBuilder();
+    }
+
     public boolean isEnabled() {
         return enabled;
     }
 
     public void append(String jobId, String line) {
         if (!enabled) return;
-        StringBuilder buffer = buffers.computeIfAbsent(jobId, ignored -> new StringBuilder());
-        boolean flushNow;
-        synchronized (buffer) {
-            if (buffer.length() > 0) buffer.append('\n');
-            buffer.append(line);
-            flushNow = buffer.length() >= FLUSH_BYTES;
-        }
-        if (flushNow) flush(jobId);
+        AtomicBoolean flushNow = new AtomicBoolean();
+        buffers.compute(jobId, (id, existing) -> {
+            Buffer buffer = existing == null ? new Buffer() : existing;
+            synchronized (buffer) {
+                if (buffer.text.length() > 0) buffer.text.append('\n');
+                buffer.text.append(line);
+                flushNow.set(buffer.text.length() >= FLUSH_BYTES);
+            }
+            return buffer;
+        });
+        if (flushNow.get()) flush(jobId);
     }
 
     public void flush(String jobId) {
-        StringBuilder buffer = buffers.remove(jobId);
-        if (buffer == null) return;
-        String text;
-        synchronized (buffer) {
-            text = buffer.toString();
-        }
-        if (text.isEmpty()) return;
+        AtomicReference<String> drained = new AtomicReference<>();
+        buffers.computeIfPresent(jobId, (id, buffer) -> {
+            synchronized (buffer) {
+                if (buffer.text.length() == 0) return buffer;
+                drained.set(buffer.text.toString());
+                buffer.text.setLength(0);
+            }
+            // Remove the empty shell atomically with the drain. A concurrent append
+            // creates a fresh buffer only after this compute returns.
+            return null;
+        });
+        String text = drained.get();
+        if (text == null || text.isEmpty()) return;
         try {
             jobs.appendOutputAtomically(jobId, text, "\n", maxOutputLength);
         } catch (RuntimeException failure) {
             log.warn("Failed to flush buffered log for job {}: {}", jobId, failure.getClass().getSimpleName());
+            requeue(jobId, text);
         }
+    }
+
+    private void requeue(String jobId, String failedText) {
+        buffers.compute(jobId, (id, existing) -> {
+            Buffer buffer = existing == null ? new Buffer() : existing;
+            synchronized (buffer) {
+                String merged = buffer.text.length() == 0 ? failedText : failedText + "\n" + buffer.text;
+                if (merged.length() > MAX_RETRY_BYTES) {
+                    merged = merged.substring(merged.length() - MAX_RETRY_BYTES);
+                }
+                buffer.text.setLength(0);
+                buffer.text.append(merged);
+            }
+            return buffer;
+        });
     }
 
     @Scheduled(fixedDelay = 200)
