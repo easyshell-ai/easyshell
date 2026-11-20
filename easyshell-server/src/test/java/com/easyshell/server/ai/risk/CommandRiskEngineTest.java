@@ -901,6 +901,25 @@ class CommandRiskEngineTest {
                     .thenReturn(java.util.List.of(values));
         }
 
+        private void banned(String... values) {
+            lenient().when(configService.getStringSet(eq("ai.risk.banned-commands"),
+                    org.mockito.ArgumentMatchers.anySet())).thenReturn(java.util.Set.of(values));
+        }
+
+        @Test
+        void customSingleWordRuleMatchesSingleCommandCaseInsensitively() {
+            banned("SECRETWORD");
+            assertThat(engine.classifyCommand("deploy secretword --token=x")).isEqualTo(RiskLevel.BANNED);
+        }
+
+        @Test
+        void customSingleWordRuleMatchesWholeScriptCaseInsensitively() {
+            banned("secretword");
+            var result = engine.assessScript("echo start\ndeploy SECRETWORD --token=x");
+            assertThat(result.getOverallRisk()).isEqualTo(RiskLevel.BANNED);
+            assertThat(result.getBannedMatches()).containsExactly("secretword");
+        }
+
         @Test
         void customLowCannotLowerBuiltInHigh() {
             rules("ai.risk.low-commands", "reboot");
