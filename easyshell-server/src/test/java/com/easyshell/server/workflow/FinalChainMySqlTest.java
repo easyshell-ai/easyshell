@@ -22,7 +22,7 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(20);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(21);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.19");
         try (var connection = DriverManager.getConnection(url, user, password);
