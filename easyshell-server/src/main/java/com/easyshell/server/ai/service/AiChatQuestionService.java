@@ -75,7 +75,7 @@ public class AiChatQuestionService {
                                String state, long version, String createdAt, String expiresAt,
                                List<String> answerValues, String answerText, Long resolvedBy) {}
     public record AnswerRequest(String action, List<String> values, String text, long expectedVersion) {}
-    public record AnswerResult(QuestionView question, String resumedRunId) {}
+    public record AnswerResult(QuestionView question, String resumedRunId, boolean suspended) {}
     public record Pending(String questionId, String sessionId, String runId,
                           LocalDateTime expiresAt) {}
     private record Row(String id, String sessionId, String runId, String question, String schemaJson,
@@ -300,7 +300,7 @@ public class AiChatQuestionService {
         });
         String resumedRunId = decided.continuationId() != null && continuationResumer != null
                 ? continuationResumer.tryResume(decided.continuationId()) : null;
-        return new AnswerResult(decided.view(), resumedRunId);
+        return new AnswerResult(decided.view(), resumedRunId, decided.continuationId() != null);
     }
 
     public List<QuestionView> list(String sessionId, Long userId, boolean includeDescendants) {

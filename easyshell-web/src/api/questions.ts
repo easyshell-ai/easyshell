@@ -22,6 +22,7 @@ export interface ChatQuestion {
 export interface ChatQuestionAnswer {
   question: ChatQuestion;
   resumedRunId?: string | null;
+  suspended?: boolean;
 }
 
 export interface ChatQuestionDecision {

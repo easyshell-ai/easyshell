@@ -65,6 +65,7 @@ class AiChatQuestionServiceTest {
                 "ANSWER", List.of("b"), "because it is the target", 1), 1L, "ip");
         var view = answer.question();
         assertThat(view.state()).isEqualTo("ANSWERED");
+        assertThat(answer.suspended()).isFalse();
         assertThat(view.answerValues()).containsExactly("b");
         assertThat(future.get(5, TimeUnit.SECONDS)).contains("\"status\":\"ANSWERED\"")
                 .contains("because it is the target");
@@ -141,6 +142,7 @@ class AiChatQuestionServiceTest {
 
         assertThat(answer.question().state()).isEqualTo("ANSWERED");
         assertThat(answer.resumedRunId()).isEqualTo("run-2");
+        assertThat(answer.suspended()).isTrue();
         assertThat(continuations.find(continuationId).state()).isEqualTo("READY");
         assertThat(continuations.find(continuationId).answerJson()).contains("\"status\":\"ANSWERED\"");
         verify(resumer).tryResume(continuationId);
