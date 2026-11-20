@@ -1,0 +1,98 @@
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-vulnerabilities:
+    name: Go vulnerability scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: easyshell-agent/go.mod
+          cache-dependency-path: easyshell-agent/go.sum
+      - name: govulncheck
+        working-directory: easyshell-agent
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+  web-audit:
+    name: Web dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: easyshell-web/package-lock.json
+      - name: npm audit
+        working-directory: easyshell-web
+        run: |
+          npm ci
+          npm audit --omit=dev --audit-level=high
+
+  java-dependencies:
+    name: Server dependency scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Java
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build boot jar
+        working-directory: easyshell-server
+        run: ./gradlew bootJar -x test --no-daemon --max-workers=1
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+      - name: Scan server dependencies
+        run: |
+          trivy fs --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
+            --exit-code 1 --ignorefile .trivyignore easyshell-server/build/libs/
+
+  compose-policy:
+    name: Compose deployment policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Assert backend stays on loopback
+        run: |
+          set -euo pipefail
+          docker compose config --format json > "$RUNNER_TEMP/compose.json"
+          host_ip="$(jq -r '.services["easyshell-server"].ports[0].host_ip' "$RUNNER_TEMP/compose.json")"
+          test "$host_ip" = "127.0.0.1"
+          docker compose -f docker-compose.build.yml config --format json > /dev/null
