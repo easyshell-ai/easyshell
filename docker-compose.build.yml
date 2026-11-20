@@ -14,6 +14,8 @@ services:
     entrypoint: ["/opt/easyshell/scripts/init-secrets.sh"]
     environment:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
+      MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD:-}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       JWT_SECRET: ${JWT_SECRET:-}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       AGENT_REGISTER_SECRET: ${AGENT_REGISTER_SECRET:-}
@@ -21,6 +23,8 @@ services:
       EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
     volumes:
       - easyshell_secrets:/secrets
+      - db_root_secret:/db-root-secrets
+      - redis_conf:/redis-conf
       - sandbox_secrets:/sandbox-secrets
     restart: "no"
 
@@ -34,9 +38,9 @@ services:
       # Loopback only: the database needs no network exposure.
       - "127.0.0.1:${MYSQL_PORT:-13306}:3306"
     volumes:
-      - easyshell_secrets:/secrets:ro
+      - db_root_secret:/secrets:ro
       - mysql_data:/var/lib/mysql
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --log-bin-trust-function-creators=1
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 10s
@@ -51,17 +55,37 @@ services:
     image: redis:7-alpine
     container_name: easyshell-redis
     ports:
-      # Loopback only: Redis runs without authentication.
+      # Loopback only; authentication is required inside the Docker network too.
       - "127.0.0.1:${REDIS_PORT:-16379}:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes
+      - redis_conf:/usr/local/etc/redis:ro
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /usr/local/etc/redis/password)\" redis-cli ping | grep PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
     restart: unless-stopped
+
+  # One-shot: existing data directories were created before the business account existed.
+  # Idempotent; a brand-new database has already been initialised by the MySQL image.
+  easyshell-db-user:
+    image: mysql:8.0
+    container_name: easyshell-db-user
+    entrypoint: ["/bin/sh", "/scripts/upgrade-db-app-user.sh"]
+    environment:
+      MYSQL_HOST: easyshell-mysql
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-easyshell}
+    volumes:
+      - db_root_secret:/db-root-secrets:ro
+      - ./scripts/upgrade-db-app-user.sh:/scripts/upgrade-db-app-user.sh:ro
+    depends_on:
+      easyshell-mysql:
+        condition: service_healthy
+      easyshell-secrets:
+        condition: service_completed_successfully
+    restart: "no"
 
   easyshell-code-sandbox:
     build:
@@ -117,7 +141,7 @@ services:
       MYSQL_HOST: easyshell-mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: ${MYSQL_DATABASE:-easyshell}
-      MYSQL_USER: root
+      MYSQL_USER: easyshell
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-workspace-final}
       SPRING_FLYWAY_LOCATIONS: classpath:db/finalmigration
       SPRING_JPA_HIBERNATE_DDL_AUTO: none
@@ -149,6 +173,13 @@ services:
         condition: service_healthy
       easyshell-redis:
         condition: service_healthy
+      easyshell-secrets:
+        condition: service_completed_successfully
+      easyshell-db-user:
+        condition: service_completed_successfully
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
   easyshell-web:
@@ -165,6 +196,8 @@ services:
 
 volumes:
   easyshell_secrets:
+  db_root_secret:
+  redis_conf:
   sandbox_secrets:
   sandbox_state:
   mysql_data:

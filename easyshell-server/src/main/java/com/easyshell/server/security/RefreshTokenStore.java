@@ -1,11 +1,15 @@
 package com.easyshell.server.security;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -50,11 +54,32 @@ public class RefreshTokenStore {
         if (userId == null) {
             return;
         }
-        Set<String> keys = redisTemplate.keys(KEY_PREFIX + userId + ":*");
-        if (keys != null && !keys.isEmpty()) {
-            redisTemplate.delete(keys);
-            log.info("Revoked {} refresh tokens for user {}", keys.size(), userId);
+        int deleted = 0;
+        List<String> batch = new ArrayList<>(500);
+        try (Cursor<String> cursor = scan(userId)) {
+            while (cursor.hasNext()) {
+                batch.add(cursor.next());
+                if (batch.size() >= 500) {
+                    redisTemplate.delete(batch);
+                    deleted += batch.size();
+                    batch.clear();
+                }
+            }
         }
+        if (!batch.isEmpty()) {
+            redisTemplate.delete(batch);
+            deleted += batch.size();
+        }
+        if (deleted > 0) {
+            log.info("Revoked {} refresh tokens for user {}", deleted, userId);
+        }
+    }
+
+    private Cursor<String> scan(Long userId) {
+        return redisTemplate.scan(ScanOptions.scanOptions()
+                .match(KEY_PREFIX + userId + ":*")
+                .count(100)
+                .build());
     }
 
     private String key(Long userId, String tokenId) {
@@ -63,7 +88,12 @@ public class RefreshTokenStore {
 
     /** Visible for testing. */
     Set<String> keysFor(Long userId) {
-        Set<String> keys = redisTemplate.keys(KEY_PREFIX + userId + ":*");
-        return keys == null ? Collections.emptySet() : keys;
+        Set<String> keys = new HashSet<>();
+        try (Cursor<String> cursor = scan(userId)) {
+            while (cursor.hasNext()) {
+                keys.add(cursor.next());
+            }
+        }
+        return keys;
     }
 }

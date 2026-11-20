@@ -22,10 +22,12 @@ RUN ./gradlew --no-daemon --max-workers=1 test bootJar
 # ---- Stage 3: Production runtime ----
 FROM eclipse-temurin:17-jre-jammy
 
-RUN apt-get update && apt-get install -y --no-install-recommends curl tzdata && \
+RUN apt-get update && apt-get install -y --no-install-recommends curl tzdata util-linux passwd && \
     rm -rf /var/lib/apt/lists/* && \
     ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
-    echo "Asia/Shanghai" > /etc/timezone
+    echo "Asia/Shanghai" > /etc/timezone && \
+    groupadd --gid 10001 easyshell && \
+    useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin easyshell
 
 WORKDIR /opt/easyshell
 
@@ -37,18 +39,19 @@ COPY --from=agent-builder /build/easyshell-agent-linux-arm64 agent-binaries/
 COPY easyshell-agent/configs/agent.yaml agent-binaries/agent.yaml
 # One-shot secret generation + the entrypoint that consumes them (zero-config deployment)
 COPY scripts/init-secrets.sh scripts/server-entrypoint.sh scripts/
-RUN chmod 700 scripts/init-secrets.sh scripts/server-entrypoint.sh
+RUN chmod 700 scripts/init-secrets.sh scripts/server-entrypoint.sh && \
+    chown -R 10001:10001 /opt/easyshell
 
 ARG VERSION
 ENV EASYSHELL_VERSION=${VERSION:-1.2.1-lite-rc.2} \
     MYSQL_HOST=easyshell-mysql \
     MYSQL_PORT=3306 \
     MYSQL_DATABASE=easyshell \
-    MYSQL_USER=root \
+    MYSQL_USER=easyshell \
     REDIS_HOST=easyshell-redis \
     REDIS_PORT=6379 \
     AGENT_BINARY_DIR=/opt/easyshell/agent-binaries \
-    PROVISION_SERVER_URL=http://easyshell-server:18080 \
+    PROVISION_SERVER_URL=http://127.0.0.1:18880 \
     JAVA_OPTS=""
 
 EXPOSE 18080
