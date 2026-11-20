@@ -49,11 +49,13 @@ class AiAttachmentControllerTest {
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(ID));
             verify(attachments).read(ID, 2L);
         } else {
-            when(attachments.download(ID, 2L)).thenReturn(new AttachmentService.Download("hello.txt", "hello".getBytes()));
+            when(attachments.download(ID, 2L)).thenReturn(new AttachmentService.Download("hello.txt", 5,
+                    new java.io.ByteArrayInputStream("hello".getBytes())));
             mvc.perform(get("/api/v1/ai/chat/attachments/{id}/download", ID).principal(user()))
                     .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
                     .andExpect(header().string("X-Content-Type-Options", "nosniff"))
                     .andExpect(header().string("Content-Type", "application/octet-stream"))
+                    .andExpect(header().longValue("Content-Length", 5))
                     .andExpect(content().string("hello"));
             verify(attachments).download(ID, 2L);
         }

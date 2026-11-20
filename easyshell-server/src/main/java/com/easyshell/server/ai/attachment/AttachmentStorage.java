@@ -4,6 +4,8 @@ import com.easyshell.server.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.*;
@@ -44,6 +46,52 @@ public class AttachmentStorage {
             ByteBuffer buffer = ByteBuffer.wrap(bytes);
             while (buffer.hasRemaining()) channel.write(buffer);
         }
+    }
+
+    /**
+     * Streams the upload straight to disk while counting bytes. A file that exceeds the limit
+     * is removed before the 413 is raised, so an oversized upload leaves no residue.
+     */
+    public long writeFrom(String id, InputStream input, long maxBytes) throws IOException {
+        Path target = file(id);
+        OutputStream output = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+        long total = 0;
+        try (OutputStream out = output) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                if (read == 0) continue;
+                total += read;
+                if (total > maxBytes) {
+                    throw new BusinessException(413, "Attachment is too large");
+                }
+                out.write(buffer, 0, read);
+            }
+        } catch (IOException | RuntimeException failure) {
+            Files.deleteIfExists(target);
+            throw failure;
+        }
+        return total;
+    }
+
+    /** First bytes are enough for magic checks; the rest is never loaded into heap. */
+    public byte[] readPrefix(String id, int length) throws IOException {
+        if (length < 0 || length > 64) throw new IOException("Invalid prefix length");
+        Path target = file(id);
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Attachment is not a regular file");
+        try (InputStream input = Files.newInputStream(target, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            return input.readNBytes(length);
+        }
+    }
+
+    /** Opens the stored blob for streaming consumers (download, PDFBox). */
+    public InputStream open(String id, long expectedSize) throws IOException {
+        if (expectedSize < 1) throw new IOException("Invalid size");
+        Path target = file(id);
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Attachment is not a regular file");
+        if (Files.size(target) != expectedSize) throw new IOException("Attachment size changed");
+        return Files.newInputStream(target, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
     }
 
     public byte[] read(String id, long expectedSize) throws IOException {

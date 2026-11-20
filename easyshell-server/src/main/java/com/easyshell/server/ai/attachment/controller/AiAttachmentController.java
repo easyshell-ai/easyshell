@@ -4,6 +4,8 @@ import com.easyshell.server.ai.attachment.AttachmentService;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.security.LiteUserAccess;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.core.io.Resource;
 import org.springframework.http.*;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -31,13 +33,14 @@ public class AiAttachmentController {
     }
 
     @GetMapping("/{id}/download")
-    public ResponseEntity<byte[]> download(@PathVariable("id") String id, Authentication authentication) {
+    public ResponseEntity<Resource> download(@PathVariable("id") String id, Authentication authentication) {
         var download = attachments.download(id, users.requireActive(authentication).getId());
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .contentLength(download.sizeBytes())
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                         .filename(download.name(), StandardCharsets.UTF_8).build().toString())
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header("X-Content-Type-Options", "nosniff")
-                .body(download.bytes());
+                .body(new InputStreamResource(download.stream()));
     }
 }

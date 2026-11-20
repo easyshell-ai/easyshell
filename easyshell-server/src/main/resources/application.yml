@@ -124,6 +124,19 @@ easyshell:
       low-commands: ${RISK_BUILTIN_LOW_COMMANDS:}
       low-compound-commands: ${RISK_BUILTIN_LOW_COMPOUND_COMMANDS:}
   ai:
+    attachments:
+      # Chat attachment transport ceiling. File-manager uploads use spring.servlet.multipart instead.
+      max-bytes: ${EASYSHELL_AI_ATTACHMENT_MAX_BYTES:52428800}
+      # Automatic parsing budgets; larger files are stored but their text is left unparsed.
+      parse-max-bytes: ${EASYSHELL_AI_ATTACHMENT_PARSE_MAX_BYTES:20971520}
+      text-max-bytes: ${EASYSHELL_AI_ATTACHMENT_TEXT_MAX_BYTES:2097152}
+      media-max-bytes: ${EASYSHELL_AI_ATTACHMENT_MEDIA_MAX_BYTES:20971520}
+      pdf-max-pages: ${EASYSHELL_AI_ATTACHMENT_PDF_MAX_PAGES:50}
+      pdf-render-max-pages: ${EASYSHELL_AI_ATTACHMENT_PDF_RENDER_MAX_PAGES:8}
+      pdf-render-max-page-pixels: ${EASYSHELL_AI_ATTACHMENT_PDF_RENDER_MAX_PAGE_PIXELS:4000000}
+      pdf-render-max-total-pixels: ${EASYSHELL_AI_ATTACHMENT_PDF_RENDER_MAX_TOTAL_PIXELS:16000000}
+      parse-concurrency: ${EASYSHELL_AI_ATTACHMENT_PARSE_CONCURRENCY:2}
+      parse-timeout-ms: ${EASYSHELL_AI_ATTACHMENT_PARSE_TIMEOUT_MS:30000}
     provider-registry:
       # Explicitly imports configured legacy five-provider slots once; tests disable this.
       auto-migrate: ${PROVIDER_REGISTRY_AUTO_MIGRATE:true}

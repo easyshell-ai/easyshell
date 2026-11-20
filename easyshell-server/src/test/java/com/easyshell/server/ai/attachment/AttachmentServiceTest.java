@@ -49,13 +49,13 @@ class AttachmentServiceTest {
         return service.upload(new MockMultipartFile("file", name, type, content), null, 1L);
     }
 
-    @Test void realUploadDownloadAndFilteredTextAreAvailableAcrossActiveAccounts() {
+    @Test void realUploadDownloadAndFilteredTextAreAvailableAcrossActiveAccounts() throws Exception {
         byte[] raw = "\uFEFF中文日志\npassword=do-not-share".getBytes(StandardCharsets.UTF_8);
         var view = upload("events.log", "text/plain", raw);
         assertThat(view.text()).contains("中文日志", "***").doesNotContain("do-not-share", "\uFEFF");
         assertThat(view.parseStatus()).isEqualTo("TEXT_EXTRACTED");
         assertThat(service.read(view.id(), 2L).id()).isEqualTo(view.id());
-        assertThat(service.download(view.id(), 2L).bytes()).isEqualTo(raw);
+        assertThat(service.download(view.id(), 2L).stream().readAllBytes()).isEqualTo(raw);
         assertThat(directory.resolve(view.id() + ".blob")).exists();
         assertThat(service.resolveForChat(List.of(view.id()), null, 2L).get(0).text()).doesNotContain("do-not-share");
     }
@@ -187,6 +187,121 @@ class AttachmentServiceTest {
         assertThat(service.resolveForChat(List.of(view.id()), "s", 2L)).hasSize(1);
         assertThatThrownBy(() -> service.resolveForChat(List.of(view.id()), null, 2L))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+    }
+
+    @Test void oversizedUploadIsRejectedBeforeAnyBlobIsWritten() throws Exception {
+        var huge = mock(org.springframework.web.multipart.MultipartFile.class);
+        when(huge.isEmpty()).thenReturn(false);
+        when(huge.getSize()).thenReturn(60L * 1024 * 1024);
+        when(huge.getOriginalFilename()).thenReturn("huge.txt");
+        when(huge.getContentType()).thenReturn("text/plain");
+
+        assertThatThrownBy(() -> service.upload(huge, null, 1L))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(413));
+        try (var files = Files.list(directory)) { assertThat(files.count()).isZero(); }
+    }
+
+    @Test void oversizedPdfIsStoredWithoutParsingIt() throws Exception {
+        Path pdf = directory.resolve("large.pdf");
+        try (var file = new java.io.RandomAccessFile(pdf.toFile(), "rw")) {
+            file.setLength(30L * 1024 * 1024);
+            file.seek(0);
+            file.write("%PDF-".getBytes(StandardCharsets.US_ASCII));
+        }
+        var view = service.upload(fileBacked("large.pdf", "application/pdf", pdf), null, 1L);
+        assertThat(view.sizeBytes()).isEqualTo(30L * 1024 * 1024);
+        assertThat(view.text()).contains("未解析");
+    }
+
+    @Test void oversizedTextIsStoredWithoutReadingItAsText() throws Exception {
+        Path text = directory.resolve("large.log");
+        Files.write(text, new byte[3 * 1024 * 1024]);
+        var view = service.upload(fileBacked("large.log", "text/plain", text), null, 1L);
+        assertThat(view.sizeBytes()).isEqualTo(3L * 1024 * 1024);
+        assertThat(view.text()).contains("未解析");
+    }
+
+    @Test void pdfTextIsLimitedToTheConfiguredPageCount() throws Exception {
+        byte[] pdf = pdf(true);
+        var view = upload("hundred.pdf", "application/pdf", pdf);
+        assertThat(view.text()).contains("page 1", "page 50");
+        assertThat(view.text()).doesNotContain("page 51");
+    }
+
+    @Test void hugePdfPageIsSkippedByThePixelBudget() throws Exception {
+        byte[] pdf = pdf(false);
+        var view = upload("huge-page.pdf", "application/pdf", pdf);
+        var session = new AiChatSession(); session.setId("s"); session.setUserId(1L);
+        when(sessions.findById("s")).thenReturn(Optional.of(session));
+        var message = new AiChatMessage(); message.setId(10L); message.setSessionId("s"); message.setRole("user");
+        when(messages.findById(10L)).thenReturn(Optional.of(message));
+        service.bindToMessage(List.of(view.id()), "s", 10L, 1L);
+
+        assertThat(service.mediaForMessage("s", 10L, 1L)).isEmpty();
+    }
+
+    @Test void busyParserReturns503ForUploads() throws Exception {
+        byte[] pdf = onePagePdf();
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "parseTimeoutMs", 1L);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "parseSemaphore",
+                new java.util.concurrent.Semaphore(0));
+
+        assertThatThrownBy(() -> upload("busy.pdf", "application/pdf", pdf))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(503));
+    }
+
+    private org.springframework.web.multipart.MultipartFile fileBacked(String name, String type, Path path)
+            throws Exception {
+        var file = mock(org.springframework.web.multipart.MultipartFile.class);
+        when(file.isEmpty()).thenReturn(false);
+        when(file.getOriginalFilename()).thenReturn(name);
+        when(file.getContentType()).thenReturn(type);
+        when(file.getSize()).thenReturn(Files.size(path));
+        when(file.getInputStream()).thenAnswer(call -> Files.newInputStream(path));
+        return file;
+    }
+
+    private byte[] onePagePdf() throws Exception {
+        try (var document = new org.apache.pdfbox.pdmodel.PDDocument()) {
+            var page = new org.apache.pdfbox.pdmodel.PDPage();
+            document.addPage(page);
+            try (var content = new org.apache.pdfbox.pdmodel.PDPageContentStream(document, page)) {
+                content.beginText();
+                content.setFont(org.apache.pdfbox.pdmodel.font.PDType1Font.HELVETICA, 12);
+                content.newLineAtOffset(50, 700);
+                content.showText("busy");
+                content.endText();
+            }
+            var bytes = new java.io.ByteArrayOutputStream();
+            document.save(bytes);
+            return bytes.toByteArray();
+        }
+    }
+
+    /** text=true produces 100 text pages; false produces one enormous (14400pt square) page. */
+    private byte[] pdf(boolean text) throws Exception {
+        try (var document = new org.apache.pdfbox.pdmodel.PDDocument()) {
+            int pages = text ? 100 : 1;
+            for (int index = 0; index < pages; index++) {
+                var page = text
+                        ? new org.apache.pdfbox.pdmodel.PDPage()
+                        : new org.apache.pdfbox.pdmodel.PDPage(
+                                new org.apache.pdfbox.pdmodel.common.PDRectangle(14_400, 14_400));
+                document.addPage(page);
+                if (text) {
+                    try (var content = new org.apache.pdfbox.pdmodel.PDPageContentStream(document, page)) {
+                        content.beginText();
+                        content.setFont(org.apache.pdfbox.pdmodel.font.PDType1Font.HELVETICA, 12);
+                        content.newLineAtOffset(50, 700);
+                        content.showText("page " + (index + 1));
+                        content.endText();
+                    }
+                }
+            }
+            var bytes = new java.io.ByteArrayOutputStream();
+            document.save(bytes);
+            return bytes.toByteArray();
+        }
     }
 
     @Test void opaqueIdsAndSymlinksCannotReadArbitraryFiles() throws Exception {

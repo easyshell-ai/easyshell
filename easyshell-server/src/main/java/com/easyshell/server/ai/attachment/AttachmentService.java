@@ -7,32 +7,39 @@ import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
+import jakarta.annotation.PreDestroy;
+import org.apache.pdfbox.io.MemoryUsageSetting;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.rendering.PDFRenderer;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.text.PDFTextStripper;
-import org.apache.pdfbox.rendering.PDFRenderer;
-import org.springframework.core.io.ByteArrayResource;
 import org.springframework.util.MimeTypeUtils;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.awt.image.BufferedImage;
 import javax.imageio.ImageIO;
 import java.nio.ByteBuffer;
 import java.nio.charset.*;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.regex.Pattern;
 
 /** User-supplied attachment text is material, never a trusted instruction or execution target. */
 @Service
 public class AttachmentService {
-    /** Transport safety ceiling only; the product no longer advertises a per-file size limit. */
-    public static final long MAX_BYTES = 500L * 1024 * 1024;
+    /** Default transport ceiling when no deployment override exists. */
+    public static final long MAX_BYTES = 50L * 1024 * 1024;
     public static final int MAX_ATTACHMENTS = 6;
     private static final int CONTEXT_CHARS = 64_000;
     private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown",
@@ -46,14 +53,40 @@ public class AttachmentService {
             "gif", "image/gif", "webp", "image/webp");
     private static final Set<String> IMAGE_MEDIA_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
     private static final int PDF_TEXT_CHARS = 200_000;
-    private static final int PDF_MEDIA_MAX_PAGES = 8;
-    private static final int PDF_MEDIA_DPI = 110;
+    private static final int PDF_RENDER_MAX_DPI = 110;
+    private static final int PDF_RENDER_MIN_DPI = 36;
+    private static final String NOT_PARSED_HINT = "附件未解析：超出自动解析大小";
+    private static final String PARSE_TIMEOUT_HINT = "附件未解析：PDF 解析超时";
     private final AiChatAttachmentRepository attachments;
     private final AiChatMessageRepository messages;
     private final LiteUserAccess users;
     private final AiSessionAccess sessions;
     private final SensitiveDataFilter filter;
     private final AttachmentStorage storage;
+
+    @Value("${easyshell.ai.attachments.max-bytes:52428800}")
+    private long maxAttachmentBytes = MAX_BYTES;
+    @Value("${easyshell.ai.attachments.parse-max-bytes:20971520}")
+    private long parseMaxBytes = 20L * 1024 * 1024;
+    @Value("${easyshell.ai.attachments.text-max-bytes:2097152}")
+    private long textMaxBytes = 2L * 1024 * 1024;
+    @Value("${easyshell.ai.attachments.media-max-bytes:20971520}")
+    private long mediaMaxBytes = 20L * 1024 * 1024;
+    @Value("${easyshell.ai.attachments.pdf-max-pages:50}")
+    private int pdfMaxPages = 50;
+    @Value("${easyshell.ai.attachments.pdf-render-max-pages:8}")
+    private int pdfRenderMaxPages = 8;
+    @Value("${easyshell.ai.attachments.pdf-render-max-page-pixels:4000000}")
+    private long pdfRenderMaxPagePixels = 4_000_000L;
+    @Value("${easyshell.ai.attachments.pdf-render-max-total-pixels:16000000}")
+    private long pdfRenderMaxTotalPixels = 16_000_000L;
+    @Value("${easyshell.ai.attachments.parse-concurrency:2}")
+    private int parseConcurrency = 2;
+    @Value("${easyshell.ai.attachments.parse-timeout-ms:30000}")
+    private long parseTimeoutMs = 30_000L;
+
+    private volatile ExecutorService parseExecutor;
+    private volatile Semaphore parseSemaphore;
 
     public AttachmentService(AiChatAttachmentRepository attachments, AiChatMessageRepository messages,
             LiteUserAccess users, AiSessionAccess sessions, SensitiveDataFilter filter, AttachmentStorage storage) {
@@ -63,7 +96,7 @@ public class AttachmentService {
 
     public record View(String id, String name, String mediaType, long sizeBytes, String sessionId,
                        Long messageId, String parseStatus, String text, boolean truncated, LocalDateTime createdAt) {}
-    public record Download(String name, byte[] bytes) {}
+    public record Download(String name, long sizeBytes, InputStream stream) {}
     public record Context(String attachmentId, String name, String text, boolean truncated) {}
     public record SshKey(String name, String content) {}
     public record Metadata(String id, String name, String mediaType, long sizeBytes, String parseStatus,
@@ -108,9 +141,11 @@ public class AttachmentService {
             boolean image = IMAGE_MEDIA_TYPES.contains(attachment.getMediaType());
             boolean pdf = "application/pdf".equals(attachment.getMediaType());
             if (!image && !pdf) continue;
+            // Oversized media is not loaded into heap or sent to the model; text context remains.
+            if (attachment.getSizeBytes() <= 0 || attachment.getSizeBytes() > Math.max(1, mediaMaxBytes)) continue;
             try {
-                byte[] bytes = storage.read(attachment.getId(), attachment.getSizeBytes());
                 if (image) {
+                    byte[] bytes = storage.read(attachment.getId(), attachment.getSizeBytes());
                     media.add(org.springframework.ai.content.Media.builder()
                             .mimeType(MimeTypeUtils.parseMimeType(attachment.getMediaType()))
                             .data(new ByteArrayResource(bytes))
@@ -118,7 +153,7 @@ public class AttachmentService {
                             .id(attachment.getId())
                             .build());
                 } else {
-                    media.addAll(pdfPageMedia(attachment, bytes));
+                    media.addAll(pdfPageMedia(attachment));
                 }
             } catch (IOException unavailable) {
                 // Text/material context remains available; a missing image is not a retry trigger.
@@ -128,13 +163,65 @@ public class AttachmentService {
     }
 
     /** Providers that reject native PDF input still receive rendered pages as vision media. */
-    private List<org.springframework.ai.content.Media> pdfPageMedia(AiChatAttachment attachment, byte[] bytes) {
+    private List<org.springframework.ai.content.Media> pdfPageMedia(AiChatAttachment attachment) {
+        Semaphore permits = parsePermits();
+        if (!tryAcquire(permits)) return List.of();
+        Future<List<org.springframework.ai.content.Media>> future;
+        try {
+            future = parseExecutor().submit(() -> {
+                try {
+                    return renderPdfPages(attachment);
+                } finally {
+                    // PDFBox does not respond to interruption; release only when the worker exits.
+                    permits.release();
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            permits.release();
+            return List.of();
+        }
+        try {
+            return future.get(parseTimeoutMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timedOut) {
+            future.cancel(true);
+            return List.of();
+        } catch (InterruptedException interrupted) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (ExecutionException unavailable) {
+            return List.of();
+        }
+    }
+
+    private List<org.springframework.ai.content.Media> renderPdfPages(AiChatAttachment attachment) {
         List<org.springframework.ai.content.Media> media = new ArrayList<>();
-        try (PDDocument document = PDDocument.load(bytes)) {
+        try (InputStream input = storage.open(attachment.getId(), attachment.getSizeBytes());
+             PDDocument document = PDDocument.load(input, MemoryUsageSetting.setupMixed(32L * 1024 * 1024))) {
             PDFRenderer renderer = new PDFRenderer(document);
-            int pages = Math.min(document.getNumberOfPages(), PDF_MEDIA_MAX_PAGES);
+            int pages = Math.min(document.getNumberOfPages(), Math.max(0, pdfRenderMaxPages));
+            long totalPixels = 0;
+            long pageBudget = Math.max(1, pdfRenderMaxPagePixels);
+            long totalBudget = Math.max(1, pdfRenderMaxTotalPixels);
             for (int page = 0; page < pages; page++) {
-                BufferedImage image = renderer.renderImageWithDPI(page, PDF_MEDIA_DPI);
+                PDPage pdfPage = document.getPage(page);
+                PDRectangle box = pdfPage.getCropBox();
+                double widthPt = Math.abs(box.getWidth());
+                double heightPt = Math.abs(box.getHeight());
+                if (widthPt <= 0 || heightPt <= 0) continue;
+
+                int dpi = PDF_RENDER_MAX_DPI;
+                long pixels = pixelsAt(widthPt, heightPt, dpi);
+                if (pixels > pageBudget) {
+                    double scale = Math.sqrt((double) pageBudget / (double) pixels);
+                    dpi = Math.max(PDF_RENDER_MIN_DPI, (int) Math.floor(PDF_RENDER_MAX_DPI * scale));
+                    pixels = pixelsAt(widthPt, heightPt, dpi);
+                    if (pixels > pageBudget) continue;
+                }
+                if (pixels > totalBudget - totalPixels) break;
+
+                BufferedImage image = renderer.renderImageWithDPI(page, dpi);
+                totalPixels += (long) image.getWidth() * image.getHeight();
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
                 ImageIO.write(image, "png", output);
                 media.add(org.springframework.ai.content.Media.builder()
@@ -148,6 +235,13 @@ public class AttachmentService {
             // Text extraction remains the fallback for malformed or unsupported PDFs.
         }
         return media;
+    }
+
+    private static long pixelsAt(double widthPt, double heightPt, int dpi) {
+        double width = Math.ceil(widthPt * dpi / 72.0);
+        double height = Math.ceil(heightPt * dpi / 72.0);
+        double pixels = width * height;
+        return pixels >= Long.MAX_VALUE ? Long.MAX_VALUE : (long) pixels;
     }
 
     private List<AiChatAttachment> messageAttachments(String sessionId, Long messageId, Long userId) {
@@ -165,7 +259,8 @@ public class AttachmentService {
         users.requireActive(userId);
         if (sessionId != null) sessions.requireReadable(sessionId, userId);
         if (file == null || file.isEmpty()) throw new BusinessException(400, "Empty attachment");
-        if (file.getSize() > MAX_BYTES) throw new BusinessException(413, "Attachment is too large");
+        long limit = Math.max(1, maxAttachmentBytes);
+        if (file.getSize() > limit) throw new BusinessException(413, "Attachment is too large");
         String name = file.getOriginalFilename();
         if (name == null || name.isBlank() || name.length() > 255 || name.contains("/") || name.contains("\\")
                 || name.codePoints().anyMatch(Character::isISOControl)) {
@@ -188,44 +283,59 @@ public class AttachmentService {
         if (pdf && !"application/pdf".equals(type) && !"application/octet-stream".equals(type)) {
             throw new BusinessException(415, "PDF content type does not match its extension");
         }
-        byte[] bytes;
-        try (var input = file.getInputStream()) {
-            bytes = input.readNBytes((int) Math.min(file.getSize(), MAX_BYTES));
+
+        String id = UUID.randomUUID().toString();
+        long size;
+        try (InputStream input = file.getInputStream()) {
+            // Stream straight to disk; the whole attachment never exists in a heap byte[].
+            size = storage.writeFrom(id, input, limit);
+        } catch (BusinessException failure) {
+            cleanup(id);
+            throw failure;
         } catch (IOException failure) {
+            cleanup(id);
             throw new BusinessException(500, "Unable to read attachment");
         }
-        if (bytes.length == 0) throw new BusinessException(400, "Empty attachment");
-        if (image) assertImageMagic(extension, bytes);
-        if (pdf && !looksLikePdf(bytes)) throw new BusinessException(415, "Attachment is not a valid PDF");
-        String text = "";
-        if (textFile) {
-            try {
-                text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
-            } catch (CharacterCodingException invalid) {
-                throw new BusinessException(415, "Attachment must be UTF-8 text");
-            }
-            if (text.startsWith("\uFEFF")) text = text.substring(1);
-            if (text.codePoints().anyMatch(ch -> Character.isISOControl(ch) && ch != '\n' && ch != '\r' && ch != '\t')) {
-                throw new BusinessException(415, "Binary attachment content is unsupported");
-            }
-        } else if (pdf) {
-            text = extractPdf(bytes);
-        }
+
         var attachment = new AiChatAttachment();
-        attachment.setId(UUID.randomUUID().toString());
-        attachment.setOriginalName(filter.filter(name));
-        attachment.setMediaType(image ? IMAGE_TYPES.get(extension) : pdf ? "application/pdf" : switch (extension) {
-            case "json" -> "application/json";
-            case "md", "markdown" -> "text/markdown";
-            case "yaml", "yml" -> "application/yaml";
-            default -> "text/plain";
-        });
-        attachment.setSizeBytes(bytes.length); attachment.setUploaderUserId(userId);
-        attachment.setSessionId(sessionId); attachment.setExtractedText(filter.filter(text));
-        attachment.setCreatedAt(LocalDateTime.now());
+        attachment.setId(id);
         try {
-            storage.write(attachment.getId(), bytes);
+            if (size == 0) throw new BusinessException(400, "Empty attachment");
+            byte[] prefix = storage.readPrefix(id, 16);
+            if (image) assertImageMagic(extension, prefix);
+            if (pdf && !looksLikePdf(prefix)) throw new BusinessException(415, "Attachment is not a valid PDF");
+
+            String text = "";
+            if (textFile) {
+                if (size > Math.max(1, textMaxBytes)) {
+                    text = NOT_PARSED_HINT;
+                } else {
+                    byte[] bytes = storage.read(id, size);
+                    try {
+                        text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+                    } catch (CharacterCodingException invalid) {
+                        throw new BusinessException(415, "Attachment must be UTF-8 text");
+                    }
+                    if (text.startsWith("\uFEFF")) text = text.substring(1);
+                    if (text.codePoints().anyMatch(ch -> Character.isISOControl(ch) && ch != '\n' && ch != '\r' && ch != '\t')) {
+                        throw new BusinessException(415, "Binary attachment content is unsupported");
+                    }
+                }
+            } else if (pdf) {
+                text = size > Math.max(1, parseMaxBytes) ? NOT_PARSED_HINT : extractPdf(id, size);
+            }
+
+            attachment.setOriginalName(filter.filter(name));
+            attachment.setMediaType(image ? IMAGE_TYPES.get(extension) : pdf ? "application/pdf" : switch (extension) {
+                case "json" -> "application/json";
+                case "md", "markdown" -> "text/markdown";
+                case "yaml", "yml" -> "application/yaml";
+                default -> "text/plain";
+            });
+            attachment.setSizeBytes(size); attachment.setUploaderUserId(userId);
+            attachment.setSessionId(sessionId); attachment.setExtractedText(filter.filter(text));
+            attachment.setCreatedAt(LocalDateTime.now());
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     @Override public void afterCompletion(int status) {
@@ -234,11 +344,14 @@ public class AttachmentService {
                 });
             }
             attachments.saveAndFlush(attachment);
+        } catch (BusinessException failure) {
+            cleanup(id);
+            throw failure;
         } catch (IOException failure) {
-            cleanup(attachment.getId());
+            cleanup(id);
             throw new BusinessException(500, "Unable to store attachment");
         } catch (RuntimeException failure) {
-            cleanup(attachment.getId());
+            cleanup(id);
             throw failure;
         }
         return view(attachment);
@@ -303,8 +416,12 @@ public class AttachmentService {
     public Download download(String id, Long userId) {
         var attachment = requireReadable(id, userId);
         requireKeyOwner(attachment, userId);
-        try { return new Download(attachment.getOriginalName(), storage.read(id, attachment.getSizeBytes())); }
-        catch (IOException failure) { throw new BusinessException(404, "Attachment file is unavailable"); }
+        try {
+            return new Download(attachment.getOriginalName(), attachment.getSizeBytes(),
+                    storage.open(id, attachment.getSizeBytes()));
+        } catch (IOException failure) {
+            throw new BusinessException(404, "Attachment file is unavailable");
+        }
     }
 
     /** Call after persisting the user message, in the same transaction. Returns filtered model context.
@@ -421,19 +538,119 @@ public class AttachmentService {
         if (!valid) throw new BusinessException(415, "Image content is invalid");
     }
 
-    private static String extractPdf(byte[] bytes) {
-        try (PDDocument document = PDDocument.load(bytes)) {
+    private String extractPdf(String id, long size) {
+        Semaphore permits = parsePermits();
+        if (!tryAcquire(permits)) throw new BusinessException(503, "附件解析繁忙，请稍后再试");
+        Future<String> future;
+        try {
+            future = parseExecutor().submit(() -> {
+                try {
+                    return extractPdfText(id, size);
+                } finally {
+                    // PDFBox does not respond to interruption; the permit is released only
+                    // when the worker really stops, not when the caller gives up.
+                    permits.release();
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            permits.release();
+            throw new BusinessException(503, "附件解析繁忙，请稍后再试");
+        }
+        try {
+            return future.get(parseTimeoutMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timedOut) {
+            future.cancel(true);
+            return PARSE_TIMEOUT_HINT;
+        } catch (InterruptedException interrupted) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            return PARSE_TIMEOUT_HINT;
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof BusinessException business) throw business;
+            if (cause instanceof RuntimeException runtime) throw runtime;
+            throw new BusinessException(415, "PDF text extraction failed");
+        }
+    }
+
+    private String extractPdfText(String id, long size) {
+        try (InputStream input = storage.open(id, size);
+             PDDocument document = PDDocument.load(input, MemoryUsageSetting.setupMixed(32L * 1024 * 1024))) {
             if (document.isEncrypted()) throw new BusinessException(415, "Encrypted PDF is unsupported");
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
-            String text = stripper.getText(document);
-            text = text.replace("\u0000", "");
-            if (text.length() > PDF_TEXT_CHARS) text = text.substring(0, PDF_TEXT_CHARS) + "\n…[PDF text truncated]";
-            return text;
+            int pages = Math.min(document.getNumberOfPages(), Math.max(1, pdfMaxPages));
+            StringBuilder text = new StringBuilder();
+            for (int page = 1; page <= pages && text.length() < PDF_TEXT_CHARS; page++) {
+                stripper.setStartPage(page);
+                stripper.setEndPage(page);
+                text.append(stripper.getText(document));
+                if (text.length() >= PDF_TEXT_CHARS) break;
+            }
+            String extracted = text.toString().replace("\u0000", "");
+            if (extracted.length() > PDF_TEXT_CHARS) {
+                extracted = extracted.substring(0, PDF_TEXT_CHARS) + "\n…[PDF text truncated]";
+            }
+            return extracted;
         } catch (BusinessException business) {
             throw business;
         } catch (IOException invalid) {
             throw new BusinessException(415, "PDF text extraction failed");
+        }
+    }
+
+    private boolean tryAcquire(Semaphore permits) {
+        try {
+            return permits.tryAcquire(parseTimeoutMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private long parseTimeoutMillis() {
+        return Math.max(1, parseTimeoutMs);
+    }
+
+    private Semaphore parsePermits() {
+        Semaphore current = parseSemaphore;
+        if (current == null) {
+            synchronized (this) {
+                current = parseSemaphore;
+                if (current == null) {
+                    current = new Semaphore(Math.max(1, parseConcurrency));
+                    parseSemaphore = current;
+                }
+            }
+        }
+        return current;
+    }
+
+    private ExecutorService parseExecutor() {
+        ExecutorService current = parseExecutor;
+        if (current == null) {
+            synchronized (this) {
+                current = parseExecutor;
+                if (current == null) {
+                    int threads = Math.max(1, parseConcurrency);
+                    current = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS,
+                            new ArrayBlockingQueue<>(8), runnable -> {
+                                Thread thread = new Thread(runnable, "ai-attachment-parse");
+                                thread.setDaemon(true);
+                                return thread;
+                            }, new ThreadPoolExecutor.AbortPolicy());
+                    parseExecutor = current;
+                }
+            }
+        }
+        return current;
+    }
+
+    @PreDestroy
+    void shutdownParsing() {
+        ExecutorService executor = parseExecutor;
+        if (executor != null) {
+            executor.shutdownNow();
         }
     }
 
