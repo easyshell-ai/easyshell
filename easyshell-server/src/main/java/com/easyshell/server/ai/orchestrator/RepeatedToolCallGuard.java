@@ -63,7 +63,7 @@ public final class RepeatedToolCallGuard {
             String waitRef = questions.waitingQuestionId(context, "askUser", answer);
             if (allowSuspension && waitRef != null)
                 return new Decision(false, null, "REPEATED_CALL", waitRef);
-            answer = questions.awaitCreated(context, "askUser", answer);
+            return new Decision(true, "重复调用确认记录不可用，本轮已停止");
         }
         if (answer != null && answer.contains("停止")) {
             return new Decision(true, "用户因重复调用中止");

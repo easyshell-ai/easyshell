@@ -23,7 +23,6 @@ class ContinuationResumerTest {
     }
 
     @Test void onlyTheClaimedRecordStartsARun() {
-        when(continuations.suspendEnabled()).thenReturn(true);
         when(continuations.claimReady("c1")).thenReturn(row());
         when(chat.resumeChatRun("c1")).thenReturn("run-2");
 
@@ -36,7 +35,6 @@ class ContinuationResumerTest {
     }
 
     @Test void admissionFailureReturnsTheAnswerToReadyForRetry() {
-        when(continuations.suspendEnabled()).thenReturn(true);
         when(continuations.claimReady("c1")).thenReturn(row());
         when(chat.resumeChatRun("c1")).thenThrow(new BusinessException(429, "Chat run capacity reached"));
 
@@ -46,7 +44,6 @@ class ContinuationResumerTest {
     }
 
     @Test void staleRevalidationNeverMarksTheRecordResumed() {
-        when(continuations.suspendEnabled()).thenReturn(true);
         when(continuations.claimReady("c1")).thenReturn(row());
         when(chat.resumeChatRun("c1")).thenReturn(null);
 
@@ -55,9 +52,5 @@ class ContinuationResumerTest {
         verify(continuations, never()).revertToReady(anyString());
     }
 
-    @Test void disabledFeatureDoesNothing() {
-        when(continuations.suspendEnabled()).thenReturn(false);
-        assertThat(resumer.tryResume("c1")).isNull();
-        verifyNoInteractions(chat);
-    }
+
 }

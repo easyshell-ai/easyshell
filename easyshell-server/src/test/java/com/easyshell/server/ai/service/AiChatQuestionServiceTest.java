@@ -30,7 +30,6 @@ class AiChatQuestionServiceTest {
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final AiSessionAccess access = mock(AiSessionAccess.class);
     private final AuditLogService audit = mock(AuditLogService.class);
-    private final QuestionWaiter waiter = new QuestionWaiter();
     private final AiChatSession session = new AiChatSession();
     private AiChatContinuationService continuations;
 
@@ -46,7 +45,7 @@ class AiChatQuestionServiceTest {
         when(access.requireReadable(anyString(), eq(1L))).thenReturn(session);
         var transactions = new DataSourceTransactionManager(source);
         service = new AiChatQuestionService(jdbc, new ObjectMapper(), users, access, audit,
-                new SensitiveDataFilter(), waiter, transactions);
+                new SensitiveDataFilter(), transactions);
         continuations = new AiChatContinuationService(jdbc, new ObjectMapper(), transactions);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "continuations", continuations);
     }
@@ -107,13 +106,11 @@ class AiChatQuestionServiceTest {
     }
 
     @Test void suspendModeCreatesTheQuestionWithoutHoldingAThread() {
-        org.springframework.test.util.ReflectionTestUtils.setField(continuations, "suspendEnabled", true);
 
         String result = service.ask(new AiToolContext(1L, "ip", "chat_1", new AiToolContext.Global()),
                 "Which host?", List.of("a", "b"), false, true, false, null);
 
         assertThat(result).contains("\"status\":\"WAITING_INPUT\"");
-        assertThat(waiter.pendingCount()).isZero();
         assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE session_id='chat_1'", String.class))
                 .isEqualTo("PENDING");
     }
@@ -124,7 +121,6 @@ class AiChatQuestionServiceTest {
         var runs = mock(AiChatRuns.class);
         when(runs.isActive("run-ended")).thenReturn(false);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "runs", runs);
-        org.springframework.test.util.ReflectionTestUtils.setField(continuations, "suspendEnabled", true);
         String continuationId = continuations.createWaiting("chat_1", 1L, "run-ended", "MAIN", "QUESTION",
                 "q1", "call-1", "askUser", payload(), "fingerprint",
                 java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(10));
@@ -145,7 +141,6 @@ class AiChatQuestionServiceTest {
 
     @Test void startupKeepsQuestionsOwnedByAnActiveContinuation() {
         insert("q1", "chat_1", "PENDING", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
-        org.springframework.test.util.ReflectionTestUtils.setField(continuations, "suspendEnabled", true);
         continuations.createWaiting("chat_1", 1L, "run-1", "MAIN", "QUESTION", "q1", "call-1",
                 "askUser", payload(), "fingerprint",
                 java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(10));

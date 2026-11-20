@@ -41,17 +41,11 @@ public class AiChatContinuationService {
     private final ObjectMapper json;
     private final TransactionTemplate transaction;
 
-    @Value("${ai.chat.suspend-on-input.enabled:true}")
-    private boolean suspendEnabled = true;
-
     @Value("${ai.question.default-ttl:PT24H}")
     private Duration defaultQuestionTtl = Duration.ofHours(24);
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ChatNotificationService notifications;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private ApprovalWaiter approvalWaiter;
 
     public AiChatContinuationService(JdbcTemplate jdbc, ObjectMapper json,
                                      PlatformTransactionManager transactions) {
@@ -70,7 +64,7 @@ public class AiChatContinuationService {
     public record Ready(String id, String waitKind) { }
     public record PendingDispatch(String pendingTaskId, String runId, LocalDateTime expiresAt) { }
 
-    public boolean suspendEnabled() { return suspendEnabled; }
+    public boolean suspendEnabled() { return true; }
 
     public Duration defaultQuestionTtl() {
         long seconds = Math.max(60, Math.min(604800, defaultQuestionTtl.toSeconds()));
@@ -90,7 +84,6 @@ public class AiChatContinuationService {
                                 String waitKind, String waitRef, String pendingToolCallId,
                                 String pendingToolName, ContinuationPayload payload,
                                 String fingerprint, LocalDateTime expiresAt, String parentContinuationId) {
-        if (!suspendEnabled) throw new IllegalStateException("Suspension is disabled");
         return transaction.execute(status -> {
             List<String> active = jdbc.query("SELECT id FROM ai_chat_continuation WHERE session_id=? "
                             + "AND state IN ('WAITING','READY','RESUMING') FOR UPDATE",
@@ -250,29 +243,6 @@ public class AiChatContinuationService {
                     accepted ? "{\"status\":\"CONFIRMED\"}" : "{\"status\":\"REJECTED\"}", row.id(), row.version());
             return updated == 1 ? new Ready(row.id(), row.waitKind()) : null;
         });
-    }
-
-    /** Blocking fallback for sub-agent/planner loops until stage 4 suspends them too. */
-    public String awaitConfirmation(String pendingTaskId, long timeoutSeconds) {
-        if (approvalWaiter == null) return "{\"status\":\"WAITING_DETACHED\",\"confirmationTaskId\":\""
-                + pendingTaskId + "\"}";
-        var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(timeoutSeconds);
-        com.easyshell.server.ai.service.ApprovalWaiter.Outcome outcome = null;
-        while (System.nanoTime() < deadline) {
-            if (run != null && run.isCancelled()) return "{\"status\":\"CANCELLED\",\"confirmationTaskId\":\""
-                    + pendingTaskId + "\"}";
-            var next = approvalWaiter.await(pendingTaskId, Duration.ofSeconds(1));
-            if (next.status() != ApprovalWaiter.Status.TIMEOUT) { outcome = next; break; }
-        }
-        if (outcome == null) outcome = new ApprovalWaiter.Outcome(ApprovalWaiter.Status.TIMEOUT, null);
-        return switch (outcome.status()) {
-            case APPROVED -> "{\"status\":\"DISPATCHED\",\"taskId\":\"" + outcome.taskId()
-                    + "\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
-            case REJECTED -> "{\"status\":\"REJECTED\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
-            case EXPIRED -> "{\"status\":\"EXPIRED\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
-            default -> "{\"status\":\"WAITING_DETACHED\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
-        };
     }
 
     /** Same transaction as the question lock; answer and READY commit or roll back together. */

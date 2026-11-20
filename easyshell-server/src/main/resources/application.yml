@@ -103,11 +103,8 @@ logging:
     org.springframework.web: info
     org.hibernate.SQL: info
 
-# AI-34 stage 2. Disabled by default: the old blocking question path stays until stage 2 is verified.
+# AI-34: durable questions and runs that wait for user input.
 ai:
-  chat:
-    suspend-on-input:
-      enabled: ${AI_CHAT_SUSPEND_ON_INPUT:true}
   question:
     default-ttl: ${AI_QUESTION_DEFAULT_TTL:PT24H}
 

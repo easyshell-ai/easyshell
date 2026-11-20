@@ -35,7 +35,6 @@ class AiChatContinuationServiceTest {
         var transactions = new DataSourceTransactionManager(source);
         service = new AiChatContinuationService(jdbc, new com.fasterxml.jackson.databind.ObjectMapper(), transactions);
         transaction = new org.springframework.transaction.support.TransactionTemplate(transactions);
-        ReflectionTestUtils.setField(service, "suspendEnabled", true);
     }
 
     private ContinuationPayload payload() {

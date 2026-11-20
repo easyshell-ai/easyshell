@@ -41,7 +41,6 @@ public class AiChatQuestionService {
     private final AiSessionAccess access;
     private final AuditLogService audit;
     private final SensitiveDataFilter filter;
-    private final QuestionWaiter waiter;
     private final TransactionTemplate transaction;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -58,14 +57,13 @@ public class AiChatQuestionService {
 
     public AiChatQuestionService(JdbcTemplate jdbc, ObjectMapper json, LiteUserAccess users,
             AiSessionAccess access, AuditLogService audit, SensitiveDataFilter filter,
-            QuestionWaiter waiter, PlatformTransactionManager transactions) {
+            PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
         this.json = json;
         this.users = users;
         this.access = access;
         this.audit = audit;
         this.filter = filter;
-        this.waiter = waiter;
         this.transaction = new TransactionTemplate(transactions);
         this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
@@ -136,39 +134,6 @@ public class AiChatQuestionService {
         } catch (Exception invalid) {
             return null;
         }
-    }
-
-    /** Blocking fallback for loops that cannot suspend (sub-agent, planner, feature disabled). */
-    public String awaitCreated(AiToolContext context, String toolName, String result) {
-        if (!isWaitingResult(toolName, result)) return result;
-        String id;
-        try {
-            id = json.readTree(result).path("questionId").asText(null);
-        } catch (Exception invalid) {
-            return result("EXPIRED", null, null);
-        }
-        if (id == null) return result("EXPIRED", null, null);
-        var row = pendingRow(id);
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(
-                row == null ? 60 : Math.max(1, Duration.between(LocalDateTime.now(ZoneOffset.UTC),
-                        row.expiresAt()).toSeconds()));
-        var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
-        while (System.nanoTime() < deadline) {
-            if (run != null && run.isCancelled()) {
-                resolve(id, "CANCELLED", null, null);
-                return result("CANCELLED", id, null);
-            }
-            var next = waiter.await(id, Duration.ofSeconds(1));
-            if (next.status() != QuestionWaiter.Status.TIMEOUT) {
-                if (next.status() == QuestionWaiter.Status.EXPIRED) {
-                    resolve(id, "EXPIRED", null, null);
-                    return result("EXPIRED", id, null);
-                }
-                return result(next.status().name(), id, next.answerJson());
-            }
-        }
-        resolve(id, "EXPIRED", null, null);
-        return result("TIMEOUT", id, null);
     }
 
     private Pending pendingRow(String id) {
@@ -268,8 +233,7 @@ public class AiChatQuestionService {
             String username = users.requireActive(userId).getUsername();
             audit.logSync(userId, username, "AI_CHAT_QUESTION_" + state, "ai_chat_question", questionId,
                     "session=" + row.sessionId(), sourceIp, "success");
-            notifyAfterCommit(questionId, new QuestionWaiter.Outcome(
-                    QuestionWaiter.Status.valueOf(state), answerJson));
+            notifyAfterCommit(questionId);
             return new Decided(view(locked(questionId)), continuation == null ? null : continuation.id());
         });
         String resumedRunId = decided.continuationId() != null && continuationResumer != null
@@ -307,7 +271,6 @@ public class AiChatQuestionService {
                 + "AND expires_at<=NOW(6) ORDER BY expires_at LIMIT 100", (rs, n) -> row(rs));
         for (Row row : expired) {
             if (resolve(row.id(), "EXPIRED", null, null)) {
-                waiter.complete(row.id(), new QuestionWaiter.Outcome(QuestionWaiter.Status.EXPIRED, null));
                 if (continuations != null) continuations.markExpiredByWaitRef(row.id());
                 if (notifications != null) notifications.resolveRequest(row.id());
             }
@@ -424,17 +387,14 @@ public class AiChatQuestionService {
         return result.toString();
     }
 
-    private void notifyAfterCommit(String id, QuestionWaiter.Outcome outcome) {
+    private void notifyAfterCommit(String id) {
+        if (notifications == null) return;
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override public void afterCommit() {
-                    waiter.complete(id, outcome);
-                    if (notifications != null) notifications.resolveRequest(id);
-                }
+                @Override public void afterCommit() { notifications.resolveRequest(id); }
             });
         } else {
-            waiter.complete(id, outcome);
-            if (notifications != null) notifications.resolveRequest(id);
+            notifications.resolveRequest(id);
         }
     }
 }

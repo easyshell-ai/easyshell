@@ -488,7 +488,7 @@ public class OrchestratorEngine {
             if (plan != null && plan.getSteps() != null && !plan.getSteps().isEmpty()) {
                 request.setExecutionPlan(plan);
                 if (plan.isRequiresConfirmation() && continuations != null
-                        && continuations.suspendEnabled() && request.getResume() == null) {
+                        && request.getResume() == null) {
                     String planId = java.util.UUID.randomUUID().toString();
                     int timeout = agenticConfigService.getInt("ai.plan.confirmation-timeout", 300);
                     try {
@@ -893,7 +893,7 @@ public class OrchestratorEngine {
             };
             ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, toolMap,
                     request.getToolContext(), host,
-                    continuations != null && continuations.suspendEnabled() && resume == null);
+                    continuations != null && resume == null);
             if (batch.suspension() != null) {
                 suspendMainLoop(batch.suspension(), batch.responses(), toolCalls, messages, request, sink,
                         currentIteration, consecutive[0], totalCalls[0], fullResponseText, repeatedCalls);
@@ -1598,7 +1598,7 @@ public class OrchestratorEngine {
                 }
             };
             ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, toolMap, context, host,
-                    allowSuspension && continuations != null && continuations.suspendEnabled());
+                    allowSuspension && continuations != null);
             if (batch.suspension() != null) {
                 suspendSubAgent(batch.suspension(), batch.responses(), toolCalls, messages, context, agent,
                         resolved, filteredCallbacks, iteration, consecutive[0], totalCalls[0], result,

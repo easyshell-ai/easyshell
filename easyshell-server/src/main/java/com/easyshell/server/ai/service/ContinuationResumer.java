@@ -28,7 +28,6 @@ public class ContinuationResumer {
     /** Crash recovery first, then retry any answer whose run admission previously failed. */
     @EventListener(ApplicationReadyEvent.class)
     public void onStartup() {
-        if (!continuations.suspendEnabled()) return;
         try {
             int interrupted = continuations.interruptResuming();
             if (interrupted > 0) log.warn("Marked {} interrupted continuation(s) as INTERRUPTED", interrupted);
@@ -41,7 +40,6 @@ public class ContinuationResumer {
 
     @Scheduled(fixedDelayString = "${ai.chat.continuation-retry-ms:5000}")
     public void retryReady() {
-        if (!continuations.suspendEnabled()) return;
         continuations.expireDue();
         for (String id : continuations.readyIds(50)) {
             try {
@@ -54,7 +52,7 @@ public class ContinuationResumer {
 
     /** Returns the new run id, or null when another claimant won or the record became STALE. */
     public String tryResume(String id) {
-        if (id == null || !continuations.suspendEnabled()) return null;
+        if (id == null) return null;
         AiChatContinuationService.Row claimed = continuations.claimReady(id);
         if (claimed == null) return null;
         try {

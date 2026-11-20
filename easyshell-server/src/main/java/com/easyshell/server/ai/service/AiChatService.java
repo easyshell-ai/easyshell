@@ -387,7 +387,7 @@ public class AiChatService {
     }
 
     private void cancelWaitingForNewMessage(String sessionId) {
-        if (continuations == null || sessionId == null || !continuations.suspendEnabled()) return;
+        if (continuations == null || sessionId == null) return;
         try {
             continuations.cancelActiveBySession(sessionId);
         } catch (RuntimeException failure) {
