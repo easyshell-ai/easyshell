@@ -56,8 +56,20 @@ public class JobLogBuffer {
     }
 
     public void flush(String jobId) {
+        flush(jobId, false);
+    }
+
+    /** Scheduled/shutdown flush waits for an in-flight writer so no tail is stranded. */
+    private void flushBlocking(String jobId) {
+        flush(jobId, true);
+    }
+
+    private void flush(String jobId, boolean blocking) {
         Buffer current = buffers.get(jobId);
-        if (current == null || !current.flushLock.tryLock()) {
+        if (current == null) return;
+        if (blocking) {
+            current.flushLock.lock();
+        } else if (!current.flushLock.tryLock()) {
             // Another flush owns this job; its next scheduled run will pick up new lines.
             return;
         }
@@ -102,7 +114,7 @@ public class JobLogBuffer {
 
     @Scheduled(fixedDelay = 200)
     public void flushAll() {
-        for (String jobId : buffers.keySet()) flush(jobId);
+        for (String jobId : buffers.keySet()) flushBlocking(jobId);
     }
 
     @PreDestroy
