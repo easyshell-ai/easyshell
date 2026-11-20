@@ -31,6 +31,7 @@ class HostPermissionFilterChainTest {
     @MockBean AgentCredentialGenerationValidator generationValidator;
     @MockBean com.easyshell.server.security.UserSessionAccess userSessions;
     @MockBean com.easyshell.server.service.SetupService setup;
+    @MockBean com.easyshell.server.security.CurrentUserArgumentResolver currentUserArgumentResolver;
 
     @Test
     void barrierAndSecurityRejectionsBothCarryNoStore() throws Exception {
