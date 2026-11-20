@@ -1,16 +1,16 @@
 package com.easyshell.server.controller;
 
-import com.easyshell.server.security.AuditUsers;
 import com.easyshell.server.ai.config.AiConfigRefreshService;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.dto.SystemConfigRequest;
 import com.easyshell.server.model.vo.SystemConfigVO;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.SystemConfigService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.core.Authentication;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -43,11 +43,11 @@ public class SystemConfigController {
     @PutMapping
     @PreAuthorize("hasRole('USER')")
     @org.springframework.transaction.annotation.Transactional
-    public R<SystemConfigVO> save(@Valid @RequestBody SystemConfigRequest request, Authentication auth,
-                                  HttpServletRequest httpRequest) {
-        Long userId = (Long) auth.getPrincipal();
+    public R<SystemConfigVO> save(@Valid @RequestBody SystemConfigRequest request,
+                                  @CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {
+        Long userId = actor.id();
         SystemConfigVO config = systemConfigService.save(request);
-        auditLogService.logSync(userId, AuditUsers.name(auth), "UPDATE_CONFIG", "system_config",
+        auditLogService.logSync(userId, actor.username(), "UPDATE_CONFIG", "system_config",
                 String.valueOf(config.getId()), "key=" + request.getConfigKey(),
                 httpRequest.getRemoteAddr(), "success");
         return R.ok(config);
@@ -56,20 +56,20 @@ public class SystemConfigController {
     @DeleteMapping("/{id}")
     @PreAuthorize("hasRole('USER')")
     @org.springframework.transaction.annotation.Transactional
-    public R<Void> delete(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
-        Long userId = (Long) auth.getPrincipal();
+    public R<Void> delete(@PathVariable Long id, @CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {
+        Long userId = actor.id();
         systemConfigService.delete(id);
-        auditLogService.logSync(userId, AuditUsers.name(auth), "DELETE_CONFIG", "system_config",
+        auditLogService.logSync(userId, actor.username(), "DELETE_CONFIG", "system_config",
                 String.valueOf(id), null, httpRequest.getRemoteAddr(), "success");
         return R.ok();
     }
 
     @PostMapping("/refresh-ai-cache")
     @PreAuthorize("hasRole('USER')")
-    public R<String> refreshAiCache(Authentication auth, HttpServletRequest httpRequest) {
-        Long userId = (Long) auth.getPrincipal();
+    public R<String> refreshAiCache(@CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {
+        Long userId = actor.id();
         aiConfigRefreshService.invalidateAllCaches();
-        auditLogService.logSync(userId, AuditUsers.name(auth), "REFRESH_AI_CACHE", "system_config",
+        auditLogService.logSync(userId, actor.username(), "REFRESH_AI_CACHE", "system_config",
                 null, "Manual AI cache refresh", httpRequest.getRemoteAddr(), "success");
         return R.ok("AI model caches refreshed successfully");
     }

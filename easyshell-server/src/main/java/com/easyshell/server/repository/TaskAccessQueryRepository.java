@@ -1,6 +1,5 @@
 package com.easyshell.server.repository;
 
-import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import jakarta.persistence.EntityManager;
@@ -26,18 +25,12 @@ public class TaskAccessQueryRepository {
     private static final String VISIBLE = " FROM task t JOIN sys_user u ON u.id = :actor "
             + "AND u.status = 1 WHERE 1 = 1 ";
 
+    /**
+     * The VISIBLE clause already joins an active {@code sys_user}, so a disabled account yields
+     * no rows here. The controller resolves and validates the current user once beforehand.
+     */
     private Query bind(Query query, long actor) {
-        currentRole(actor);
         return query.setParameter("actor", actor);
-    }
-
-    /** Never trust a possibly stale token for task or workflow administrator access. */
-    @Transactional(readOnly = true)
-    public String currentRole(long actor) {
-        List<?> roles = em.createNativeQuery("SELECT id FROM sys_user WHERE id = :actor AND status = 1")
-                .setParameter("actor", actor).getResultList();
-        if (roles.size() != 1) throw new BusinessException(403, "Active user required");
-        return "user";
     }
 
     @SuppressWarnings("unchecked")

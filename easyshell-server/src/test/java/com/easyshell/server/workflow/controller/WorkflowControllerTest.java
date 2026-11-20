@@ -1,6 +1,7 @@
 package com.easyshell.server.workflow.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.common.exception.WorkflowRiskBlockedException;
 import com.easyshell.server.common.exception.WorkflowVersionConflictException;
 import com.easyshell.server.model.dto.WorkflowApprovalDecisionRequest;
@@ -141,12 +142,11 @@ class WorkflowControllerTest {
 
     @ParameterizedTest(name = "[{index}] {0}：未认证拒绝")
     @MethodSource("pathVariableEndpoints")
-    @DisplayName("14 个路径变量端点：非所有者访问一律 403（C-11 验收硬项）")
-    void pathVariableEndpoint_nonOwner_isDenied(String endpoint) {
+    @DisplayName("14 个路径变量端点：没有解析出当前用户时 401")
+    void pathVariableEndpoint_unauthenticated_isDenied(String endpoint) {
         assertThatThrownBy(() -> invoke(endpoint, null))
                 .isInstanceOfSatisfying(BusinessException.class,
-                        e -> assertThat(e.getCode()).isEqualTo(403))
-                .hasMessageContaining("WORKFLOW_FORBIDDEN");
+                        e -> assertThat(e.getCode()).isEqualTo(401));
     }
 
     @ParameterizedTest(name = "[{index}] {0}：属主放行")
@@ -154,45 +154,46 @@ class WorkflowControllerTest {
     @DisplayName("14 个路径变量端点：属主（或 admin）放行，不会 403")
     void pathVariableEndpoint_owner_isAllowed(String endpoint) throws Exception {
         // 用 admin 身份：审批端点要求 admin，其余端点 admin 同样放行
-        Object result = invoke(endpoint, auth(ADMIN, "admin"));
+        Object result = invoke(endpoint, user(ADMIN));
         assertThat(result).isNotNull();
     }
 
-    @ParameterizedTest(name = "[{index}] {0}：viewer 也被方法级注解之外的数据级校验兜住")
+    @ParameterizedTest(name = "[{index}] {0}：其他有效账号同样可访问")
     @ValueSource(strings = {"GET /{id}", "GET /runs/{runId}"})
-    @DisplayName("viewer 访问 id 端点：数据级校验同样拒绝")
-    void viewer_isAlsoDeniedByDataLevelCheck(String endpoint) throws Exception {
-        assertThat(invoke(endpoint, auth(STRANGER, "viewer"))).isNotNull();
+    @DisplayName("Lite 账号能力相同：数据级校验只要求真实资源存在")
+    void otherActiveAccount_isAllowedByDataLevelCheck(String endpoint) throws Exception {
+        assertThat(invoke(endpoint, user(STRANGER))).isNotNull();
     }
 
-    /** 按端点名调用真实 Controller 方法（鉴权在方法内部发生） */
-    private Object invoke(String endpoint, Authentication auth) throws Exception {
+    /** 按端点名调用真实 Controller 方法（用户身份由 @CurrentUser 注入） */
+    private Object invoke(String endpoint, ActiveUser user) throws Exception {
         WorkflowDraftSaveRequest draft = new WorkflowDraftSaveRequest();
         draft.setDefinition(new TextNode("{}"));
         draft.setExpectedAbsent(true);
         draft.setBaseVersion(0);
         WorkflowValidateRequest validateRequest = new WorkflowValidateRequest();
         validateRequest.setDefinition(new TextNode("{}"));
+        Authentication auth = user == null ? null : auth(user.id(), "operator");
         return switch (endpoint) {
-            case "GET /{id}" -> controller.detail(WORKFLOW_ID, auth);
-            case "PUT /{id}" -> controller.update(WORKFLOW_ID, new WorkflowUpdateRequest(), auth, httpRequest);
-            case "DELETE /{id}" -> controller.delete(WORKFLOW_ID, auth, httpRequest);
-            case "GET /{id}/versions" -> controller.versions(WORKFLOW_ID, auth);
+            case "GET /{id}" -> controller.detail(WORKFLOW_ID, user);
+            case "PUT /{id}" -> controller.update(WORKFLOW_ID, new WorkflowUpdateRequest(), user, auth, httpRequest);
+            case "DELETE /{id}" -> controller.delete(WORKFLOW_ID, user, auth, httpRequest);
+            case "GET /{id}/versions" -> controller.versions(WORKFLOW_ID, user);
             case "GET /{id}/versions/{versionId}" ->
-                    controller.versionDefinition(WORKFLOW_ID, VERSION_ID, auth);
-            case "PUT /{id}/versions/draft" -> controller.saveDraft(WORKFLOW_ID, draft, auth, httpRequest);
-            case "POST /{id}/validate" -> controller.validate(WORKFLOW_ID, validateRequest, auth);
-            case "POST /{id}/publish" -> controller.publish(WORKFLOW_ID, null, auth, httpRequest);
-            case "POST /{id}/runs" -> controller.triggerRun(WORKFLOW_ID, null, auth);
-            case "POST /{id}/nodes/code/test" -> controller.testCode(WORKFLOW_ID, auth, httpRequest);
-            case "GET /runs/{runId}" -> controller.runDetail(RUN_ID, auth);
-            case "POST /runs/{runId}/cancel" -> controller.cancelRun(RUN_ID, auth);
+                    controller.versionDefinition(WORKFLOW_ID, VERSION_ID, user);
+            case "PUT /{id}/versions/draft" -> controller.saveDraft(WORKFLOW_ID, draft, user, auth, httpRequest);
+            case "POST /{id}/validate" -> controller.validate(WORKFLOW_ID, validateRequest, user);
+            case "POST /{id}/publish" -> controller.publish(WORKFLOW_ID, null, user, auth, httpRequest);
+            case "POST /{id}/runs" -> controller.triggerRun(WORKFLOW_ID, null, user);
+            case "POST /{id}/nodes/code/test" -> controller.testCode(WORKFLOW_ID, user, httpRequest);
+            case "GET /runs/{runId}" -> controller.runDetail(RUN_ID, user);
+            case "POST /runs/{runId}/cancel" -> controller.cancelRun(RUN_ID, user);
             case "POST /runs/{runId}/nodes/{nodeKey}/test-run" ->
-                    controller.testRun(RUN_ID, NODE_KEY, auth);
+                    controller.testRun(RUN_ID, NODE_KEY, user);
             case "POST /approvals/{approvalId}/decision" -> {
                 WorkflowApprovalDecisionRequest request = new WorkflowApprovalDecisionRequest();
                 request.setDecision("approved");
-                yield controller.decideApproval(5L, request, auth);
+                yield controller.decideApproval(5L, request, user);
             }
             default -> throw new IllegalArgumentException("unknown endpoint: " + endpoint);
         };
@@ -205,8 +206,6 @@ class WorkflowControllerTest {
     @BeforeEach
     void setUp() {
         WorkflowAccess access = new WorkflowAccess(workflowRepository, runRepository, auditLogService);
-        org.springframework.test.util.ReflectionTestUtils.setField(access, "users",
-                mock(com.easyshell.server.security.LiteUserAccess.class));
         lenient().when(provenanceService.canView(any(), any())).thenReturn(true);
         controller = new WorkflowController(definitionService, runService, testRunService, resumeService,
                 access,
@@ -227,6 +226,10 @@ class WorkflowControllerTest {
                 .thenReturn(draftVersion());
         lenient().when(definitionService.publish(eq(WORKFLOW_ID), any(), any(), any(), any()))
                 .thenReturn(publishedVersion());
+    }
+
+    private ActiveUser user(Long userId) {
+        return new ActiveUser(userId, "user-" + userId);
     }
 
     private Authentication auth(Long userId, String role) {
@@ -285,10 +288,10 @@ class WorkflowControllerTest {
         when(definitionService.pageForAdmin(eq(null), eq(null), eq(null), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(workflowOwnedBy(OWNER), workflowOwnedBy(STRANGER))));
 
-        var mine = controller.page(null, null, null, 0, 20, auth(OWNER, "operator")).getData();
+        var mine = controller.page(null, null, null, 0, 20, user(OWNER)).getData();
         assertThat(mine.getContent()).hasSize(2);
 
-        var all = controller.page(null, null, null, 0, 20, auth(ADMIN, "admin")).getData();
+        var all = controller.page(null, null, null, 0, 20, user(ADMIN)).getData();
         assertThat(all.getContent()).hasSize(2);
         verify(definitionService, org.mockito.Mockito.times(2)).pageForAdmin(eq(null), eq(null), eq(null), any(Pageable.class));
     }
@@ -299,7 +302,7 @@ class WorkflowControllerTest {
         when(definitionService.pageForAdmin(eq(null), eq(null), eq(null), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of()));
 
-        controller.page(null, null, null, 0, 10_000, auth(OWNER, "operator"));
+        controller.page(null, null, null, 0, 10_000, user(OWNER));
 
         verify(definitionService).pageForAdmin(eq(null), eq(null), eq(null),
                 org.mockito.ArgumentMatchers.argThat((Pageable p) -> p.getPageSize() == 200));
@@ -312,7 +315,7 @@ class WorkflowControllerTest {
         request.setName("disk-cleanup");
         when(definitionService.create(any(), eq(OWNER), any(), any())).thenReturn(workflowOwnedBy(OWNER));
 
-        Workflow created = controller.create(request, auth(OWNER, "operator"), httpRequest).getData();
+        Workflow created = controller.create(request, user(OWNER), auth(OWNER, "operator"), httpRequest).getData();
 
         assertThat(created.getCreatedBy()).isEqualTo(OWNER);
         verify(definitionService).create(any(), eq(OWNER), any(), any());
@@ -327,7 +330,7 @@ class WorkflowControllerTest {
                 List.of(WorkflowVersionVO.from(draft)),
                 WorkflowVersionDetailVO.from(draft, new ObjectMapper().createObjectNode())));
 
-        WorkflowDetailVO detail = controller.detail(WORKFLOW_ID, auth(OWNER, "operator")).getData();
+        WorkflowDetailVO detail = controller.detail(WORKFLOW_ID, user(OWNER)).getData();
 
         assertThat(detail.getWorkflow().getId()).isEqualTo(WORKFLOW_ID);
         assertThat(detail.getVersions()).hasSize(1);
@@ -344,7 +347,7 @@ class WorkflowControllerTest {
         when(definitionService.updateMeta(eq(WORKFLOW_ID), any(), eq(OWNER), any(), any()))
                 .thenReturn(workflowOwnedBy(OWNER));
 
-        assertThat(controller.update(WORKFLOW_ID, request, auth(OWNER, "operator"), httpRequest)
+        assertThat(controller.update(WORKFLOW_ID, request, user(OWNER), auth(OWNER, "operator"), httpRequest)
                 .getData().getId()).isEqualTo(WORKFLOW_ID);
     }
 
@@ -355,7 +358,7 @@ class WorkflowControllerTest {
         archived.setStatus("archived");
         when(definitionService.archive(eq(WORKFLOW_ID), eq(OWNER), any(), any())).thenReturn(archived);
 
-        assertThat(controller.delete(WORKFLOW_ID, auth(OWNER, "operator"), httpRequest).getData().getStatus())
+        assertThat(controller.delete(WORKFLOW_ID, user(OWNER), auth(OWNER, "operator"), httpRequest).getData().getStatus())
                 .isEqualTo("archived");
     }
 
@@ -365,7 +368,7 @@ class WorkflowControllerTest {
         when(definitionService.listVersions(WORKFLOW_ID))
                 .thenReturn(List.of(WorkflowVersionVO.builder().id(VERSION_ID).version(1).build()));
 
-        assertThat(controller.versions(WORKFLOW_ID, auth(OWNER, "operator")).getData()).hasSize(1);
+        assertThat(controller.versions(WORKFLOW_ID, user(OWNER)).getData()).hasSize(1);
     }
 
     @Test
@@ -376,7 +379,7 @@ class WorkflowControllerTest {
                         new ObjectMapper().createObjectNode().put("schemaVersion", 1)));
 
         WorkflowVersionDetailVO detail = controller
-                .versionDefinition(WORKFLOW_ID, VERSION_ID, auth(OWNER, "operator")).getData();
+                .versionDefinition(WORKFLOW_ID, VERSION_ID, user(OWNER)).getData();
 
         // 平铺契约：摘要字段与 definition 同级（前端 WorkflowVersionDetail 就是这个形状）
         assertThat(detail.getId()).isEqualTo(VERSION_ID);
@@ -399,7 +402,7 @@ class WorkflowControllerTest {
         request.setBaseVersion(0);
         request.setExpectedAbsent(true);
 
-        controller.saveDraft(WORKFLOW_ID, request, auth(OWNER, "operator"), httpRequest);
+        controller.saveDraft(WORKFLOW_ID, request, user(OWNER), auth(OWNER, "operator"), httpRequest);
 
         verify(definitionService).saveDraft(eq(WORKFLOW_ID), any(), eq(OWNER), any(), any());
         // 保存成功后必须把新的 baseVersion 令牌回给客户端（下一个保存的原样带回值）
@@ -417,7 +420,7 @@ class WorkflowControllerTest {
         request.setDefinition(new TextNode("{}"));
         request.setBaseVersion(2);
 
-        assertThatThrownBy(() -> controller.saveDraft(WORKFLOW_ID, request, auth(OWNER, "operator"), httpRequest))
+        assertThatThrownBy(() -> controller.saveDraft(WORKFLOW_ID, request, user(OWNER), auth(OWNER, "operator"), httpRequest))
                 .isInstanceOfSatisfying(WorkflowVersionConflictException.class, e -> {
                     assertThat(e.getConflict().getCode()).isEqualTo("VERSION_CONFLICT");
                     assertThat(e.getConflict().getCurrentBaseVersion()).isEqualTo(3);
@@ -442,7 +445,7 @@ class WorkflowControllerTest {
         WorkflowValidateRequest request = new WorkflowValidateRequest();
         request.setDefinition(new TextNode("{}"));
 
-        WorkflowValidateResultVO result = controller.validate(WORKFLOW_ID, request, auth(OWNER, "operator"))
+        WorkflowValidateResultVO result = controller.validate(WORKFLOW_ID, request, user(OWNER))
                 .getData();
         assertThat(result.getValid()).isFalse();
         assertThat(result.getIssues()).hasSize(1);
@@ -454,7 +457,7 @@ class WorkflowControllerTest {
         // 回归：@RequestBody 曾漏掉 required=false，前端调预校验不发 body 时 Spring 抛
         // HttpMessageNotReadableException → 500，而前端把非 200 一律当成"无 issues"，
         // 于是 ERROR 工作流在发布弹窗里显示成"校验通过"并放行发布按钮。
-        assertThatThrownBy(() -> controller.validate(WORKFLOW_ID, null, auth(OWNER, "operator")))
+        assertThatThrownBy(() -> controller.validate(WORKFLOW_ID, null, user(OWNER)))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
                     assertThat(e.getCode()).isEqualTo(400);
                     assertThat(e.getMessage()).contains("WORKFLOW_PARAM_INVALID");
@@ -468,7 +471,7 @@ class WorkflowControllerTest {
     void saveDraft_missingBody_is400() {
         // 与 validate 同一模式：没有 required=false 时 Jackson 先抛
         // HttpMessageNotReadableException → 500，控制器里的 requireBody 守卫永远轮不到执行。
-        assertThatThrownBy(() -> controller.saveDraft(WORKFLOW_ID, null, auth(OWNER, "operator"), httpRequest))
+        assertThatThrownBy(() -> controller.saveDraft(WORKFLOW_ID, null, user(OWNER), auth(OWNER, "operator"), httpRequest))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
                     assertThat(e.getCode()).isEqualTo(400);
                     assertThat(e.getMessage()).contains("WORKFLOW_PARAM_INVALID");
@@ -489,7 +492,7 @@ class WorkflowControllerTest {
         request.setDraftId(VERSION_ID);
         request.setBaseVersion(0);
         request.setDefinitionSha256("test-hash");
-        assertThat(controller.publish(WORKFLOW_ID, request, auth(OWNER, "operator"), httpRequest)
+        assertThat(controller.publish(WORKFLOW_ID, request, user(OWNER), auth(OWNER, "operator"), httpRequest)
                 .getData().getIsValid()).isTrue();
         verify(definitionService).publish(eq(WORKFLOW_ID), eq(request), eq(OWNER), any(), any());
     }
@@ -506,7 +509,7 @@ class WorkflowControllerTest {
         request.setIdempotencyKey("idem-1");
         request.setInput(Map.of("env", "prod"));
 
-        var run = controller.triggerRun(WORKFLOW_ID, request, auth(OWNER, "operator")).getData();
+        var run = controller.triggerRun(WORKFLOW_ID, request, user(OWNER)).getData();
 
         assertThat(run.id()).isEqualTo(RUN_ID);
         verify(runService).startRun(eq(WORKFLOW_ID), eq(VERSION_ID), any(), eq(OWNER), eq("idem-1"),
@@ -520,7 +523,7 @@ class WorkflowControllerTest {
         unpublished.setCurrentVersionId(null);
         when(workflowRepository.findById(WORKFLOW_ID)).thenReturn(Optional.of(unpublished));
 
-        assertThatThrownBy(() -> controller.triggerRun(WORKFLOW_ID, null, auth(OWNER, "operator")))
+        assertThatThrownBy(() -> controller.triggerRun(WORKFLOW_ID, null, user(OWNER)))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
                     assertThat(e.getCode()).isEqualTo(409);
                     assertThat(e.getMessage()).contains("NOT_PUBLISHED");
@@ -536,9 +539,9 @@ class WorkflowControllerTest {
         when(runRepository.findAllFiltered(eq(null), eq(null), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(runStartedBy(OWNER), runStartedBy(STRANGER))));
 
-        assertThat(controller.runs(null, null, 0, 20, auth(OWNER, "operator")).getData().getContent())
+        assertThat(controller.runs(null, null, 0, 20, user(OWNER)).getData().getContent())
                 .hasSize(2);
-        assertThat(controller.runs(null, null, 0, 20, auth(ADMIN, "admin")).getData().getContent())
+        assertThat(controller.runs(null, null, 0, 20, user(ADMIN)).getData().getContent())
                 .hasSize(2);
         verify(runRepository, org.mockito.Mockito.times(2)).findAllFiltered(eq(null), eq(null), any(Pageable.class));
     }
@@ -552,7 +555,7 @@ class WorkflowControllerTest {
         nodeRun.setNodeKey(NODE_KEY);
         when(nodeRunRepository.findByRunId(RUN_ID)).thenReturn(List.of(nodeRun));
 
-        var detail = controller.runDetail(RUN_ID, auth(OWNER, "operator")).getData();
+        var detail = controller.runDetail(RUN_ID, user(OWNER)).getData();
 
         assertThat(detail.getRun().getId()).isEqualTo(RUN_ID);
         assertThat(detail.getNodeRuns()).hasSize(1);
@@ -573,7 +576,7 @@ class WorkflowControllerTest {
         run.setInputJson("{\"PAT\":\"password=hunter2\"}");
         when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
 
-        var detail = controller.runDetail(RUN_ID, auth(OWNER, "operator")).getData();
+        var detail = controller.runDetail(RUN_ID, user(OWNER)).getData();
 
         // 节点级：MF-13 的 parameters Map 脱敏后再出站
         assertThat(detail.getNodeRuns().get(0).getInput())
@@ -589,7 +592,7 @@ class WorkflowControllerTest {
         cancelled.setStatus("cancelled");
         when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(cancelled));
 
-        var result = controller.cancelRun(RUN_ID, auth(OWNER, "operator")).getData();
+        var result = controller.cancelRun(RUN_ID, user(OWNER)).getData();
 
         assertThat(result.status()).isEqualTo("cancelled");
         verify(runService).requestCancel(RUN_ID, OWNER);
@@ -609,7 +612,7 @@ class WorkflowControllerTest {
                         .resolvedParameters(Map.of("DIR", "/var/log"))
                         .build());
 
-        WorkflowTestRunVO result = controller.testRun(RUN_ID, NODE_KEY, auth(OWNER, "operator")).getData();
+        WorkflowTestRunVO result = controller.testRun(RUN_ID, NODE_KEY, user(OWNER)).getData();
 
         assertThat(result.getStatus()).isEqualTo("ok");
         assertThat(result.getRiskLevel()).isEqualTo("LOW");
@@ -628,7 +631,7 @@ class WorkflowControllerTest {
                         .nodeKey(NODE_KEY)
                         .build()));
 
-        assertThatThrownBy(() -> controller.testRun(RUN_ID, NODE_KEY, auth(OWNER, "operator")))
+        assertThatThrownBy(() -> controller.testRun(RUN_ID, NODE_KEY, user(OWNER)))
                 .isInstanceOfSatisfying(WorkflowRiskBlockedException.class, e -> {
                     WorkflowRiskBlockedVO body = e.getBlocked();
                     assertThat(body.getRiskLevel()).isEqualTo("BANNED");
@@ -654,7 +657,7 @@ class WorkflowControllerTest {
                         .nodeKey(NODE_KEY)
                         .build()));
 
-        assertThatThrownBy(() -> controller.testRun(RUN_ID, NODE_KEY, auth(OWNER, "operator")))
+        assertThatThrownBy(() -> controller.testRun(RUN_ID, NODE_KEY, user(OWNER)))
                 .isInstanceOfSatisfying(WorkflowRiskBlockedException.class,
                         e -> assertThat(e.getBlocked().getCode()).isEqualTo("RISK_NEED_APPROVAL"));
     }
@@ -669,7 +672,7 @@ class WorkflowControllerTest {
         when(approvalRepository.findByStatusAndExpiresAtAfter(eq("pending"), any()))
                 .thenReturn(List.of(approval));
 
-        assertThat(controller.pendingApprovals(auth(ADMIN, "admin")).getData()).hasSize(1);
+        assertThat(controller.pendingApprovals(user(ADMIN)).getData()).hasSize(1);
         verify(approvalRepository).findByStatusAndExpiresAtAfter(eq("pending"), any());
     }
 
@@ -687,7 +690,7 @@ class WorkflowControllerTest {
         request.setComment("ok");
 
         approval.setRunId(RUN_ID);
-        assertThat(((WorkflowApprovalVO) controller.decideApproval(5L, request, auth(ADMIN, "admin")).getData()).getStatus())
+        assertThat(((WorkflowApprovalVO) controller.decideApproval(5L, request, user(ADMIN)).getData()).getStatus())
                 .isEqualTo("approved");
     }
 
@@ -707,7 +710,7 @@ class WorkflowControllerTest {
             approval.setStatus(decision);
             return approval;
         });
-        assertThat(((WorkflowApprovalVO) controller.decideApproval(5L, request, auth(ADMIN, "super_admin")).getData()).getStatus())
+        assertThat(((WorkflowApprovalVO) controller.decideApproval(5L, request, user(ADMIN)).getData()).getStatus())
                 .isEqualTo(decision);
     }
 
@@ -727,7 +730,7 @@ class WorkflowControllerTest {
                 .thenReturn(run);
         var request = new com.easyshell.server.model.dto.WorkflowRunTriggerRequest();
         request.setIdempotencyKey("replay");
-        Authentication owner = auth(OWNER, "operator");
+        ActiveUser owner = user(OWNER);
         for (Object response : List.of(controller.triggerRun(WORKFLOW_ID, request, owner).getData(),
                 controller.triggerRun(WORKFLOW_ID, request, owner).getData(),
                 controller.runs(null, null, 0, 20, owner).getData().getContent().get(0),
@@ -750,7 +753,7 @@ class WorkflowControllerTest {
         when(approvalRepository.findById(5L)).thenReturn(Optional.of(approval));
         when(approvalRepository.findByStatusAndExpiresAtAfter(eq("pending"), any())).thenReturn(List.of(approval));
         lenient().when(provenanceService.canView(ADMIN, RUN_ID)).thenReturn(false);
-        Authentication admin = auth(ADMIN, "admin");
+        ActiveUser admin = user(ADMIN);
         assertThat(controller.pendingApprovals(admin).getData().get(0)).isInstanceOf(WorkflowApprovalVO.class);
         WorkflowApprovalDecisionRequest request = new WorkflowApprovalDecisionRequest();
         request.setDecision("approved");
@@ -786,11 +789,11 @@ class WorkflowControllerTest {
         when(approvalRepository.findByStatusAndExpiresAtAfter(eq("pending"), any()))
                 .thenReturn(List.of(hidden, visible, superOnly, unknown));
         lenient().when(provenanceService.canView(ADMIN, RUN_ID)).thenThrow(new IllegalStateException("db"));
-        var results = controller.pendingApprovals(auth(ADMIN, "admin")).getData();
+        var results = controller.pendingApprovals(user(ADMIN)).getData();
         assertThat(results).hasSize(4);
         assertThat(((WorkflowApprovalVO) results.get(0)).getTitle()).isEqualTo("secret-title");
         assertThat(((WorkflowApprovalVO) results.get(1)).getTitle()).isEqualTo("visible-title");
-        assertThat(controller.pendingApprovals(auth(ADMIN, "super_admin")).getData()).hasSize(4);
+        assertThat(controller.pendingApprovals(user(ADMIN)).getData()).hasSize(4);
     }
 
     @Test
@@ -799,7 +802,7 @@ class WorkflowControllerTest {
         when(resumeService.decide(5L, "rejected", ADMIN, null)).thenThrow(new IllegalStateException("audit failed"));
         WorkflowApprovalDecisionRequest request = new WorkflowApprovalDecisionRequest();
         request.setDecision("rejected");
-        assertThatThrownBy(() -> controller.decideApproval(5L, request, auth(ADMIN, "admin")))
+        assertThatThrownBy(() -> controller.decideApproval(5L, request, user(ADMIN)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("audit failed");
     }
 
@@ -866,7 +869,7 @@ class WorkflowControllerTest {
     @Test
     void codeSample_doesNotStartOrAdvanceRunsAndAuditsWithoutPayload() throws Exception {
         when(codeSampleService.execute(any())).thenReturn(Map.of("value", 3));
-        assertThat(controller.testCode(WORKFLOW_ID, auth(OWNER, "operator"), httpRequest).getData())
+        assertThat(controller.testCode(WORKFLOW_ID, user(OWNER), httpRequest).getData())
                 .isEqualTo(Map.of("value", 3));
         verifyNoInteractions(runService, testRunService, resumeService, nodeRunRepository, approvalRepository);
         verify(auditLogService).logSync(eq(OWNER), eq("user-42"), eq("WORKFLOW_CODE_SAMPLE_TEST"),
@@ -879,7 +882,7 @@ class WorkflowControllerTest {
         when(definitionService.pageForAdmin(eq(null), eq(null), eq(null), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of()));
 
-        controller.page(null, null, null, -5, 20, auth(OWNER, "operator"));
+        controller.page(null, null, null, -5, 20, user(OWNER));
 
         verify(definitionService).pageForAdmin(eq(null), eq(null), eq(null),
                 org.mockito.ArgumentMatchers.argThat((Pageable p) -> p.getPageNumber() == 0));

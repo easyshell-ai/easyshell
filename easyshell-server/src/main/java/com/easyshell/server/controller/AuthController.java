@@ -5,12 +5,13 @@ import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.dto.LoginRequest;
 import com.easyshell.server.model.dto.LoginResponse;
 import com.easyshell.server.model.vo.UserVO;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.service.AuthService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -44,11 +45,7 @@ public class AuthController {
     }
 
     @GetMapping("/me")
-    public R<UserVO> me(Authentication authentication) {
-        if (authentication == null || !authentication.isAuthenticated()
-                || !(authentication.getPrincipal() instanceof Long userId)) {
-            throw new BusinessException(401, "User authentication required");
-        }
-        return R.ok(authService.getCurrentUser(userId));
+    public R<UserVO> me(@CurrentUser ActiveUser user) {
+        return R.ok(authService.getCurrentUser(user.id()));
     }
 }

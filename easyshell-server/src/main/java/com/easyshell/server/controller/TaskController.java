@@ -16,6 +16,8 @@ import com.easyshell.server.model.vo.TaskDetailVO;
 import com.easyshell.server.model.vo.TaskSummaryVO;
 import com.easyshell.server.model.vo.TaskRiskAssessmentVO;
 import com.easyshell.server.security.ScriptAccess;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.repository.TaskAccessQueryRepository;
 import com.easyshell.server.repository.WorkflowNodeRunRepository;
 import com.easyshell.server.service.AuditLogService;
@@ -46,16 +48,11 @@ public class TaskController {
     private final WorkflowNodeRunRepository nodeRunRepository;
     private final TaskAccessQueryRepository taskAccessQueries;
 
-    private com.easyshell.server.security.LiteUserAccess liteUsers;
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void setLiteUsers(com.easyshell.server.security.LiteUserAccess liteUsers) { this.liteUsers = liteUsers; }
-
     @PostMapping
-    public R<?> create(@Valid @RequestBody TaskCreateRequest request, Authentication auth,
+    public R<?> create(@Valid @RequestBody TaskCreateRequest request, @CurrentUser ActiveUser actor,
                           HttpServletRequest httpRequest) {
         try {
-            return createTask(request, auth, httpRequest);
+            return createTask(request, actor, httpRequest);
         } catch (BusinessException e) {
             if (e.getCode() == 449) {
                 // A later dispatch assessment can fail after the initial one, and its
@@ -66,8 +63,8 @@ public class TaskController {
         }
     }
 
-    private R<?> createTask(TaskCreateRequest request, Authentication auth, HttpServletRequest httpRequest) {
-        Long userId = scriptActor(auth);
+    private R<?> createTask(TaskCreateRequest request, ActiveUser actor, HttpServletRequest httpRequest) {
+        Long userId = actor.id();
 
         String scriptContent = request.getScriptContent();
         if (request.getScriptId() != null) {
@@ -99,16 +96,16 @@ public class TaskController {
         }
 
         Task task = taskService.createAndDispatch(request, userId);
-        auditLogService.log(userId, AuditUsers.name(auth), "CREATE_TASK", "task",
+        auditLogService.log(userId, actor.username(), "CREATE_TASK", "task",
                 task.getId(), request.getName(), httpRequest.getRemoteAddr(), "success");
         return R.ok(task);
     }
 
     @PostMapping("/submit-approval")
     @Transactional
-    public R<Task> submitForApproval(@Valid @RequestBody TaskCreateRequest request, Authentication auth,
+    public R<Task> submitForApproval(@Valid @RequestBody TaskCreateRequest request, @CurrentUser ActiveUser actor,
                                      HttpServletRequest httpRequest) {
-        return R.ok(taskService.submitForConfirmation(request, scriptActor(auth), "manual", httpRequest.getRemoteAddr()));
+        return R.ok(taskService.submitForConfirmation(request, actor.id(), "manual", httpRequest.getRemoteAddr()));
     }
 
     @GetMapping("/page")
@@ -116,14 +113,13 @@ public class TaskController {
             @RequestParam(required = false) Integer status,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
-            Authentication auth) {
-        Page<Task> tasks = taskAccessQueries.page(scriptActor(auth), status, page, size);
+            @CurrentUser ActiveUser actor) {
+        Page<Task> tasks = taskAccessQueries.page(actor.id(), status, page, size);
         return R.ok(tasks.map(TaskSummaryVO::from));
     }
 
     @GetMapping("/{taskId}")
-    public R<TaskDetailVO> detail(@PathVariable String taskId, Authentication auth) {
-        scriptActor(auth);
+    public R<TaskDetailVO> detail(@PathVariable String taskId, @CurrentUser ActiveUser actor) {
         TaskDetailVO detail = taskService.getTaskDetail(taskId);
         var nodes = nodeRunRepository.findByTaskId(taskId);
         if (nodes != null && !nodes.isEmpty()) {
@@ -134,16 +130,8 @@ public class TaskController {
     }
 
     @GetMapping("/agent/{agentId}/jobs")
-    public R<List<Job>> agentJobs(@PathVariable String agentId, Authentication auth) {
-        return R.ok(taskAccessQueries.agentJobs(scriptActor(auth), agentId));
-    }
-
-    private Long scriptActor(Authentication auth) {
-        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long userId)) {
-            throw new BusinessException(401, "Authentication required");
-        }
-        liteUsers.requireActive(userId);
-        return userId;
+    public R<List<Job>> agentJobs(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
+        return R.ok(taskAccessQueries.agentJobs(actor.id(), agentId));
     }
 
     private void rejectAmbiguousScript(TaskCreateRequest request) {

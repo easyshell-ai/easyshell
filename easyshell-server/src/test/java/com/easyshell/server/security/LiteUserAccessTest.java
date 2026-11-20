@@ -21,7 +21,7 @@ class LiteUserAccessTest {
         when(repository.findById(2L)).thenReturn(Optional.of(user));
         assertSame(user, access.requireActive(2L));
         user.setStatus(0);
-        assertEquals(401, assertThrows(BusinessException.class, () -> access.requireActive(2L)).getCode());
+        assertEquals(403, assertThrows(BusinessException.class, () -> access.requireActive(2L)).getCode());
     }
 
     @Test

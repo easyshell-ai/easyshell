@@ -6,6 +6,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
+import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.TagService;
@@ -16,8 +17,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.Authentication;
 
 import java.util.List;
 import java.util.Optional;
@@ -38,7 +37,7 @@ class HostControllerAclTest {
     @Mock com.easyshell.server.service.DashboardStatisticsService dashboardStatistics;
     @InjectMocks HostController controller;
 
-    private final Authentication auth = UsernamePasswordAuthenticationToken.authenticated(7L, null, List.of());
+    private final ActiveUser user = new ActiveUser(7L, "operator");
 
     @Test
     void listAndDashboardOnlyIncludeVisibleHosts() throws Exception {
@@ -48,8 +47,8 @@ class HostControllerAclTest {
         when(agentRepository.findAllById(any())).thenReturn(List.of(visible, hidden));
         when(agentRepository.dashboardAggregate()).thenReturn(new Object[]{1L, 1L, 0L, 50.0, null, null, 0L, 0L, 0L});
 
-        assertEquals(List.of(visible), controller.list(auth).getData());
-        var stats = controller.dashboardStats(auth).getData();
+        assertEquals(List.of(visible), controller.list(user).getData());
+        var stats = controller.dashboardStats(user).getData();
         assertEquals(1, stats.getTotalAgents());
         assertEquals(1, stats.getOnlineAgents());
         assertEquals(50.0, stats.getAvgCpuUsage());
@@ -85,7 +84,7 @@ class HostControllerAclTest {
             stats.setScriptsAvailable(true);stats.setTotalScripts(2L);
             return null;
         }).when(statistics).populate(eq(7L),any());
-        var stats=controller.dashboardStats(auth).getData();
+        var stats=controller.dashboardStats(user).getData();
         assertTrue(stats.isTasksAvailable());assertEquals(3L,stats.getTotalTasks());
         assertTrue(stats.isScriptsAvailable());assertEquals(2L,stats.getTotalScripts());
         verifyNoInteractions(tasks,scripts);
@@ -93,9 +92,9 @@ class HostControllerAclTest {
 
     @Test
     void deniedDetailTagsAndMetricsNeverReadHostData() {
-        assertEquals(403, assertThrows(BusinessException.class, () -> controller.detail("hidden", auth)).getCode());
-        assertEquals(403, assertThrows(BusinessException.class, () -> controller.agentTags("hidden", auth)).getCode());
-        assertEquals(403, assertThrows(BusinessException.class, () -> controller.getMetrics("hidden", "1h", auth)).getCode());
+        assertEquals(403, assertThrows(BusinessException.class, () -> controller.detail("hidden", user)).getCode());
+        assertEquals(403, assertThrows(BusinessException.class, () -> controller.agentTags("hidden", user)).getCode());
+        assertEquals(403, assertThrows(BusinessException.class, () -> controller.getMetrics("hidden", "1h", user)).getCode());
         verifyNoInteractions(agents, tags, metrics);
     }
 
@@ -104,15 +103,7 @@ class HostControllerAclTest {
         Agent host = agent("visible", 0, 0.0);
         when(acl.allowed(7L, "visible", HostAclService.Permission.VIEW)).thenReturn(true);
         when(agents.findById("visible")).thenReturn(Optional.of(host));
-        assertSame(host, controller.detail("visible", auth).getData());
-    }
-
-    @Test
-    void invalidPrincipalFailsClosed() {
-        Authentication forged = UsernamePasswordAuthenticationToken.authenticated("7", null, List.of());
-        assertEquals(401, assertThrows(BusinessException.class, () -> controller.list(forged)).getCode());
-        assertEquals(401, assertThrows(BusinessException.class, () -> controller.dashboardStats(null)).getCode());
-        verifyNoInteractions(agents, acl);
+        assertSame(host, controller.detail("visible", user).getData());
     }
 
     @Test
@@ -128,7 +119,7 @@ class HostControllerAclTest {
 
         var json = new ObjectMapper().findAndRegisterModules()
                 .setSerializationInclusion(JsonInclude.Include.NON_NULL)
-                .valueToTree(controller.list(auth));
+                .valueToTree(controller.list(user));
         var hosts = json.get("data");
         assertEquals("recent", hosts.get(0).get("id").asText());
         assertTrue(hosts.get(0).get("lastHeartbeatAgeSeconds").asLong() >= 30);

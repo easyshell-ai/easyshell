@@ -121,9 +121,8 @@ public class HostProvisionController {
 
     @GetMapping("/unified-list")
     @PreAuthorize("hasRole('USER')")
-    public R<List<HostCredentialVO>> unifiedList(org.springframework.security.core.Authentication auth) {
-        if (auth==null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long actor))
-            throw new com.easyshell.server.common.exception.BusinessException(401,"Authentication required");
+    public R<List<HostCredentialVO>> unifiedList(
+            @com.easyshell.server.security.CurrentUser com.easyshell.server.security.ActiveUser actor) {
         return R.ok(hostProvisionService.listAll());
     }
 

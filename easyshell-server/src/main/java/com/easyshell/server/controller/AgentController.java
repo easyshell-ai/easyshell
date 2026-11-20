@@ -12,7 +12,8 @@ import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.security.JwtAuthenticationFilter;
-import com.easyshell.server.security.AuditUsers;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.RegistrationAuthority;
 import com.easyshell.server.service.SystemConfigService;
@@ -56,8 +57,6 @@ public class AgentController {
     private final TaskTargetSnapshotRepository taskTargetSnapshotRepository;
     private final HostAclService hostAclService;
     @org.springframework.beans.factory.annotation.Autowired
-    private com.easyshell.server.security.LiteUserAccess liteUsers;
-    @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.provision.RegistrationDetectionService registrationDetection;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.JobSendLedger jobSendLedger;
@@ -70,6 +69,7 @@ public class AgentController {
     @PostMapping("/register")
     @Transactional
     public R<AgentRegisterVO> register(@Valid @RequestBody AgentRegisterRequest request,
+                                       @CurrentUser(required = false) ActiveUser currentUser,
                                        Authentication auth,
                                        HttpServletRequest httpRequest) {
         if (Boolean.TRUE.equals(httpRequest.getAttribute(JwtAuthenticationFilter.ATTR_BOUND_AGENT_TOKEN))) {
@@ -88,8 +88,8 @@ public class AgentController {
         RegistrationAuthority authority;
         if (isAgentCredential) {
             authority = RegistrationAuthority.legacyToken();
-        } else if (isAdministrator(auth)) {
-            authority = RegistrationAuthority.user(AuditUsers.id(auth), AuditUsers.name(auth));
+        } else if (currentUser != null) {
+            authority = RegistrationAuthority.user(currentUser.id(), currentUser.username());
         } else if (hasValidRegisterSecret(httpRequest)) {
             authority = RegistrationAuthority.registerSecret();
         } else {
@@ -166,12 +166,6 @@ public class AgentController {
             return null;
         }
         return principal;
-    }
-
-    private boolean isAdministrator(Authentication auth) {
-        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long actor)) return false;
-        liteUsers.requireActive(actor);
-        return true;
     }
 
     private boolean hasValidRegisterSecret(HttpServletRequest request) {

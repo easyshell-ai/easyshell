@@ -19,7 +19,7 @@ public class LiteUserAccess {
         }
         return users.findById(userId)
                 .filter(user -> Integer.valueOf(1).equals(user.getStatus()))
-                .orElseThrow(() -> new BusinessException(401, "Active user account required"));
+                .orElseThrow(() -> new BusinessException(403, "Active user account required"));
     }
 
     public User requireActive(Authentication authentication) {

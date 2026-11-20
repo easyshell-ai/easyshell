@@ -3,12 +3,13 @@ package com.easyshell.server.controller;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.vo.HostPermissionQueryVO;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.service.HostPermissionQueryService;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -30,10 +31,9 @@ public class HostPermissionQueryController {
     @GetMapping("/me/execute-targets")
     public R<HostPermissionQueryService.ExecuteTargetsPage> executeTargets(
             @RequestParam(name = "cursor", required = false) String cursor,
-            HttpServletRequest request, Authentication auth, HttpServletResponse response) {
+            HttpServletRequest request, @CurrentUser ActiveUser actor, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long userId) || userId <= 0)
-            throw new BusinessException(403, "Authenticated user required");
+        long userId = actor.id();
         String[] limits = request.getParameterValues("limit");
         if (limits != null && limits.length != 1)
             throw new BusinessException(400, "Invalid pagination");
@@ -49,10 +49,10 @@ public class HostPermissionQueryController {
     }
 
     @PostMapping("/me/query")
-    public R<List<HostPermissionQueryVO>> query(@RequestBody JsonNode body, Authentication auth, HttpServletResponse response) {
+    public R<List<HostPermissionQueryVO>> query(@RequestBody JsonNode body, @CurrentUser ActiveUser actor,
+                                                HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long userId) || userId <= 0)
-            throw new BusinessException(403, "Authenticated user required");
+        long userId = actor.id();
         if (!body.isObject() || body.size() != 1 || !body.has("agentIds") || !body.get("agentIds").isArray()
                 || body.get("agentIds").size() > 100)
             throw new BusinessException(400, "Invalid agentIds");

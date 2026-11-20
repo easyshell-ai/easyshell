@@ -54,11 +54,11 @@ class AgentControllerTest {
         request.setAttribute(JwtAuthenticationFilter.ATTR_BOUND_AGENT_TOKEN, true);
         request.addHeader("X-Agent-Register-Secret", "secret");
         ReflectionTestUtils.setField(controller, "registerSecret", "secret");
-        assertThrows(BusinessException.class, () -> controller.register(new AgentRegisterRequest(), auth, request));
-        assertThrows(BusinessException.class, () -> controller.register(new AgentRegisterRequest(), null, request));
+        assertThrows(BusinessException.class, () -> controller.register(new AgentRegisterRequest(), null, auth, request));
+        assertThrows(BusinessException.class, () -> controller.register(new AgentRegisterRequest(), null, null, request));
         request.removeAttribute(JwtAuthenticationFilter.ATTR_BOUND_AGENT_TOKEN);
         request.addHeader("Authorization", "Bearer expired-token");
-        assertThrows(BusinessException.class, () -> controller.register(new AgentRegisterRequest(), null, request));
+        assertThrows(BusinessException.class, () -> controller.register(new AgentRegisterRequest(), null, null, request));
     }
 
     @Test void agentRegistrationUsesTheActivatedGenerationForTheIssuedToken() {
@@ -73,7 +73,7 @@ class AgentControllerTest {
         request.setAgentId("host");
         request.setHostname("host");
         request.setIp("192.0.2.10");
-        R<AgentRegisterVO> response = controller.register(request, auth, new MockHttpServletRequest());
+        R<AgentRegisterVO> response = controller.register(request, null, auth, new MockHttpServletRequest());
 
         assertEquals("issued-token", response.getData().getAgentToken());
         var authority = ArgumentCaptor.forClass(RegistrationAuthority.class);
@@ -83,7 +83,6 @@ class AgentControllerTest {
 
     @Test void userRegistrationCarriesTheActingAccountIntoTheService() {
         ReflectionTestUtils.setField(controller, "registrationDetection", mock(RegistrationDetectionService.class));
-        ReflectionTestUtils.setField(controller, "liteUsers", mock(LiteUserAccess.class));
         var agent = new com.easyshell.server.model.entity.Agent();
         agent.setId("host");
         when(agentService.register(any(), anyString(), any()))
@@ -97,7 +96,7 @@ class AgentControllerTest {
         request.setHostname("host");
         request.setIp("192.0.2.10");
         request.setReactivate(true);
-        controller.register(request, userAuth, new MockHttpServletRequest());
+        controller.register(request, new ActiveUser(7L, "alice"), userAuth, new MockHttpServletRequest());
 
         var authority = ArgumentCaptor.forClass(RegistrationAuthority.class);
         verify(agentService).register(eq(request), anyString(), authority.capture());

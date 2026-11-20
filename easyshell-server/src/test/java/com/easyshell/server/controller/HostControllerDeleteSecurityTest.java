@@ -1,9 +1,9 @@
 package com.easyshell.server.controller;
 
-import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.*;
+import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -11,12 +11,8 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import java.util.List;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -37,42 +33,52 @@ class HostControllerDeleteSecurityTest {
         org.springframework.test.util.ReflectionTestUtils.setField(controller,"audit",audit);
     }
 
-    private final Authentication auth = UsernamePasswordAuthenticationToken.authenticated(7L, null,
-            List.of(new SimpleGrantedAuthority("ROLE_SUPER_ADMIN")));
+    private final ActiveUser actor = new ActiveUser(7L, "operator");
 
     @Test
-    void bothEndpointsRequireMethodRole() throws Exception {
-        for (var method : List.of(HostController.class.getMethod("deleteHost", String.class, Authentication.class),
-                HostController.class.getMethod("deleteCredential", Long.class, Authentication.class))) {
+    void bothEndpointsRequireMethodRoleAndResolvedUser() throws Exception {
+        for (var method : List.of(HostController.class.getMethod("deleteHost", String.class, ActiveUser.class),
+                HostController.class.getMethod("deleteCredential", Long.class, ActiveUser.class))) {
             assertEquals("hasRole('USER')", method.getAnnotation(PreAuthorize.class).value());
+            assertTrue(java.util.Arrays.stream(method.getParameters())
+                    .anyMatch(parameter -> parameter.isAnnotationPresent(
+                            com.easyshell.server.security.CurrentUser.class)));
         }
     }
 
     @Test
-    void staleTokenDisabledOrMissingUserCannotDelete() {
-        User user = new User();
-        user.setRole("admin");
-        user.setStatus(0);
-        when(users.findById(7L)).thenReturn(Optional.of(user), Optional.of(user), Optional.empty());
-        assertEquals(403, assertThrows(BusinessException.class, () -> controller.deleteHost("a", auth)).getCode());
-        user.setRole("super_admin");
-        user.setStatus(0);
-        assertEquals(403, assertThrows(BusinessException.class, () -> controller.deleteCredential(1L, auth)).getCode());
-        assertEquals(403, assertThrows(BusinessException.class, () -> controller.deleteHost("a", auth)).getCode());
-        assertEquals(401, assertThrows(BusinessException.class, () -> controller.deleteCredential(1L, null)).getCode());
-        verifyNoInteractions(lifecycle, credentials, provision);
-    }
-
-    @Test
-    void activeSuperAdminRetiresIdentityAndKeepsCredentials() {
-        User user = new User();
-        user.setRole("super_admin");
-        user.setUsername("operator");
-        when(users.findById(7L)).thenReturn(Optional.of(user));
-        controller.deleteHost("a", auth);
-        controller.deleteCredential(2L, auth);
+    void controllerNeverReloadsOrChecksTheAccountItself() {
+        controller.deleteHost("a", actor);
+        controller.deleteCredential(2L, actor);
+        verifyNoInteractions(users);
         verify(lifecycle).removeHost("a", 7L, "operator");
         verifyNoInteractions(credentials, identities, agents);
         verify(provision).deleteById(2L);
+    }
+
+    @Test
+    void activeAccountRetiresIdentityAndKeepsCredentials() {
+        Agent agent = new Agent();
+        agent.setId("a");
+        when(lifecycle.removeHost("a", 7L, "operator")).thenReturn(agent);
+        controller.deleteHost("a", actor);
+        controller.deleteCredential(2L, actor);
+        verify(lifecycle).removeHost("a", 7L, "operator");
+        verifyNoInteractions(credentials, identities, agents);
+        verify(provision).deleteById(2L);
+    }
+
+    @Test
+    void disabledAndAnonymousAccountsAreRejectedBeforeTheController() {
+        User disabled = new User();
+        disabled.setId(7L);
+        disabled.setStatus(0);
+        when(users.findById(7L)).thenReturn(java.util.Optional.of(disabled));
+        var access = new com.easyshell.server.security.LiteUserAccess(users);
+        assertEquals(403, assertThrows(com.easyshell.server.common.exception.BusinessException.class,
+                () -> access.requireActive(7L)).getCode());
+        assertEquals(401, assertThrows(com.easyshell.server.common.exception.BusinessException.class,
+                () -> access.requireActive((Long) null)).getCode());
+        verifyNoInteractions(lifecycle, provision);
     }
 }

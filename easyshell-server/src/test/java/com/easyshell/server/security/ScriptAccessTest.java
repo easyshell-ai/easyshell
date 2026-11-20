@@ -33,16 +33,20 @@ class ScriptAccessTest {
         script.setCreatedBy(2L); user.setRole("admin");
         assertThat(access.requireRead(1L, 7L)).isSameAs(script);
         user.setStatus(0);
-        assertNotFound(() -> access.requireRead(1L, 7L));
-        assertNotFound(() -> access.requireReadForSnapshot(1L, 7L));
-        assertNotFound(() -> access.requireRead(null, 7L));
+        assertStatus(403, () -> access.requireRead(1L, 7L));
+        assertStatus(403, () -> access.requireReadForSnapshot(1L, 7L));
+        assertStatus(401, () -> access.requireRead(null, 7L));
         user.setStatus(1);
         when(scripts.findById(8L)).thenReturn(Optional.empty());
         assertNotFound(() -> access.requireRead(1L, 8L));
     }
 
     private static void assertNotFound(Runnable action) {
+        assertStatus(404, action);
+    }
+
+    private static void assertStatus(int status, Runnable action) {
         assertThatThrownBy(action::run).isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(404));
+                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(status));
     }
 }

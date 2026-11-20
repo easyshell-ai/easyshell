@@ -2,12 +2,10 @@ package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Script;
+import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.ScriptService;
 import org.junit.jupiter.api.Test;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import java.util.List;
 import java.util.Optional;
@@ -23,12 +21,13 @@ class ScriptControllerTest {
     private final ScriptController controller = new ScriptController(service, scripts,
             mock(AuditLogService.class), new com.easyshell.server.security.ScriptAccess(scripts, users));
 
-    private Authentication auth(long userId, String role) {
+    private ActiveUser user(long userId) {
         var user = new com.easyshell.server.model.entity.User();
         user.setId(userId);
-        user.setRole(role.substring(5).toLowerCase());
+        user.setUsername("user-" + userId);
+        user.setStatus(1);
         lenient().when(users.findById(userId)).thenReturn(Optional.of(user));
-        return new UsernamePasswordAuthenticationToken(userId, "", List.of(new SimpleGrantedAuthority(role)));
+        return new ActiveUser(userId, "user-" + userId);
     }
 
     private Script script(long id, Long owner, Boolean isPublic) {
@@ -48,7 +47,7 @@ class ScriptControllerTest {
         when(scripts.findAllSummaries()).thenReturn(summaries);
         when(scripts.findTemplateSummaries()).thenReturn(summaries);
         when(scripts.findUserSummaries()).thenReturn(summaries);
-        Authentication user = auth(1, "ROLE_USER");
+        ActiveUser user = user(1);
 
         assertThat(controller.list(user).getData()).containsExactlyElementsOf(summaries);
         assertThat(controller.templates(user).getData()).containsExactlyElementsOf(summaries);
@@ -61,27 +60,14 @@ class ScriptControllerTest {
         Script publicScript = script(2, 1L, true);
         when(scripts.findById(1L)).thenReturn(Optional.of(privateScript));
         when(scripts.findById(2L)).thenReturn(Optional.of(publicScript));
-        Authentication other = auth(2, "ROLE_USER");
+        ActiveUser other = user(2);
 
         assertThat(controller.detail(1L,other).getData()).isSameAs(privateScript);
         assertThat(controller.getScriptParameters(1L,other).getData()).contains("secret");
-        assertThat(controller.detail(1L, auth(1, "ROLE_USER")).getData()).isSameAs(privateScript);
-        assertThat(controller.detail(1L, auth(2, "ROLE_ADMIN")).getData()).isSameAs(privateScript);
+        assertThat(controller.detail(1L, user(1)).getData()).isSameAs(privateScript);
+        assertThat(controller.detail(1L, user(2)).getData()).isSameAs(privateScript);
         assertThat(controller.detail(2L, other).getData()).isSameAs(publicScript);
         assertThat(controller.getScriptParameters(2L, other).getData()).contains("secret");
     }
 
-    @Test
-    void missingOrInvalidIdentityFailsClosedBeforeQuery() {
-        Authentication invalid = new UsernamePasswordAuthenticationToken("anonymous", "", List.of());
-        Authentication unauthenticated = new UsernamePasswordAuthenticationToken(1L, "");
-        for (Authentication identity : new Authentication[]{null, invalid, unauthenticated}) {
-            assertThatThrownBy(() -> controller.list(identity)).isInstanceOf(BusinessException.class);
-            assertThatThrownBy(() -> controller.templates(identity)).isInstanceOf(BusinessException.class);
-            assertThatThrownBy(() -> controller.userScripts(identity)).isInstanceOf(BusinessException.class);
-            assertThatThrownBy(() -> controller.detail(1L, identity)).isInstanceOf(BusinessException.class);
-            assertThatThrownBy(() -> controller.getScriptParameters(1L, identity)).isInstanceOf(BusinessException.class);
-        }
-        verifyNoInteractions(service);
-    }
 }

@@ -33,13 +33,16 @@ class WorkflowDraftApplicationServiceTest {
         user.setId(7L);
         user.setUsername("actual-name");
         when(users.requireActive(7L)).thenReturn(user);
-        var authentication = application.requireGlobalContext(context);
+        var actor = application.requireGlobalContext(context);
+        var authentication = actor.authentication();
         assertThat(authentication.getPrincipal()).isEqualTo(7L);
         assertThat(authentication.getCredentials()).isEqualTo("actual-name");
         assertThat(authentication.getAuthorities()).isEmpty();
         assertThat(authentication.isAuthenticated()).isTrue();
+        assertThat(actor.user().id()).isEqualTo(7L);
+        assertThat(actor.user().username()).isEqualTo("actual-name");
         verify(sessions).requireRunnable("stored-session", 7L);
-        verify(access).requireUser(authentication);
+        verifyNoInteractions(access);
     }
 
     @Test

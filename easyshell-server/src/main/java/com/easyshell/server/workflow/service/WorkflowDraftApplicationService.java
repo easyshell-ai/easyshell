@@ -48,8 +48,9 @@ public class WorkflowDraftApplicationService {
     public enum Status { SUCCEEDED, INVALID, CONFLICT, NOT_FOUND, FORBIDDEN, FAILED }
     public record ResourceRef(String type, String id, String versionId) { }
     public record Result(Status status, String code, ResourceRef resourceRef, JsonNode data) { }
+    public record GlobalActor(Authentication authentication, com.easyshell.server.security.ActiveUser user) { }
 
-    public Authentication requireGlobalContext(AiToolContext context) {
+    public GlobalActor requireGlobalContext(AiToolContext context) {
         if (context == null || !(context.scope() instanceof AiToolContext.Global)) {
             throw new BusinessException(403, "WORKFLOW_GLOBAL_DIRECT_CHAT_REQUIRED");
         }
@@ -57,14 +58,14 @@ public class WorkflowDraftApplicationService {
         // Re-reads persisted binding, DIRECT/team/archive state and active account on every invocation.
         sessions.requireRunnable(context.sessionId(), context.userId());
         Authentication auth = new UsernamePasswordAuthenticationToken(user.getId(), user.getUsername(), List.of());
-        access.requireUser(auth);
-        return auth;
+        return new GlobalActor(auth, new com.easyshell.server.security.ActiveUser(user.getId(), user.getUsername()));
     }
 
     public Result create(AiToolContext context, WorkflowCreateRequest metadata, JsonNode definition,
                          String changelog) {
         return transactions.execute(tx -> {
-            Authentication auth = requireGlobalContext(context);
+            GlobalActor actor = requireGlobalContext(context);
+            Authentication auth = actor.authentication();
             if (metadata == null || !validator.validate(metadata).isEmpty()) throw invalid();
             requireChangelog(changelog);
             var workflow = definitions.create(metadata, context.userId(), auth, context.sourceIp());
@@ -81,9 +82,9 @@ public class WorkflowDraftApplicationService {
     }
 
     public Result read(AiToolContext context, Long workflowId, Long versionId) {
-        Authentication auth = requireGlobalContext(context);
+        GlobalActor actor = requireGlobalContext(context);
         requireId(workflowId);
-        access.requireWorkflowOwner(workflowId, auth);
+        access.requireWorkflowOwner(workflowId, actor.user());
         if (versionId != null) requireId(versionId);
         Object data = versionId == null ? definitions.detail(workflowId)
                 : definitions.versionDefinition(workflowId, versionId);
@@ -99,9 +100,10 @@ public class WorkflowDraftApplicationService {
     public Result save(AiToolContext context, Long workflowId, JsonNode definition, String changelog,
                        Boolean expectedAbsent, Long draftId, Integer baseVersion, String definitionSha256) {
         return transactions.execute(tx -> {
-            Authentication auth = requireGlobalContext(context);
+            GlobalActor actor = requireGlobalContext(context);
+            Authentication auth = actor.authentication();
             requireId(workflowId);
-            access.requireWorkflowOwner(workflowId, auth);
+            access.requireWorkflowOwner(workflowId, actor.user());
             requireChangelog(changelog);
             if (baseVersion == null || baseVersion < 0 || expectedAbsent == null) throw invalid();
             if (expectedAbsent) {

@@ -11,7 +11,11 @@ import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.entity.Job;
+import com.easyshell.server.model.entity.User;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUserArgumentResolver;
+import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.model.vo.TaskDetailVO;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
@@ -93,6 +97,18 @@ class TaskControllerTest {
 
     private TaskController controller;
 
+    private ActiveUser user(Long userId) {
+        return new ActiveUser(userId, "user-" + userId);
+    }
+
+    private User activeUser(Long userId) {
+        User user = new User();
+        user.setId(userId);
+        user.setUsername("user-" + userId);
+        user.setStatus(1);
+        return user;
+    }
+
     private Authentication auth(Long userId, String role) {
         Authentication auth = mock(Authentication.class);
         // lenient：admin 路径不读 principal；create 路径不读 authorities
@@ -109,8 +125,14 @@ class TaskControllerTest {
     void setUp() {
         controller = new TaskController(taskService, auditLogService, riskEngine,
                 scriptAccess, nodeRunRepository, taskAccessQueries);
-        controller.setLiteUsers(liteUsers);
-        lenient().when(taskAccessQueries.currentRole(42L)).thenReturn("operator");
+        lenient().when(liteUsers.requireActive(42L)).thenReturn(activeUser(42L));
+    }
+
+    private org.springframework.test.web.servlet.MockMvc mvc() {
+        return MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .setCustomArgumentResolvers(new CurrentUserArgumentResolver(liteUsers))
+                .build();
     }
 
     private Task taskOwnedBy(Long userId) {
@@ -125,8 +147,8 @@ class TaskControllerTest {
     void collectionReadsDelegateToDatabaseAuthorization() {
         Authentication actor = auth(42L, "admin");
         when(taskAccessQueries.page(42L, 1, 2, 10)).thenReturn(org.springframework.data.domain.Page.empty());
-        controller.page(1, 2, 10, actor);
-        controller.agentJobs("agent-1", actor);
+        controller.page(1, 2, 10, user(42L));
+        controller.agentJobs("agent-1", user(42L));
         verify(taskAccessQueries).page(42L, 1, 2, 10);
         verify(taskAccessQueries).agentJobs(42L, "agent-1");
     }
@@ -135,7 +157,7 @@ class TaskControllerTest {
     void detailAllowsAnotherAccountWithoutRoleOrCurrentHostGenerationChecks() {
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(taskOwnedBy(99L)).jobs(List.of()).build());
-        assertThat(controller.detail("task_x", auth(42L, "viewer")).getData().getTask().getCreatedBy()).isEqualTo(99L);
+        assertThat(controller.detail("task_x", user(42L)).getData().getTask().getCreatedBy()).isEqualTo(99L);
     }
 
     @Test
@@ -144,7 +166,7 @@ class TaskControllerTest {
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(taskOwnedBy(99L)).jobs(List.of()).build());
 
-        assertThat(controller.detail("task_x", auth(42L, "operator")).getData().getTask().getCreatedBy()).isEqualTo(99L);
+        assertThat(controller.detail("task_x", user(42L)).getData().getTask().getCreatedBy()).isEqualTo(99L);
     }
 
     @ParameterizedTest
@@ -157,8 +179,7 @@ class TaskControllerTest {
         job.setAgentId("agent-1");
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(task).jobs(List.of(job)).build());
-        var mvc = MockMvcBuilders.standaloneSetup(controller)
-                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        var mvc = mvc();
         for (String path : List.of("/api/v1/task/task_x")) {
             var response = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path)
                             .principal(auth))
@@ -176,7 +197,7 @@ class TaskControllerTest {
         task.setTargetAgentIds("[\"agent-1\"]");
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(task).jobs(List.of()).build());
-        assertThat(controller.detail("task_x", auth(42L, "operator")).getData().getJobs()).isEmpty();
+        assertThat(controller.detail("task_x", user(42L)).getData().getJobs()).isEmpty();
     }
 
     @Test
@@ -185,7 +206,7 @@ class TaskControllerTest {
         task.setTotalCount(2);
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(task).jobs(List.of()).build());
-        assertThat(controller.detail("task_x", auth(42L, "operator")).getData().getTask()).isSameAs(task);
+        assertThat(controller.detail("task_x", user(42L)).getData().getTask()).isSameAs(task);
     }
 
     @Test
@@ -198,7 +219,7 @@ class TaskControllerTest {
         request.setScriptContent("rm -rf /tmp/x");
         request.setAgentIds(List.of("ag_1"));
 
-        R<?> result = controller.create(request, auth(42L, "operator"), new MockHttpServletRequest());
+        R<?> result = controller.create(request, user(42L), new MockHttpServletRequest());
 
         assertThat(result.getCode()).isEqualTo(449);
         verify(taskService, never()).createAndDispatch(any(), any());
@@ -218,9 +239,7 @@ class TaskControllerTest {
     }
 
     private String postCreate(TaskCreateRequest request) throws Exception {
-        return MockMvcBuilders.standaloneSetup(controller)
-                .setControllerAdvice(new GlobalExceptionHandler())
-                .build()
+        return mvc()
                 .perform(post("/api/v1/task")
                         .principal(auth(42L, "operator"))
                         .contentType(MediaType.APPLICATION_JSON)
@@ -360,7 +379,7 @@ class TaskControllerTest {
         TaskCreateRequest request = requestWithScript("echo forged");
         request.setScriptId(101L);
         when(scriptAccess.requireRead(42L, 101L)).thenReturn(new Script());
-        assertThatThrownBy(() -> controller.create(request, auth(42L, "operator"), mock(jakarta.servlet.http.HttpServletRequest.class)))
+        assertThatThrownBy(() -> controller.create(request, user(42L), mock(jakarta.servlet.http.HttpServletRequest.class)))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(400));
         verify(riskEngine, never()).assessScript(any());
@@ -371,7 +390,7 @@ class TaskControllerTest {
     void missingParametersAreRejectedBeforePreRenderingClearsThem() {
         TaskCreateRequest request = requestWithScript("echo {{A}} {{B}}");
         request.setParameters(Map.of("A", "one"));
-        assertThatThrownBy(() -> controller.create(request, auth(42L, "viewer"), new MockHttpServletRequest()))
+        assertThatThrownBy(() -> controller.create(request, user(42L), new MockHttpServletRequest()))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(400));
         verify(taskService, never()).createAndDispatch(any(), any());
@@ -385,7 +404,7 @@ class TaskControllerTest {
         request.setParameters(Map.of("TOKEN", "secret"));
         when(taskService.submitForConfirmation(eq(request), eq(42L), eq("manual"), any()))
                 .thenThrow(new BusinessException(404, "Script not found"));
-        assertThatThrownBy(() -> controller.submitForApproval(request, auth(42L, "operator"), mock(jakarta.servlet.http.HttpServletRequest.class)))
+        assertThatThrownBy(() -> controller.submitForApproval(request, user(42L), mock(jakarta.servlet.http.HttpServletRequest.class)))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(404));
         verify(riskEngine, never()).assessScript(any());
@@ -418,7 +437,7 @@ class TaskControllerTest {
         BusinessException failure = new BusinessException(400, "Invalid task");
         when(taskService.createAndDispatch(any(), eq(42L))).thenThrow(failure);
 
-        assertThatThrownBy(() -> controller.create(requestWithScript(script), auth(42L, "operator"),
+        assertThatThrownBy(() -> controller.create(requestWithScript(script), user(42L),
                 new MockHttpServletRequest())).isSameAs(failure);
     }
 
@@ -449,7 +468,7 @@ class TaskControllerTest {
         request.setScriptContent("echo hi");
         request.setAgentIds(List.of("ag_1"));
 
-        R<?> result = controller.create(request, auth(42L, "operator"), new MockHttpServletRequest());
+        R<?> result = controller.create(request, user(42L), new MockHttpServletRequest());
 
         assertThat(result.getCode()).isEqualTo(200);
         verify(taskService).createAndDispatch(any(), eq(42L));

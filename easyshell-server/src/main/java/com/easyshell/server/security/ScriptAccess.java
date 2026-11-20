@@ -16,12 +16,12 @@ public class ScriptAccess {
     private final UserRepository users;
 
     public User requireActiveUser(Long userId) {
-        if (userId == null) {
-            throw notFound();
+        if (userId == null || userId <= 0) {
+            throw new BusinessException(401, "Authentication required");
         }
         return users.findById(userId)
                 .filter(user -> Integer.valueOf(1).equals(user.getStatus()))
-                .orElseThrow(ScriptAccess::notFound);
+                .orElseThrow(() -> new BusinessException(403, "Active user account required"));
     }
 
     public boolean canRead(User user, Script script) {

@@ -1,13 +1,11 @@
 package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.repository.UserRepository;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
 import com.easyshell.server.service.HostProvisionService;
 import com.easyshell.server.service.HostLifecycleService;
 import com.easyshell.server.service.HostAclService;
-import org.springframework.security.core.Authentication;
 
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.entity.Agent;
@@ -20,6 +18,8 @@ import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.TagService;
 import com.easyshell.server.service.DashboardStatisticsService;
 import com.easyshell.server.model.vo.TagVO;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -40,20 +40,19 @@ public class HostController {
     private final HostProvisionService hostProvisionService;
     private final HostLifecycleService hostLifecycleService;
     private final HostAclService hostAclService;
-    private final UserRepository users;
     private final DashboardStatisticsService dashboardStatistics;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.AuditLogService audit;
 
 
     @GetMapping("/list")
-    public R<List<Agent>> list(Authentication authentication) {
-        return R.ok(visibleAgents(principal(authentication)));
+    public R<List<Agent>> list(@CurrentUser ActiveUser actor) {
+        return R.ok(visibleAgents(actor.id()));
     }
 
     @GetMapping("/{agentId}")
-    public R<Agent> detail(@PathVariable String agentId, Authentication authentication) {
-        requireView(principal(authentication), agentId);
+    public R<Agent> detail(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
+        requireView(actor.id(), agentId);
         return agentService.findById(agentId)
                 .map(R::ok)
                 .orElse(R.fail(404, "Agent not found"));
@@ -63,12 +62,8 @@ public class HostController {
     @DeleteMapping("/{agentId}")
     @PreAuthorize("hasRole('USER')")
     @Transactional
-    public R<Void> deleteHost(@PathVariable String agentId, Authentication authentication) {
-        Long actorId = principal(authentication);
-        var user = users.findById(actorId).orElse(null);
-        if (user == null || !Integer.valueOf(1).equals(user.getStatus()))
-            throw new BusinessException(403, "Active user required");
-        hostLifecycleService.removeHost(agentId, actorId, user.getUsername());
+    public R<Void> deleteHost(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
+        hostLifecycleService.removeHost(agentId, actor.id(), actor.username());
         // Credentials are deliberately retained: IP is not proof of host identity.
         return R.ok();
     }
@@ -80,26 +75,23 @@ public class HostController {
     @DeleteMapping("/credential/{id}")
     @PreAuthorize("hasRole('USER')")
     @Transactional
-    public R<Void> deleteCredential(@PathVariable Long id, Authentication authentication) {
-        var user = users.findById(principal(authentication)).orElse(null);
-        if (user == null || !Integer.valueOf(1).equals(user.getStatus()))
-            throw new BusinessException(403, "Active user required");
+    public R<Void> deleteCredential(@PathVariable Long id, @CurrentUser ActiveUser actor) {
         hostProvisionService.deleteById(id);
-        audit.logSync(user.getId(), user.getUsername(), "DELETE_HOST_CREDENTIAL", "host_credential", String.valueOf(id),
+        audit.logSync(actor.id(), actor.username(), "DELETE_HOST_CREDENTIAL", "host_credential", String.valueOf(id),
                 null, null, "success");
         return R.ok();
     }
     @GetMapping("/{agentId}/tags")
-    public R<List<TagVO>> agentTags(@PathVariable String agentId, Authentication authentication) {
-        requireView(principal(authentication), agentId);
+    public R<List<TagVO>> agentTags(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
+        requireView(actor.id(), agentId);
         return R.ok(tagService.getAgentTags(agentId));
     }
 
     @GetMapping("/{agentId}/metrics")
     public R<List<MetricSnapshot>> getMetrics(
             @PathVariable String agentId,
-            @RequestParam(defaultValue = "1h") String range, Authentication authentication) {
-        requireView(principal(authentication), agentId);
+            @RequestParam(defaultValue = "1h") String range, @CurrentUser ActiveUser actor) {
+        requireView(actor.id(), agentId);
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime start = switch (range) {
             case "6h" -> now.minusHours(6);
@@ -113,8 +105,8 @@ public class HostController {
 
     @GetMapping("/dashboard/stats")
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
-    public R<DashboardStatsVO> dashboardStats(Authentication authentication) {
-        Long actor = principal(authentication);
+    public R<DashboardStatsVO> dashboardStats(@CurrentUser ActiveUser actor) {
+        Long actorId = actor.id();
         Object[] aggregate = agentRepository.dashboardAggregate();
         long total = number(aggregate[0]);
         long online = number(aggregate[1]);
@@ -126,7 +118,7 @@ public class HostController {
         long highMem = number(aggregate[7]);
         long highDisk = number(aggregate[8]);
 
-        List<Agent> onlineAgents = visibleAgents(actor).stream()
+        List<Agent> onlineAgents = visibleAgents(actorId).stream()
                 .filter(a -> Integer.valueOf(1).equals(a.getStatus()))
                 .sorted(java.util.Comparator.comparing(Agent::getLastHeartbeat,
                         java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder())))
@@ -169,16 +161,8 @@ public class HostController {
                 .recentTasks(null)
                 .onlineAgentDetails(onlineAgentDetails)
                 .build();
-        dashboardStatistics.populate(actor, stats);
+        dashboardStatistics.populate(actorId, stats);
         return R.ok(stats);
-    }
-
-    private Long principal(Authentication authentication) {
-        if (authentication == null || !authentication.isAuthenticated()
-                || !(authentication.getPrincipal() instanceof Long userId)) {
-            throw new BusinessException(401, "Authentication required");
-        }
-        return userId;
     }
 
     private void requireView(Long userId, String agentId) {

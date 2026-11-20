@@ -6,10 +6,9 @@ import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.repository.WorkflowRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
-import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.AuditLogService;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 
 /** Global business access. Execution evidence is checked at execution, never when reading history. */
@@ -19,8 +18,6 @@ public class WorkflowAccess {
     private final WorkflowRepository workflows;
     private final WorkflowRunRepository runs;
     @Autowired
-    private LiteUserAccess users;
-    @Autowired
     private com.easyshell.server.workflow.service.WorkflowDispatchApprovalAccessService dispatchApprovals;
 
     public WorkflowAccess(WorkflowRepository workflows, WorkflowRunRepository runs, AuditLogService audit) {
@@ -28,54 +25,46 @@ public class WorkflowAccess {
         this.runs = runs;
     }
 
-    public Long requireUser(Authentication auth) {
-        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long id)) {
-            throw new BusinessException(403, "WORKFLOW_FORBIDDEN: 需要有效用户账号");
-        }
-        users.requireActive(id);
-        return id;
-    }
-
-    // Keep the existing entry points while callers migrate; names do not imply ownership checks.
-    public Workflow requireWorkflowOwner(Long id, Authentication auth) {
-        requireUser(auth);
+    // Identity is resolved once by @CurrentUser; these methods only enforce resource access.
+    public Workflow requireWorkflowOwner(Long id, ActiveUser user) {
+        requireIdentity(user);
         return workflows.findById(id).orElseThrow(() -> new BusinessException(404, "WORKFLOW_NOT_FOUND"));
     }
 
-    public WorkflowRun requireRunAccess(String id, Authentication auth) {
-        return requireRunControl(id, auth);
+    public WorkflowRun requireRunAccess(String id, ActiveUser user) {
+        return requireRunControl(id, user);
     }
 
-    public WorkflowRun requireRunControl(String id, Authentication auth) {
-        requireUser(auth);
+    public WorkflowRun requireRunControl(String id, ActiveUser user) {
+        requireIdentity(user);
         return runs.findById(id).orElseThrow(() -> new BusinessException(404, "RUN_NOT_FOUND"));
     }
 
-    public void requireApprovalAdmin(Authentication auth) {
-        requireUser(auth);
+    public void requireApprovalAdmin(ActiveUser user) {
+        requireIdentity(user);
     }
 
-    public void requireApprovalAdmin(Authentication auth, WorkflowApproval approval) {
-        Long actor = requireUser(auth);
+    public void requireApprovalAdmin(ActiveUser user, WorkflowApproval approval) {
+        Long actor = requireIdentity(user);
         if (approval == null) throw new BusinessException(404, "APPROVAL_NOT_FOUND");
         // A script confirmation is the execution account's exact intent, not a global approval grant.
         if ("script-exec".equals(approval.getNodeType())) {
-            WorkflowRun run = requireRunControl(approval.getRunId(), auth);
+            WorkflowRun run = requireRunControl(approval.getRunId(), user);
             if (!actor.equals(run.getStartedBy())) {
                 throw new BusinessException(403, "WORKFLOW_CONFIRMATION_ACCOUNT_MISMATCH");
             }
         }
     }
 
-    public boolean canControlApproval(Authentication auth, WorkflowApproval approval) {
-        Long actor = requireUser(auth);
+    public boolean canControlApproval(ActiveUser user, WorkflowApproval approval) {
+        Long actor = requireIdentity(user);
         if (approval == null) return false;
         return !"script-exec".equals(approval.getNodeType()) || runs.findById(approval.getRunId())
                 .map(run -> actor.equals(run.getStartedBy())).orElse(false);
     }
 
-    public boolean canViewApproval(Authentication auth, WorkflowApproval approval) {
-        requireUser(auth);
+    public boolean canViewApproval(ActiveUser user, WorkflowApproval approval) {
+        requireIdentity(user);
         return approval != null;
     }
 
@@ -87,14 +76,14 @@ public class WorkflowAccess {
     }
 
     /** Advisory response metadata only; POST and dispatch retain their authoritative checks. */
-    public ApprovalCapabilities approvalCapabilities(Authentication auth, WorkflowApproval approval) {
-        return approvalCapabilities(auth, approval, null);
+    public ApprovalCapabilities approvalCapabilities(ActiveUser user, WorkflowApproval approval) {
+        return approvalCapabilities(user, approval, null);
     }
 
-    public ApprovalCapabilities approvalCapabilities(Authentication auth, WorkflowApproval approval,
+    public ApprovalCapabilities approvalCapabilities(ActiveUser user, WorkflowApproval approval,
                                                      java.util.Map<String, WorkflowRun> preloadedRuns) {
         try {
-            Long actor = requireUser(auth);
+            Long actor = requireIdentity(user);
             if (approval == null) return ApprovalCapabilities.unavailable("APPROVAL_DATA_UNAVAILABLE");
             if (!"pending".equals(approval.getStatus()))
                 return ApprovalCapabilities.unavailable("APPROVAL_NOT_PENDING");
@@ -121,7 +110,14 @@ public class WorkflowAccess {
         }
     }
 
-    public void requireApprovalContentAccess(Authentication auth, WorkflowApproval approval) {
-        requireApprovalAdmin(auth, approval);
+    public void requireApprovalContentAccess(ActiveUser user, WorkflowApproval approval) {
+        requireApprovalAdmin(user, approval);
+    }
+
+    private static Long requireIdentity(ActiveUser user) {
+        if (user == null || user.id() == null || user.id() <= 0) {
+            throw new BusinessException(401, "User authentication required");
+        }
+        return user.id();
     }
 }

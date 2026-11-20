@@ -1,6 +1,7 @@
 package com.easyshell.server.controller;
 
-import com.easyshell.server.security.AuditUsers;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.security.ScriptAccess;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
@@ -13,7 +14,6 @@ import com.easyshell.server.service.ScriptService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -32,11 +32,11 @@ public class ScriptController {
 
     @PostMapping
     @org.springframework.transaction.annotation.Transactional
-    public R<Script> create(@Valid @RequestBody ScriptRequest request, Authentication auth,
+    public R<Script> create(@Valid @RequestBody ScriptRequest request, @CurrentUser ActiveUser actor,
                             HttpServletRequest httpRequest) {
-        Long userId = scriptAccess.requireActiveUser(requireReadIdentity(auth)).getId();
+        Long userId = actor.id();
         Script script = scriptService.create(request, userId);
-        auditLogService.logSync(userId, AuditUsers.name(auth), "CREATE_SCRIPT", "script",
+        auditLogService.logSync(userId, actor.username(), "CREATE_SCRIPT", "script",
                 String.valueOf(script.getId()), request.getName(), httpRequest.getRemoteAddr(), "success");
         return R.ok(script);
     }
@@ -44,51 +44,47 @@ public class ScriptController {
     @PutMapping("/{id}")
     @org.springframework.transaction.annotation.Transactional
     public R<Script> update(@PathVariable Long id, @Valid @RequestBody ScriptRequest request,
-                            Authentication auth, HttpServletRequest httpRequest) {
-        Long userId = (Long) auth.getPrincipal();
-        Script existing = scriptService.findById(id)
+                            @CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {
+        Long userId = actor.id();
+        scriptService.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "Script not found"));
-        requireManagePermission(auth, existing);
         Script script = scriptService.update(id, request);
-        auditLogService.logSync(userId, AuditUsers.name(auth), "UPDATE_SCRIPT", "script",
+        auditLogService.logSync(userId, actor.username(), "UPDATE_SCRIPT", "script",
                 String.valueOf(id), request.getName(), httpRequest.getRemoteAddr(), "success");
         return R.ok(script);
     }
 
     @DeleteMapping("/{id}")
     @org.springframework.transaction.annotation.Transactional
-    public R<Void> delete(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
-        Long userId = (Long) auth.getPrincipal();
-        Script existing = scriptService.findById(id)
+    public R<Void> delete(@PathVariable Long id, @CurrentUser ActiveUser actor,
+                          HttpServletRequest httpRequest) {
+        Long userId = actor.id();
+        scriptService.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "Script not found"));
-        requireManagePermission(auth, existing);
         scriptService.delete(id);
-        auditLogService.logSync(userId, AuditUsers.name(auth), "DELETE_SCRIPT", "script",
+        auditLogService.logSync(userId, actor.username(), "DELETE_SCRIPT", "script",
                 String.valueOf(id), null, httpRequest.getRemoteAddr(), "success");
         return R.ok();
     }
 
     @GetMapping("/{id}")
-    public R<Script> detail(@PathVariable Long id, Authentication auth) {
-        Long userId = requireReadIdentity(auth);
+    public R<Script> detail(@PathVariable Long id, @CurrentUser ActiveUser actor) {
+        Long userId = actor.id();
         return R.ok(scriptAccess.requireRead(userId, id));
     }
 
     @GetMapping("/list")
-    public R<List<ScriptSummaryVO>> list(Authentication auth) {
-        scriptAccess.requireActiveUser(requireReadIdentity(auth));
+    public R<List<ScriptSummaryVO>> list(@CurrentUser ActiveUser actor) {
         return R.ok(scriptRepository.findAllSummaries());
     }
 
     @GetMapping("/templates")
-    public R<List<ScriptSummaryVO>> templates(Authentication auth) {
-        scriptAccess.requireActiveUser(requireReadIdentity(auth));
+    public R<List<ScriptSummaryVO>> templates(@CurrentUser ActiveUser actor) {
         return R.ok(scriptRepository.findTemplateSummaries());
     }
 
     @GetMapping("/user-scripts")
-    public R<List<ScriptSummaryVO>> userScripts(Authentication auth) {
-        scriptAccess.requireActiveUser(requireReadIdentity(auth));
+    public R<List<ScriptSummaryVO>> userScripts(@CurrentUser ActiveUser actor) {
         return R.ok(scriptRepository.findUserSummaries());
     }
 
@@ -102,23 +98,9 @@ public class ScriptController {
     }
 
     @GetMapping("/{id}/parameters")
-    public R<Set<String>> getScriptParameters(@PathVariable Long id, Authentication auth) {
-        Long userId = requireReadIdentity(auth);
+    public R<Set<String>> getScriptParameters(@PathVariable Long id, @CurrentUser ActiveUser actor) {
+        Long userId = actor.id();
         return R.ok(ScriptParameterUtils.extractParameters(scriptAccess.requireRead(userId, id).getContent()));
     }
 
-    private Long requireReadIdentity(Authentication auth) {
-        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long userId)) {
-            throw new BusinessException(401, "Authentication required");
-        }
-        return userId;
-    }
-
-    /**
-     * Horizontal privilege control: a script may only be modified by its creator or a super admin.
-     */
-    // Lite 版所有有效用户可管理脚本；这里只校验账号仍然有效。
-    private void requireManagePermission(Authentication auth, Script script) {
-        scriptAccess.requireActiveUser(requireReadIdentity(auth));
-    }
 }
