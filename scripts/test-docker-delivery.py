@@ -116,10 +116,23 @@ class DeliveryTests(unittest.TestCase):
         for row in rows.values():
             self.assertTrue((ROOT / row["context"]).is_dir())
             self.assertTrue((ROOT / row["dockerfile"]).is_file())
-        build = next(s["with"] for s in job["steps"] if s.get("name") == "Build and push")
+        build = next(s["with"] for s in job["steps"] if s.get("name") == "Build image archive for scanning")
         self.assertEqual(build["context"], "${{ matrix.context }}")
         self.assertEqual(build["file"], "${{ matrix.dockerfile }}")
         self.assertEqual(build["platforms"], "${{ matrix.platforms }}")
+        self.assertFalse(build["push"])
+        self.assertIn("type=oci", build["outputs"])
+        # The scanned archive is rebuilt for publishing, then the registry
+        # digest must match the digest recorded by the scan/SBOM evidence.
+        push = next(s for s in job["steps"] if s.get("name") == "Push image")
+        self.assertTrue(push["with"]["push"])
+        self.assertIs(push["with"]["oci-mediatypes"], True)
+        self.assertIs(push["with"]["provenance"], False)
+        self.assertIs(push["with"]["sbom"], False)
+        verify = next(s for s in job["steps"] if s.get("name") == "Verify published image digest")
+        self.assertIn("scripts/image-security-evidence.py", verify["run"])
+        self.assertIn("$PUSHED_DIGEST", verify["run"])
+        self.assertIn("steps.push.outputs.digest", verify["env"]["PUSHED_DIGEST"])
         # Local path context ensures the Dockerfile is not interpreted relative to worker/ twice.
         meta = next(s["with"] for s in job["steps"] if s.get("id") == "meta")
         self.assertIn("${{ matrix.component }}", meta["images"])

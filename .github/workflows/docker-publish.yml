@@ -168,6 +168,9 @@ jobs:
           set -euo pipefail
           python3 -B scripts/verify-lite-sandbox-compose.py
           python3 -B scripts/test-docker-delivery.py
+          python3 -B scripts/test-security-workflows.py
+          python3 -B scripts/test-image-security-evidence.py
+          python3 -B scripts/test-agent-reachability-report.py
           bash -n scripts/upgrade.sh scripts/backup.sh scripts/backup-common.sh scripts/test-docker-upgrade.sh
           bash scripts/test-docker-upgrade.sh
 
@@ -197,6 +200,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set reproducible build timestamp
+        id: build-timestamp
+        run: echo "source-date-epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
@@ -231,6 +238,7 @@ jobs:
             type=raw,value=${{ github.event.inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
 
       - name: Build image archive for scanning
+        id: build-archive
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: ${{ matrix.context }}
@@ -242,8 +250,16 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+          # The first build is scanned and given an SBOM. The publish build
+          # reuses the same inputs and cache, and the post-push step fails if
+          # the registry digest differs from this build's digest.
+          # Generator attestations would add another index entry and make the
+          # published digest differ from the scanned artifact digest.
+          provenance: false
+          sbom: false
           build-args: |
             VERSION=${{ github.event.inputs.tag || github.ref_name }}
+            SOURCE_DATE_EPOCH=${{ steps.build-timestamp.outputs.source-date-epoch }}
 
       - name: Install Trivy
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
@@ -252,9 +268,39 @@ jobs:
 
       - name: Scan image before publishing
         run: |
-          trivy image --input "$RUNNER_TEMP/easyshell-${{ matrix.component }}.tar"             --platform linux/amd64 --severity CRITICAL,HIGH --ignore-unfixed             --exit-code 1 --ignorefile .trivyignore
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-evidence"
+          trivy image \
+            --input "$RUNNER_TEMP/easyshell-${{ matrix.component }}.tar" \
+            --platform linux/amd64 \
+            --scanners vuln \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --exit-code 1 \
+            --ignorefile .trivyignore \
+            --format json \
+            --output "$RUNNER_TEMP/security-scan-${{ matrix.component }}.json"
+
+      - name: Generate image SBOM and digest-bound evidence
+        run: |
+          set -euo pipefail
+          python3 -B scripts/image-security-evidence.py generate \
+            --archive "$RUNNER_TEMP/easyshell-${{ matrix.component }}.tar" \
+            --component "${{ matrix.component }}" \
+            --platforms "${{ matrix.platforms }}" \
+            --image-digest "${{ steps.build-archive.outputs.digest }}" \
+            --scan-report "$RUNNER_TEMP/security-scan-${{ matrix.component }}.json" \
+            --scan-platform linux/amd64 \
+            --image-tags "${{ steps.meta.outputs.tags }}" \
+            --output-dir "$RUNNER_TEMP/security-evidence"
+
+      - name: Install skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
 
       - name: Push image
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: ${{ matrix.context }}
@@ -264,6 +310,38 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+          # Same timestamp and OCI media types as the scanned archive, so the
+          # second build resolves to the same manifest/index digest.
+          oci-mediatypes: true
+          provenance: false
+          sbom: false
           build-args: |
             VERSION=${{ github.event.inputs.tag || github.ref_name }}
+            SOURCE_DATE_EPOCH=${{ steps.build-timestamp.outputs.source-date-epoch }}
+
+      - name: Verify published image digest
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          PUSHED_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          authfile="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+          evidence="$(find "$RUNNER_TEMP/security-evidence" -name evidence.json -path "*${{ matrix.component }}*" -print -quit)"
+          test -n "$evidence"
+          test -n "$PUSHED_DIGEST"
+          args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            digest="$(skopeo inspect --authfile "$authfile" --format '{{.Digest}}' "docker://$tag")"
+            test "$digest" = "$PUSHED_DIGEST"
+            args+=(--tag-digest "$tag=$digest")
+          done <<< "$IMAGE_TAGS"
+          python3 -B scripts/image-security-evidence.py verify --evidence "$evidence" "${args[@]}"
+
+      - name: Upload image SBOM and security evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-evidence-${{ matrix.component }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/security-evidence/
+          retention-days: 90
+          if-no-files-found: error
