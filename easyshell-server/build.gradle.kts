@@ -83,6 +83,9 @@ dependencies {
     annotationProcessor("org.projectlombok:lombok")
     implementation("cn.hutool:hutool-crypto:5.8.48")
     implementation("org.jsoup:jsoup:1.18.3")
+    // Web fetch: the DNS resolver is part of the connection manager, so the address policy
+    // is bound to the actual connection instead of a separate pre-check.
+    implementation("org.apache.httpcomponents.client5:httpclient5")
     implementation("org.apache.pdfbox:pdfbox:2.0.31")
     implementation("net.objecthunter:exp4j:0.4.8")
     implementation("io.github.java-diff-utils:java-diff-utils:4.12")
