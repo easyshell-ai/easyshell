@@ -90,12 +90,8 @@ public class AiChatQuestionService {
         String text = filter.filter(question == null ? "" : question.trim());
         if (text.isEmpty() || text.length() > 2000) throw new BusinessException(400, "QUESTION_TEXT_INVALID");
         List<String> normalized = normalizeOptions(options);
-        boolean suspending = continuations != null && continuations.suspendEnabled();
-        int timeout = suspending
-                ? timeoutSeconds == null ? (int) continuations.defaultQuestionTtl().toSeconds()
-                    : Math.max(60, (int) Math.min(continuations.defaultQuestionTtl().toSeconds(), timeoutSeconds))
-                : timeoutSeconds == null ? DEFAULT_TIMEOUT_SECONDS
-                    : Math.max(60, Math.min(3600, timeoutSeconds));
+        int timeout = timeoutSeconds == null ? (int) continuations.defaultQuestionTtl().toSeconds()
+                : Math.max(60, (int) Math.min(continuations.defaultQuestionTtl().toSeconds(), timeoutSeconds));
         String id = UUID.randomUUID().toString();
         String runId = activeRun(context.sessionId());
         ObjectNode schema = json.createObjectNode();
@@ -114,32 +110,10 @@ public class AiChatQuestionService {
                     context.sourceIp(), "success");
         });
         if (notifications != null) notifications.questionPending(context.userId(), context.sessionId(), runId, id, text);
-        if (suspending) {
-            ObjectNode waiting = json.createObjectNode();
-            waiting.put("status", "WAITING_INPUT");
-            waiting.put("questionId", id);
-            return waiting.toString();
-        }
-        var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
-        long deadline = System.nanoTime() + Duration.ofSeconds(timeout).toNanos();
-        QuestionWaiter.Outcome outcome = null;
-        while (System.nanoTime() < deadline) {
-            if (run != null && run.isCancelled()) {
-                resolve(id, "CANCELLED", null, null);
-                return result("CANCELLED", id, null);
-            }
-            var next = waiter.await(id, Duration.ofSeconds(1));
-            if (next.status() != QuestionWaiter.Status.TIMEOUT) { outcome = next; break; }
-        }
-        if (outcome == null) {
-            resolve(id, "EXPIRED", null, null);
-            return result("TIMEOUT", id, null);
-        }
-        if (outcome.status() == QuestionWaiter.Status.EXPIRED) {
-            resolve(id, "EXPIRED", null, null);
-            return result("EXPIRED", id, null);
-        }
-        return result(outcome.status().name(), id, outcome.answerJson());
+        ObjectNode waiting = json.createObjectNode();
+        waiting.put("status", "WAITING_INPUT");
+        waiting.put("questionId", id);
+        return waiting.toString();
     }
 
     public boolean isWaitingResult(String toolName, String result) {

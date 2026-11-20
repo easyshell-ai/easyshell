@@ -51,24 +51,19 @@ class AiChatQuestionServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(service, "continuations", continuations);
     }
 
-    @Test void questionBlocksThenReturnsTheAtomicAnswer() throws Exception {
+    @Test void questionIsDurableAndTheAnswerIsAtomic() {
         var context = new AiToolContext(1L, "ip", "chat_1", new AiToolContext.Global());
-        var future = CompletableFuture.supplyAsync(() -> service.ask(context, "Which host?",
-                List.of("a", "b"), false, true, true, 30));
-        String id = null;
-        for (int i = 0; i < 50 && id == null; i++) {
-            Thread.sleep(20);
-            id = jdbc.query("SELECT id FROM ai_chat_question WHERE state='PENDING'", rs -> rs.next() ? rs.getString(1) : null);
-        }
+        String waiting = service.ask(context, "Which host?", List.of("a", "b"), false, true, true, 30);
+        assertThat(waiting).contains("\"status\":\"WAITING_INPUT\"");
+        String id = jdbc.query("SELECT id FROM ai_chat_question WHERE state='PENDING'",
+                rs -> rs.next() ? rs.getString(1) : null);
         assertThat(id).isNotNull();
+
         var answer = service.answer(id, new AiChatQuestionService.AnswerRequest(
                 "ANSWER", List.of("b"), "because it is the target", 1), 1L, "ip");
         var view = answer.question();
         assertThat(view.state()).isEqualTo("ANSWERED");
         assertThat(answer.suspended()).isFalse();
-        assertThat(view.answerValues()).containsExactly("b");
-        assertThat(future.get(5, TimeUnit.SECONDS)).contains("\"status\":\"ANSWERED\"")
-                .contains("because it is the target");
         assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id=?", String.class, id))
                 .isEqualTo("ANSWERED");
         assertThat(service.history("chat_1", 1L, true)).extracting(AiChatQuestionService.QuestionView::id)

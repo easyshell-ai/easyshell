@@ -41,8 +41,8 @@ public class AiChatContinuationService {
     private final ObjectMapper json;
     private final TransactionTemplate transaction;
 
-    @Value("${ai.chat.suspend-on-input.enabled:false}")
-    private boolean suspendEnabled;
+    @Value("${ai.chat.suspend-on-input.enabled:true}")
+    private boolean suspendEnabled = true;
 
     @Value("${ai.question.default-ttl:PT24H}")
     private Duration defaultQuestionTtl = Duration.ofHours(24);

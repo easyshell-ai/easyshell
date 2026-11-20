@@ -107,7 +107,7 @@ logging:
 ai:
   chat:
     suspend-on-input:
-      enabled: ${AI_CHAT_SUSPEND_ON_INPUT:false}
+      enabled: ${AI_CHAT_SUSPEND_ON_INPUT:true}
   question:
     default-ttl: ${AI_QUESTION_DEFAULT_TTL:PT24H}
 
