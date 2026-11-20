@@ -1,5 +1,6 @@
 package com.easyshell.server.service.impl;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.LoginRequest;
 import com.easyshell.server.model.dto.PasswordResetRequest;
@@ -38,7 +39,8 @@ class UserWriteLockTest {
             mock(LiteUserAccess.class));
     private final LoginFailureAudit failureAudit = mock(LoginFailureAudit.class);
     private final AuthServiceImpl auth = new AuthServiceImpl(users, passwords, jwt, tokens,
-            generations, new LiteUserAccess(users), audit, failureAudit);
+            generations, new LiteUserAccess(users), audit, failureAudit,
+            new com.easyshell.server.security.LoginThrottle(new SimpleMeterRegistry()));
 
     @BeforeEach
     void actor() {

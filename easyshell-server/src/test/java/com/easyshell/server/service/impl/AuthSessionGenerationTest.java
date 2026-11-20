@@ -1,5 +1,6 @@
 package com.easyshell.server.service.impl;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.LoginRequest;
 import com.easyshell.server.model.entity.User;
@@ -30,7 +31,8 @@ class AuthSessionGenerationTest {
     private final LoginFailureAudit failures = mock(LoginFailureAudit.class);
     private final JwtUtils jwt = new JwtUtils();
     private final AuthServiceImpl auth = new AuthServiceImpl(users, passwords, jwt, tokens,
-            generations, new LiteUserAccess(users), audit, failures);
+            generations, new LiteUserAccess(users), audit, failures,
+            new com.easyshell.server.security.LoginThrottle(new SimpleMeterRegistry()));
     private User user;
 
     @BeforeEach

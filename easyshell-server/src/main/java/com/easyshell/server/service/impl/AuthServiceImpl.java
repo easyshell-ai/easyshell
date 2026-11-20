@@ -11,6 +11,7 @@ import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.LoginFailureAudit;
 import com.easyshell.server.security.JwtUtils;
+import com.easyshell.server.security.LoginThrottle;
 import com.easyshell.server.security.RefreshTokenStore;
 import com.easyshell.server.service.AuthService;
 import lombok.RequiredArgsConstructor;
@@ -21,17 +22,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class AuthServiceImpl implements AuthService {
 
-    private static final int MAX_FAILED_ATTEMPTS = 10;
-    private static final long ATTEMPT_WINDOW_MS = 5 * 60 * 1000L;
-    private static final long RETRY_AFTER_MS = 60 * 1000L;
+    private static final int MAX_USERNAME_LENGTH = 64;
+    private static final int MAX_PASSWORD_LENGTH = 128;
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -41,49 +39,61 @@ public class AuthServiceImpl implements AuthService {
     private final LiteUserAccess userAccess;
     private final AuditLogService audit;
     private final LoginFailureAudit failureAudit;
-
-    /** In-memory login throttle keyed by "username|ip". Single-instance deployment. */
-    private final ConcurrentHashMap<String, AttemptWindow> attempts = new ConcurrentHashMap<>();
+    private final LoginThrottle loginThrottle;
 
     @Override
     @Transactional
     public LoginResponse login(LoginRequest request, String sourceIp) {
-        String key = request.getUsername() + "|" + (sourceIp == null ? "unknown" : sourceIp);
-        if (isThrottled(key)) {
-            failureAudit.record(sourceIp, "Login throttled");
+        String username = request == null ? null : request.getUsername();
+        String password = request == null ? null : request.getPassword();
+        if (username == null || password == null
+                || username.length() > MAX_USERNAME_LENGTH || password.length() > MAX_PASSWORD_LENGTH) {
+            throw new BusinessException(400, "Invalid username or password");
+        }
+        String source = sourceIp == null || sourceIp.isBlank() ? "unknown" : sourceIp;
+
+        String throttledLayer = loginThrottle.blockedLayer(username, source);
+        if (throttledLayer != null) {
+            failureAudit.record(source, "Login throttled");
             throw new BusinessException(429, "Too many failed login attempts, please try again later");
         }
-
-        // Read credentials and status only after acquiring the same row lock used by
-        // account mutations. Do not load the entity before locking it: an existing
-        // persistence-context instance need not be refreshed by a lock query.
-        User user = userRepository.findByUsernameForUpdate(request.getUsername()).orElse(null);
-
-        // Always run a BCrypt comparison so that a missing user costs the same as a wrong
-        // password; otherwise response timing reveals which usernames exist.
-        boolean matches = passwordEncoder.matches(request.getPassword(),
-                user != null ? user.getPassword() : dummyHash());
-
-        if (user == null || !matches) {
-            registerFailure(key);
-            failureAudit.record(sourceIp, "Invalid credentials");
-            throw new BusinessException(401, "Invalid username or password");
+        if (!loginThrottle.tryAcquirePasswordCheck()) {
+            loginThrottle.recordThrottled("bcrypt");
+            failureAudit.record(source, "Login throttled");
+            throw new BusinessException(429, "Too many concurrent login attempts, please try again later");
         }
 
-        if (!Integer.valueOf(1).equals(user.getStatus())) {
-            registerFailure(key);
-            failureAudit.record(sourceIp, "Account unavailable");
-            throw new BusinessException(403, "Account is disabled");
+        try {
+            // Read credentials and status only after acquiring the same row lock used by
+            // account mutations. Do not load the entity before locking it: an existing
+            // persistence-context instance need not be refreshed by a lock query.
+            User user = userRepository.findByUsernameForUpdate(username).orElse(null);
+
+            // Always run a BCrypt comparison so that a missing user costs the same as a wrong
+            // password; otherwise response timing reveals which usernames exist.
+            boolean matches = passwordEncoder.matches(password,
+                    user != null ? user.getPassword() : dummyHash());
+            if (user == null || !matches) {
+                loginThrottle.recordFailure(username, source);
+                failureAudit.record(source, "Invalid credentials");
+                throw new BusinessException(401, "Invalid username or password");
+            }
+            if (!Integer.valueOf(1).equals(user.getStatus())) {
+                loginThrottle.recordFailure(username, source);
+                failureAudit.record(source, "Account unavailable");
+                throw new BusinessException(403, "Account is disabled");
+            }
+            loginThrottle.recordSuccess(username, source);
+            user.setLastLoginAt(LocalDateTime.now());
+            userRepository.save(user);
+
+            LoginResponse response = issueTokens(user);
+            audit.logSync(user.getId(), user.getUsername(), "LOGIN", "USER", user.getId().toString(),
+                    "Login successful", source, "SUCCESS");
+            return response;
+        } finally {
+            loginThrottle.releasePasswordCheck();
         }
-
-        attempts.remove(key);
-        user.setLastLoginAt(LocalDateTime.now());
-        userRepository.save(user);
-
-        LoginResponse response = issueTokens(user);
-        audit.logSync(user.getId(), user.getUsername(), "LOGIN", "USER", user.getId().toString(),
-                "Login successful", sourceIp, "SUCCESS");
-        return response;
     }
 
     private volatile String dummyPasswordHash;
@@ -112,51 +122,6 @@ public class AuthServiceImpl implements AuthService {
                 .refreshToken(refreshToken)
                 .expiresIn(jwtUtils.getJwtExpire() / 1000)
                 .build();
-    }
-
-    private boolean isThrottled(String key) {
-        AttemptWindow window = attempts.get(key);
-        if (window == null) {
-            return false;
-        }
-        synchronized (window) {
-            long now = System.currentTimeMillis();
-            if (now - window.windowStart > ATTEMPT_WINDOW_MS) {
-                attempts.remove(key, window);
-                return false;
-            }
-            if (window.blockedUntil > now) {
-                return true;
-            }
-            return window.failures.get() >= MAX_FAILED_ATTEMPTS;
-        }
-    }
-
-    private void registerFailure(String key) {
-        long now = System.currentTimeMillis();
-        attempts.compute(key, (k, existing) -> {
-            AttemptWindow window = existing;
-            if (window == null || now - window.windowStart > ATTEMPT_WINDOW_MS) {
-                window = new AttemptWindow(now);
-            }
-            synchronized (window) {
-                window.failures.incrementAndGet();
-                if (window.failures.get() >= MAX_FAILED_ATTEMPTS) {
-                    window.blockedUntil = now + RETRY_AFTER_MS;
-                }
-            }
-            return window;
-        });
-    }
-
-    private static final class AttemptWindow {
-        private final long windowStart;
-        private final AtomicInteger failures = new AtomicInteger();
-        private volatile long blockedUntil;
-
-        private AttemptWindow(long windowStart) {
-            this.windowStart = windowStart;
-        }
     }
 
     @Override

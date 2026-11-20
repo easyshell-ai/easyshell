@@ -1,5 +1,13 @@
 server:
   port: ${SERVER_PORT:18080}
+  # Nginx overwrites X-Forwarded-For with the peer address; Tomcat only trusts it when the
+  # direct peer is in internal-proxies. Direct clients keep their socket address.
+  forward-headers-strategy: native
+  tomcat:
+    remoteip:
+      internal-proxies: ${EASYSHELL_TRUSTED_PROXIES:127\.0\.0\.1|::1|0:0:0:0:0:0:0:1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}}
+      remote-ip-header: x-forwarded-for
+      protocol-header: x-forwarded-proto
   servlet:
     context-path: /
 
@@ -102,6 +110,16 @@ easyshell:
     jwt-expire: ${JWT_EXPIRE:86400000}
     refresh-expire: ${REFRESH_EXPIRE:604800000}
     agent-token-expire: ${AGENT_TOKEN_EXPIRE:2592000000}
+    login:
+      # Bounded login throttle (Caffeine, max 10k entries per layer).
+      account-window-ms: ${EASYSHELL_LOGIN_ACCOUNT_WINDOW_MS:300000}
+      account-max-failures: ${EASYSHELL_LOGIN_ACCOUNT_MAX_FAILURES:10}
+      account-lock-ms: ${EASYSHELL_LOGIN_ACCOUNT_LOCK_MS:60000}
+      source-window-ms: ${EASYSHELL_LOGIN_SOURCE_WINDOW_MS:300000}
+      source-max-failures: ${EASYSHELL_LOGIN_SOURCE_MAX_FAILURES:50}
+      source-lock-ms: ${EASYSHELL_LOGIN_SOURCE_LOCK_MS:300000}
+      bcrypt-concurrency: ${EASYSHELL_LOGIN_BCRYPT_CONCURRENCY:4}
+      bcrypt-wait-ms: ${EASYSHELL_LOGIN_BCRYPT_WAIT_MS:2000}
   security:
     encryption-key: ${ENCRYPTION_KEY}
   agent:
@@ -110,8 +128,6 @@ easyshell:
     # Unversioned legacy agent tokens are accepted only until this instant, and only while
     # the host identity is still at generation 1. Remove this compatibility after 30 days.
     legacy-token-cutoff: ${EASYSHELL_AGENT_LEGACY_TOKEN_CUTOFF:2026-11-20T00:00:00Z}
-    # Only trust X-Forwarded-* when the server really sits behind a trusted proxy.
-    trust-proxy-headers: ${AGENT_TRUST_PROXY_HEADERS:false}
   websocket:
     # Comma separated list of browser origins allowed to open WebSockets. Empty = same-origin only.
     allowed-origins: ${WEBSOCKET_ALLOWED_ORIGINS:}

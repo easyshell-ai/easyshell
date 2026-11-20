@@ -67,9 +67,6 @@ public class AgentController {
     @Value("${easyshell.agent.register-secret:}")
     private String registerSecret;
 
-    @Value("${easyshell.agent.trust-proxy-headers:false}")
-    private boolean trustProxyHeaders;
-
     @PostMapping("/register")
     @Transactional
     public R<AgentRegisterVO> register(@Valid @RequestBody AgentRegisterRequest request,
@@ -205,21 +202,8 @@ public class AgentController {
         }
     }
 
-    /**
-     * X-Forwarded-For is only honoured when the deployment explicitly trusts the proxy in
-     * front of the server; otherwise any client could forge the IP recorded in audit logs.
-     */
+    /** Tomcat RemoteIpValve has already applied trusted X-Forwarded-For headers. */
     private String extractClientIp(HttpServletRequest request) {
-        if (trustProxyHeaders) {
-            String[] headers = {"X-Forwarded-For", "X-Real-IP"};
-            for (String header : headers) {
-                String ip = request.getHeader(header);
-                if (ip != null && !ip.isEmpty() && !"unknown".equalsIgnoreCase(ip)) {
-                    int commaIdx = ip.indexOf(',');
-                    return commaIdx > 0 ? ip.substring(0, commaIdx).trim() : ip.trim();
-                }
-            }
-        }
         String remoteAddr = request.getRemoteAddr();
         if ("0:0:0:0:0:0:0:1".equals(remoteAddr)) {
             return "127.0.0.1";

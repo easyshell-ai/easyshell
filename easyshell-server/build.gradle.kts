@@ -81,6 +81,8 @@ dependencies {
     // Utils
     compileOnly("org.projectlombok:lombok")
     annotationProcessor("org.projectlombok:lombok")
+    // Login throttle caches: bounded by maximumSize, so spoofed usernames/IPs cannot grow heap.
+    implementation("com.github.ben-manes.caffeine:caffeine")
     implementation("cn.hutool:hutool-crypto:5.8.48")
     implementation("org.jsoup:jsoup:1.18.3")
     // Web fetch: the DNS resolver is part of the connection manager, so the address policy

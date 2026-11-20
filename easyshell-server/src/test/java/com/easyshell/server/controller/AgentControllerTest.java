@@ -106,6 +106,14 @@ class AgentControllerTest {
         assertEquals("alice", authority.getValue().username());
     }
 
+    @Test void forwardedHeadersAreOnlyAppliedByTheContainerValve() {
+        var request = new MockHttpServletRequest();
+        request.setRemoteAddr("192.0.2.5");
+        request.addHeader("X-Forwarded-For", "1.2.3.4");
+        request.addHeader("X-Real-IP", "1.2.3.4");
+        assertEquals("192.0.2.5", ReflectionTestUtils.invokeMethod(controller, "extractClientIp", request));
+    }
+
     @Test void pollingNeverReturnsUnclaimedJobsEvenForMatchingAuthenticatedAgent() {
         assertThrows(BusinessException.class, () -> controller.getPendingJobs("host", auth));
         assertThrows(BusinessException.class, () -> controller.getPendingJobs("other", auth));
