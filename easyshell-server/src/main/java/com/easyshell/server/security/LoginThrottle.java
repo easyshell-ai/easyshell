@@ -48,6 +48,7 @@ public class LoginThrottle {
     private volatile Cache<String, AttemptWindow> sourceCache;
     private volatile Semaphore bcryptPermits;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public LoginThrottle(MeterRegistry metrics) {
         this(metrics, Ticker.systemTicker());
     }
