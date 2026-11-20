@@ -408,8 +408,10 @@ public class AiChatService {
             AiToolContext context = payload.toolContext(row.sessionId(), row.userId());
             TaskType taskType = TaskType.valueOf(payload.taskType());
             List<String> toolNames = orchestratorEngine.filteredToolNames(context, payload.enableTools(), taskType);
+            String agentHash = payload.subAgent() == null
+                    ? orchestratorEngine.agentHash(payload.agentKey()) : payload.subAgent().hash();
             String fingerprint = continuations.fingerprint(context, payload.agentKey(),
-                    orchestratorEngine.agentHash(payload.agentKey()), toolNames, payload.provider(), payload.model());
+                    agentHash, toolNames, payload.provider(), payload.model());
             if (!fingerprint.equals(row.contextFingerprint())) {
                 stale(row, "执行环境已变化，本次等待中的回答无法继续。请重新发送消息。");
                 return null;
@@ -424,7 +426,7 @@ public class AiChatService {
                     payload.loop().iteration(), payload.loop().consecutiveErrors(),
                     payload.loop().totalToolCalls(), payload.loop().fullResponseText(),
                     payload.turnToolCalls(), completed, taskType, payload.repeatedGuard(), messages,
-                    payload.plan());
+                    payload.plan(), payload.subAgent());
 
             request = new OrchestratorRequest();
             request.setSessionId(row.sessionId());

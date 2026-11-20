@@ -66,7 +66,7 @@ class ContinuationEngineTest {
                 Map.of("call-1", "hosts"),
                 TaskType.EXECUTE,
                 new ContinuationPayload.GuardPayload(Map.of(), List.of()),
-                List.of(new UserMessage("question")), null);
+                List.of(new UserMessage("question")), null, null);
     }
 
     @Test void replayUsesSavedResultsAndNeverReExecutesLaterCalls() throws Exception {
@@ -100,7 +100,8 @@ class ContinuationEngineTest {
     private ContinuationResume planResume(String answer, ExecutionPlan plan) {
         return new ContinuationResume("c1", "PLAN_CONFIRMATION", "", "plan", answer,
                 0, 0, 0, "", List.of(), Map.of(), TaskType.EXECUTE,
-                new ContinuationPayload.GuardPayload(Map.of(), List.of()), List.of(new UserMessage("go")), plan);
+                new ContinuationPayload.GuardPayload(Map.of(), List.of()), List.of(new UserMessage("go")),
+                plan, null);
     }
 
     @Test void confirmedPlanResumesDirectlyIntoThePlanExecutor() throws Exception {
@@ -143,6 +144,36 @@ class ContinuationEngineTest {
         verifyNoInteractions(executor);
         assertThat(events).extracting(AgentEvent::getType)
                 .containsExactly(AgentEvent.Type.PLAN_REJECTED, AgentEvent.Type.DONE);
+    }
+
+    @Test void delegatedChildSuspensionRecordsTheParentContinuation() throws Exception {
+        var engine = engine();
+        when(continuations.activeRunId("child")).thenReturn("run-child");
+        when(continuations.activeParentContinuationId("child")).thenReturn("parent-1");
+        when(questions.pendingQuestion(any(), eq("q1")))
+                .thenReturn(new AiChatQuestionService.Pending("q1", "child", "run-child",
+                        LocalDateTime.now().plusMinutes(10)));
+        var agent = new com.easyshell.server.ai.agent.AgentDefinition();
+        agent.setName("operations"); agent.setSystemPrompt("system");
+        agent.setPermissions("[{\"tool\":\"*\",\"action\":\"allow\"}]");
+        var suspension = new ToolDispatchLoop.Suspension("QUESTION", "q1",
+                new AssistantMessage.ToolCall("call-1", "function", "askUser", "{}"), List.of());
+        var events = new ArrayList<AgentEvent>();
+
+        engine.suspendSubAgent(suspension, List.of(),
+                List.of(suspension.pendingCall()),
+                new ArrayList<>(List.of(new SystemMessage("system"), new UserMessage("task"))),
+                new AiToolContext(1L, "ip", "child", new AiToolContext.Global()), agent,
+                new com.easyshell.server.ai.service.ChatModelFactory.ResolvedModel(
+                        mock(org.springframework.ai.chat.model.ChatModel.class), "provider", "model"),
+                new org.springframework.ai.tool.ToolCallback[0], 1, 0, 1,
+                new StringBuilder("task"), new RepeatedToolCallGuard(0, Set.of()), events::add);
+
+        assertThat(events).extracting(AgentEvent::getType)
+                .contains(AgentEvent.Type.AWAITING_INPUT);
+        verify(continuations).createWaiting(eq("child"), eq(1L), eq("run-child"), eq("SUBAGENT"),
+                eq("QUESTION"), eq("q1"), eq("call-1"), eq("askUser"), any(), any(), any(),
+                eq("parent-1"));
     }
 
     @Test void riskConfirmationSuspensionUsesTheDispatchTaskAsTheWaitRef() throws Exception {

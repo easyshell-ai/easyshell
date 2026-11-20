@@ -33,7 +33,8 @@ public record ContinuationPayload(
         List<ToolCallPayload> remainingCalls,
         LoopPayload loop,
         GuardPayload repeatedGuard,
-        ExecutionPlan plan) {
+        ExecutionPlan plan,
+        SubAgentSpec subAgent) {
 
     public static final int CURRENT_VERSION = 1;
 
@@ -51,6 +52,18 @@ public record ContinuationPayload(
                               String fullResponseText) { }
 
     public record GuardPayload(Map<String, Integer> counts, List<String> prompted) { }
+
+    /** Frozen child definition; never re-resolved from current settings on resume. */
+    public record SubAgentSpec(String name, String systemPrompt, String permissions,
+                               String modelProvider, String modelName) {
+        public String hash() {
+            return String.join("\n", name == null ? "" : name,
+                    systemPrompt == null ? "" : systemPrompt,
+                    permissions == null ? "" : permissions,
+                    modelProvider == null ? "" : modelProvider,
+                    modelName == null ? "" : modelName);
+        }
+    }
 
     public static ScopePayload scope(AiToolContext.Scope scope) {
         if (scope instanceof AiToolContext.Global) return new ScopePayload("GLOBAL", null, List.of(), null, List.of());

@@ -485,7 +485,7 @@ public class OrchestratorEngine {
                                 ContinuationPayload.messages(messages), List.of(), List.of(), "",
                                 List.of(),
                                 new ContinuationPayload.LoopPayload(0, 0, 0, ""),
-                                new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan);
+                                new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan, null);
                         continuations.createWaiting(request.getSessionId(), request.getUserId(),
                                 continuations.activeRunId(request.getSessionId()), "PLAN_CONFIRM",
                                 "PLAN_CONFIRMATION", planId, "", "plan", payload,
@@ -603,12 +603,15 @@ public class OrchestratorEngine {
         List<Message> messages = new ArrayList<>(resume.messages());
         ToolCallback[] rawCallbacks = request.isEnableTools()
                 ? executionCallbacks(request.getToolContext(), true) : new ToolCallback[0];
-        ToolCallback[] filteredCallbacks = toolSetSelector.selectTools(resume.taskType(), rawCallbacks);
+        ToolCallback[] filteredCallbacks = resume.subAgent() != null
+                ? filterToolsByPermissions(rawCallbacks, resume.subAgent().permissions())
+                : toolSetSelector.selectTools(resume.taskType(), rawCallbacks);
         Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
         request.setContinuationTaskType(resume.taskType());
         if (continuations != null) {
+            String resumeAgentHash = resume.subAgent() == null ? agentHash(slot) : resume.subAgent().hash();
             request.setContinuationFingerprint(continuations.fingerprint(request.getToolContext(),
-                    request.getAgentKey(), agentHash(slot), names(filteredCallbacks),
+                    request.getAgentKey(), resumeAgentHash, names(filteredCallbacks),
                     request.getProvider(), request.getModel()));
         }
         if (resume.plan() != null) {
@@ -1044,7 +1047,7 @@ public class OrchestratorEngine {
                     completed.stream().map(ContinuationPayload::response).toList(),
                     suspension.pendingCall().id(),
                     suspension.remainingCalls().stream().map(ContinuationPayload::call).toList(),
-                    loop, guardState, null);
+                    loop, guardState, null, null);
             continuations.createWaiting(request.getSessionId(), request.getUserId(),
                     suspendedRunId == null ? "" : suspendedRunId, "MAIN", suspension.waitKind(),
                     suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
@@ -1060,6 +1063,67 @@ public class OrchestratorEngine {
             sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", "Provider request failed")));
             sink.complete();
         }
+    }
+
+    void suspendSubAgent(ToolDispatchLoop.Suspension suspension,
+                                 List<ToolResponseMessage.ToolResponse> completed,
+                                 List<AssistantMessage.ToolCall> turnCalls, List<Message> messages,
+                                 AiToolContext context, AgentDefinition agent,
+                                 ChatModelFactory.ResolvedModel resolved, ToolCallback[] filteredCallbacks,
+                                 int iteration, int consecutiveErrors, int totalToolCalls,
+                                 StringBuilder fullResponseText, RepeatedToolCallGuard guard,
+                                 java.util.function.Consumer<AgentEvent> events) {
+        if (continuations == null) return;
+        String suspendedRunId = continuations.activeRunId(context.sessionId());
+        java.time.LocalDateTime expiresAt = null;
+        if ("RISK_CONFIRMATION".equals(suspension.waitKind())) {
+            var pending = continuations.pendingDispatch(context, suspension.waitRef());
+            if (pending != null) expiresAt = pending.expiresAt();
+        } else if (questionService != null) {
+            var pending = questionService.pendingQuestion(context, suspension.waitRef());
+            if (pending != null) expiresAt = pending.expiresAt();
+        }
+        if (expiresAt == null) {
+            events.accept(AgentEvent.error("Delegated execution could not persist its wait"));
+            return;
+        }
+        Map<String, String> completedResults = new LinkedHashMap<>();
+        for (ToolResponseMessage.ToolResponse response : completed) {
+            completedResults.put(response.id(), response.responseData());
+        }
+        var spec = new ContinuationPayload.SubAgentSpec(agent.getName(), agent.getSystemPrompt(),
+                agent.getPermissions(), agent.getModelProvider(), agent.getModelName());
+        var payload = new ContinuationPayload(ContinuationPayload.CURRENT_VERSION,
+                context.sourceIp(), context.executionMode().name(), agent.getName(),
+                resolved.provider(), resolved.model(), true, TaskType.EXECUTE.name(),
+                ContinuationPayload.scope(context.scope()), ContinuationPayload.messages(messages),
+                turnCalls.stream().map(ContinuationPayload::call).toList(),
+                completed.stream().map(ContinuationPayload::response).toList(),
+                suspension.pendingCall().id(),
+                suspension.remainingCalls().stream().map(ContinuationPayload::call).toList(),
+                new ContinuationPayload.LoopPayload(iteration, consecutiveErrors, totalToolCalls,
+                        fullResponseText.toString()),
+                new ContinuationPayload.GuardPayload(guard.counts(), guard.prompted()), null, spec);
+        String fingerprint = continuations.fingerprint(context, agent.getName(), spec.hash(),
+                names(filteredCallbacks), resolved.provider(), resolved.model());
+        continuations.createWaiting(context.sessionId(), context.userId(),
+                suspendedRunId == null ? "" : suspendedRunId, "SUBAGENT", suspension.waitKind(),
+                suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
+                payload, fingerprint, expiresAt,
+                continuations.activeParentContinuationId(context.sessionId()));
+        OrchestrationRun run = OrchestrationRun.current();
+        if (run != null) run.markWaitingInput();
+        events.accept(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(),
+                suspension.pendingCall().id()));
+    }
+
+    private String agentHash(AgentDefinition agent) {
+        if (agent == null) return "";
+        return String.join("\n", Objects.toString(agent.getName(), ""),
+                Objects.toString(agent.getSystemPrompt(), ""),
+                Objects.toString(agent.getModelProvider(), ""),
+                Objects.toString(agent.getModelName(), ""),
+                Objects.toString(agent.getPermissions(), ""));
     }
 
     private Map<String, ToolCallback> buildToolMap(ToolCallback[] callbacks) {
@@ -1293,12 +1357,20 @@ public class OrchestratorEngine {
     /** Definition and scope were frozen by the internal delegation service. Never resolve again. */
     public String executeAsSubAgent(AgentDefinition frozen, String prompt, ChatModelFactory modelFactory,
                                     AiToolContext context, java.util.function.Consumer<AgentEvent> events) {
-        return executeSubAgentLoop(frozen, prompt, modelFactory, context.userId(), context.sourceIp(), context, events);
+        return executeAsSubAgent(frozen, prompt, modelFactory, context, events, false);
+    }
+
+    /** Async delegated children may suspend; synchronous plan steps keep the old blocking path. */
+    public String executeAsSubAgent(AgentDefinition frozen, String prompt, ChatModelFactory modelFactory,
+                                    AiToolContext context, java.util.function.Consumer<AgentEvent> events,
+                                    boolean allowSuspension) {
+        return executeSubAgentLoop(frozen, prompt, modelFactory, context.userId(), context.sourceIp(), context,
+                events, allowSuspension);
     }
 
     private String executeSubAgentLoop(AgentDefinition agent, String prompt, ChatModelFactory modelFactory,
                                       Long userId, String sourceIp, AiToolContext context,
-                                      java.util.function.Consumer<AgentEvent> events) {
+                                      java.util.function.Consumer<AgentEvent> events, boolean allowSuspension) {
         var resolved = modelFactory.resolveModel(agent.getModelProvider(), agent.getModelName());
         ChatModel chatModel = resolved.chatModel();
 
@@ -1448,7 +1520,14 @@ public class OrchestratorEngine {
                     return "Error: " + (failure.getMessage() == null ? "delegated tool failed" : failure.getMessage());
                 }
             };
-            ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, toolMap, context, host);
+            ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, toolMap, context, host,
+                    allowSuspension && continuations != null && continuations.suspendEnabled());
+            if (batch.suspension() != null) {
+                suspendSubAgent(batch.suspension(), batch.responses(), toolCalls, messages, context, agent,
+                        resolved, filteredCallbacks, iteration, consecutive[0], totalCalls[0], result,
+                        repeatedCalls, events);
+                return "";
+            }
             List<ToolResponseMessage.ToolResponse> toolResponses = batch.responses();
             consecutiveErrors = consecutive[0];
             totalToolCalls = totalCalls[0];

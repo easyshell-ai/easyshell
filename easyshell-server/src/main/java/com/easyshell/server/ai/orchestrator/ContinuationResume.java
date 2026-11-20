@@ -22,4 +22,5 @@ public record ContinuationResume(
         TaskType taskType,
         ContinuationPayload.GuardPayload repeatedGuard,
         List<Message> messages,
-        ExecutionPlan plan) { }
+        ExecutionPlan plan,
+        ContinuationPayload.SubAgentSpec subAgent) { }

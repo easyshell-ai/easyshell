@@ -82,6 +82,14 @@ public class AiChatContinuationService {
                                 String waitKind, String waitRef, String pendingToolCallId,
                                 String pendingToolName, ContinuationPayload payload,
                                 String fingerprint, LocalDateTime expiresAt) {
+        return createWaiting(sessionId, userId, suspendedRunId, loopKind, waitKind, waitRef,
+                pendingToolCallId, pendingToolName, payload, fingerprint, expiresAt, null);
+    }
+
+    public String createWaiting(String sessionId, Long userId, String suspendedRunId, String loopKind,
+                                String waitKind, String waitRef, String pendingToolCallId,
+                                String pendingToolName, ContinuationPayload payload,
+                                String fingerprint, LocalDateTime expiresAt, String parentContinuationId) {
         if (!suspendEnabled) throw new IllegalStateException("Suspension is disabled");
         return transaction.execute(status -> {
             List<String> active = jdbc.query("SELECT id FROM ai_chat_continuation WHERE session_id=? "
@@ -91,11 +99,12 @@ public class AiChatContinuationService {
             String id = UUID.randomUUID().toString();
             jdbc.update("INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,"
                             + "wait_kind,wait_ref,pending_tool_call_id,pending_tool_name,state,version,"
-                            + "payload_version,payload_json,context_fingerprint,created_at,expires_at) "
-                            + "VALUES(?,?,?,?,?,?,?,?,?,'WAITING',1,?,?,?,NOW(6),?)",
+                            + "payload_version,payload_json,context_fingerprint,parent_continuation_id,"
+                            + "created_at,expires_at) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,'WAITING',1,?,?,?,?,NOW(6),?)",
                     id, sessionId, userId, suspendedRunId == null ? "" : suspendedRunId, loopKind,
                     waitKind, waitRef, pendingToolCallId, pendingToolName, ContinuationPayload.CURRENT_VERSION,
-                    write(payload), fingerprint, expiresAt);
+                    write(payload), fingerprint, parentContinuationId, expiresAt);
             return id;
         });
     }
@@ -108,6 +117,14 @@ public class AiChatContinuationService {
     public Row findByWaitRef(String waitRef) {
         List<Row> rows = jdbc.query("SELECT * FROM ai_chat_continuation WHERE wait_ref=? "
                 + "ORDER BY created_at DESC LIMIT 1", (rs, n) -> row(rs), waitRef);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public String activeParentContinuationId(String childSessionId) {
+        List<String> rows = jdbc.query("SELECT c.id FROM ai_chat_continuation c JOIN ai_chat_session s "
+                        + "ON s.parent_session_id=c.session_id WHERE s.id=? "
+                        + "AND c.state IN ('WAITING','READY','RESUMING') ORDER BY c.created_at DESC LIMIT 1",
+                (rs, n) -> rs.getString(1), childSessionId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
