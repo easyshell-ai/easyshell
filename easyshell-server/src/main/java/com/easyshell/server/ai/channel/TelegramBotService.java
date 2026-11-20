@@ -57,6 +57,9 @@ public class TelegramBotService implements BotChannelService {
         allowedChatIds = parseChatIds(chatIdsStr);
 
         webClient = WebClient.builder()
+                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(
+                        reactor.netty.http.client.HttpClient.create()
+                                .responseTimeout(java.time.Duration.ofSeconds(40))))
                 .baseUrl("https://api.telegram.org/bot" + botToken)
                 .build();
 

@@ -60,6 +60,9 @@ public class DiscordBotService implements BotChannelService {
         allowedChannelIds = parseIds(channelIdsStr);
 
         webClient = WebClient.builder()
+                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(
+                        reactor.netty.http.client.HttpClient.create()
+                                .responseTimeout(java.time.Duration.ofSeconds(40))))
                 .baseUrl(DISCORD_API)
                 .defaultHeader("Authorization", "Bot " + botToken)
                 .defaultHeader("Content-Type", "application/json")
