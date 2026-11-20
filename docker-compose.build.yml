@@ -29,7 +29,7 @@ services:
     restart: "no"
 
   easyshell-mysql:
-    image: mysql:8.0
+    image: mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
     container_name: easyshell-mysql
     environment:
       MYSQL_ROOT_PASSWORD_FILE: /secrets/db_password
@@ -52,7 +52,7 @@ services:
     restart: unless-stopped
 
   easyshell-redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: easyshell-redis
     ports:
       # Loopback only; authentication is required inside the Docker network too.
@@ -71,7 +71,7 @@ services:
   # One-shot: existing data directories were created before the business account existed.
   # Idempotent; a brand-new database has already been initialised by the MySQL image.
   easyshell-db-user:
-    image: mysql:8.0
+    image: mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
     container_name: easyshell-db-user
     entrypoint: ["/bin/sh", "/scripts/upgrade-db-app-user.sh"]
     environment:
