@@ -7,10 +7,14 @@ umask 077
 
 DB_SECRETS_DIR="${EASYSHELL_DB_SECRETS_DIR:-/db-root-secrets}"
 MYSQL_HOST="${MYSQL_HOST:-easyshell-mysql}"
+MYSQL_PORT="${MYSQL_PORT:-3306}"
 MYSQL_DATABASE="${MYSQL_DATABASE:-easyshell}"
 
 case "$MYSQL_DATABASE" in
   *[!A-Za-z0-9_]*) echo "upgrade-db-app-user: invalid database name" >&2; exit 1 ;;
+esac
+case "$MYSQL_PORT" in
+  ''|*[!0-9]*) echo "upgrade-db-app-user: invalid database port" >&2; exit 1 ;;
 esac
 
 root_password="$(cat "$DB_SECRETS_DIR/db_password")"
@@ -20,7 +24,7 @@ case "$app_password" in
 esac
 
 # MYSQL_PWD keeps the root credential out of argv (visible in ps). Never echo it.
-MYSQL_PWD="$root_password" mysql --protocol=tcp -h "$MYSQL_HOST" -u root --batch --skip-column-names <<SQL
+MYSQL_PWD="$root_password" mysql --protocol=tcp -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u root --batch --skip-column-names <<SQL
 CREATE USER IF NOT EXISTS 'easyshell'@'%' IDENTIFIED BY '${app_password}';
 ALTER USER 'easyshell'@'%' IDENTIFIED BY '${app_password}';
 GRANT ALL PRIVILEGES ON \`${MYSQL_DATABASE}\`.* TO 'easyshell'@'%';
