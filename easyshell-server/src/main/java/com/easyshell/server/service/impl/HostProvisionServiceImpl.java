@@ -97,7 +97,9 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         return listAll();
     }
 
-    @Override public void deleteById(Long id) { requireUser(); attempts.archive(id); }
+    @Override
+    @Transactional
+    public void deleteById(Long id) { requireUser(); attempts.archive(id); }
     @Override public HostCredentialVO retry(Long id) { requireUser(); attempts.queue(id); return getById(id); }
     @Override public void startProvisionAsync(Long id) { requireUser(); attempts.queue(id); }
     @Override public void startRetryAsync(Long id) { startProvisionAsync(id); }

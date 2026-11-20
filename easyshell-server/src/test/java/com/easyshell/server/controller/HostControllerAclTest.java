@@ -6,8 +6,8 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
-import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.AgentService;
+import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.TagService;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -17,6 +17,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 
 import java.util.List;
 import java.util.Optional;
@@ -40,54 +42,19 @@ class HostControllerAclTest {
     private final ActiveUser user = new ActiveUser(7L, "operator");
 
     @Test
-    void listAndDashboardOnlyIncludeVisibleHosts() throws Exception {
+    void listReturnsOnlyVisibleHostsAndDashboardUsesTheResolvedActor() throws Exception {
         Agent visible = agent("visible", 1, 50.0);
         Agent hidden = agent("hidden", 1, 100.0);
         when(acl.activeAgentIds(7L)).thenReturn(java.util.Set.of("visible"));
         when(agentRepository.findAllById(any())).thenReturn(List.of(visible, hidden));
-        when(agentRepository.dashboardAggregate()).thenReturn(new Object[]{1L, 1L, 0L, 50.0, null, null, 0L, 0L, 0L});
+        var stats = new com.easyshell.server.model.vo.DashboardStatsVO();
+        stats.setTotalAgents(1);
+        when(dashboardStatistics.dashboard(7L)).thenReturn(stats);
 
         assertEquals(List.of(visible), controller.list(user).getData());
-        var stats = controller.dashboardStats(user).getData();
-        assertEquals(1, stats.getTotalAgents());
-        assertEquals(1, stats.getOnlineAgents());
-        assertEquals(50.0, stats.getAvgCpuUsage());
-        assertEquals(0, stats.getHighCpuAgents());
-        assertEquals("visible", stats.getOnlineAgentDetails().get(0).getId());
-        assertFalse(stats.isTasksAvailable());
-        assertNull(stats.getRecentTasks());
-        assertNull(stats.getTotalTasks());
-        assertNull(stats.getTodayTasks());
-        assertNull(stats.getTodaySuccessTasks());
-        assertNull(stats.getTodayFailedTasks());
-        assertNull(stats.getTaskSuccessRate());
-        assertFalse(stats.isScriptsAvailable());
-        assertNull(stats.getTotalScripts());
+        assertSame(stats, controller.dashboardStats(user).getData());
+        verify(dashboardStatistics).dashboard(7L);
         verifyNoInteractions(tasks, scripts);
-        var json = new ObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_NULL).valueToTree(stats);
-        assertTrue(json.has("tasksAvailable"));
-        assertFalse(json.get("tasksAvailable").asBoolean());
-        for (String field : List.of("totalTasks", "todayTasks", "todaySuccessTasks", "todayFailedTasks", "taskSuccessRate", "recentTasks", "totalScripts")) {
-            assertTrue(json.has(field), field);
-            assertTrue(json.get(field).isNull(), field);
-        }
-    }
-
-    @Test
-    void dashboardIncludesScopedStatisticsFromTheSharedService() {
-        when(acl.activeAgentIds(7L)).thenReturn(java.util.Set.of());
-        when(agentRepository.dashboardAggregate()).thenReturn(new Object[]{0L, 0L, 0L, null, null, null, 0L, 0L, 0L});
-        var statistics=dashboardStatistics;
-        doAnswer(call -> {
-            com.easyshell.server.model.vo.DashboardStatsVO stats=call.getArgument(1);
-            stats.setTasksAvailable(true);stats.setTotalTasks(3L);
-            stats.setScriptsAvailable(true);stats.setTotalScripts(2L);
-            return null;
-        }).when(statistics).populate(eq(7L),any());
-        var stats=controller.dashboardStats(user).getData();
-        assertTrue(stats.isTasksAvailable());assertEquals(3L,stats.getTotalTasks());
-        assertTrue(stats.isScriptsAvailable());assertEquals(2L,stats.getTotalScripts());
-        verifyNoInteractions(tasks,scripts);
     }
 
     @Test

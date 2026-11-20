@@ -1,31 +1,27 @@
 package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
-import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.transaction.annotation.Transactional;
-import com.easyshell.server.service.HostProvisionService;
-import com.easyshell.server.service.HostLifecycleService;
-import com.easyshell.server.service.HostAclService;
-
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.MetricSnapshot;
-import com.easyshell.server.model.vo.AgentBriefVO;
 import com.easyshell.server.model.vo.DashboardStatsVO;
-import com.easyshell.server.repository.MetricSnapshotRepository;
-import com.easyshell.server.repository.AgentRepository;
-import com.easyshell.server.service.AgentService;
-import com.easyshell.server.service.TagService;
-import com.easyshell.server.service.DashboardStatisticsService;
 import com.easyshell.server.model.vo.TagVO;
+import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUser;
+import com.easyshell.server.service.AgentService;
+import com.easyshell.server.service.DashboardStatisticsService;
+import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.HostLifecycleService;
+import com.easyshell.server.service.HostProvisionService;
+import com.easyshell.server.service.TagService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/host")
@@ -61,7 +57,6 @@ public class HostController {
 
     @DeleteMapping("/{agentId}")
     @PreAuthorize("hasRole('USER')")
-    @Transactional
     public R<Void> deleteHost(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
         hostLifecycleService.removeHost(agentId, actor.id(), actor.username());
         // Credentials are deliberately retained: IP is not proof of host identity.
@@ -74,7 +69,6 @@ public class HostController {
      */
     @DeleteMapping("/credential/{id}")
     @PreAuthorize("hasRole('USER')")
-    @Transactional
     public R<Void> deleteCredential(@PathVariable Long id, @CurrentUser ActiveUser actor) {
         hostProvisionService.deleteById(id);
         audit.logSync(actor.id(), actor.username(), "DELETE_HOST_CREDENTIAL", "host_credential", String.valueOf(id),
@@ -104,65 +98,8 @@ public class HostController {
     }
 
     @GetMapping("/dashboard/stats")
-    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public R<DashboardStatsVO> dashboardStats(@CurrentUser ActiveUser actor) {
-        Long actorId = actor.id();
-        Object[] aggregate = agentRepository.dashboardAggregate();
-        long total = number(aggregate[0]);
-        long online = number(aggregate[1]);
-        long unstable = number(aggregate[2]);
-        Double avgCpu = decimal(aggregate[3]);
-        Double avgMem = decimal(aggregate[4]);
-        Double avgDisk = decimal(aggregate[5]);
-        long highCpu = number(aggregate[6]);
-        long highMem = number(aggregate[7]);
-        long highDisk = number(aggregate[8]);
-
-        List<Agent> onlineAgents = visibleAgents(actorId).stream()
-                .filter(a -> Integer.valueOf(1).equals(a.getStatus()))
-                .sorted(java.util.Comparator.comparing(Agent::getLastHeartbeat,
-                        java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder())))
-                .toList();
-
-        List<AgentBriefVO> onlineAgentDetails = onlineAgents.stream()
-                .map(a -> AgentBriefVO.builder()
-                        .id(a.getId())
-                        .hostname(a.getHostname())
-                        .ip(a.getReportedIp() != null && !a.getReportedIp().isBlank() ? a.getReportedIp() : a.getIp())
-                        .reportedIp(a.getReportedIp())
-                        .connectionIp(a.getConnectionIp())
-                        .ipSource(a.getIpSource())
-                        .cpuUsage(a.getCpuUsage())
-                        .memUsage(a.getMemUsage())
-                        .diskUsage(a.getDiskUsage())
-                        .lastHeartbeat(a.getLastHeartbeat())
-                        .build())
-                .collect(Collectors.toList());
-
-        DashboardStatsVO stats = DashboardStatsVO.builder()
-                .totalAgents(total)
-                .onlineAgents(online)
-                .offlineAgents(total - online - unstable)
-                .unstableAgents(unstable)
-                .scriptsAvailable(false)
-                .totalScripts(null)
-                .tasksAvailable(false)
-                .totalTasks(null)
-                .todayTasks(null)
-                .todaySuccessTasks(null)
-                .todayFailedTasks(null)
-                .taskSuccessRate(null)
-                .avgCpuUsage(avgCpu)
-                .avgMemUsage(avgMem)
-                .avgDiskUsage(avgDisk)
-                .highCpuAgents(highCpu)
-                .highMemAgents(highMem)
-                .highDiskAgents(highDisk)
-                .recentTasks(null)
-                .onlineAgentDetails(onlineAgentDetails)
-                .build();
-        dashboardStatistics.populate(actorId, stats);
-        return R.ok(stats);
+        return R.ok(dashboardStatistics.dashboard(actor.id()));
     }
 
     private void requireView(Long userId, String agentId) {
@@ -177,13 +114,5 @@ public class HostController {
         return agentRepository.findAllById(ids).stream()
                 .filter(agent -> ids.contains(agent.getId()))
                 .toList();
-    }
-
-    private static long number(Object value) {
-        return value == null ? 0 : ((Number) value).longValue();
-    }
-
-    private static Double decimal(Object value) {
-        return value == null ? null : ((Number) value).doubleValue();
     }
 }

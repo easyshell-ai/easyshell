@@ -26,6 +26,15 @@ public interface TaskService {
 
     Task createAndDispatch(TaskCreateRequest request, Long userId);
 
+    /**
+     * Resolves library scripts, substitutes parameters and assesses risk for display only.
+     * The returned assessment is not a dispatch decision; {@link #createAndDispatch} still
+     * enforces the single gate.
+     */
+    default TaskPreparation prepare(TaskCreateRequest request, Long actor) {
+        throw new UnsupportedOperationException("Task preparation unavailable");
+    }
+
     /** Trusted source is resolved again from storage; expectedScope never grants authority. */
     default Task createAndDispatch(TaskCreateRequest request, Long actor,
             com.easyshell.server.model.dto.DispatchSource source,

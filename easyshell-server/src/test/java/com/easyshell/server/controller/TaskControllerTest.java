@@ -5,17 +5,18 @@ import com.easyshell.server.ai.model.vo.CommandRisk;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUserArgumentResolver;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.TaskPreparation;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.exception.GlobalExceptionHandler;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.entity.Job;
-import com.easyshell.server.model.entity.User;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
-import com.easyshell.server.security.ActiveUser;
-import com.easyshell.server.security.CurrentUserArgumentResolver;
-import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.model.vo.TaskDetailVO;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
@@ -87,13 +88,9 @@ class TaskControllerTest {
     private TaskService taskService;
     @Mock
     private AuditLogService auditLogService;
-    @Mock
-    private CommandRiskEngine riskEngine;
-    @Mock
-    private com.easyshell.server.security.ScriptAccess scriptAccess;
     @Mock private WorkflowNodeRunRepository nodeRunRepository;
     @Mock private com.easyshell.server.repository.TaskAccessQueryRepository taskAccessQueries;
-    @Mock private com.easyshell.server.security.LiteUserAccess liteUsers;
+    @Mock private LiteUserAccess liteUsers;
 
     private TaskController controller;
 
@@ -123,8 +120,9 @@ class TaskControllerTest {
 
     @BeforeEach
     void setUp() {
-        controller = new TaskController(taskService, auditLogService, riskEngine,
-                scriptAccess, nodeRunRepository, taskAccessQueries);
+        controller = new TaskController(taskService, auditLogService, nodeRunRepository, taskAccessQueries);
+        lenient().when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0), null));
         lenient().when(liteUsers.requireActive(42L)).thenReturn(activeUser(42L));
     }
 
@@ -212,8 +210,9 @@ class TaskControllerTest {
     @Test
     @DisplayName("create：非 LOW 脚本返回 449 且不派发（Controller 层门禁不回退）")
     void create_nonLowScript_returns449WithoutDispatch() {
-        when(riskEngine.assessScript("rm -rf /tmp/x"))
-                .thenReturn(RiskAssessment.of(RiskLevel.MEDIUM, List.of()));
+        when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0),
+                        RiskAssessment.of(RiskLevel.MEDIUM, List.of())));
         TaskCreateRequest request = new TaskCreateRequest();
         request.setName("risky");
         request.setScriptContent("rm -rf /tmp/x");
@@ -269,7 +268,8 @@ class TaskControllerTest {
             assertThat(assessment.getCommandRisks()).extracting(CommandRisk::getCommand)
                     .anySatisfy(command -> assertThat(command).contains(SECRET));
         }
-        when(riskEngine.assessScript(script)).thenReturn(assessment);
+        when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0), assessment));
 
         String json = postCreate(requestWithScript(script));
         JsonNode body = new ObjectMapper().readTree(json);
@@ -298,7 +298,8 @@ class TaskControllerTest {
                 .bannedMatches(List.of("MATCH_SECRET_123", script))
                 .explanation("EXPLANATION_SECRET_123 " + script)
                 .build();
-        when(riskEngine.assessScript(script)).thenReturn(assessment);
+        when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0), assessment));
 
         String json = postCreate(requestWithScript(script));
         JsonNode body = new ObjectMapper().readTree(json);
@@ -323,7 +324,8 @@ class TaskControllerTest {
         assertThat(assessment.getOverallRisk()).isEqualTo(RiskLevel.BANNED);
         assertThat(assessment.getBannedMatches()).contains(script, SECRET);
         assertThat(assessment.getExplanation()).contains(script, SECRET);
-        when(riskEngine.assessScript(script)).thenReturn(assessment);
+        when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0), assessment));
 
         String json = postCreate(requestWithScript(script));
         JsonNode body = new ObjectMapper().readTree(json);
@@ -344,7 +346,8 @@ class TaskControllerTest {
                 .thenReturn(Collections.emptySet());
         RiskAssessment assessment = new CommandRiskEngine(config).assessScript(script);
         assertThat(assessment.getBannedMatches()).contains(script);
-        when(riskEngine.assessScript(script)).thenReturn(assessment);
+        when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0), assessment));
 
         String json = postCreate(requestWithScript(script));
 
@@ -357,11 +360,10 @@ class TaskControllerTest {
     @DisplayName("create：库脚本的参数替换后仍不得泄露")
     void create_savedScriptWithParameters_doesNotExposeResolvedCommand() throws Exception {
         String resolved = "shutdown -h now # " + SECRET;
-        Script script = new Script();
-        script.setContent("shutdown -h now # {{TOKEN}}");
-        when(scriptAccess.requireRead(42L, 101L)).thenReturn(script);
-        when(riskEngine.assessScript(resolved)).thenReturn(RiskAssessment.of(RiskLevel.HIGH,
-                List.of(CommandRisk.builder().command(resolved).level(RiskLevel.HIGH).build())));
+        when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0),
+                        RiskAssessment.of(RiskLevel.HIGH,
+                                List.of(CommandRisk.builder().command(resolved).level(RiskLevel.HIGH).build()))));
         TaskCreateRequest request = requestWithScript(null);
         request.setScriptId(101L);
         request.setParameters(Map.of("TOKEN", SECRET));
@@ -370,19 +372,20 @@ class TaskControllerTest {
 
         assertThat(new ObjectMapper().readTree(json).path("code").asInt()).isEqualTo(449);
         assertThat(json).doesNotContain(resolved, SECRET);
-        verify(riskEngine).assessScript(resolved);
+        verify(taskService).prepare(any(TaskCreateRequest.class), eq(42L));
         verify(taskService, never()).createAndDispatch(any(), any());
     }
 
     @Test
-    void libraryAccessPrecedesRiskAssessmentAndAmbiguousInputIsRejected() {
+    void prepareFailureIsPropagatedBeforeDispatch() {
         TaskCreateRequest request = requestWithScript("echo forged");
         request.setScriptId(101L);
-        when(scriptAccess.requireRead(42L, 101L)).thenReturn(new Script());
-        assertThatThrownBy(() -> controller.create(request, user(42L), mock(jakarta.servlet.http.HttpServletRequest.class)))
+        when(taskService.prepare(request, 42L))
+                .thenThrow(new BusinessException(400, "Specify either scriptId or scriptContent"));
+        assertThatThrownBy(() -> controller.create(request, user(42L),
+                mock(jakarta.servlet.http.HttpServletRequest.class)))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(400));
-        verify(riskEngine, never()).assessScript(any());
         verify(taskService, never()).createAndDispatch(any(), any());
     }
 
@@ -390,11 +393,11 @@ class TaskControllerTest {
     void missingParametersAreRejectedBeforePreRenderingClearsThem() {
         TaskCreateRequest request = requestWithScript("echo {{A}} {{B}}");
         request.setParameters(Map.of("A", "one"));
+        when(taskService.prepare(request, 42L)).thenThrow(new BusinessException(400, "Missing parameter values"));
         assertThatThrownBy(() -> controller.create(request, user(42L), new MockHttpServletRequest()))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(400));
         verify(taskService, never()).createAndDispatch(any(), any());
-        verify(riskEngine, never()).assessScript(any());
     }
 
     @Test
@@ -407,7 +410,7 @@ class TaskControllerTest {
         assertThatThrownBy(() -> controller.submitForApproval(request, user(42L), mock(jakarta.servlet.http.HttpServletRequest.class)))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(404));
-        verify(riskEngine, never()).assessScript(any());
+        verify(taskService, never()).prepare(any(), any());
     }
 
     @ParameterizedTest
@@ -417,9 +420,11 @@ class TaskControllerTest {
         String script = "echo " + SECRET;
         BusinessException failure = new BusinessException(449, "封禁规则: " + script);
         if (source.equals("assessment")) {
-            when(riskEngine.assessScript(script)).thenThrow(failure);
+            when(taskService.prepare(any(TaskCreateRequest.class), eq(42L))).thenThrow(failure);
         } else {
-            when(riskEngine.assessScript(script)).thenReturn(RiskAssessment.of(RiskLevel.LOW, List.of()));
+            when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                    .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0),
+                            RiskAssessment.of(RiskLevel.LOW, List.of())));
             when(taskService.createAndDispatch(any(), eq(42L))).thenThrow(failure);
         }
 
@@ -433,7 +438,6 @@ class TaskControllerTest {
     @DisplayName("create：非 449 业务异常保持原有行为")
     void create_otherBusinessException_isNotChanged() {
         String script = "echo hi";
-        when(riskEngine.assessScript(script)).thenReturn(RiskAssessment.of(RiskLevel.LOW, List.of()));
         BusinessException failure = new BusinessException(400, "Invalid task");
         when(taskService.createAndDispatch(any(), eq(42L))).thenThrow(failure);
 
@@ -445,8 +449,9 @@ class TaskControllerTest {
     @DisplayName("create：风险等级缺失时仍以安全说明拒绝")
     void create_missingRiskLevel_stillReturnsSafe449() throws Exception {
         String script = "run " + SECRET;
-        when(riskEngine.assessScript(script)).thenReturn(RiskAssessment.builder()
-                .explanation(script).bannedMatches(List.of(script)).build());
+        when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0),
+                        RiskAssessment.builder().explanation(script).bannedMatches(List.of(script)).build()));
 
         String json = postCreate(requestWithScript(script));
         JsonNode body = new ObjectMapper().readTree(json);
@@ -461,7 +466,9 @@ class TaskControllerTest {
     @Test
     @DisplayName("create：LOW 脚本正常派发，createdBy 是真实用户")
     void create_lowScript_isDispatchedWithRealUser() {
-        when(riskEngine.assessScript("echo hi")).thenReturn(RiskAssessment.of(RiskLevel.LOW, List.of()));
+        when(taskService.prepare(any(TaskCreateRequest.class), eq(42L)))
+                .thenAnswer(invocation -> new TaskPreparation(invocation.getArgument(0),
+                        RiskAssessment.of(RiskLevel.LOW, List.of())));
         when(taskService.createAndDispatch(any(), eq(42L))).thenReturn(taskOwnedBy(42L));
         TaskCreateRequest request = new TaskCreateRequest();
         request.setName("safe");

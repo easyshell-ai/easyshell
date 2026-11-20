@@ -1,37 +1,28 @@
 package com.easyshell.server.controller;
 
-import com.easyshell.server.security.AuditUsers;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
-import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
-import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.TaskCreateRequest;
-import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.Job;
-import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.vo.TaskDetailVO;
 import com.easyshell.server.model.vo.TaskSummaryVO;
 import com.easyshell.server.model.vo.TaskRiskAssessmentVO;
-import com.easyshell.server.security.ScriptAccess;
-import com.easyshell.server.security.ActiveUser;
-import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.repository.TaskAccessQueryRepository;
 import com.easyshell.server.repository.WorkflowNodeRunRepository;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.TaskPreparation;
 import com.easyshell.server.service.TaskService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
 
@@ -43,8 +34,6 @@ public class TaskController {
 
     private final TaskService taskService;
     private final AuditLogService auditLogService;
-    private final CommandRiskEngine riskEngine;
-    private final ScriptAccess scriptAccess;
     private final WorkflowNodeRunRepository nodeRunRepository;
     private final TaskAccessQueryRepository taskAccessQueries;
 
@@ -66,43 +55,24 @@ public class TaskController {
     private R<?> createTask(TaskCreateRequest request, ActiveUser actor, HttpServletRequest httpRequest) {
         Long userId = actor.id();
 
-        String scriptContent = request.getScriptContent();
-        if (request.getScriptId() != null) {
-            Script script = scriptAccess.requireRead(userId, request.getScriptId());
-            rejectAmbiguousScript(request);
-            scriptContent = script.getContent();
-            request.setScriptType(script.getScriptType());
+        // Display-only preparation. The unique dispatch gate still lives in createAndDispatch.
+        TaskPreparation preparation = taskService.prepare(request, userId);
+        RiskAssessment risk = preparation.riskAssessment();
+        if (risk != null && risk.getOverallRisk() != RiskLevel.LOW) {
+            // Return 449 with risk assessment data so frontend can prompt for approval.
+            // Anything that is not explicitly low risk must go through the approval flow,
+            // otherwise the MEDIUM gate could be bypassed by posting a task directly.
+            TaskRiskAssessmentVO response = TaskRiskAssessmentVO.from(risk);
+            return R.of(449, response.getExplanation(), response);
         }
 
-        if (scriptContent != null && request.getParameters() != null && !request.getParameters().isEmpty()) {
-            if (!ScriptParameterUtils.findMissingParameters(scriptContent, request.getParameters()).isEmpty()) {
-                throw new BusinessException(400, "Missing parameter values");
-            }
-            scriptContent = ScriptParameterUtils.substituteParameters(scriptContent, request.getParameters());
-            request.setScriptContent(scriptContent);
-            request.setScriptId(null);
-            request.setParameters(null);
-        }
-
-        if (scriptContent != null && !scriptContent.isBlank()) {
-            RiskAssessment risk = riskEngine.assessScript(scriptContent);
-            if (risk.getOverallRisk() != RiskLevel.LOW) {
-                // Return 449 with risk assessment data so frontend can prompt for approval.
-                // Anything that is not explicitly low risk must go through the approval flow,
-                // otherwise the MEDIUM gate could be bypassed by posting a task directly.
-                TaskRiskAssessmentVO response = TaskRiskAssessmentVO.from(risk);
-                return R.of(449, response.getExplanation(), response);
-            }
-        }
-
-        Task task = taskService.createAndDispatch(request, userId);
+        Task task = taskService.createAndDispatch(preparation.request(), userId);
         auditLogService.log(userId, actor.username(), "CREATE_TASK", "task",
                 task.getId(), request.getName(), httpRequest.getRemoteAddr(), "success");
         return R.ok(task);
     }
 
     @PostMapping("/submit-approval")
-    @Transactional
     public R<Task> submitForApproval(@Valid @RequestBody TaskCreateRequest request, @CurrentUser ActiveUser actor,
                                      HttpServletRequest httpRequest) {
         return R.ok(taskService.submitForConfirmation(request, actor.id(), "manual", httpRequest.getRemoteAddr()));
@@ -132,12 +102,6 @@ public class TaskController {
     @GetMapping("/agent/{agentId}/jobs")
     public R<List<Job>> agentJobs(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
         return R.ok(taskAccessQueries.agentJobs(actor.id(), agentId));
-    }
-
-    private void rejectAmbiguousScript(TaskCreateRequest request) {
-        if (request.getScriptContent() != null) {
-            throw new BusinessException(400, "Specify either scriptId or scriptContent");
-        }
     }
 
 }

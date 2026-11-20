@@ -216,6 +216,41 @@ public class TaskServiceImpl implements TaskService {
         return createAndDispatch(request, userId, (DispatchAuthority) null, null);
     }
 
+    /**
+     * Display-only preparation: resolve the library script, fill parameters and assess risk.
+     * This method makes no dispatch decision and never consumes an approval; the unique gate
+     * remains in {@link #createAndDispatch}.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public com.easyshell.server.service.TaskPreparation prepare(TaskCreateRequest request, Long actor) {
+        if (actor == null || actor <= 0) throw new BusinessException(403, "Dispatch identity is required");
+        String scriptContent = request.getScriptContent();
+        if (request.getScriptId() != null) {
+            Script script = scriptAccess.requireRead(actor, request.getScriptId());
+            if (scriptContent != null) {
+                throw new BusinessException(400, "Specify either scriptId or scriptContent");
+            }
+            scriptContent = script.getContent();
+            request.setScriptType(script.getScriptType());
+        }
+
+        if (scriptContent != null && request.getParameters() != null && !request.getParameters().isEmpty()) {
+            Set<String> missing = ScriptParameterUtils.findMissingParameters(scriptContent, request.getParameters());
+            if (!missing.isEmpty()) {
+                throw new BusinessException(400, "Missing parameter values: " + String.join(", ", missing));
+            }
+            scriptContent = ScriptParameterUtils.substituteParameters(scriptContent, request.getParameters());
+            request.setScriptContent(scriptContent);
+            request.setScriptId(null);
+            request.setParameters(null);
+        }
+
+        RiskAssessment risk = scriptContent == null || scriptContent.isBlank()
+                ? null : riskEngine.assessScript(scriptContent);
+        return new com.easyshell.server.service.TaskPreparation(request, risk);
+    }
+
     @Override
     @Transactional
     public Task createAndDispatch(TaskCreateRequest request, Long userId,
