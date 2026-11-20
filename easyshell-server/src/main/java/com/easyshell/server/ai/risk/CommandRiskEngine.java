@@ -19,6 +19,7 @@ public class CommandRiskEngine {
     private final ThreadLocal<RiskRules> activeRules = new ThreadLocal<>();
 
     private record RiskRules(Set<String> banned, Set<String> high, Set<String> low, Set<String> lowCompound,
+                             List<String> customHigh, List<String> customLow, List<String> customLowCompound,
                              Map<String, Pattern> wordPatterns) { }
 
     private record CachedBuiltins(RiskBuiltinProperties source, Set<String> banned, Set<String> high,
@@ -381,7 +382,7 @@ public class CommandRiskEngine {
 
     private boolean matchesCustomHigh(String command) {
         String base = extractBaseCommand(command);
-        for (String high : getCustomHighCommands()) {
+        for (String high : currentRules().customHigh()) {
             String rule = high == null ? "" : high.trim();
             if (rule.isEmpty()) continue;
             if (base.equals(rule) || command.equals(rule) || command.startsWith(rule + " ")
@@ -392,7 +393,7 @@ public class CommandRiskEngine {
 
     private boolean matchesCustomLow(String command) {
         String base = extractBaseCommand(command);
-        for (String low : getCustomLowCommands()) {
+        for (String low : currentRules().customLow()) {
             String rule = low == null ? "" : low.trim();
             if (rule.isEmpty() || !base.equals(rule)) continue;
             // A read-only base command is still not LOW when a write/output modifier is present.
@@ -407,7 +408,7 @@ public class CommandRiskEngine {
      * only with shell-inert tokens. A broad prefix must not turn arbitrary arguments into LOW.
      */
     private boolean matchesCustomLowCompound(String command) {
-        for (String compound : getCustomLowCompoundCommands()) {
+        for (String compound : currentRules().customLowCompound()) {
             String rule = compound == null ? "" : compound.trim();
             if (rule.isEmpty()) continue;
             if (command.equals(rule)) return true;
@@ -1003,12 +1004,15 @@ public class CommandRiskEngine {
     private RiskRules buildRules() {
         Set<String> banned = new LinkedHashSet<>(builtinBannedPatterns());
         banned.addAll(configService.getStringSet("ai.risk.banned-commands", Collections.emptySet()));
+        List<String> customHigh = List.copyOf(configService.getStringList("ai.risk.high-commands", Collections.emptyList()));
+        List<String> customLow = List.copyOf(configService.getStringList("ai.risk.low-commands", Collections.emptyList()));
+        List<String> customLowCompound = List.copyOf(configService.getStringList("ai.risk.low-compound-commands", Collections.emptyList()));
         Set<String> high = new LinkedHashSet<>(builtinHighCommands());
-        high.addAll(configService.getStringSet("ai.risk.high-commands", Collections.emptySet()));
+        high.addAll(customHigh);
         Set<String> low = new LinkedHashSet<>(builtinLowCommands());
-        low.addAll(configService.getStringSet("ai.risk.low-commands", Collections.emptySet()));
+        low.addAll(customLow);
         Set<String> lowCompound = new LinkedHashSet<>(builtinLowCompoundCommands());
-        lowCompound.addAll(configService.getStringSet("ai.risk.low-compound-commands", Collections.emptySet()));
+        lowCompound.addAll(customLowCompound);
         Map<String, Pattern> wordPatterns = new HashMap<>();
         for (String pattern : banned) {
             if (pattern != null && !pattern.contains(" ")) {
@@ -1017,7 +1021,7 @@ public class CommandRiskEngine {
             }
         }
         return new RiskRules(Set.copyOf(banned), Set.copyOf(high), Set.copyOf(low),
-                Set.copyOf(lowCompound), Map.copyOf(wordPatterns));
+                Set.copyOf(lowCompound), customHigh, customLow, customLowCompound, Map.copyOf(wordPatterns));
     }
 
     private RiskRules currentRules() {
