@@ -24,7 +24,7 @@ class FinalChainMySqlTest {
                 .cleanDisabled(true).validateOnMigrate(true).load();
         assertThat(flyway.migrate().migrationsExecuted).isEqualTo(20);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.18");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.19");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "

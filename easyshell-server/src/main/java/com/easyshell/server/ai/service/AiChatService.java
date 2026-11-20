@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.adaptive.TaskType;
 import com.easyshell.server.ai.chat.SystemPrompts;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.agent.AgentDefinitionRepository;
@@ -14,6 +15,8 @@ import com.easyshell.server.ai.model.vo.AiChatMessageVO;
 import com.easyshell.server.ai.model.vo.AiChatResponseVO;
 import com.easyshell.server.ai.model.vo.AiChatSessionVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
+import com.easyshell.server.ai.orchestrator.ContinuationPayload;
+import com.easyshell.server.ai.orchestrator.ContinuationResume;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
@@ -33,6 +36,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
@@ -90,6 +94,9 @@ public class AiChatService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ProjectKnowledgeService projectKnowledge;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AiChatContinuationService continuations;
     private final com.easyshell.server.ai.context.AiMessageContextService messageContexts;
     private final com.easyshell.server.ai.context.SessionMutationLease sessionMutationLease;
     private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
@@ -285,6 +292,7 @@ public class AiChatService {
         attachments.resolveForChat(attachmentIds, normalizedSessionId(request.getSessionId()), userId);
         String originalMessage = request.getMessage();
         if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.BoundChat bound) {
+            cancelWaitingForNewMessage(bound.session().getId());
             sessionMutationLease.reserveUntilFinalized(bound.session().getId(), finalized);
             String message = sensitiveDataFilter.filter(request.getMessage());
             return new PreparedRun(bound.session().getId(),
@@ -306,6 +314,7 @@ public class AiChatService {
             session = existingSession;
         }
 
+        cancelWaitingForNewMessage(sid);
         sessionMutationLease.reserveUntilFinalized(sid, finalized);
         String providerKey = request.getProvider() != null ? request.getProvider() : session.getProvider();
         boolean enableTools = request.getEnableTools() == null || request.getEnableTools();
@@ -371,6 +380,127 @@ public class AiChatService {
         }, finalized);
                 });
         return new PreparedRun(sid, source, lifetime, finalized);
+    }
+
+    private void cancelWaitingForNewMessage(String sessionId) {
+        if (continuations == null || sessionId == null || !continuations.suspendEnabled()) return;
+        try {
+            continuations.cancelActiveBySession(sessionId);
+        } catch (RuntimeException failure) {
+            log.warn("CONTINUATION_CANCEL_FAILED session={} exception={}", sessionId,
+                    failure.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Starts one new run for a claimed READY continuation. Revalidation happens before any run
+     * admission or model call; a failed check marks the record STALE and writes a user-visible note.
+     */
+    public String resumeChatRun(String continuationId) {
+        if (continuations == null) return null;
+        AiChatContinuationService.Row row = continuations.find(continuationId);
+        if (row == null || !"RESUMING".equals(row.state())) return null;
+        OrchestratorRequest request;
+        try {
+            liteUsers.requireActive(row.userId());
+            sessionAccess.requireReadable(row.sessionId(), row.userId());
+            ContinuationPayload payload = continuations.payload(row);
+            AiToolContext context = payload.toolContext(row.sessionId(), row.userId());
+            TaskType taskType = TaskType.valueOf(payload.taskType());
+            List<String> toolNames = orchestratorEngine.filteredToolNames(context, payload.enableTools(), taskType);
+            String fingerprint = continuations.fingerprint(context, payload.agentKey(),
+                    orchestratorEngine.agentHash(payload.agentKey()), toolNames, payload.provider(), payload.model());
+            if (!fingerprint.equals(row.contextFingerprint())) {
+                stale(row, "执行环境已变化，本次等待中的回答无法继续。请重新发送消息。");
+                return null;
+            }
+            List<Message> messages = resumeMessages(payload, row);
+            Map<String, String> completed = new LinkedHashMap<>();
+            for (ContinuationPayload.ToolResponsePayload response : payload.completedResponses()) {
+                completed.put(response.id(), response.responseData());
+            }
+            ContinuationResume resume = new ContinuationResume(row.id(), row.waitKind(),
+                    row.pendingToolCallId(), row.pendingToolName(), row.answerJson(),
+                    payload.loop().iteration(), payload.loop().consecutiveErrors(),
+                    payload.loop().totalToolCalls(), payload.loop().fullResponseText(),
+                    payload.turnToolCalls(), completed, taskType, payload.repeatedGuard(), messages);
+
+            request = new OrchestratorRequest();
+            request.setSessionId(row.sessionId());
+            request.setUserId(row.userId());
+            request.setSourceIp(payload.sourceIp());
+            request.setExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode.valueOf(payload.executionMode()));
+            request.setToolContext(context);
+            request.setAgentKey(payload.agentKey());
+            request.setProvider(payload.provider());
+            request.setModel(payload.model());
+            request.setEnableTools(payload.enableTools());
+            request.setSkipPlanning(true);
+            request.setContinuationTaskType(taskType);
+            request.setContinuationFingerprint(fingerprint);
+            request.setResume(resume);
+        } catch (BusinessException rejected) {
+            stale(row, "执行环境已变化，本次等待中的回答无法继续。请重新发送消息。");
+            return null;
+        } catch (RuntimeException failure) {
+            stale(row, "执行环境已变化，本次等待中的回答无法继续。请重新发送消息。");
+            return null;
+        }
+        if (activeSessionActors.containsKey(row.sessionId()))
+            throw new BusinessException(409, "Session already has an active response");
+        String username = liteUsers.requireActive(row.userId()).getUsername();
+        var finalized = new java.util.concurrent.CompletableFuture<Void>();
+        sessionMutationLease.reserveUntilFinalized(row.sessionId(), finalized);
+        Flux<AgentEvent> source = withSessionActor(row.sessionId(), request, username,
+                () -> orchestratorEngine.process(request, request.getRun()), finalized);
+        try {
+            return chatRuns.start(row.sessionId(), source, finalized,
+                    () -> request.getRun(), ignored -> { }).runId();
+        } catch (RuntimeException | Error failure) {
+            if (request.getRun() == null) finalized.completeExceptionally(failure);
+            throw failure;
+        }
+    }
+
+    private List<Message> resumeMessages(ContinuationPayload payload, AiChatContinuationService.Row row) {
+        List<Message> messages = new ArrayList<>();
+        for (ContinuationPayload.MessagePayload stored : payload.messages()) {
+            switch (stored.role()) {
+                case "system" -> messages.add(new SystemMessage(stored.text()));
+                case "user" -> {
+                    String text = stored.text() == null ? "" : stored.text();
+                    if (stored.attachmentMessageId() == null) messages.add(new UserMessage(text));
+                    else {
+                        var media = attachments.mediaForMessage(row.sessionId(), stored.attachmentMessageId(), row.userId());
+                        if (media == null || media.isEmpty())
+                            throw new BusinessException(409, "CONTINUATION_ATTACHMENT_MISSING");
+                        messages.add(UserMessage.builder().text(text).media(media)
+                                .metadata(Map.of("attachmentMessageId", stored.attachmentMessageId())).build());
+                    }
+                }
+                case "assistant" -> messages.add(AssistantMessage.builder()
+                        .content(stored.text() == null ? "" : stored.text())
+                        .toolCalls(stored.toolCalls().stream()
+                                .map(call -> new AssistantMessage.ToolCall(call.id(), call.type(), call.name(), call.arguments()))
+                                .toList()).build());
+                case "tool" -> messages.add(ToolResponseMessage.builder().responses(stored.toolResponses().stream()
+                        .map(response -> new ToolResponseMessage.ToolResponse(response.id(), response.name(), response.responseData()))
+                        .toList()).build());
+                default -> throw new BusinessException(409, "CONTINUATION_MESSAGE_INVALID");
+            }
+        }
+        return messages;
+    }
+
+    private void stale(AiChatContinuationService.Row row, String notice) {
+        continuations.markStale(row.id());
+        try {
+            legacyWriter.saveMessageWithTrustedResults(row.sessionId(), "assistant", notice,
+                    null, null, List.of());
+        } catch (RuntimeException failure) {
+            log.warn("CONTINUATION_STALE_NOTICE_FAILED session={} exception={}", row.sessionId(),
+                    failure.getClass().getSimpleName());
+        }
     }
 
     public AiChatResponseVO chat(AiChatRequest request, Long userId, String sourceIp) {
@@ -736,7 +866,8 @@ public class AiChatService {
         if (attachments == null || message.getId() == null) return new UserMessage(text);
         var media = attachments.mediaForMessage(message.getSessionId(), message.getId(), userId);
         return media.isEmpty() ? new UserMessage(text)
-                : UserMessage.builder().text(text).media(media).build();
+                : UserMessage.builder().text(text).media(media)
+                    .metadata(java.util.Map.of("attachmentMessageId", message.getId())).build();
     }
 
     private void addAttachmentMaterials(List<Message> history, AiChatMessage message, Long userId) {

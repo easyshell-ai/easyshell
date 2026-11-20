@@ -122,7 +122,8 @@ public class AiChatRuns {
         finalized.whenComplete((ignored, error) -> {
                     OrchestrationRun execution = lifetime.get();
                     run.end(error != null || execution != null && execution.isFailed() ? "FAILED"
-                            : run.stopping || execution != null && execution.isCancelled() ? "CANCELLED" : "COMPLETED");
+                            : run.stopping || execution != null && execution.isCancelled() ? "CANCELLED"
+                            : execution != null && execution.isWaitingInput() ? "WAITING_INPUT" : "COMPLETED");
                 });
         // Keep queued admission owned by this task. Cancelling a subscribeOn task can prevent
         // the service finalizer from ever being installed, leaving finalized unresolved.

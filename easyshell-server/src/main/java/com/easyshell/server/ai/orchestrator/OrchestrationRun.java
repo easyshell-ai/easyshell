@@ -21,6 +21,7 @@ public final class OrchestrationRun {
     private boolean cancelled;
     private boolean sealed;
     private boolean failed;
+    private boolean waitingInput;
     private boolean quiescent;
     private String response = "";
     private long modelTimeMs;
@@ -82,6 +83,8 @@ public final class OrchestrationRun {
     public synchronized boolean isCancelled() { return cancelled; }
     public synchronized boolean isFailed() { return failed; }
     public synchronized void fail() { failed = true; }
+    public synchronized boolean isWaitingInput() { return waitingInput; }
+    public synchronized void markWaitingInput() { waitingInput = true; }
     public CompletableFuture<Void> quiescence() { return quiescence; }
     public synchronized String response() { return response; }
     public synchronized void response(String value) { if (!cancelled) response = value == null ? "" : value; }

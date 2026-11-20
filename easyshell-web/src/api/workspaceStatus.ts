@@ -1,7 +1,7 @@
 import request from './request';
 import type { ApiResponse } from '../types';
 
-export type WorkspaceRunStatus = 'IDLE' | 'RUNNING' | 'STOPPING' | 'FAILED' | 'COMPLETED' | 'CANCELLED' | 'UNKNOWN' | 'INTERRUPTED';
+export type WorkspaceRunStatus = 'IDLE' | 'RUNNING' | 'STOPPING' | 'FAILED' | 'COMPLETED' | 'CANCELLED' | 'UNKNOWN' | 'INTERRUPTED' | 'WAITING_INPUT';
 
 /** Execution facts only. User In work/closed requires its own persisted lifecycle. */
 export interface WorkspaceSessionStatus {

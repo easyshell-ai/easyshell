@@ -11,7 +11,7 @@ public class OrchestratorRequest {
     private com.easyshell.server.ai.context.ChatExecutionMode executionMode = com.easyshell.server.ai.context.ChatExecutionMode.BUILD;
     public OrchestratorRequest subscriptionCopy() {
         OrchestratorRequest copy = new OrchestratorRequest();
-        org.springframework.beans.BeanUtils.copyProperties(this, copy, "run", "responseContent", "executionPlan", "targetAgentIds", "history");
+        org.springframework.beans.BeanUtils.copyProperties(this, copy, "run", "responseContent", "executionPlan", "targetAgentIds", "history", "resume");
         copy.history = history == null ? null : new ArrayList<>(history);
         copy.targetAgentIds = targetAgentIds == null ? null : new ArrayList<>(targetAgentIds);
         copy.executionPlan = executionPlan == null ? null : executionPlan.copy();
@@ -53,4 +53,12 @@ public class OrchestratorRequest {
     private boolean planConfirmed = false;
     /** Skip planning phase — go directly to agentic loop */
     private boolean skipPlanning = false;
+    /** Server-only continuation state for a resumed main loop. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private ContinuationResume resume;
+    /** Server-derived facts needed if this loop has to suspend. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private com.easyshell.server.ai.adaptive.TaskType continuationTaskType;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String continuationFingerprint;
 }

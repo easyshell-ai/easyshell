@@ -1,0 +1,136 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.orchestrator.ContinuationPayload;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class AiChatContinuationServiceTest {
+    private JdbcTemplate jdbc;
+    private AiChatContinuationService service;
+    private org.springframework.transaction.support.TransactionTemplate transaction;
+
+    @BeforeEach void setup() {
+        var source = new DriverManagerDataSource("jdbc:h2:mem:continuations-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        jdbc = new JdbcTemplate(source);
+        db.support.ChatQuestionSchema.DDL.forEach(jdbc::execute);
+        db.support.ChatContinuationSchema.DDL.forEach(jdbc::execute);
+        var transactions = new DataSourceTransactionManager(source);
+        service = new AiChatContinuationService(jdbc, new com.fasterxml.jackson.databind.ObjectMapper(), transactions);
+        transaction = new org.springframework.transaction.support.TransactionTemplate(transactions);
+        ReflectionTestUtils.setField(service, "suspendEnabled", true);
+    }
+
+    private ContinuationPayload payload() {
+        return new ContinuationPayload(ContinuationPayload.CURRENT_VERSION, "ip", "BUILD", "expert",
+                "provider", "model", true, "EXECUTE",
+                new ContinuationPayload.ScopePayload("GLOBAL", null, List.of(), null, List.of()),
+                List.of(), List.of(), List.of(), "call-1", List.of(),
+                new ContinuationPayload.LoopPayload(2, 0, 1, "text"),
+                new ContinuationPayload.GuardPayload(Map.of(), List.of()));
+    }
+
+    private String create(String session, String ref) {
+        return service.createWaiting(session, 1L, "run-1", "MAIN", "QUESTION", ref, "call-1",
+                "askUser", payload(), "fingerprint", LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+    }
+
+    @Test void onlyOneConcurrentClaimMovesReadyToResuming() {
+        insertQuestion("q1", "PENDING");
+        String id = create("chat_1", "q1");
+        AiChatContinuationService.Ready ready = transaction.execute(
+                status -> service.markReady("q1", "{\"status\":\"ANSWERED\"}"));
+        assertThat(ready).isNotNull();
+        assertThat(service.find(id).state()).isEqualTo("READY");
+
+        assertThat(service.claimReady(id)).isNotNull();
+        assertThat(service.claimReady(id)).isNull();
+        assertThat(service.find(id).state()).isEqualTo("RESUMING");
+    }
+
+    @Test void resumingIsInterruptedAtStartupAndPayloadIsCleared() {
+        String id = create("chat_1", "q1");
+        transaction.executeWithoutResult(status -> service.markReady("q1", "{}"));
+        service.claimReady(id);
+
+        assertThat(service.interruptResuming()).isEqualTo(1);
+        var row = service.find(id);
+        assertThat(row.state()).isEqualTo("INTERRUPTED");
+        assertThat(row.payloadJson()).isNull();
+        assertThat(service.claimReady(id)).isNull();
+    }
+
+    @Test void expiryMarksBothRecordsAndClearsThePayload() {
+        insertQuestion("q1", "PENDING");
+        String id = service.createWaiting("chat_1", 1L, "run-1", "MAIN", "QUESTION", "q1",
+                "call-1", "askUser", payload(), "fingerprint",
+                LocalDateTime.now(ZoneOffset.UTC).minusSeconds(5));
+
+        assertThat(service.expireDue()).isEqualTo(1);
+        assertThat(service.find(id).state()).isEqualTo("EXPIRED");
+        assertThat(service.find(id).payloadJson()).isNull();
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
+                .isEqualTo("EXPIRED");
+    }
+
+    @Test void aNewUserMessageCancelsTheWaitingQuestion() {
+        insertQuestion("q1", "PENDING");
+        String id = create("chat_1", "q1");
+
+        assertThat(service.cancelActiveBySession("chat_1")).containsExactly("q1");
+        assertThat(service.find(id).state()).isEqualTo("CANCELLED");
+        assertThat(service.find(id).payloadJson()).isNull();
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
+                .isEqualTo("CANCELLED");
+        assertThat(service.cancelActiveBySession("chat_1")).isEmpty();
+    }
+
+    @Test void fingerprintChangesWhenToolsOrTheAgentDefinitionChange() {
+        var context = new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ip", "chat_1",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+        String base = service.fingerprint(context, "expert", "agent-1",
+                List.of("askUser", "listHosts"), "provider", "model");
+        String same = service.fingerprint(context, "expert", "agent-1",
+                List.of("listHosts", "askUser"), "provider", "model");
+        String fewerTools = service.fingerprint(context, "expert", "agent-1",
+                List.of("askUser"), "provider", "model");
+        String changedAgent = service.fingerprint(context, "expert", "agent-2",
+                List.of("askUser", "listHosts"), "provider", "model");
+
+        assertThat(same).isEqualTo(base);
+        assertThat(fewerTools).isNotEqualTo(base);
+        assertThat(changedAgent).isNotEqualTo(base);
+    }
+
+    @Test void sessionCannotHaveTwoActiveWaitRecords() {
+        create("chat_1", "q1");
+        assertThatThrownBy(() -> create("chat_1", "q2")).hasMessage("SESSION_ALREADY_WAITING");
+    }
+
+    @Test void terminalStateCannotBeResumed() {
+        String id = create("chat_1", "q1");
+        transaction.executeWithoutResult(status -> service.markReady("q1", "{}"));
+        service.markStale(id);
+        assertThat(service.find(id).state()).isEqualTo("STALE");
+        assertThat(service.claimReady(id)).isNull();
+    }
+
+    private void insertQuestion(String id, String state) {
+        jdbc.update("INSERT INTO ai_chat_question(id,session_id,request_type,question_text,schema_json,state,"
+                        + "request_version,expires_at) VALUES(?,?,?,?,?,?,1,DATEADD('SECOND',300,CURRENT_TIMESTAMP))",
+                id, "chat_1", "ASK", "question", "{}", state);
+    }
+}

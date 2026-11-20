@@ -72,6 +72,9 @@ public class OrchestratorEngine {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.easyshell.server.ai.service.AiChatQuestionService questionService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.ai.service.AiChatContinuationService continuations;
+
     private final ChatModelFactory chatModelFactory;
     private final AgentRepository agentRepository;
     private final HostAclService hostAclService;
@@ -354,6 +357,11 @@ public class OrchestratorEngine {
             request.setModel(resolved.model());
             if (slot != null) request.setAgentKey(slot.key());
 
+            if (request.getResume() != null) {
+                executeResumed(chatModel, request, slot, sink, cancelled);
+                return;
+            }
+
             List<Message> messages = new ArrayList<>(request.getHistory());
 
             String targetContext = ResourceScopes.isBound(request.getToolContext().scope())
@@ -404,6 +412,12 @@ public class OrchestratorEngine {
             ToolCallback[] rawCallbacks = toolsEnabled ? executionCallbacks(request.getToolContext(), true) : new ToolCallback[0];
             ToolCallback[] filteredCallbacks = toolSetSelector.selectTools(taskType, rawCallbacks);
             Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
+            request.setContinuationTaskType(taskType);
+            if (continuations != null) {
+                request.setContinuationFingerprint(continuations.fingerprint(request.getToolContext(),
+                        request.getAgentKey(), agentHash(slot), names(filteredCallbacks),
+                        request.getProvider(), request.getModel()));
+            }
 
             heartbeat = HEARTBEAT_EXECUTOR.scheduleAtFixedRate(() -> {
                 if (!run.isCancelled() && !sink.isCancelled()) {
@@ -546,6 +560,44 @@ public class OrchestratorEngine {
         }
     }
 
+    private void executeResumed(ChatModel chatModel, OrchestratorRequest request,
+                              com.easyshell.server.ai.agent.AgentDefinitionCatalog.Slot slot,
+                              FluxSink<AgentEvent> sink, AtomicBoolean cancelled) {
+        ContinuationResume resume = request.getResume();
+        List<Message> messages = new ArrayList<>(resume.messages());
+        ToolCallback[] rawCallbacks = request.isEnableTools()
+                ? executionCallbacks(request.getToolContext(), true) : new ToolCallback[0];
+        ToolCallback[] filteredCallbacks = toolSetSelector.selectTools(resume.taskType(), rawCallbacks);
+        Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
+        request.setContinuationTaskType(resume.taskType());
+        if (continuations != null) {
+            request.setContinuationFingerprint(continuations.fingerprint(request.getToolContext(),
+                    request.getAgentKey(), agentHash(slot), names(filteredCallbacks),
+                    request.getProvider(), request.getModel()));
+        }
+        executeAgenticLoop(chatModel, filteredCallbacks, toolMap, messages, request, sink, cancelled, resume);
+    }
+
+    public List<String> filteredToolNames(AiToolContext context, boolean enableTools, TaskType taskType) {
+        if (!enableTools) return List.of();
+        return names(toolSetSelector.selectTools(taskType, executionCallbacks(context, true)));
+    }
+
+    public String agentHash(String agentKey) {
+        var slot = agentExecutionResolver == null ? null : agentExecutionResolver.primary(agentKey);
+        return agentHash(slot);
+    }
+
+    private String agentHash(com.easyshell.server.ai.agent.AgentDefinitionCatalog.Slot slot) {
+        if (slot == null) return "";
+        return String.join("\n", slot.key(), slot.displayName(), slot.systemPrompt(),
+                Objects.toString(slot.modelProvider(), ""), Objects.toString(slot.modelName(), ""));
+    }
+
+    private static List<String> names(ToolCallback[] callbacks) {
+        return Arrays.stream(callbacks).map(callback -> callback.getToolDefinition().name()).sorted().toList();
+    }
+
     private void executeAgenticLoop(
             ChatModel chatModel,
             ToolCallback[] toolCallbacks,
@@ -555,25 +607,46 @@ public class OrchestratorEngine {
             FluxSink<AgentEvent> sink,
             AtomicBoolean cancelled
     ) {
+        executeAgenticLoop(chatModel, toolCallbacks, toolMap, messages, request, sink, cancelled, null);
+    }
+
+    private void executeAgenticLoop(
+            ChatModel chatModel,
+            ToolCallback[] toolCallbacks,
+            Map<String, ToolCallback> toolMap,
+            List<Message> messages,
+            OrchestratorRequest request,
+            FluxSink<AgentEvent> sink,
+            AtomicBoolean cancelled,
+            ContinuationResume resume
+    ) {
         int maxConsecutiveErrors = request.getMaxConsecutiveErrors();
         if (maxConsecutiveErrors <= 0) maxConsecutiveErrors = agenticConfigService.getInt("ai.orchestrator.max-consecutive-errors", 3);
         
         log.info("Agentic loop started for session {}", request.getSessionId());
 
-        int iteration = 0;
-        int consecutiveErrors = 0;
-        int totalToolCalls = 0;
+        int iteration = resume == null ? 0 : resume.iteration();
+        int consecutiveErrors = resume == null ? 0 : resume.consecutiveErrors();
+        int totalToolCalls = resume == null ? 0 : resume.totalToolCalls();
         boolean repeatedStop = false;
         RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
+        if (resume != null && resume.repeatedGuard() != null) {
+            repeatedCalls.restore(resume.repeatedGuard().counts(), resume.repeatedGuard().prompted());
+        }
         ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService);
-        StringBuilder fullResponseText = new StringBuilder();
+        StringBuilder fullResponseText = new StringBuilder(
+                resume == null ? "" : Objects.toString(resume.fullResponseText(), ""));
+
+        if (resume != null) {
+            repeatedStop = replaySuspendedTurn(resume, toolMap, messages, request, sink, repeatedCalls);
+        }
 
         ToolCallingChatOptions chatOptions = ToolCallingChatOptions.builder()
                 .toolCallbacks(toolCallbacks)
                 .internalToolExecutionEnabled(false)
                 .build();
 
-        agentLoop: while (!request.getRun().isCancelled()) {
+        agentLoop: while (!repeatedStop && !request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());
             iteration++;
             sink.next(iterationEvent(iteration, "Agent execution"));
@@ -713,6 +786,10 @@ public class OrchestratorEngine {
                     stoppedResult.setCallId(invocationId);
                     sink.next(stoppedResult);
                 }
+                @Override public void onSuspended(AssistantMessage.ToolCall call, String invocationId,
+                                                  String waitKind, String waitRef) {
+                    sink.next(AgentEvent.thinking("Waiting for user input: " + waitKind, "assistant"));
+                }
                 @Override public String unknownResponse(String toolName) {
                     return i18n("ai.error.unknown_tool", toolName);
                 }
@@ -720,7 +797,14 @@ public class OrchestratorEngine {
                     return i18n("ai.error.tool_failed", failure.getMessage());
                 }
             };
-            ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, toolMap, request.getToolContext(), host);
+            ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, toolMap,
+                    request.getToolContext(), host,
+                    continuations != null && continuations.suspendEnabled() && resume == null);
+            if (batch.suspension() != null) {
+                suspendMainLoop(batch.suspension(), batch.responses(), toolCalls, messages, request, sink,
+                        currentIteration, consecutive[0], totalCalls[0], fullResponseText, repeatedCalls);
+                return;
+            }
             List<ToolResponseMessage.ToolResponse> toolResponses = batch.responses();
             int iterationErrors = errors[0];
             consecutiveErrors = consecutive[0];
@@ -765,6 +849,147 @@ public class OrchestratorEngine {
         emitApprovalIfNeeded(fullResponseText.toString(), sink);
         sink.next(AgentEvent.done(request.getSessionId()));
         sink.complete();
+    }
+
+    private static final String NOT_EXECUTED = "{\"status\":\"NOT_EXECUTED\",\"reason\":\"WAITING_FOR_USER\","
+            + "\"message\":\"该调用因等待用户输入未执行，如仍需要请重新调用\"}";
+
+    boolean replaySuspendedTurn(ContinuationResume resume, Map<String, ToolCallback> toolMap,
+                                        List<Message> messages, OrchestratorRequest request,
+                                        FluxSink<AgentEvent> sink, RepeatedToolCallGuard guard) {
+        Map<String, String> completed = resume.completedResponses() == null
+                ? Map.of() : resume.completedResponses();
+        List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
+        boolean repeatedStop = false;
+        for (ContinuationPayload.ToolCallPayload stored : resume.turnToolCalls()) {
+            AssistantMessage.ToolCall call = new AssistantMessage.ToolCall(stored.id(), stored.type(),
+                    stored.name(), stored.arguments());
+            String result;
+            if (stored.id().equals(resume.pendingToolCallId())) {
+                if ("REPEATED_CALL".equals(resume.waitKind())) {
+                    if (continueRepeatedCall(resume.pendingAnswer())) {
+                        result = executeResumedCall(toolMap.get(call.name()), call, request, sink, resume);
+                    } else {
+                        result = "用户因重复调用中止";
+                        repeatedStop = true;
+                        emitResumedResult(call.name(), result, request, sink, resume, true);
+                    }
+                } else {
+                    result = resume.pendingAnswer() == null ? NOT_EXECUTED : resume.pendingAnswer();
+                    emitResumedResult(call.name(), result, request, sink, resume, true);
+                }
+            } else if (completed.containsKey(stored.id())) {
+                result = completed.get(stored.id());
+            } else {
+                result = NOT_EXECUTED;
+                emitResumedResult(call.name(), result, request, sink, resume, false);
+            }
+            responses.add(new ToolResponseMessage.ToolResponse(stored.id(), stored.name(), result));
+        }
+        messages.add(ToolResponseMessage.builder().responses(responses).build());
+        return repeatedStop;
+    }
+
+    private String executeResumedCall(ToolCallback callback, AssistantMessage.ToolCall call,
+                                      OrchestratorRequest request, FluxSink<AgentEvent> sink,
+                                      ContinuationResume resume) {
+        if (callback == null) {
+            String error = i18n("ai.error.unknown_tool", call.name());
+            emitResumedResult(call.name(), error, request, sink, resume, false);
+            return error;
+        }
+        String invocationId = request.getRun().newToolInvocationId();
+        sink.next(AgentEvent.toolCall(call.name(), call.arguments(), "assistant", invocationId));
+        long started = System.currentTimeMillis();
+        try {
+            requireResourceScope(request.getToolContext());
+            String result = request.getRun().call(() -> com.easyshell.server.ai.tool.scope.ServerToolInvocation
+                    .call(invocationId, () -> callback.call(call.arguments())));
+            AgentEvent event = AgentEvent.toolResult(callback, result, invocationId, "assistant");
+            request.getRun().recordTrustedToolResult(event.getWorkflowDraftResult());
+            sink.next(event);
+            persistIterationMessage(request.getSessionId(), resume.iteration(), "tool_result",
+                    null, call.name(), null, result, "assistant",
+                    System.currentTimeMillis() - started);
+            return result == null ? "" : result;
+        } catch (Exception failure) {
+            String error = i18n("ai.error.tool_failed", failure.getMessage());
+            sink.next(AgentEvent.toolResult(call.name(), error, "assistant"));
+            persistIterationMessage(request.getSessionId(), resume.iteration(), "tool_result",
+                    error, call.name(), null, error, "assistant",
+                    System.currentTimeMillis() - started);
+            return error;
+        }
+    }
+
+    private void emitResumedResult(String toolName, String result, OrchestratorRequest request,
+                                   FluxSink<AgentEvent> sink, ContinuationResume resume,
+                                   boolean previousExecution) {
+        String invocationId = request.getRun().newToolInvocationId();
+        AgentEvent event = AgentEvent.toolResult(toolName, result, "assistant");
+        event.setCallId(invocationId);
+        sink.next(event);
+        persistIterationMessage(request.getSessionId(), resume.iteration(), "tool_result",
+                null, toolName, null, result, "assistant", null);
+    }
+
+    private static boolean continueRepeatedCall(String answer) {
+        return answer != null && answer.contains("继续") && !answer.contains("停止");
+    }
+
+    void suspendMainLoop(ToolDispatchLoop.Suspension suspension,
+                                 List<ToolResponseMessage.ToolResponse> completed,
+                                 List<AssistantMessage.ToolCall> turnCalls, List<Message> messages,
+                                 OrchestratorRequest request, FluxSink<AgentEvent> sink,
+                                 int iteration, int consecutiveErrors, int totalToolCalls,
+                                 StringBuilder fullResponseText, RepeatedToolCallGuard guard) {
+        var pending = questionService == null ? null
+                : questionService.pendingQuestion(request.getToolContext(), suspension.waitRef());
+        if (continuations == null || pending == null || request.getContinuationFingerprint() == null) {
+            log.warn("Cannot suspend session {}: continuation={} pending={} fingerprint={}",
+                    request.getSessionId(), continuations != null, pending != null,
+                    request.getContinuationFingerprint() != null);
+            request.getRun().fail();
+            sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", "Provider request failed")));
+            sink.complete();
+            return;
+        }
+        try {
+            Map<String, String> completedResults = new LinkedHashMap<>();
+            for (ToolResponseMessage.ToolResponse response : completed) {
+                completedResults.put(response.id(), response.responseData());
+            }
+            var loop = new ContinuationPayload.LoopPayload(iteration, consecutiveErrors, totalToolCalls,
+                    fullResponseText.toString());
+            var guardState = new ContinuationPayload.GuardPayload(guard.counts(), guard.prompted());
+            var payload = new ContinuationPayload(ContinuationPayload.CURRENT_VERSION,
+                    request.getToolContext().sourceIp(), request.getExecutionMode().name(),
+                    request.getAgentKey(), request.getProvider(), request.getModel(),
+                    request.isEnableTools(),
+                    request.getContinuationTaskType() == null ? TaskType.EXECUTE.name()
+                            : request.getContinuationTaskType().name(),
+                    ContinuationPayload.scope(request.getToolContext().scope()),
+                    ContinuationPayload.messages(messages),
+                    turnCalls.stream().map(ContinuationPayload::call).toList(),
+                    completed.stream().map(ContinuationPayload::response).toList(),
+                    suspension.pendingCall().id(),
+                    suspension.remainingCalls().stream().map(ContinuationPayload::call).toList(),
+                    loop, guardState);
+            continuations.createWaiting(request.getSessionId(), request.getUserId(),
+                    pending.runId() == null ? "" : pending.runId(), "MAIN", suspension.waitKind(),
+                    suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
+                    payload, request.getContinuationFingerprint(), pending.expiresAt());
+            request.getRun().markWaitingInput();
+            sink.next(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(),
+                    suspension.pendingCall().id()));
+            sink.next(AgentEvent.done(request.getSessionId()));
+            sink.complete();
+        } catch (RuntimeException failure) {
+            log.error("Continuation persistence failed for session {}", request.getSessionId(), failure);
+            request.getRun().fail();
+            sink.next(AgentEvent.error(i18n("ai.error.llm_streaming", "Provider request failed")));
+            sink.complete();
+        }
     }
 
     private Map<String, ToolCallback> buildToolMap(ToolCallback[] callbacks) {
@@ -1144,6 +1369,10 @@ public class OrchestratorEngine {
                 @Override public void onRepeatedStop(AssistantMessage.ToolCall call, String invocationId, String message) {
                     events.accept(AgentEvent.thinking("Repeated tool call stopped by user", agent.getName()));
                 }
+                @Override public void onSuspended(AssistantMessage.ToolCall call, String invocationId,
+                                                  String waitKind, String waitRef) {
+                    // Sub-agent suspension is stage 4; the guard blocks until an answer.
+                }
                 @Override public String unknownResponse(String toolName) { return "Unknown tool: " + toolName; }
                 @Override public String failureResponse(Exception failure) {
                     return "Error: " + (failure.getMessage() == null ? "delegated tool failed" : failure.getMessage());
@@ -1321,6 +1550,10 @@ public class OrchestratorEngine {
                 }
                 @Override public void onRepeatedStop(AssistantMessage.ToolCall call, String invocationId, String message) {
                     sink.next(AgentEvent.thinking("Repeated tool call stopped by user", "planner"));
+                }
+                @Override public void onSuspended(AssistantMessage.ToolCall call, String invocationId,
+                                                  String waitKind, String waitRef) {
+                    // Planner confirmation is stage 3; the guard blocks until an answer.
                 }
                 @Override public String unknownResponse(String toolName) { return "Unknown tool: " + toolName; }
                 @Override public String failureResponse(Exception failure) { return "Error: " + failure.getMessage(); }

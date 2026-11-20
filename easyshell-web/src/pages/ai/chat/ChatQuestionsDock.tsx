@@ -67,6 +67,9 @@ export default function ChatQuestionsDock({ questions, currentSessionId, answeri
   if (questions.length === 0 && !runEnded) return null;
   return <div className="workspace-questions-dock" aria-label="questions">
     {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} />}
+    {questions.length > 0 && <div className="workspace-questions-hint">
+      {t('questions.newMessageDiscards', { defaultValue: '发送新消息将放弃当前提问' })}
+    </div>}
     {questions.slice(0, 3).map(question => <QuestionCard key={question.id} question={question}
       currentSessionId={currentSessionId} busy={answering === question.id} onDecide={onDecide} />)}
   </div>;

@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,7 +18,10 @@ import java.util.TreeMap;
 
 /** Detects the same tool call repeating across a whole user turn, not only adjacent calls. */
 public final class RepeatedToolCallGuard {
-    record Decision(boolean stop, String message) { }
+    record Decision(boolean stop, String message, String waitKind, String waitRef) {
+        Decision(boolean stop, String message) { this(stop, message, null, null); }
+        boolean suspended() { return waitKind != null && waitRef != null; }
+    }
 
     private final int threshold;
     private final Set<String> whitelist;
@@ -30,8 +34,23 @@ public final class RepeatedToolCallGuard {
         this.whitelist = whitelist == null ? Set.of() : Set.copyOf(whitelist);
     }
 
-    public Decision check(String toolName, String arguments, AiToolContext context,
-                          AiChatQuestionService questions) {
+    void restore(Map<String,Integer> savedCounts, java.util.Collection<String> savedPrompted) {
+        counts.clear();
+        if (savedCounts != null) counts.putAll(savedCounts);
+        prompted.clear();
+        if (savedPrompted != null) prompted.addAll(savedPrompted);
+    }
+
+    Map<String,Integer> counts() { return new LinkedHashMap<>(counts); }
+    java.util.List<String> prompted() { return List.copyOf(prompted); }
+
+    Decision check(String toolName, String arguments, AiToolContext context,
+                   AiChatQuestionService questions) {
+        return check(toolName, arguments, context, questions, false);
+    }
+
+    Decision check(String toolName, String arguments, AiToolContext context,
+                   AiChatQuestionService questions, boolean allowSuspension) {
         if (threshold <= 0 || toolName == null || whitelist.contains(toolName)) return new Decision(false, null);
         String key = toolName + ":" + normalize(arguments);
         int count = counts.merge(key, 1, Integer::sum);
@@ -40,6 +59,12 @@ public final class RepeatedToolCallGuard {
         String answer = questions == null ? null : questions.ask(context,
                 "AI 已经第 " + count + " 次用同样的参数调用 `" + toolName + "`，可能陷入了循环。继续还是停止？",
                 List.of("继续", "停止"), false, false, false, null);
+        if (answer != null && questions != null && questions.isWaitingResult("askUser", answer)) {
+            String waitRef = questions.waitingQuestionId(context, "askUser", answer);
+            if (allowSuspension && waitRef != null)
+                return new Decision(false, null, "REPEATED_CALL", waitRef);
+            answer = questions.awaitCreated(context, "askUser", answer);
+        }
         if (answer != null && answer.contains("停止")) {
             return new Decision(true, "用户因重复调用中止");
         }

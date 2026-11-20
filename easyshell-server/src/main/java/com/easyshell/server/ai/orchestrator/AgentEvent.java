@@ -49,6 +49,8 @@ public class AgentEvent {
         APPROVAL,
         /** A platform mutation is waiting for exact-intent confirmation. */
         PLATFORM_OPERATION_CONFIRMATION,
+        /** The run stopped to wait for a durable user answer and will resume in a new run. */
+        AWAITING_INPUT,
         /** Complete response */
         DONE,
         /** Error occurred */
@@ -123,6 +125,10 @@ public class AgentEvent {
     /** Server-generated identifier for the pending plan confirmation. */
     private String planId;
 
+    /** Suspension facts: QUESTION, RISK_CONFIRMATION, REPEATED_CALL or PLAN_CONFIRMATION. */
+    private String waitKind;
+    private String waitRef;
+
     /** Approval request details */
     private Map<String, Object> approvalData;
     private Map<String, Object> platformOperationData;
@@ -186,6 +192,11 @@ public class AgentEvent {
 
     public static AgentEvent stepComplete(int index, String agent) {
         return AgentEvent.builder().type(Type.STEP_COMPLETE).stepIndex(index).agent(agent).build();
+    }
+
+    public static AgentEvent awaitingInput(String waitKind, String waitRef, String callId) {
+        return AgentEvent.builder().type(Type.AWAITING_INPUT).waitKind(waitKind).waitRef(waitRef)
+                .callId(callId).content("Waiting for user input").build();
     }
 
     public static AgentEvent done(String sessionId) {

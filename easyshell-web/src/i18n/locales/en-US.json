@@ -284,8 +284,10 @@
       "COMPLETED": "Completed",
       "CANCELLED": "Cancelled",
       "UNKNOWN": "Unknown",
-      "INTERRUPTED": "Interrupted"
+      "INTERRUPTED": "Interrupted",
+      "WAITING_INPUT": "Waiting for you"
     },
+    "waitingForYou": "Waiting for you",
     "executionMode": {
       "label": "Execution mode",
       "PLAN": "Plan",
@@ -3437,6 +3439,7 @@
       "submit": "Submit answer",
       "skip": "Skip",
       "reject": "Reject",
+      "newMessageDiscards": "Sending a new message discards the current question",
       "runEnded": "This run has ended; the answer was not delivered. Send the message again to continue."
   }
 }

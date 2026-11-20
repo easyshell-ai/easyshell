@@ -78,6 +78,10 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
       }
       setRunEnded(false);
       setQuestions(previous => previous.filter(item => item.id !== questionId));
+      const resumed = response.data;
+      if (sessionId) window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+        detail: { sessionId, runId: resumed?.resumedRunId ?? null },
+      }));
       await Promise.all([refresh(), refreshHistory()]);
       return true;
     } catch {

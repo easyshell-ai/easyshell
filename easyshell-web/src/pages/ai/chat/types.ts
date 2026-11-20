@@ -77,7 +77,7 @@ export interface ActiveStreamState {
 export interface ChatRunSnapshot {
   runId: string;
   sessionId: string;
-  status: 'RUNNING' | 'STOPPING' | 'COMPLETED' | 'CANCELLED' | 'FAILED' | 'INTERRUPTED' | 'UNKNOWN';
+  status: 'RUNNING' | 'STOPPING' | 'COMPLETED' | 'CANCELLED' | 'FAILED' | 'INTERRUPTED' | 'WAITING_INPUT' | 'UNKNOWN';
   assistantMessageId?: number | null;
   oldestSequence: number;
   latestSequence: number;

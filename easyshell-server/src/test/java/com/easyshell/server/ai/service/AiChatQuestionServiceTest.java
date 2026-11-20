@@ -32,6 +32,7 @@ class AiChatQuestionServiceTest {
     private final AuditLogService audit = mock(AuditLogService.class);
     private final QuestionWaiter waiter = new QuestionWaiter();
     private final AiChatSession session = new AiChatSession();
+    private AiChatContinuationService continuations;
 
     @BeforeEach void setup() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:questions-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
@@ -39,11 +40,15 @@ class AiChatQuestionServiceTest {
         jdbc.execute("CREATE TABLE ai_chat_session(id varchar PRIMARY KEY, parent_session_id varchar)");
         jdbc.execute("CREATE TABLE ai_chat_run_snapshot(session_id varchar, run_id varchar, finished boolean, created_at timestamp)");
         db.support.ChatQuestionSchema.DDL.forEach(jdbc::execute);
+        db.support.ChatContinuationSchema.DDL.forEach(jdbc::execute);
         var user = new User(); user.setId(1L); user.setUsername("operator"); user.setStatus(1);
         when(users.requireActive(1L)).thenReturn(user);
         when(access.requireReadable(anyString(), eq(1L))).thenReturn(session);
+        var transactions = new DataSourceTransactionManager(source);
         service = new AiChatQuestionService(jdbc, new ObjectMapper(), users, access, audit,
-                new SensitiveDataFilter(), waiter, new DataSourceTransactionManager(source));
+                new SensitiveDataFilter(), waiter, transactions);
+        continuations = new AiChatContinuationService(jdbc, new ObjectMapper(), transactions);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "continuations", continuations);
     }
 
     @Test void questionBlocksThenReturnsTheAtomicAnswer() throws Exception {
@@ -56,8 +61,9 @@ class AiChatQuestionServiceTest {
             id = jdbc.query("SELECT id FROM ai_chat_question WHERE state='PENDING'", rs -> rs.next() ? rs.getString(1) : null);
         }
         assertThat(id).isNotNull();
-        var view = service.answer(id, new AiChatQuestionService.AnswerRequest(
+        var answer = service.answer(id, new AiChatQuestionService.AnswerRequest(
                 "ANSWER", List.of("b"), "because it is the target", 1), 1L, "ip");
+        var view = answer.question();
         assertThat(view.state()).isEqualTo("ANSWERED");
         assertThat(view.answerValues()).containsExactly("b");
         assertThat(future.get(5, TimeUnit.SECONDS)).contains("\"status\":\"ANSWERED\"")
@@ -104,6 +110,55 @@ class AiChatQuestionServiceTest {
                 .isEqualTo("PENDING");
     }
 
+    @Test void suspendModeCreatesTheQuestionWithoutHoldingAThread() {
+        org.springframework.test.util.ReflectionTestUtils.setField(continuations, "suspendEnabled", true);
+
+        String result = service.ask(new AiToolContext(1L, "ip", "chat_1", new AiToolContext.Global()),
+                "Which host?", List.of("a", "b"), false, true, false, null);
+
+        assertThat(result).contains("\"status\":\"WAITING_INPUT\"");
+        assertThat(waiter.pendingCount()).isZero();
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE session_id='chat_1'", String.class))
+                .isEqualTo("PENDING");
+    }
+
+    @Test void answerResumesAWaitingContinuationEvenThoughTheOldRunEnded() {
+        insert("q1", "chat_1", "PENDING", "{\"options\":[\"a\"],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
+        jdbc.update("UPDATE ai_chat_question SET run_id='run-ended' WHERE id='q1'");
+        var runs = mock(AiChatRuns.class);
+        when(runs.isActive("run-ended")).thenReturn(false);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "runs", runs);
+        org.springframework.test.util.ReflectionTestUtils.setField(continuations, "suspendEnabled", true);
+        String continuationId = continuations.createWaiting("chat_1", 1L, "run-ended", "MAIN", "QUESTION",
+                "q1", "call-1", "askUser", payload(), "fingerprint",
+                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(10));
+        var resumer = mock(ContinuationResumer.class);
+        when(resumer.tryResume(continuationId)).thenReturn("run-2");
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "continuationResumer", resumer);
+
+        var answer = service.answer("q1", new AiChatQuestionService.AnswerRequest(
+                "ANSWER", List.of("a"), null, 1), 1L, "ip");
+
+        assertThat(answer.question().state()).isEqualTo("ANSWERED");
+        assertThat(answer.resumedRunId()).isEqualTo("run-2");
+        assertThat(continuations.find(continuationId).state()).isEqualTo("READY");
+        assertThat(continuations.find(continuationId).answerJson()).contains("\"status\":\"ANSWERED\"");
+        verify(resumer).tryResume(continuationId);
+    }
+
+    @Test void startupKeepsQuestionsOwnedByAnActiveContinuation() {
+        insert("q1", "chat_1", "PENDING", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
+        org.springframework.test.util.ReflectionTestUtils.setField(continuations, "suspendEnabled", true);
+        continuations.createWaiting("chat_1", 1L, "run-1", "MAIN", "QUESTION", "q1", "call-1",
+                "askUser", payload(), "fingerprint",
+                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(10));
+
+        service.cancelOrphanedPending();
+
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
+                .isEqualTo("PENDING");
+    }
+
     @Test void startupCancelsEveryOrphanedPendingQuestion() {
         insert("q1", "chat_1", "PENDING", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
         insert("q2", "chat_1", "ANSWERED", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
@@ -114,6 +169,18 @@ class AiChatQuestionServiceTest {
                 .isEqualTo("CANCELLED");
         assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q2'", String.class))
                 .isEqualTo("ANSWERED");
+    }
+
+    private com.easyshell.server.ai.orchestrator.ContinuationPayload payload() {
+        return new com.easyshell.server.ai.orchestrator.ContinuationPayload(
+                com.easyshell.server.ai.orchestrator.ContinuationPayload.CURRENT_VERSION, "ip", "BUILD",
+                "expert", "provider", "model", true, "EXECUTE",
+                new com.easyshell.server.ai.orchestrator.ContinuationPayload.ScopePayload(
+                        "GLOBAL", null, List.of(), null, List.of()),
+                List.of(), List.of(), List.of(), "call-1", List.of(),
+                new com.easyshell.server.ai.orchestrator.ContinuationPayload.LoopPayload(1, 0, 1, ""),
+                new com.easyshell.server.ai.orchestrator.ContinuationPayload.GuardPayload(
+                        java.util.Map.of(), List.of()));
     }
 
     private void insert(String id, String sessionId, String state, String schema) {

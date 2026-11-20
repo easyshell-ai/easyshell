@@ -50,6 +50,12 @@ public class AiChatQuestionService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AiChatRuns runs;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AiChatContinuationService continuations;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ContinuationResumer continuationResumer;
+
     public AiChatQuestionService(JdbcTemplate jdbc, ObjectMapper json, LiteUserAccess users,
             AiSessionAccess access, AuditLogService audit, SensitiveDataFilter filter,
             QuestionWaiter waiter, PlatformTransactionManager transactions) {
@@ -69,6 +75,9 @@ public class AiChatQuestionService {
                                String state, long version, String createdAt, String expiresAt,
                                List<String> answerValues, String answerText, Long resolvedBy) {}
     public record AnswerRequest(String action, List<String> values, String text, long expectedVersion) {}
+    public record AnswerResult(QuestionView question, String resumedRunId) {}
+    public record Pending(String questionId, String sessionId, String runId,
+                          LocalDateTime expiresAt) {}
     private record Row(String id, String sessionId, String runId, String question, String schemaJson,
                        String state, long version, LocalDateTime createdAt, LocalDateTime expiresAt,
                        String answerJson, Long resolvedBy) {}
@@ -81,8 +90,12 @@ public class AiChatQuestionService {
         String text = filter.filter(question == null ? "" : question.trim());
         if (text.isEmpty() || text.length() > 2000) throw new BusinessException(400, "QUESTION_TEXT_INVALID");
         List<String> normalized = normalizeOptions(options);
-        int timeout = timeoutSeconds == null ? DEFAULT_TIMEOUT_SECONDS
-                : Math.max(60, Math.min(3600, timeoutSeconds));
+        boolean suspending = continuations != null && continuations.suspendEnabled();
+        int timeout = suspending
+                ? timeoutSeconds == null ? (int) continuations.defaultQuestionTtl().toSeconds()
+                    : Math.max(60, (int) Math.min(continuations.defaultQuestionTtl().toSeconds(), timeoutSeconds))
+                : timeoutSeconds == null ? DEFAULT_TIMEOUT_SECONDS
+                    : Math.max(60, Math.min(3600, timeoutSeconds));
         String id = UUID.randomUUID().toString();
         String runId = activeRun(context.sessionId());
         ObjectNode schema = json.createObjectNode();
@@ -101,6 +114,12 @@ public class AiChatQuestionService {
                     context.sourceIp(), "success");
         });
         if (notifications != null) notifications.questionPending(context.userId(), context.sessionId(), runId, id, text);
+        if (suspending) {
+            ObjectNode waiting = json.createObjectNode();
+            waiting.put("status", "WAITING_INPUT");
+            waiting.put("questionId", id);
+            return waiting.toString();
+        }
         var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
         long deadline = System.nanoTime() + Duration.ofSeconds(timeout).toNanos();
         QuestionWaiter.Outcome outcome = null;
@@ -123,30 +142,125 @@ public class AiChatQuestionService {
         return result(outcome.status().name(), id, outcome.answerJson());
     }
 
+    public boolean isWaitingResult(String toolName, String result) {
+        if (!"askUser".equals(toolName) || result == null || result.isBlank()) return false;
+        try {
+            JsonNode node = json.readTree(result);
+            return "WAITING_INPUT".equals(node.path("status").asText());
+        } catch (Exception invalid) {
+            return false;
+        }
+    }
+
+    /** Only the trusted askUser tool can suspend, and only for a PENDING row of this session/run. */
+    public String waitingQuestionId(AiToolContext context, String toolName, String result) {
+        if (context == null || !isWaitingResult(toolName, result)) return null;
+        try {
+            String id = json.readTree(result).path("questionId").asText(null);
+            Pending pending = pendingQuestion(context, id);
+            return pending == null ? null : pending.questionId();
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    /** Blocking fallback for loops that cannot suspend (sub-agent, planner, feature disabled). */
+    public String awaitCreated(AiToolContext context, String toolName, String result) {
+        if (!isWaitingResult(toolName, result)) return result;
+        String id;
+        try {
+            id = json.readTree(result).path("questionId").asText(null);
+        } catch (Exception invalid) {
+            return result("EXPIRED", null, null);
+        }
+        if (id == null) return result("EXPIRED", null, null);
+        var row = pendingRow(id);
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(
+                row == null ? 60 : Math.max(1, Duration.between(LocalDateTime.now(ZoneOffset.UTC),
+                        row.expiresAt()).toSeconds()));
+        var run = com.easyshell.server.ai.orchestrator.OrchestrationRun.current();
+        while (System.nanoTime() < deadline) {
+            if (run != null && run.isCancelled()) {
+                resolve(id, "CANCELLED", null, null);
+                return result("CANCELLED", id, null);
+            }
+            var next = waiter.await(id, Duration.ofSeconds(1));
+            if (next.status() != QuestionWaiter.Status.TIMEOUT) {
+                if (next.status() == QuestionWaiter.Status.EXPIRED) {
+                    resolve(id, "EXPIRED", null, null);
+                    return result("EXPIRED", id, null);
+                }
+                return result(next.status().name(), id, next.answerJson());
+            }
+        }
+        resolve(id, "EXPIRED", null, null);
+        return result("TIMEOUT", id, null);
+    }
+
+    private Pending pendingRow(String id) {
+        List<Pending> rows = jdbc.query("SELECT id,session_id,run_id,expires_at FROM ai_chat_question WHERE id=?",
+                (rs, n) -> new Pending(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getTimestamp(4).toLocalDateTime()), id);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** Trusted-origin gate for a suspension: the referenced question must still belong to this run and session. */
+    public Pending pendingQuestion(AiToolContext context, String questionId) {
+        if (continuations == null || questionId == null || questionId.isBlank()) return null;
+        List<Pending> rows = jdbc.query("SELECT id,session_id,run_id,expires_at FROM ai_chat_question "
+                        + "WHERE id=? AND state='PENDING' AND session_id=?",
+                (rs, n) -> new Pending(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getTimestamp(4).toLocalDateTime()), questionId, context.sessionId());
+        if (rows.isEmpty()) return null;
+        Pending pending = rows.get(0);
+        if (pending.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) return null;
+        String active = activeRun(context.sessionId());
+        if (pending.runId() != null && active != null && !pending.runId().equals(active)) return null;
+        return pending;
+    }
+
     /** A restart loses every in-memory waiter, so no persisted PENDING question can still be answered. */
     @EventListener(ApplicationReadyEvent.class)
     public void cancelOrphanedPending() {
-        List<String> ids = jdbc.query("SELECT id FROM ai_chat_question WHERE state='PENDING'",
+        if (continuations != null) {
+            continuations.interruptResuming();
+            continuations.expireDue();
+        }
+        List<String> ids = jdbc.query(continuations == null
+                        ? "SELECT id FROM ai_chat_question WHERE state='PENDING'"
+                        : "SELECT q.id FROM ai_chat_question q WHERE q.state='PENDING' AND NOT EXISTS ("
+                            + "SELECT 1 FROM ai_chat_continuation c WHERE c.wait_ref=q.id "
+                            + "AND c.state IN ('WAITING','READY','RESUMING'))",
                 (rs, n) -> rs.getString(1));
         if (ids.isEmpty()) return;
-        jdbc.update("UPDATE ai_chat_question SET state='CANCELLED',resolved_at=NOW(6) WHERE state='PENDING'");
+        jdbc.update(continuations == null
+                ? "UPDATE ai_chat_question SET state='CANCELLED',resolved_at=NOW(6) WHERE state='PENDING'"
+                : "UPDATE ai_chat_question SET state='CANCELLED',resolved_at=NOW(6) WHERE state='PENDING' "
+                    + "AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation c WHERE c.wait_ref=ai_chat_question.id "
+                    + "AND c.state IN ('WAITING','READY','RESUMING'))");
         if (notifications != null) ids.forEach(notifications::resolveRequest);
     }
 
-    public QuestionView answer(String questionId, AnswerRequest request, Long userId, String sourceIp) {
+    public AnswerResult answer(String questionId, AnswerRequest request, Long userId, String sourceIp) {
         users.requireActive(userId);
         if (request == null || request.expectedVersion() < 1) throw new BusinessException(400, "QUESTION_VERSION_REQUIRED");
-        return transaction.execute(status -> {
+        record Decided(QuestionView view, String continuationId) { }
+        Decided decided = transaction.execute(status -> {
             Row row = locked(questionId);
             access.requireReadable(row.sessionId(), userId);
-            if (runs != null && row.runId() != null && !runs.isActive(row.runId())) {
-                throw new BusinessException(409, "QUESTION_RUN_ENDED");
-            }
             if (!"PENDING".equals(row.state())) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             if (row.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) {
                 throw new BusinessException(409, "QUESTION_EXPIRED");
             }
             if (row.version() != request.expectedVersion()) throw new BusinessException(409, "QUESTION_VERSION_CONFLICT");
+            AiChatContinuationService.Row continuation = continuations == null ? null
+                    : continuations.lockedByWaitRef(questionId);
+            if (continuation != null) {
+                if (!"WAITING".equals(continuation.state()))
+                    throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            } else if (runs != null && row.runId() != null && !runs.isActive(row.runId())) {
+                throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            }
             String action = request.action() == null || request.action().isBlank()
                     ? (request.values() == null && (request.text() == null || request.text().isBlank()) ? "REJECT" : "ANSWER")
                     : request.action().toUpperCase(Locale.ROOT);
@@ -171,13 +285,22 @@ public class AiChatQuestionService {
                             + "resolved_by=? WHERE id=? AND state='PENDING' AND request_version=?",
                     state, answerJson, userId, questionId, row.version());
             if (updated != 1) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
+            if (continuation != null) {
+                String forModel = "REPEATED_CALL".equals(continuation.waitKind())
+                        ? (answerJson == null ? "{}" : answerJson) : result(state, questionId, answerJson);
+                if (continuations.markReady(questionId, forModel) == null)
+                    throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
+            }
             String username = users.requireActive(userId).getUsername();
             audit.logSync(userId, username, "AI_CHAT_QUESTION_" + state, "ai_chat_question", questionId,
                     "session=" + row.sessionId(), sourceIp, "success");
             notifyAfterCommit(questionId, new QuestionWaiter.Outcome(
                     QuestionWaiter.Status.valueOf(state), answerJson));
-            return view(locked(questionId));
+            return new Decided(view(locked(questionId)), continuation == null ? null : continuation.id());
         });
+        String resumedRunId = decided.continuationId() != null && continuationResumer != null
+                ? continuationResumer.tryResume(decided.continuationId()) : null;
+        return new AnswerResult(decided.view(), resumedRunId);
     }
 
     public List<QuestionView> list(String sessionId, Long userId, boolean includeDescendants) {
@@ -211,6 +334,7 @@ public class AiChatQuestionService {
         for (Row row : expired) {
             if (resolve(row.id(), "EXPIRED", null, null)) {
                 waiter.complete(row.id(), new QuestionWaiter.Outcome(QuestionWaiter.Status.EXPIRED, null));
+                if (continuations != null) continuations.markExpiredByWaitRef(row.id());
                 if (notifications != null) notifications.resolveRequest(row.id());
             }
         }

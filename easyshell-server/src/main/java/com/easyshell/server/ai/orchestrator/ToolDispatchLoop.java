@@ -16,7 +16,15 @@ import java.util.Map;
  */
 final class ToolDispatchLoop {
 
-    record Batch(List<ToolResponseMessage.ToolResponse> responses, int iterationErrors, boolean stopped) { }
+    record Suspension(String waitKind, String waitRef, AssistantMessage.ToolCall pendingCall,
+                      List<AssistantMessage.ToolCall> remainingCalls) { }
+
+    record Batch(List<ToolResponseMessage.ToolResponse> responses, int iterationErrors, boolean stopped,
+                 Suspension suspension) {
+        Batch(List<ToolResponseMessage.ToolResponse> responses, int iterationErrors, boolean stopped) {
+            this(responses, iterationErrors, stopped, null);
+        }
+    }
 
     interface Host {
         boolean cancelled();
@@ -28,6 +36,7 @@ final class ToolDispatchLoop {
         void afterFailure(AssistantMessage.ToolCall call, String invocationId, String error, long elapsed);
         void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error);
         void onRepeatedStop(AssistantMessage.ToolCall call, String invocationId, String message);
+        void onSuspended(AssistantMessage.ToolCall call, String invocationId, String waitKind, String waitRef);
         String unknownResponse(String toolName);
         String failureResponse(Exception failure);
     }
@@ -42,9 +51,15 @@ final class ToolDispatchLoop {
 
     Batch dispatch(List<AssistantMessage.ToolCall> toolCalls, Map<String, ToolCallback> toolMap,
                    AiToolContext context, Host host) {
+        return dispatch(toolCalls, toolMap, context, host, false);
+    }
+
+    Batch dispatch(List<AssistantMessage.ToolCall> toolCalls, Map<String, ToolCallback> toolMap,
+                   AiToolContext context, Host host, boolean allowSuspension) {
         List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
         int errors = 0;
-        for (AssistantMessage.ToolCall call : toolCalls) {
+        for (int index = 0; index < toolCalls.size(); index++) {
+            AssistantMessage.ToolCall call = toolCalls.get(index);
             if (host.cancelled()) break;
             ToolCallback callback = toolMap.get(call.name());
             String invocationId = host.newInvocationId();
@@ -58,7 +73,13 @@ final class ToolDispatchLoop {
             host.beforeCall(call, invocationId);
             RepeatedToolCallGuard.Decision repeated = context == null
                     ? new RepeatedToolCallGuard.Decision(false, null)
-                    : repeatedCalls.check(call.name(), call.arguments(), context, questions);
+                    : repeatedCalls.check(call.name(), call.arguments(), context, questions, allowSuspension);
+            if (repeated.suspended()) {
+                host.onSuspended(call, invocationId, repeated.waitKind(), repeated.waitRef());
+                return new Batch(responses, errors, false,
+                        new Suspension(repeated.waitKind(), repeated.waitRef(), call,
+                                List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+            }
             if (repeated.stop()) {
                 host.onRepeatedStop(call, invocationId, repeated.message());
                 responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), repeated.message()));
@@ -68,6 +89,17 @@ final class ToolDispatchLoop {
             try {
                 String result = host.execute(callback, call.arguments(), invocationId);
                 if (host.cancelled()) break;
+                String pendingId = allowSuspension && questions != null
+                        ? questions.waitingQuestionId(context, call.name(), result) : null;
+                if (pendingId != null) {
+                    host.onSuspended(call, invocationId, "QUESTION", pendingId);
+                    return new Batch(responses, errors, false,
+                            new Suspension("QUESTION", pendingId, call,
+                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                }
+                if (questions != null && questions.isWaitingResult(call.name(), result)) {
+                    result = questions.awaitCreated(context, call.name(), result);
+                }
                 host.afterSuccess(call, callback, invocationId, result,
                         System.currentTimeMillis() - started);
                 responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(),

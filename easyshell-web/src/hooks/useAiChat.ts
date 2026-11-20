@@ -1632,6 +1632,30 @@ export function useAiChat(options?: {
   }, [doSend]);
 
   useEffect(() => {
+    const handler = (native: Event) => {
+      const detail = (native as CustomEvent<{ sessionId?: string; runId?: string | null }>).detail;
+      if (!detail?.sessionId || detail.sessionId !== currentSessionIdRef.current) return;
+      let attempts = 20;
+      const poll = () => {
+        const epoch = getSessionEpoch();
+        void aiApi.getChatRecovery(detail.sessionId as string).then(recovery => {
+          if (epoch !== getSessionEpoch()) return;
+          const run = recovery?.data?.run;
+          if (run && (!detail.runId || run.runId === detail.runId)
+              && !['INTERRUPTED', 'UNKNOWN'].includes(run.status)) {
+            recoverRunRef.current(run, recovery.data.messages);
+          } else if (attempts-- > 0) {
+            window.setTimeout(poll, 800);
+          }
+        }).catch(() => { if (attempts-- > 0) window.setTimeout(poll, 800); });
+      };
+      window.setTimeout(poll, 200);
+    };
+    window.addEventListener('easyshell:chat-resumed', handler);
+    return () => window.removeEventListener('easyshell:chat-resumed', handler);
+  }, []);
+
+  useEffect(() => {
     if (currentSessionId && !isStreaming && 'acknowledgeChatSubmission' in aiApi) {
       // Keep the association throughout the run, including same-session sends
       // whose SESSION event does not change React state.

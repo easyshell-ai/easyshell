@@ -38,7 +38,7 @@ public class AiChatQuestionController {
 
     @PostMapping("/{questionId}/answer")
     @PreAuthorize("hasRole('USER')")
-    public R<AiChatQuestionService.QuestionView> answer(@PathVariable String questionId,
+    public R<AiChatQuestionService.AnswerResult> answer(@PathVariable String questionId,
             @RequestBody AiChatQuestionService.AnswerRequest request, Authentication authentication,
             HttpServletRequest http) {
         Long userId = users.requireActive(authentication).getId();

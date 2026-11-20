@@ -63,6 +63,21 @@ class AiChatRunsTest {
         } finally { reader.dispose(); }
     }
 
+    @Test void waitingInputEndsTheRunWithoutMarkingItFailed() {
+        var runs = new AiChatRuns();
+        var lifetime = new OrchestrationRun();
+        lifetime.markWaitingInput();
+        var finalized = new CompletableFuture<Void>();
+        var snapshot = runs.start("session", Flux.empty(), finalized, () -> lifetime);
+
+        finalized.complete(null);
+
+        var finished = runs.snapshot(snapshot.runId());
+        assertThat(finished.status()).isEqualTo("WAITING_INPUT");
+        assertThat(finished.finalized()).isTrue();
+        assertThat(lifetime.isFailed()).isFalse();
+    }
+
     @Test void sourceFailureWaitsForFinalizerBeforeEndingReplay() throws Exception {
         var runs = new AiChatRuns();
         var finalized = new CompletableFuture<Void>();

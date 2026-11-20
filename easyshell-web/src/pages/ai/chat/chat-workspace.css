@@ -412,6 +412,8 @@
 .workspace-shell-section-body { display: grid; gap: 4px; padding-top: 4px; font-size: 0.78rem; }
 
 /* Structured questions above the composer. */
+.workspace-session-waiting { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 6px; font-size: 12px; color: #d48806; }
+.workspace-questions-hint { font-size: 12px; color: var(--easyshell-text-secondary, #888); padding: 0 2px; }
 .workspace-questions-dock { width: 100%; max-width: 856px; margin: 0 auto; padding: 0 28px 8px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; max-height: 42vh; overflow-y: auto; }
 .workspace-question-card { border: 1px solid var(--es-color-border); border-left: 3px solid var(--es-color-primary); border-radius: 8px; padding: 10px 12px; background: var(--es-color-bg-container); }
 .workspace-question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; font-size: 0.82rem; margin-bottom: 6px; color: var(--es-color-text); }

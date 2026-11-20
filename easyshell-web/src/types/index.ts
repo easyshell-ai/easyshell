@@ -596,6 +596,7 @@ export type AgentEventType =
   | 'STEP_COMPLETE'
   | 'APPROVAL'
   | 'PLATFORM_OPERATION_CONFIRMATION'
+  | 'AWAITING_INPUT'
   | 'DONE'
   | 'ERROR'
   // Phase 1 agentic additions
@@ -666,6 +667,8 @@ export interface AgentEvent {
   plan?: ExecutionPlan;
   sessionId?: string;
   planId?: string;
+  waitKind?: string;
+  waitRef?: string;
   approvalData?: Record<string, unknown>;
   platformOperationData?: Record<string, unknown>;
   metadata?: Record<string, string>;

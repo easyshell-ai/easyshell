@@ -283,8 +283,10 @@
       "COMPLETED": "已完成",
       "CANCELLED": "已取消",
       "UNKNOWN": "状态未知",
-      "INTERRUPTED": "已中断"
+      "INTERRUPTED": "已中断",
+      "WAITING_INPUT": "等待你回复"
     },
+    "waitingForYou": "等待你回复",
     "executionMode": {
       "label": "执行模式",
       "PLAN": "Plan",
@@ -3434,6 +3436,7 @@
       "submit": "提交回答",
       "skip": "跳过",
       "reject": "拒绝",
+      "newMessageDiscards": "发送新消息将放弃当前提问",
       "runEnded": "本次运行已中断，回答未送达。可以重新发送消息继续。"
   }
 }

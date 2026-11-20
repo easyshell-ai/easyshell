@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Button, Input, Spin, Empty, Popconfirm, Tooltip, Dropdown, Modal, Tag, message, theme } from 'antd';
-import { PlusOutlined, DeleteOutlined, SearchOutlined, FolderOutlined, MoreOutlined, CaretRightOutlined } from '@ant-design/icons';
+import { PlusOutlined, DeleteOutlined, SearchOutlined, FolderOutlined, MoreOutlined, CaretRightOutlined, ClockCircleOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { AiChatSession } from '../../../types';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
@@ -163,6 +163,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const status = statuses.get(session.id);
     const work = workStates?.[session.id];
     const running = isRunning(session);
+    const waiting = !running && status?.runStatus === 'WAITING_INPUT';
     const started = work?.startedAtEpochMs ?? (work?.startedAt ? Date.parse(work.startedAt) : undefined);
     const elapsed = running ? formatElapsed(status?.startedAtEpochMs ?? started ?? recentStartedAt.get(session.id)) : '';
     const unread = session.id === currentSessionId ? 0 : (work?.aggregateUnreadCount ?? 0);
@@ -184,6 +185,9 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         {running && <span className="workspace-session-running" title={t('workspace.runStatus.RUNNING')}>
           <span className="workspace-running-dot" aria-hidden="true" />
           {elapsed}
+        </span>}
+        {waiting && <span className="workspace-session-waiting" title={t('workspace.runStatus.WAITING_INPUT')}>
+          <ClockCircleOutlined /> {t('workspace.waitingForYou', { defaultValue: '等待你回复' })}
         </span>}
         {hasUpdate && <span className="workspace-update-dot" role="img"
           aria-label={t('workspace.recentUpdate', { defaultValue: '最近有更新' })} />}

@@ -19,6 +19,11 @@ export interface ChatQuestion {
   resolvedBy?: number | null;
 }
 
+export interface ChatQuestionAnswer {
+  question: ChatQuestion;
+  resumedRunId?: string | null;
+}
+
 export interface ChatQuestionDecision {
   action: 'ANSWER' | 'SKIP' | 'REJECT';
   values?: string[];
@@ -34,6 +39,6 @@ export function getChatQuestionHistory(sessionId: string, includeDescendants = t
   return request.get('/v1/ai/chat/questions/history', { params: { sessionId, includeDescendants } });
 }
 
-export function decideChatQuestion(questionId: string, decision: ChatQuestionDecision): Promise<ApiResponse<ChatQuestion>> {
+export function decideChatQuestion(questionId: string, decision: ChatQuestionDecision): Promise<ApiResponse<ChatQuestionAnswer>> {
   return request.post(`/v1/ai/chat/questions/${encodeURIComponent(questionId)}/answer`, decision);
 }

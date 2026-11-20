@@ -24,14 +24,14 @@ public class AskUserTool {
         return scoped;
     }
 
-    @Tool(description = "Ask the user a structured question when a decision, missing fact, or clarification is required. This is not a risk confirmation and never authorizes a dispatch. The call waits for the user; the answer is returned as JSON.")
+    @Tool(description = "Ask the user a structured question when a decision, missing fact, or clarification is required. This is not a risk confirmation and never authorizes a dispatch. The question is durable; when suspension is enabled the run ends and resumes after the answer. The answer is returned as JSON.")
     public String askUser(
             @ToolParam(description = "Question text, at most 2000 characters") String question,
             @ToolParam(description = "Optional answer options, at most 10", required = false) List<String> options,
             @ToolParam(description = "Allow more than one option", required = false) Boolean multiple,
             @ToolParam(description = "Allow a free-text answer", required = false) Boolean allowText,
             @ToolParam(description = "Allow the user to skip the question", required = false) Boolean allowSkip,
-            @ToolParam(description = "Wait timeout in seconds, 60 to 3600; omit for the 1800-second default", required = false) Integer timeoutSeconds) {
+            @ToolParam(description = "Optional shorter validity in seconds, at least 60; the server bounds it by ai.question.default-ttl (24h by default)", required = false) Integer timeoutSeconds) {
         if (context == null || context.userId() == null || context.sessionId() == null) {
             return "{\"status\":\"ERROR\",\"message\":\"USER_QUESTION_CONTEXT_UNAVAILABLE\"}";
         }

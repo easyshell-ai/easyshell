@@ -1,0 +1,119 @@
+package com.easyshell.server.ai.orchestrator;
+
+import com.easyshell.server.ai.adaptive.TaskType;
+import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.service.AiChatContinuationService;
+import com.easyshell.server.ai.service.AiChatQuestionService;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.test.util.ReflectionTestUtils;
+import reactor.core.publisher.Flux;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class ContinuationEngineTest {
+    private final AiChatContinuationService continuations = mock(AiChatContinuationService.class);
+    private final AiChatQuestionService questions = mock(AiChatQuestionService.class);
+
+    private OrchestratorEngine engine() throws Exception {
+        var constructor = OrchestratorEngine.class.getDeclaredConstructors()[0];
+        var engine = (OrchestratorEngine) constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
+                .map(type -> mock(type)).toArray());
+        ReflectionTestUtils.setField(engine, "continuations", continuations);
+        ReflectionTestUtils.setField(engine, "questionService", questions);
+        return engine;
+    }
+
+    private OrchestratorRequest request() {
+        var request = new OrchestratorRequest();
+        request.setSessionId("chat_1");
+        request.setUserId(1L);
+        request.setSourceIp("ip");
+        request.setExecutionMode(ChatExecutionMode.BUILD);
+        request.setToolContext(new AiToolContext(1L, "ip", "chat_1", new AiToolContext.Global()));
+        request.setProvider("provider");
+        request.setModel("model");
+        request.setEnableTools(true);
+        request.setContinuationTaskType(TaskType.EXECUTE);
+        request.setContinuationFingerprint("fingerprint");
+        request.setRun(new OrchestrationRun());
+        return request;
+    }
+
+    private ContinuationResume resume() {
+        return new ContinuationResume("c1", "QUESTION", "call-2", "askUser",
+                "{\"status\":\"ANSWERED\",\"answer\":{\"values\":[\"yes\"]}}",
+                2, 0, 1, "before",
+                List.of(new ContinuationPayload.ToolCallPayload("call-1", "function", "listHosts", "{}"),
+                        new ContinuationPayload.ToolCallPayload("call-2", "function", "askUser", "{}"),
+                        new ContinuationPayload.ToolCallPayload("call-3", "function", "listHosts", "{}")),
+                Map.of("call-1", "hosts"),
+                TaskType.EXECUTE,
+                new ContinuationPayload.GuardPayload(Map.of(), List.of()),
+                List.of(new UserMessage("question")));
+    }
+
+    @Test void replayUsesSavedResultsAndNeverReExecutesLaterCalls() throws Exception {
+        var engine = engine();
+        var messages = new ArrayList<Message>(resume().messages());
+        var request = request();
+        var events = new ArrayList<AgentEvent>();
+        var callback = mock(org.springframework.ai.tool.ToolCallback.class);
+        Flux.<AgentEvent>create(sink -> {
+            engine.replaySuspendedTurn(resume(), Map.of("listHosts", callback), messages, request, sink,
+                    new RepeatedToolCallGuard(0, Set.of()));
+            sink.complete();
+        }).subscribe(events::add);
+
+        var tools = (ToolResponseMessage) messages.get(messages.size() - 1);
+        assertThat(tools.getResponses()).extracting(ToolResponseMessage.ToolResponse::id)
+                .containsExactly("call-1", "call-2", "call-3");
+        assertThat(tools.getResponses().get(0).responseData()).isEqualTo("hosts");
+        assertThat(tools.getResponses().get(1).responseData()).contains("ANSWERED");
+        assertThat(tools.getResponses().get(2).responseData()).contains("NOT_EXECUTED");
+        assertThat(events).anyMatch(event -> event.getType() == AgentEvent.Type.TOOL_RESULT);
+        verify(callback, never()).call(anyString());
+    }
+
+    @Test void suspensionPersistsPayloadAndCompletesTheStreamAsWaiting() throws Exception {
+        var engine = engine();
+        when(questions.pendingQuestion(any(), eq("q1")))
+                .thenReturn(new AiChatQuestionService.Pending("q1", "chat_1", "run-1",
+                        LocalDateTime.now().plusMinutes(10)));
+        var request = request();
+        var messages = new ArrayList<Message>(List.of(new SystemMessage("system"), new UserMessage("hi"),
+                AssistantMessage.builder().content("calling").toolCalls(List.of(
+                        new AssistantMessage.ToolCall("call-1", "function", "askUser", "{}"))).build()));
+        var suspension = new ToolDispatchLoop.Suspension("QUESTION", "q1",
+                new AssistantMessage.ToolCall("call-1", "function", "askUser", "{}"),
+                List.of(new AssistantMessage.ToolCall("call-2", "function", "listHosts", "{}")));
+        var events = new ArrayList<AgentEvent>();
+        Flux.<AgentEvent>create(sink -> engine.suspendMainLoop(suspension, List.of(), List.of(
+                suspension.pendingCall(), suspension.remainingCalls().get(0)),
+                messages, request, sink, 1, 0, 1, new StringBuilder("calling"),
+                new RepeatedToolCallGuard(0, Set.of()))).doOnNext(events::add).blockLast();
+
+        assertThat(events).extracting(AgentEvent::getType)
+                .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
+        assertThat(request.getRun().isWaitingInput()).isTrue();
+        verify(continuations).createWaiting(eq("chat_1"), eq(1L), eq("run-1"), eq("MAIN"),
+                eq("QUESTION"), eq("q1"), eq("call-1"), eq("askUser"), any(), eq("fingerprint"),
+                any());
+    }
+}
