@@ -1,20 +1,17 @@
-import React, { useState, useCallback, useMemo } from 'react';
-import { Alert, Button, Dropdown, Tag, theme } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined, BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, MoreOutlined, UndoOutlined } from '@ant-design/icons';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, theme } from 'antd';
+import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import MarkdownContent from '../../../components/MarkdownContent';
-import MessageAttachments from '../../../components/conversation/MessageAttachments';
-import MessageTargetRefs from '../../../components/conversation/MessageTargetRefs';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
-import { ExecutionPlanView, ToolCallView, AgentStatusHeader } from './components';
+import { ExecutionPlanView, AgentStatusHeader } from './components';
 import PlanCard from './PlanCard';
 import ParallelTaskPanel from './ParallelTaskPanel';
 import ReviewResultCard from './ReviewResultCard';
 import { SUGGESTED_PROMPTS } from './constants';
 import type { AiToolCall, ExecutionPlan } from '../../../types';
-import type { MenuProps } from 'antd';
-import WorkflowDraftResultCard from './WorkflowDraftResultCard';
+import MessageRow, { StreamingSegments, StreamingToolGroup } from './MessageRow';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
+import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 import type { ApprovalRequest, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ChatQuestion } from '../../../api/questions';
@@ -34,14 +31,13 @@ const PLATFORM_ACTION_KEYS: Record<string, string> = {
   CREATE_SCRIPT: 'createScript',
 };
 
-function formatMessageTime(value?: string | null): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay
-    ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const EMPTY_DRAFT_RESULTS: WorkflowDraftResultEnvelope[] = [];
+
+/** Keeps an always-stable callback that still invokes the latest prop value. */
+function useLatestRef<T>(value: T) {
+  const ref = useRef(value);
+  useEffect(() => { ref.current = value; }, [value]);
+  return ref;
 }
 
 interface ChatMessagesProps {
@@ -92,45 +88,6 @@ interface ChatMessagesProps {
   checkpointLoading?: number | null;
 }
 
-const StreamingToolGroup: React.FC<{
-  calls: AiToolCall[];
-  results: Map<string, unknown>;
-}> = ({ calls, results }) => {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  if (calls.length === 0) return null;
-  const seen = new Set<string>();
-  const pending = calls.some(call => call.toolResult === undefined);
-  return <div className="workspace-tool-group">
-    <button type="button" className="workspace-disclosure" aria-expanded={open} onClick={() => setOpen(value => !value)}>
-      <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
-      <span>{t('workspace.toolExecutions', { defaultValue: '工具执行' })}</span>
-      <Tag>{calls.length}</Tag>
-      <span className="workspace-disclosure-summary">
-        {Array.from(new Set(calls.map(call => call.toolName))).slice(0, 3).join(' · ')}
-      </span>
-      {pending && <Tag color="processing">{t('workspace.toolRunning', { defaultValue: '执行中' })}</Tag>}
-    </button>
-    {open && <div className="workspace-tool-list">
-      {calls.map((call, index) => {
-        const result = call.toolCallId && !seen.has(call.toolCallId) ? results.get(call.toolCallId) : undefined;
-        if (result && call.toolCallId) seen.add(call.toolCallId);
-        return <ToolCallView key={`${call.toolCallId || index}`} active={call.toolResult === undefined}
-          toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
-          toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
-          trustedWorkflowDraftResult={result} />;
-      })}
-    </div>}
-  </div>;
-};
-
-const actionIcon = (icon: React.ReactNode) => <span aria-hidden="true">{icon}</span>;
-
-type SegmentGroup =
-  | { kind: 'text'; text: string }
-  | { kind: 'tools'; calls: AiToolCall[] }
-  | { kind: 'delegate' };
-
 function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null {
   if (!msg.segments?.length) return null;
   const segments: StreamSegment[] = [];
@@ -157,46 +114,6 @@ function timestamp(value?: string | null): number {
   return Date.parse(value.replace(' ', 'T'));
 }
 
-function groupStreamSegments(segments: StreamSegment[]): SegmentGroup[] {
-  const groups: SegmentGroup[] = [];
-  for (const segment of segments) {
-    if (segment.kind === 'text') {
-      if (segment.text.trim()) groups.push({ kind: 'text', text: segment.text });
-      continue;
-    }
-    if (segment.call.toolName === 'delegateTask') {
-      groups.push({ kind: 'delegate' });
-      continue;
-    }
-    const last = groups[groups.length - 1];
-    if (last?.kind === 'tools') last.calls.push(segment.call);
-    else groups.push({ kind: 'tools', calls: [segment.call] });
-  }
-  return groups;
-}
-
-const StreamingSegments: React.FC<{
-  segments: StreamSegment[];
-  results: Map<string, unknown>;
-  childSessions?: React.ReactNode;
-}> = ({ segments, results, childSessions }) => {
-  const groups = groupStreamSegments(segments);
-  const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
-  return <>
-    {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
-      {group.kind === 'text' ? <div style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(group.text)}</div>
-        : group.kind === 'tools' ? (group.calls.length === 1
-          ? <ToolCallView active={group.calls[0].toolResult === undefined}
-              toolName={group.calls[0].toolName} toolArgs={maskChatSecrets(group.calls[0].toolArgs)}
-              toolResult={group.calls[0].toolResult === undefined ? undefined : maskChatSecrets(group.calls[0].toolResult)}
-              trustedWorkflowDraftResult={group.calls[0].toolCallId ? results.get(group.calls[0].toolCallId) : undefined} />
-          : <StreamingToolGroup calls={group.calls} results={results} />)
-        : null}
-      {index === lastDelegate && childSessions}
-    </React.Fragment>)}
-  </>;
-};
-
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
   messages, childSessions, childAnchorAt, loading, streamingContent, streamingPlan, streamingStepIndex,
@@ -210,38 +127,67 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
-  const shownCallIds = new Set<string>();
-  const resultsByMessage = new Map(messages.map(msg => {
-    const results = msg.role === 'assistant' && msg.sessionId === currentSessionId
-      ? uniqueWorkflowDraftResults(msg.toolResults).filter(result => {
-        if (shownCallIds.has(result.callId)) return false;
-        shownCallIds.add(result.callId);
-        return true;
-      }) : [];
-    return [msg.id, results] as const;
-  }));
-  const streamingResults = new Map(uniqueWorkflowDraftResults(streamingToolCalls.map(tc => tc.workflowDraftResult))
-    .filter(result => !shownCallIds.has(result.callId)).map(result => [result.callId, result]));
-  const handleCopy = useCallback((msgId: number, content: string) => {
-    onCopyMessage(maskChatSecrets(content));
-    setCopiedMsgId(msgId);
-    setTimeout(() => setCopiedMsgId(null), 2000);
-  }, [onCopyMessage]);
-
-  const storedSegmentsByMessage = new Map<number, StreamSegment[]>();
-  for (const msg of messages) {
-    const segments = messageStreamSegments(msg);
-    if (segments) storedSegmentsByMessage.set(msg.id, segments);
-  }
-  const lastSegmentedDelegateId = [...messages].reverse()
-    .find(message => hasDelegate(storedSegmentsByMessage.get(message.id)))?.id;
-  const streamingHasDelegate = hasDelegate(streamingSegments);
+  const {
+    resultsByMessage, storedSegmentsByMessage, shownCallIds, lastSegmentedDelegateId,
+  } = useMemo(() => {
+    const shown = new Set<string>();
+    const results = new Map<number, WorkflowDraftResultEnvelope[]>();
+    const segmentsByMessage = new Map<number, StreamSegment[]>();
+    for (const msg of messages) {
+      results.set(msg.id, msg.role === 'assistant' && msg.sessionId === currentSessionId
+        ? uniqueWorkflowDraftResults(msg.toolResults).filter(result => {
+          if (shown.has(result.callId)) return false;
+          shown.add(result.callId);
+          return true;
+        })
+        : []);
+      const segments = messageStreamSegments(msg);
+      if (segments) segmentsByMessage.set(msg.id, segments);
+    }
+    let lastDelegateId: number | undefined;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (hasDelegate(segmentsByMessage.get(messages[index].id))) {
+        lastDelegateId = messages[index].id;
+        break;
+      }
+    }
+    return {
+      resultsByMessage: results, storedSegmentsByMessage: segmentsByMessage,
+      shownCallIds: shown, lastSegmentedDelegateId: lastDelegateId,
+    };
+  }, [messages, currentSessionId]);
+  const streamingResults = useMemo(() => new Map<string, unknown>(
+    uniqueWorkflowDraftResults(streamingToolCalls.map(tc => tc.workflowDraftResult))
+      .filter(result => !shownCallIds.has(result.callId))
+      .map(result => [result.callId, result] as const)), [streamingToolCalls, shownCallIds]);
+  const streamingHasDelegate = useMemo(() => hasDelegate(streamingSegments), [streamingSegments]);
   const fallbackChildMessageId = useMemo(() => {
     if (!childAnchorAt) return null;
     const createdAt = timestamp(childAnchorAt);
     if (!Number.isFinite(createdAt)) return null;
     return messages.find(message => message.role === 'assistant' && timestamp(message.createdAt) >= createdAt)?.id ?? null;
   }, [messages, childAnchorAt]);
+
+  const onCopyMessageRef = useLatestRef(onCopyMessage);
+  const handleCopy = useCallback((msgId: number, content: string) => {
+    onCopyMessageRef.current(maskChatSecrets(content));
+    setCopiedMsgId(msgId);
+    setTimeout(() => setCopiedMsgId(null), 2000);
+  }, [onCopyMessageRef]);
+  const onViewProcessRef = useLatestRef(onViewProcess);
+  const handleViewProcess = useCallback((msgId: number) => {
+    onViewProcessRef.current(msgId);
+  }, [onViewProcessRef]);
+  const onBranchMessageRef = useLatestRef(onBranchMessage);
+  const handleBranchMessage = useCallback((msgId: number, boundary: 'BEFORE' | 'THROUGH') => {
+    onBranchMessageRef.current?.(msgId, boundary);
+  }, [onBranchMessageRef]);
+  const onRevertMessageRef = useLatestRef(onRevertMessage);
+  const handleRevertMessage = useCallback((msgId: number) => {
+    onRevertMessageRef.current?.(msgId);
+  }, [onRevertMessageRef]);
+
+  const actionsDisabled = contextActionsDisabled || loading || isStreaming;
 
   return (
     <div className="workspace-messages-shell" style={{ color: token.colorText }}>
@@ -273,72 +219,28 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               const isUser = msg.role === 'user';
               const canBranch = !!onBranchMessage && (isUser
                 || (msg.role === 'assistant' && (!messages[index + 1] || messages[index + 1].role === 'user')));
-              const actionsDisabled = contextActionsDisabled || loading || isStreaming;
-              const copied = copiedMsgId === msg.id;
-              const menuItems: MenuProps['items'] = [
-                ...(msg.role === 'assistant' ? [{
-                  key: 'process', label: t('chat.viewProcess'), icon: actionIcon(<EyeOutlined />),
-                  onClick: () => onViewProcess(msg.id),
-                }] : []),
-                {
-                  key: 'copy', label: copied ? t('common.copied') : t('chat.copy'),
-                  icon: actionIcon(copied ? <CheckOutlined /> : <CopyOutlined />),
-                  onClick: () => handleCopy(msg.id, msg.content),
-                },
-                ...(canBranch ? [{
-                  key: 'branch', label: t(`workspace.context.${isUser ? 'branchBefore' : 'branchThrough'}`),
-                  icon: actionIcon(<BranchesOutlined />), disabled: actionsDisabled,
-                  onClick: () => onBranchMessage?.(msg.id, isUser ? 'BEFORE' : 'THROUGH'),
-                }] : []),
-                ...(isUser && onRevertMessage ? [{
-                  key: 'revert', label: t('workspace.context.revert'), icon: actionIcon(<UndoOutlined />),
-                  disabled: actionsDisabled, onClick: () => onRevertMessage(msg.id),
-                }] : []),
-              ];
-              const menu = { items: menuItems };
-              const time = formatMessageTime(msg.createdAt);
-              const actions = <div className="workspace-message-actions">
-                {time && <time className="workspace-message-time" dateTime={msg.createdAt}
-                  title={new Date(msg.createdAt).toLocaleString()}>{time}</time>}
-                <Dropdown menu={menu} trigger={['click']} placement={isUser ? 'bottomRight' : 'bottomLeft'}>
-                  <Button type="text" size="small" aria-label={t('workspace.messageMore', { defaultValue: '更多操作' })}
-                    title={t('workspace.messageMore', { defaultValue: '更多操作' })} icon={<MoreOutlined />} />
-                </Dropdown>
-              </div>;
               const storedSegments = storedSegmentsByMessage.get(msg.id);
-              const storedResults = new Map<string, unknown>(
-                (resultsByMessage.get(msg.id) || []).map(result => [result.callId, result]));
               const showHistoricalChildren = !storedSegments && !lastSegmentedDelegateId
                 && (!loading || !streamingHasDelegate) && msg.id === fallbackChildMessageId;
-              const article = isUser
-                ? <article className="workspace-message workspace-user-message">
-                    <div className="workspace-user-row">
-                      <div className="workspace-user-bubble" style={{ background: token.colorFillTertiary }}>
-                        <div className="workspace-message-body">
-                          <span style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(msg.content)}</span>
-                        </div>
-                        {(!msg.sessionId || msg.sessionId === currentSessionId) && <MessageAttachments
-                          attachments={msg.attachments} sessionId={msg.sourceSessionId || currentSessionId} />}
-                        {msg.sessionId === currentSessionId && <MessageTargetRefs refs={msg.refs} />}
-                        {resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
-                      </div>
-                    </div>
-                    {actions}
-                  </article>
-                : <article className="workspace-message workspace-assistant-message">
-                    <div className="workspace-message-label" style={{ color: token.colorTextTertiary }}>EasyShell</div>
-                    <div className="workspace-message-body">
-                      {storedSegments
-                        ? <StreamingSegments segments={storedSegments} results={storedResults}
-                            childSessions={msg.id === lastSegmentedDelegateId && (!loading || !streamingHasDelegate)
-                              ? childSessions : undefined} />
-                        : <MarkdownContent content={maskChatSecrets(msg.content)} />}
-                    </div>
-                    {!storedSegments && resultsByMessage.get(msg.id)?.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
-                    {actions}
-                  </article>;
+              const rowChildSessions = storedSegments && msg.id === lastSegmentedDelegateId
+                && (!loading || !streamingHasDelegate) ? childSessions : undefined;
               return <React.Fragment key={msg.id}>
-                <Dropdown menu={menu} trigger={['contextMenu']} placement="bottomLeft">{article}</Dropdown>
+                <MessageRow
+                  message={msg}
+                  currentSessionId={currentSessionId}
+                  canBranch={canBranch}
+                  actionsDisabled={actionsDisabled}
+                  copied={copiedMsgId === msg.id}
+                  storedSegments={storedSegments}
+                  draftResults={resultsByMessage.get(msg.id) ?? EMPTY_DRAFT_RESULTS}
+                  userBubbleBackground={token.colorFillTertiary}
+                  labelColor={token.colorTextTertiary}
+                  childSessions={rowChildSessions}
+                  onViewProcess={handleViewProcess}
+                  onCopy={handleCopy}
+                  onBranch={onBranchMessage ? handleBranchMessage : undefined}
+                  onRevert={onRevertMessage ? handleRevertMessage : undefined}
+                />
                 {showHistoricalChildren && childSessions}
               </React.Fragment>;
             })}
