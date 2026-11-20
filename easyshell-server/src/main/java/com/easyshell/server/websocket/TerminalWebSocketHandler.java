@@ -3,10 +3,13 @@ package com.easyshell.server.websocket;
 import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.UserSessionsRevokedEvent;
 import com.easyshell.server.service.HostAclService.Permission;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -245,6 +248,17 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 10000)
     public void expireIdleSessions() {
         for (var entry : sessionMap.entrySet()) revalidate(entry.getKey(), entry.getValue());
+    }
+
+    /** Revoked sessions must not keep a PTY or receive terminal output after commit. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onUserSessionsRevoked(UserSessionsRevokedEvent event) {
+        for (var entry : sessionMap.entrySet()) {
+            Binding binding = bindings.get(entry.getKey());
+            if (binding != null && event.userId().equals(binding.userId())) {
+                revalidate(entry.getKey(), entry.getValue());
+            }
+        }
     }
 
     private boolean revalidate(String sessionId, WebSocketSession session) {

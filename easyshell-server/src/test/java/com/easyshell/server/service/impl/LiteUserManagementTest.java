@@ -29,7 +29,8 @@ class LiteUserManagementTest {
     final UserRefreshGenerationRepository generations = mock(UserRefreshGenerationRepository.class);
     final AuditLogService audit = mock(AuditLogService.class);
     final com.easyshell.server.security.LiteUserAccess access = mock(com.easyshell.server.security.LiteUserAccess.class);
-    final UserServiceImpl service = new UserServiceImpl(users, passwords, tokens, state, generations, audit, access);
+    final UserServiceImpl service = new UserServiceImpl(users, passwords, tokens, state, generations, audit, access,
+            mock(org.springframework.context.ApplicationEventPublisher.class));
     User target;
 
     @BeforeEach void actor() {

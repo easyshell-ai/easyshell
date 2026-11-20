@@ -28,12 +28,21 @@ class TaskLogWebSocketHandlerTest {
         lenient().when(sessions.isCurrent(anyMap())).thenReturn(true);
         var user=new User();user.setId(2L);user.setStatus(1);user.setRole("viewer");
         lenient().when(users.findById(2L)).thenReturn(Optional.of(user));
+        var other=new User();other.setId(3L);other.setStatus(1);other.setRole("viewer");
+        lenient().when(users.findById(3L)).thenReturn(Optional.of(other));
         lenient().when(tasks.existsById("history")).thenReturn(true);
     }
 
     private WebSocketSession socket() {
+        return socket(2L, java.time.Instant.now().plusSeconds(300));
+    }
+
+    private WebSocketSession socket(Long userId, java.time.Instant expiresAt) {
         var socket=mock(WebSocketSession.class);
-        when(socket.getAttributes()).thenReturn(new HashMap<>(Map.of(WebSocketAuthInterceptor.ATTR_USER_ID,2L)));
+        var attributes=new HashMap<String,Object>();
+        attributes.put(WebSocketAuthInterceptor.ATTR_USER_ID,userId);
+        attributes.put(WebSocketAuthInterceptor.ATTR_SESSION_EXPIRES_AT,expiresAt);
+        when(socket.getAttributes()).thenReturn(attributes);
         when(socket.getUri()).thenReturn(URI.create("/ws/task/log/history"));
         lenient().when(socket.isOpen()).thenReturn(true);return socket;
     }
@@ -81,6 +90,30 @@ class TaskLogWebSocketHandlerTest {
         handler.sendLog("history","job","password=do-not-send");
         verify(socket,never()).sendMessage(any());
         verifyNoInteractions(jobs);
+    }
+
+    @Test void expiredSessionStopsPushesWithoutWaitingForTheScheduler() throws Exception {
+        var socket=socket(2L, java.time.Instant.now().minusSeconds(1));
+        handler.afterConnectionEstablished(socket);
+        handler.sendLog("history","job","secret");
+        verify(socket).close(CloseStatus.POLICY_VIOLATION);
+        verify(socket,never()).sendMessage(any());
+        verifyNoInteractions(jobs);
+    }
+
+    @Test void revokeEventClosesOnlyThatUsersSubscriptions() throws Exception {
+        var revoked=socket(2L, java.time.Instant.now().plusSeconds(300));
+        var other=socket(3L, java.time.Instant.now().plusSeconds(300));
+        handler.afterConnectionEstablished(revoked);
+        handler.afterConnectionEstablished(other);
+
+        handler.onUserSessionsRevoked(new UserSessionsRevokedEvent(2L));
+
+        verify(revoked).close(CloseStatus.POLICY_VIOLATION);
+        verify(other,never()).close(any());
+        var job=new Job();job.setTaskId("history");when(jobs.findById("job")).thenReturn(Optional.of(job));
+        handler.sendLog("history","job","still-delivered");
+        verify(other).sendMessage(argThat((TextMessage message)->message.getPayload().contains("still-delivered")));
     }
 
     @Test void normalDisconnectUnregistersAndCannotReceiveFurtherEvents() throws Exception {

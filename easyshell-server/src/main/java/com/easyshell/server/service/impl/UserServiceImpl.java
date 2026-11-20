@@ -12,11 +12,13 @@ import com.easyshell.server.repository.UserRefreshGenerationRepository;
 import com.easyshell.server.security.AuditUsers;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import com.easyshell.server.security.RefreshTokenStore;
 import com.easyshell.server.service.UserService;
+import com.easyshell.server.service.UserSessionsRevokedEvent;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -35,6 +37,7 @@ public class UserServiceImpl implements UserService {
     private final UserRefreshGenerationRepository generations;
     private final AuditLogService auditLogService;
     private final LiteUserAccess userAccess;
+    private final ApplicationEventPublisher events;
 
     @Override
     public List<UserVO> findAll() {
@@ -90,6 +93,7 @@ public class UserServiceImpl implements UserService {
         if (request.getStatus() != null && !request.getStatus().equals(user.getStatus())) {
             if (request.getStatus() == 0) requireCanDisable(user);
             generations.increment(id);
+            events.publishEvent(new UserSessionsRevokedEvent(id));
             user.setStatus(request.getStatus());
             // A disabled account must not keep working refresh tokens
             refreshTokenStore.revokeAllForUser(id);
@@ -112,6 +116,7 @@ public class UserServiceImpl implements UserService {
         // Retain the immutable identity and all historical references.
         requireCanDisable(user);
         generations.increment(id);
+        events.publishEvent(new UserSessionsRevokedEvent(id));
         user.setStatus(0);
         userRepository.save(user);
         refreshTokenStore.revokeAllForUser(id);
@@ -128,6 +133,7 @@ public class UserServiceImpl implements UserService {
                 .orElseThrow(() -> new BusinessException(404, "用户不存在"));
         user.setPassword(passwordEncoder.encode(request.getNewPassword()));
         generations.increment(id);
+        events.publishEvent(new UserSessionsRevokedEvent(id));
         userRepository.save(user);
         // Password change invalidates every previously issued refresh token
         refreshTokenStore.revokeAllForUser(id);

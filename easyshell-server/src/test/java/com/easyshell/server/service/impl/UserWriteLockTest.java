@@ -36,7 +36,7 @@ class UserWriteLockTest {
     private final UserRefreshGenerationRepository generations = mock(UserRefreshGenerationRepository.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final UserServiceImpl userService = new UserServiceImpl(users, passwords, tokens, state, generations, audit,
-            mock(LiteUserAccess.class));
+            mock(LiteUserAccess.class), mock(org.springframework.context.ApplicationEventPublisher.class));
     private final LoginFailureAudit failureAudit = mock(LoginFailureAudit.class);
     private final AuthServiceImpl auth = new AuthServiceImpl(users, passwords, jwt, tokens,
             generations, new LiteUserAccess(users), audit, failureAudit,

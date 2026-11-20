@@ -4,6 +4,7 @@ import com.easyshell.server.model.entity.*;
 import com.easyshell.server.repository.*;
 import com.easyshell.server.security.*;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.UserSessionsRevokedEvent;
 import com.easyshell.server.workflow.engine.*;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,6 +67,17 @@ class WorkflowRunWebSocketHandlerTest {
         handler.afterConnectionEstablished(session); handler.broadcast(event());
         verify(session).close(CloseStatus.POLICY_VIOLATION); verify(session, never()).sendMessage(any());
         verifyNoInteractions(runs);
+    }
+
+    @Test void revokeEventClosesMatchingRunSubscriptions() throws Exception {
+        when(runs.findById("run")).thenReturn(Optional.of(new WorkflowRun()));
+        var session = session();
+        handler.afterConnectionEstablished(session);
+        when(sessions.isCurrent(anyMap())).thenReturn(false);
+
+        handler.onUserSessionsRevoked(new UserSessionsRevokedEvent(99L));
+
+        verify(session).close(CloseStatus.POLICY_VIOLATION);
     }
 
     @Test void missingSessionAttributesFailClosedAtHandshake() throws Exception {

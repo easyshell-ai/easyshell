@@ -83,7 +83,8 @@ class LiteIdentityMySqlTest {
         @Bean UserService users(UserRepository users, PasswordEncoder passwords, SetupStateRepository state,
                 UserRefreshGenerationRepository generations, AuditLogService audit) {
             return new UserServiceImpl(users, passwords, mock(RefreshTokenStore.class), state, generations, audit,
-                    new com.easyshell.server.security.LiteUserAccess(users));
+                    new com.easyshell.server.security.LiteUserAccess(users),
+                    mock(org.springframework.context.ApplicationEventPublisher.class));
         }
     }
 

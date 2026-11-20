@@ -4,6 +4,7 @@ import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostAclService.Permission;
+import com.easyshell.server.service.UserSessionsRevokedEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -83,6 +84,18 @@ class TerminalWebSocketHandlerTest {
         allowOpen();
         open(session("admin"));
         verify(agentHandler).sendToAgent(eq(AGENT), contains("terminal_open"));
+    }
+
+    @Test
+    void revokeEventClosesTerminalsForThatUser() throws Exception {
+        allowOpen();
+        WebSocketSession session = session("viewer");
+        open(session);
+        when(userSessions.isCurrent(anyMap())).thenReturn(false);
+
+        handler.onUserSessionsRevoked(new UserSessionsRevokedEvent(USER));
+
+        verify(session).close(CloseStatus.POLICY_VIOLATION);
     }
 
     @Test

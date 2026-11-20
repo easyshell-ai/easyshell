@@ -10,16 +10,20 @@ import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.UserSessionsRevokedEvent;
 import com.easyshell.server.service.HostAclService.Permission;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -138,12 +142,21 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
                 Object actor = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
                 if (!session.isOpen() || !userSessions.isCurrent(session.getAttributes())
                         || !canRead(actor instanceof Long id ? id : null, taskId, null)) {
-                    sessions.remove(session);
-                    decoratedSessions.values().remove(session);
-                    closeQuietly(session, CloseStatus.POLICY_VIOLATION);
+                    closeSubscription(taskId, session);
                 }
             }
-            if (sessions.isEmpty()) taskSessions.remove(taskId, sessions);
+        });
+    }
+
+    /** Close every live log subscription of an account whose sessions were revoked. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onUserSessionsRevoked(UserSessionsRevokedEvent event) {
+        taskSessions.forEach((taskId, sessions) -> {
+            for (var session : sessions) {
+                if (event.userId().equals(session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID))) {
+                    closeSubscription(taskId, session);
+                }
+            }
         });
     }
 
@@ -156,7 +169,10 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
                     "taskId", taskId, "jobId", jobId, "log", sensitiveDataFilter.filter(logLine)));
             TextMessage message = new TextMessage(payload);
             for (WebSocketSession session : sessions) {
-                if (!session.isOpen()) continue;
+                if (!session.isOpen() || !sessionUnexpired(session)) {
+                    closeSubscription(taskId, session);
+                    continue;
+                }
                 try {
                     session.sendMessage(message);
                 } catch (IOException e) {
@@ -166,6 +182,27 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
         } catch (Exception e) {
             log.error("Failed to serialize log message", e);
         }
+    }
+
+    /** Memory-only check: no database access on the log-hot path. */
+    private static boolean sessionUnexpired(WebSocketSession session) {
+        Object userId = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
+        Object expiresAt = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_SESSION_EXPIRES_AT);
+        return userId instanceof Long
+                && expiresAt instanceof Instant instant
+                && instant.isAfter(Instant.now());
+    }
+
+    private void closeSubscription(String taskId, WebSocketSession session) {
+        var sessions = taskSessions.get(taskId);
+        if (sessions != null) {
+            sessions.remove(session);
+            if (sessions.isEmpty()) {
+                taskSessions.remove(taskId, sessions);
+            }
+        }
+        decoratedSessions.entrySet().removeIf(entry -> entry.getValue() == session);
+        closeQuietly(session, CloseStatus.POLICY_VIOLATION);
     }
 
     private String extractTaskId(WebSocketSession session) {

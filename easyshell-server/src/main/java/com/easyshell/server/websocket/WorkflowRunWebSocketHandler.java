@@ -7,9 +7,12 @@ import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.repository.WorkflowRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.UserSessionsRevokedEvent;
 import com.easyshell.server.workflow.engine.WorkflowEvent;
 import com.easyshell.server.workflow.service.WorkflowRunProvenanceService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
@@ -211,6 +214,18 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
             reauthorize(session, extractRunId(session));
         }
         idleCursor = Math.floorMod(idleCursor + count, snapshot.size());
+    }
+
+    /** Close live run subscriptions when the account's sessions are revoked. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onUserSessionsRevoked(UserSessionsRevokedEvent event) {
+        runSessions.forEach((runId, sessions) -> {
+            for (var session : sessions) {
+                if (event.userId().equals(session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID))) {
+                    reauthorize(session, runId);
+                }
+            }
+        });
     }
 
     private static String roleOf(WebSocketSession session) {
