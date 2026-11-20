@@ -23,6 +23,8 @@ import com.easyshell.server.workflow.model.WorkflowNode;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.scheduling.TaskScheduler;
@@ -137,8 +139,8 @@ public class WorkflowEngine {
     /** per-run 变量存储（同 JVM 内跨波共享；M1 重启即失败，无需从 DB 重建） */
     private final Map<String, VariableStore> variableStores = new ConcurrentHashMap<>();
 
-    /** 退避重试到期时刻：key = runId + ":" + nodeKey（M1 进程内，重启即失败故不落库） */
-    private final Map<String, Instant> retryDue = new ConcurrentHashMap<>();
+    /** 退避重试到期时刻：runId -> nodeKey -> due（M1 进程内，重启即失败故不落库） */
+    private final Map<String, Map<String, Instant>> retryDue = new ConcurrentHashMap<>();
 
     /** tryLock 失败被登记的 run（由 10s 扫描器兜底，§3.8 v3 补充：不静默丢弃） */
     private final Set<String> pendingWakeups = ConcurrentHashMap.newKeySet();
@@ -180,6 +182,12 @@ public class WorkflowEngine {
         this.objectMapper = objectMapper;
         this.executionDefinitions = new com.easyshell.server.workflow.service.WorkflowExecutionDefinitionService(versionRepository, objectMapper);
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+    }
+
+    /** 观测进程内变量存储条目数；等待审批的 run 仍计入，用于判断是否需要提前释放。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMetrics(MeterRegistry registry) {
+        Gauge.builder("easyshell.workflow.variable.stores", variableStores, Map::size).register(registry);
     }
 
     // ==================================================================
@@ -836,10 +844,13 @@ public class WorkflowEngine {
         // ±20% jitter（§3.12）
         double jitterFactor = java.util.concurrent.ThreadLocalRandom.current().nextDouble() - 0.5;
         long delay = Math.max(1L, backoff + Math.round(backoff * 0.2 * jitterFactor));
-        String key = run.getId() + ":" + node.getKey();
-        retryDue.put(key, Instant.now().plusSeconds(delay));
+        retryDue.computeIfAbsent(run.getId(), ignored -> new ConcurrentHashMap<>())
+                .put(node.getKey(), Instant.now().plusSeconds(delay));
         retryScheduler.schedule(() -> {
-            retryDue.remove(key);
+            Map<String, Instant> runDue = retryDue.get(run.getId());
+            if (runDue != null) {
+                runDue.remove(node.getKey());
+            }
             submitDrive(run);
         }, Instant.now().plusSeconds(delay));
         log.info("节点 {} 将在 {}s 后重试（attempt={}）", node.getKey(), delay, attempt);
@@ -1521,7 +1532,8 @@ public class WorkflowEngine {
     private List<WorkflowNode> dagSchedulerFindReady(WorkflowDefinition def,
                                                      Map<String, WorkflowNodeRun> latest, String runId) {
         return DagScheduler.findReady(def, latest, node -> {
-            Instant due = retryDue.get(runId + ":" + node.getKey());
+            Map<String, Instant> runDue = retryDue.get(runId);
+            Instant due = runDue == null ? null : runDue.get(node.getKey());
             return due == null || !Instant.now().isBefore(due);
         }).stream().filter(node -> def.inEdges(node.getKey()).stream().noneMatch(edge -> {
             WorkflowNode source = def.nodeByKey(edge.getFrom());
@@ -1734,7 +1746,7 @@ public class WorkflowEngine {
             deferredCleanup.remove(runId);
             cancelFlags.remove(runId);
             variableStores.remove(runId);
-            retryDue.entrySet().removeIf(e -> e.getKey().startsWith(runId + ":"));
+            retryDue.remove(runId);
             pendingWakeups.remove(runId);
         } finally {
             lock.unlock();
