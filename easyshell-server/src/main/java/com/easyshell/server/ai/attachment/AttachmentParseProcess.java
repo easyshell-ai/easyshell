@@ -68,6 +68,7 @@ public class AttachmentParseProcess {
     private final Settings settings;
     private final Set<Process> activeProcesses = ConcurrentHashMap.newKeySet();
 
+    @org.springframework.beans.factory.annotation.Autowired
     public AttachmentParseProcess(
             @Value("${easyshell.ai.attachments.worker-java:}") String javaExecutable,
             @Value("${easyshell.ai.attachments.worker-heap:256m}") String heap,
