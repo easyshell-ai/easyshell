@@ -374,8 +374,10 @@ public class AiChatService {
         PreparedRun prepared = prepareChatRun(request, userId, sourceIp);
         List<AgentEvent> events;
         try {
-            events = prepared.source().collectList().block(java.time.Duration.ofMinutes(10));
-        } catch (IllegalStateException timedOut) {
+            events = prepared.source().collectList()
+                    .timeout(java.time.Duration.ofMinutes(10)).block();
+        } catch (RuntimeException failure) {
+            if (!isTimeout(failure)) throw failure;
             var active = prepared.lifetime().getRun();
             if (active != null) active.cancel();
             throw new com.easyshell.server.common.exception.BusinessException(504, "Chat timed out");
@@ -390,6 +392,15 @@ public class AiChatService {
         }
         return AiChatResponseVO.builder().sessionId(prepared.sessionId()).content(run.response())
                 .toolResults(run.trustedToolResults()).build();
+    }
+
+    static boolean isTimeout(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof java.util.concurrent.TimeoutException) return true;
+            current = current.getCause();
+        }
+        return false;
     }
 
     /** Both bound transports share the existing lease, run and quiescence finalizer. */
