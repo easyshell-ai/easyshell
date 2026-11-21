@@ -437,8 +437,18 @@ const AiChat: React.FC = () => {
     }
     void chatSnapshot.reject(taskId);
   };
+  const snapshotApprovals = new Map(chatSnapshot.approvals.map(approval => [approval.id, approval]));
   const mergedApprovals = [
-    ...chat.pendingApprovals,
+    ...chat.pendingApprovals.map(pending => {
+      const snapshot = snapshotApprovals.get(pending.taskId);
+      return snapshot ? {
+        ...pending,
+        confirmationStatus: snapshot.confirmationStatus,
+        expiresAt: snapshot.expiresAt,
+        canConfirm: snapshot.canConfirm,
+        dispatchedTaskId: snapshot.dispatchedTaskId,
+      } : pending;
+    }),
     ...chatSnapshot.approvals
       .filter(approval => !chat.pendingApprovals.some(pending => pending.taskId === approval.id))
       .map(approval => ({ taskId: approval.id, description: approval.name,

@@ -1,8 +1,6 @@
 import { useRef, useEffect, useState } from 'react';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
-import { getTaskDetail } from '../../../api/task';
-import type { TaskDetail } from '../../../types';
 import { useTranslation } from 'react-i18next';
 import { Button, Tag, Tooltip, theme } from 'antd';
 import {
@@ -340,25 +338,9 @@ export const ApprovalCard: React.FC<{
 }> = ({ approval, onApprove, onReject, loading }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
-  const [confirmable, setConfirmable] = useState(false);
-  const [intent, setIntent] = useState<TaskDetail['confirmation']>(null);
-  useEffect(() => {
-    let active = true;
-    // Reset immediately when the card switches to another confirmation request.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setConfirmable(approval.canConfirm === true);
-    setIntent(null);
-    if (approval.status !== 'pending') return;
-    const refresh = () => getTaskDetail(approval.taskId).then((res) => {
-      if (active) {
-        setConfirmable(res.code === 200 && res.data?.confirmation?.confirmable === true && res.data.task.riskLevel !== 'BANNED');
-        setIntent(res.code === 200 ? res.data?.confirmation : null);
-      }
-    }).catch(() => { if (active) setConfirmable(false); });
-    void refresh();
-    const timer = window.setInterval(refresh, 10000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [approval.taskId, approval.status, approval.canConfirm]);
+  // Confirmation state comes from the page-level chat snapshot poll; a card must not
+  // start its own getTaskDetail loop (N cards would mean N polling streams).
+  const confirmable = approval.canConfirm === true;
   return (
     <div style={{
       border: `1px solid ${token.colorWarningBorder}`,
@@ -377,13 +359,8 @@ export const ApprovalCard: React.FC<{
       <div style={{ fontSize: 12, color: token.colorTextTertiary, marginBottom: 12 }}>
         {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
       </div>
-      {(intent || approval.expiresAt) && <div style={{ marginBottom: 12, fontSize: 13 }}>
-        <strong>{t('workspace.frozenIntent')}</strong>
-        <div style={{ margin: '8px 0', color: token.colorTextSecondary }}>
-          {t('workspace.confirmationTargets')}: {intent?.targets?.map(target => `${target.agentId} · ${target.generation}`).join(', ') || '—'}
-        </div>
-        <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {intent?.expiresAt || approval.expiresAt} · {t('workspace.confirmationTimeout')}: {intent?.timeoutSeconds ?? '—'}s</div>
-        {intent?.scriptPreview && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 220, overflow: 'auto', padding: 12, background: token.colorBgContainer, borderRadius: 6 }}>{maskChatSecrets(intent.scriptPreview)}</pre>}
+      {approval.expiresAt && <div style={{ marginBottom: 12, fontSize: 13 }}>
+        <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</div>
       </div>}
       {approval.status === 'pending' ? (
         <div style={{ display: 'flex', gap: 8 }}>
