@@ -1,5 +1,7 @@
 import concurrent.futures
+from contextlib import redirect_stderr
 from http.client import HTTPConnection
+import io
 import json
 import os
 from pathlib import Path
@@ -14,7 +16,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from lite.supervisor import (ApiError, COMMAND, MAX_PIPE, Server, Service, load_token,
+from lite.supervisor import (ApiError, COMMAND, MAX_PIPE, Server, Service, load_token, main,
                              request, run_child, runtime_probes, startup_checks, wire)
 
 
@@ -412,6 +414,17 @@ class ServiceTests(unittest.TestCase):
         self.assertLess(len(wire(output)), 65536)
         self.assertGreater(len(wire({"requestId": "0" * 36, **output})), 65536)
         self.assertEqual(fake_child("import json,sys; sys.stdout.buffer.write(json.dumps({'status':'succeeded','output':'\\u96ea'*21820},ensure_ascii=False,separators=(',',':')).encode('utf-8'))")["errorCode"], "OUTPUT_TOO_LARGE")
+
+
+class StartupTests(unittest.TestCase):
+    def test_startup_failure_prints_only_error_type(self):
+        stderr = io.StringIO()
+        secret = "/run/secrets/token-fragment"
+        with mock.patch("lite.supervisor.task_heap_mb", side_effect=PermissionError(secret)), \
+                redirect_stderr(stderr):
+            self.assertEqual(main(), 1)
+        self.assertEqual(stderr.getvalue(), "startup failed: PermissionError\n")
+        self.assertNotIn(secret, stderr.getvalue())
 
 
 if __name__ == "__main__":

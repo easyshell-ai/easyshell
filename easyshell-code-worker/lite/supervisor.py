@@ -20,6 +20,7 @@ import socket
 import sqlite3
 import stat
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -474,6 +475,9 @@ class Service:
                     if not self.failed:
                         self.results[key] = (time.monotonic() + self.result_ttl, result)
             except Exception:
+                # Guest exception details are deliberately not logged: the
+                # journal status and the fixed errorCode are the only evidence
+                # that may leave the sandbox.
                 with self.lock:
                     self._fail()
                     try:
@@ -545,6 +549,7 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError as exc:
             status, value = exc.status, {**({"requestId": key} if key else {}), "status": "failed", "errorCode": exc.code}
         except Exception:
+            # Never log request or guest data; the client gets one fixed code.
             status, value = 503, {"status": "failed", "errorCode": "RUNTIME_UNAVAILABLE"}
         finally:
             if admitted:
@@ -586,6 +591,8 @@ class Server(ThreadingMixIn, HTTPServer):
         try:
             super().process_request(request, address)
         except Exception:
+            # Release the slot before propagating; request details are not
+            # logged because they can carry guest payloads.
             self.connections.release()
             raise
 
@@ -729,7 +736,10 @@ def main():
         service.ready = True
         server.serve_forever(poll_interval=0.1)
         return 0
-    except Exception:
+    except Exception as error:
+        # Fixed one-line diagnostic: only the exception type, never its message,
+        # because messages may contain paths or token fragments.
+        print(f"startup failed: {type(error).__name__}", file=sys.stderr, flush=True)
         return 1
     finally:
         if server:
