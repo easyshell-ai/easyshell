@@ -379,6 +379,18 @@ interface PendingSubmission {
   generation: string;
   sessionId?: string;
   startedAt?: number;
+  messageHash?: string;
+}
+
+/** Non-reversible local fingerprint; never store the message text in the pending marker. */
+function messageFingerprint(value?: string): string | undefined {
+  if (!value) return undefined;
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
 }
 subscribeSessionEpoch(() => {
   try {
@@ -463,7 +475,7 @@ async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: 
     return lookupOrReconcile(data?.sessionId ? { ...pending, sessionId: data.sessionId } : pending, epoch, signal);
   }
   if (!data) throw submissionUnknown();
-  pending = { ...owner, key: newIdempotencyKey(), startedAt: Date.now() };
+  pending = { ...owner, key: newIdempotencyKey(), startedAt: Date.now(), messageHash: messageFingerprint(data.message) };
   // Save before POST. Storage failure fails closed before any execution request.
   sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify(pending));
   try {
@@ -507,23 +519,26 @@ async function reconcileLostSubmission(pending: PendingSubmission, epoch: number
   const messages = response.data.messages || [];
   const lastUser = [...messages].reverse().find(message => message.role === 'user');
   const lastAssistant = [...messages].reverse().find(message => message.role === 'assistant');
+  const sameTurn = !pending.messageHash || (!!lastUser && messageFingerprint(lastUser.content) === pending.messageHash);
   const unansweredTurn = !!lastUser && (!lastAssistant || lastUser.id > lastAssistant.id);
   const persisted = run?.assistantMessageId != null && messages.some(message =>
     message.id === run.assistantMessageId && message.role === 'assistant');
   const answersLastUser = persisted && !!lastUser && run?.assistantMessageId != null
     && run.assistantMessageId > lastUser.id;
 
-  if (run && unansweredTurn && ['RUNNING', 'STOPPING', 'WAITING_INPUT'].includes(run.status)) {
+  if (run && sameTurn && unansweredTurn && ['RUNNING', 'STOPPING', 'WAITING_INPUT'].includes(run.status)) {
     sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: run.sessionId }));
     return run;
   }
-  if (run && answersLastUser) {
+  // A completed run can only be adopted when the marker carries a fingerprint of the
+  // exact user turn. Legacy markers without one are cleared instead of showing an old answer.
+  if (run && pending.messageHash && sameTurn && answersLastUser) {
     sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: run.sessionId }));
     return run;
   }
 
-  // No ledger row and no run answer for the last user turn. The new send either never
-  // reached the conversation or failed before writing an answer; unstick the client.
+  // No ledger row and no run answer for this turn. The new send either never reached the
+  // conversation or failed before writing an answer; unstick the client without rePOSTing.
   sessionStorage.removeItem(SUBMISSION_KEY);
   throw submissionNotStarted();
 }
