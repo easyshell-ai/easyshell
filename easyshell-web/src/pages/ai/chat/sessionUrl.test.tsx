@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   approve: vi.fn(), reject: vi.fn(),
   contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextCommit: vi.fn(), contextFork: vi.fn(),
   reloadContext: vi.fn(),
+  messages: [{ id: 21, sessionId: 'alpha', role: 'user', content: 'Reverted user question', createdAt: '' }],
 }));
 vi.mock('../../../hooks/useChatSnapshot', () => ({
   useChatSnapshot: () => ({
@@ -56,13 +57,16 @@ vi.mock('../../../hooks/useAiChat', () => ({
     state.admission = options;
     const [currentSessionId, setSession] = useState<string | null>(state.restored);
     const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
+    const [inputValue, setInputValue] = useState('Investigate');
     const [, refresh] = useState(0);
     state.refresh = () => refresh(value => value + 1);
     state.setSession = setSession;
     return {
       currentSessionId, sessions: state.child ? [{ id: 'child', title: 'Child task', parentSessionId: 'alpha' }] : [], token: {}, processDataMap: {},
       hosts: state.hosts, targetTreeData: state.tree, targetsStatus: state.status,
-      selectedTargetIds, loadingTargets: state.status === 'loading', inputValue: 'Investigate',
+      selectedTargetIds, loadingTargets: state.status === 'loading', inputValue, setInputValue,
+      inputRef: { current: null },
+      messages: state.messages,
       setSelectedTargetIds: (ids: string[]) => { state.selected(ids); setSelectedTargetIds(ids); },
       handleSend: state.send, handleKeyDown: state.keyDown,
       reloadCurrentSessionHistory: state.reloadContext,
@@ -106,10 +110,12 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
 </> }));
 vi.mock('./ChatInput', () => ({ default: (props: {
   loading: boolean; selectedTargetIds: string[]; onSend: () => void; resourceScopeLocked: boolean;
+  inputValue: string;
   onEnableToolsChange: (enabled: boolean) => void;
   onKeyDown: React.KeyboardEventHandler<HTMLInputElement>; onSelectedTargetIdsChange: (ids: string[]) => void;
 }) => <>
   <output data-testid="targets">{props.selectedTargetIds.join(',')}</output>
+  <output data-testid="composer-value">{props.inputValue}</output>
   <output data-testid="scope-locked">{String(props.resourceScopeLocked)}</output>
   <button disabled={props.loading} onClick={props.onSend}>Send</button>
   <input aria-label="Composer" onKeyDown={props.onKeyDown} />
@@ -150,6 +156,7 @@ it('reverts immediately without a dialog or top alert, then restores inline', as
   await waitFor(() => expect((screen.getByRole('button', { name: 'Revert message' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Revert message' }));
   await waitFor(() => expect(state.contextRevert).toHaveBeenCalledWith('alpha', 21, 7));
+  await waitFor(() => expect(screen.getByTestId('composer-value').textContent).toBe('Reverted user question'));
   expect(screen.queryByRole('dialog')).toBeNull();
   const status = await waitFor(() => {
     const node = document.querySelector<HTMLElement>('.workspace-context-inline');

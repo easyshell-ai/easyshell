@@ -671,8 +671,24 @@ const AiChat: React.FC = () => {
   const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming
     || sessionExecutionActive || targetBlocked || resourceBlocked || !activeContext || activeContextError === 'unavailable'
     || (!!routeSessionId && routeSessionId !== chat.currentSessionId);
+  const revertedComposerText = (messageId?: number) => {
+    if (messageId == null) return null;
+    // The active context view is the rendered source once it is loaded; chat.messages is
+    // the fallback while the context request is still in flight.
+    const contextMessages = activeContext?.activeMessages || [];
+    const messages = contextMessages.length ? contextMessages : (chat.messages || []);
+    const index = messages.findIndex(message => message.id === messageId);
+    if (index < 0) return null;
+    // Reverting an assistant reply still edits the user turn that produced it.
+    for (let cursor = index; cursor >= 0; cursor -= 1) {
+      const message = messages[cursor];
+      if (message.role === 'user') return message.content || '';
+    }
+    return null;
+  };
   const runContextAction = async (action: ContextAction) => {
     if (!canChangeContext() || contextMutation.current) return;
+    const revertText = action.kind === 'revert' ? revertedComposerText(action.messageId) : null;
     contextMutation.current = true;
     contextReadVersion.current++;
     setContextBusy(true);
@@ -704,6 +720,10 @@ const AiChat: React.FC = () => {
         const view = response.data as ChatContextView;
         if (view.sessionId !== action.sessionId) throw new Error('Unexpected context session');
         setContextState({ epoch: action.epoch, view });
+        if (action.kind === 'revert' && revertText != null && revertText !== '') {
+          chat.setInputValue(revertText);
+          requestAnimationFrame(() => chat.inputRef?.current?.focus());
+        }
         const refreshed = await chat.reloadCurrentSessionHistory();
         if (refreshed === false && stillCurrent()) {
           setContextError({ epoch: action.epoch, sessionId: action.sessionId, code: 'unavailable' });
