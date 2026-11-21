@@ -394,6 +394,15 @@ func (o *jobOutput) appendLine(line string) {
 	if o.truncated {
 		return
 	}
+	if strings.HasPrefix(line, executor.LineTruncatedMarker) {
+		// The executor dropped an overlong line as a whole rather than
+		// truncating it. Reject the whole terminal result, like the server's
+		// JobSendLedger.safeOutput, so no partial line is ever persisted.
+		o.truncated = true
+		o.lines = nil
+		o.size = 0
+		return
+	}
 	added := len(line)
 	if len(o.lines) > 0 {
 		added++
