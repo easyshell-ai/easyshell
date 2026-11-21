@@ -48,6 +48,8 @@ services:
     volumes:
       - db_root_secret:/secrets:ro
       - mysql_data:/var/lib/mysql
+      - ./scripts/mysql84-entrypoint.sh:/usr/local/bin/mysql84-entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/mysql84-entrypoint.sh"]
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --log-bin-trust-function-creators=1
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]

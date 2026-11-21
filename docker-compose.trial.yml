@@ -26,6 +26,8 @@ services:
     volumes:
       - trial_secrets:/secrets:ro
       - trial_mysql:/var/lib/mysql
+      - ./scripts/mysql84-entrypoint.sh:/usr/local/bin/mysql84-entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/mysql84-entrypoint.sh"]
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
