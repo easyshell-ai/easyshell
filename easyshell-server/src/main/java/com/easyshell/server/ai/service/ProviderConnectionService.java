@@ -5,6 +5,7 @@ import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.util.CryptoUtils;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -496,15 +497,31 @@ public class ProviderConnectionService {
     }
 
     private boolean referencedByWorkflow(String connectionId) {
-        if (jdbc == null) return false;
+        if (jdbc == null || connectionId == null || connectionId.isBlank()) return false;
         try {
-            Integer count = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM workflow_version WHERE definition_json LIKE ?",
-                    Integer.class, "%" + connectionId + "%");
-            return count != null && count > 0;
-        } catch (RuntimeException unavailable) {
+            List<String> definitions = jdbc.queryForList(
+                    "SELECT definition_json FROM workflow_version", String.class);
+            for (String definition : definitions) {
+                if (definition == null || definition.isBlank()) continue;
+                if (containsText(json.readTree(definition), connectionId)) return true;
+            }
+            return false;
+        } catch (RuntimeException | com.fasterxml.jackson.core.JsonProcessingException unavailable) {
+            log.warn("Unable to inspect workflow provider references: {}",
+                    unavailable.getClass().getSimpleName());
             return false;
         }
+    }
+
+    private static boolean containsText(JsonNode node, String value) {
+        if (node == null) return false;
+        if (node.isTextual()) return value.equals(node.asText());
+        if (node.isContainerNode()) {
+            for (JsonNode child : node) {
+                if (containsText(child, value)) return true;
+            }
+        }
+        return false;
     }
 
     private boolean referencedByAgentConfig(String connectionId) {

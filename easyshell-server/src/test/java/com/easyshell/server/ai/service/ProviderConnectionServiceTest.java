@@ -34,6 +34,7 @@ class ProviderConnectionServiceTest {
     @Mock private SystemConfigRepository systemConfigRepository;
     @Mock private CryptoUtils cryptoUtils;
     @Mock private ModelOutboundPolicy modelOutboundPolicy;
+    @Mock private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private ProviderConnectionService service;
 
@@ -41,6 +42,7 @@ class ProviderConnectionServiceTest {
     void setUp() {
         service = new ProviderConnectionService(repository, discovery, systemConfigRepository,
                 cryptoUtils, new ObjectMapper(), modelOutboundPolicy);
+        service.setJdbc(jdbc);
     }
 
     @Test
@@ -113,6 +115,34 @@ class ProviderConnectionServiceTest {
         service.requireProviderReference("conn_a", "model-a");
         assertThatThrownBy(() -> service.requireProviderReference("conn_a", "other"))
                 .hasMessageContaining("目录");
+    }
+
+    @Test
+    void workflowReferenceDoesNotMatchAnIdAsASubstring() {
+        when(systemConfigRepository.findByConfigKey(anyString())).thenReturn(Optional.empty());
+        when(systemConfigRepository.findAll()).thenReturn(List.of());
+        when(repository.findConnection("12")).thenReturn(Optional.of(connection("12", "A", 1, true)));
+        when(jdbc.queryForList("SELECT definition_json FROM workflow_version", String.class))
+                .thenReturn(List.of("{\"nodes\":[{\"config\":{\"provider\":\"123\"}}]}"));
+        when(repository.archiveConnection("12", 1)).thenReturn(1);
+
+        service.archive("12", 1);
+
+        verify(repository).archiveConnection("12", 1);
+    }
+
+    @Test
+    void workflowReferenceMatchesExactIdAndBlocksArchive() {
+        when(systemConfigRepository.findByConfigKey(anyString())).thenReturn(Optional.empty());
+        when(systemConfigRepository.findAll()).thenReturn(List.of());
+        when(repository.findConnection("12")).thenReturn(Optional.of(connection("12", "A", 1, true)));
+        when(jdbc.queryForList("SELECT definition_json FROM workflow_version", String.class))
+                .thenReturn(List.of("{\"nodes\":[{\"config\":{\"provider\":\"12\"}}]}"));
+
+        assertThatThrownBy(() -> service.archive("12", 1))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(409));
+        verify(repository, org.mockito.Mockito.never())
+                .archiveConnection(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong());
     }
 
     @Test
