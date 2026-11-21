@@ -24,6 +24,12 @@ public class AgentIdentityController {
         protect(response); limits.acquire(agentId, request.getRemoteAddr());
         return R.ok(identities.enroll(agentId, body, auth, request.getRemoteAddr()));
     }
+    @PostMapping("/api/v1/hosts/{agentId}/identity/recovery")
+    public R<AgentIdentityEnrollmentService.RecoveryResult> recover(@PathVariable String agentId,
+            @Valid @RequestBody Recovery body, Authentication auth, HttpServletRequest request, HttpServletResponse response) {
+        protect(response); limits.acquire(agentId, request.getRemoteAddr());
+        return R.ok(identities.recover(agentId, body, auth, request.getRemoteAddr()));
+    }
     @PostMapping("/api/v1/agent/identity/bind")
     public R<Void> bind(@Valid @RequestBody Bind body, HttpServletRequest request, HttpServletResponse response) {
         protect(response); limits.acquire(body.agentId, request.getRemoteAddr()); identities.bind(body); return R.ok();

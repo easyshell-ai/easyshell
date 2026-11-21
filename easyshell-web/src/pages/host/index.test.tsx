@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Host from './index';
-import { getHostList } from '../../api/host';
+import { getHostList, recoverHostIdentity } from '../../api/host';
 import { getMe } from '../../api/auth';
 import { getProvisionList, getProvisionById, retryProvision } from '../../api/provision';
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('../../api/host', () => ({ getHostList: vi.fn(), getAgentTags: vi.fn(), deleteHost: vi.fn(), deleteCredential: vi.fn() }));
+vi.mock('../../api/host', () => ({ getHostList: vi.fn(), getAgentTags: vi.fn(), deleteHost: vi.fn(), deleteCredential: vi.fn(), recoverHostIdentity: vi.fn() }));
 vi.mock('../../api/auth', () => ({ getMe: vi.fn() }));
 vi.mock('../../api/provision', () => ({ getProvisionList: vi.fn(), getProvisionById: vi.fn(), provisionHost: vi.fn(), deleteProvision: vi.fn(), retryProvision: vi.fn(), batchDeploy: vi.fn(), importCsv: vi.fn(), downloadTemplate: vi.fn(), reinstallByCredentialId: vi.fn() }));
 vi.mock('../../api/system', () => ({ getSystemConfigList: vi.fn().mockResolvedValue({ code: 200, data: [{ configKey: 'server.external-url', configValue: 'url' }] }) }));
@@ -97,6 +97,26 @@ describe('host list', () => {
     expect(getProvisionById).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'host.reinstall' })).toBeNull();
   });
+  it('shows an expired-key reason and issues a reinstall token for an offline host', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{
+      id: 'ag_offline', hostname: 'offline.local', ip: '192.0.2.9', status: 0,
+      agentVersion: '1.2.1', lastHeartbeat: '2026-11-19T10:00:00', os: 'linux', arch: 'amd64',
+      memTotal: 0, cpuUsage: 0, memUsage: 0, diskUsage: 0,
+    }] } as never);
+    const { getAgentTags } = await import('../../api/host');
+    vi.mocked(getAgentTags).mockResolvedValue({ code: 200, data: [] } as never);
+    vi.mocked(recoverHostIdentity).mockResolvedValue({ code: 200, data: {
+      agentId: 'ag_offline', generation: 2, enrollmentToken: 'TOKEN_ABC', expiresAt: '2026-11-21T18:00:00Z',
+    } } as never);
+    render(<Host />);
+    expect(await screen.findByText('host.keyExpiredReinstall')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /host.updateAgent/ }));
+    expect(await screen.findByText('host.updateAgentTitle')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'host.generateReinstallToken' }));
+    expect(await screen.findByDisplayValue('TOKEN_ABC')).toBeTruthy();
+    expect(recoverHostIdentity).toHaveBeenCalledWith('ag_offline');
+  });
+
   it('loads authorized agents independently of credentials and slices the requested page', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { role: 'viewer' } } as never);
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: Array.from({ length: 5 }, (_, i) => ({ id: `agent-${i}` })) } as never);

@@ -10,12 +10,13 @@ import type { UploadFile } from 'antd';
 import {
   DesktopOutlined, EyeOutlined, CodeOutlined, DownloadOutlined,
   PlusOutlined, HistoryOutlined, ReloadOutlined, DeleteOutlined, DisconnectOutlined, SettingOutlined,
-  ImportOutlined, RocketOutlined, CloudUploadOutlined, WarningOutlined,
+  ImportOutlined, RocketOutlined, CloudUploadOutlined, WarningOutlined, KeyOutlined, CopyOutlined,
 } from '@ant-design/icons';
 import { ProTable } from '@ant-design/pro-components';
 import type { ProColumns, ActionType } from '@ant-design/pro-components';
 import dayjs from 'dayjs';
-import { getAgentTags, getHostList, deleteHost } from '../../api/host';
+import { getAgentTags, getHostList, deleteHost, recoverHostIdentity } from '../../api/host';
+import type { HostRecoveryResult } from '../../api/host';
 import { getSystemConfigList } from '../../api/system';
 import {
   provisionHost, getProvisionList, getProvisionById, deleteProvision, retryProvision,
@@ -115,6 +116,10 @@ const Host: React.FC = () => {
   const [selectedCredentials, setSelectedCredentials] = useState<React.Key[]>([]);
   const batchPending = useRef(false);
   const [serverUrlConfigured, setServerUrlConfigured] = useState(true);
+  const [recoveryTarget, setRecoveryTarget] = useState<HostCredentialVO | null>(null);
+  const [recoveryResult, setRecoveryResult] = useState<HostRecoveryResult | null>(null);
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
 
   // Provision states
   const [addModalVisible, setAddModalVisible] = useState(false);
@@ -354,6 +359,47 @@ const Host: React.FC = () => {
     }
   }, [t]);
 
+  const openRecovery = useCallback((record: HostCredentialVO) => {
+    setRecoveryTarget(record);
+    setRecoveryResult(null);
+    setRecoveryError(null);
+  }, []);
+
+  const closeRecovery = useCallback(() => {
+    if (recoveryLoading) return;
+    setRecoveryTarget(null);
+    setRecoveryResult(null);
+    setRecoveryError(null);
+  }, [recoveryLoading]);
+
+  const handleRecoverIdentity = useCallback(async () => {
+    if (!recoveryTarget?.agentId || recoveryLoading) return;
+    setRecoveryLoading(true);
+    setRecoveryError(null);
+    try {
+      const res = await recoverHostIdentity(recoveryTarget.agentId);
+      if (res.code === 200 && res.data) {
+        setRecoveryResult(res.data);
+      } else {
+        setRecoveryError(res.message || t('host.recoverFailed'));
+      }
+    } catch {
+      setRecoveryError(t('host.recoverFailed'));
+    } finally {
+      setRecoveryLoading(false);
+    }
+  }, [recoveryLoading, recoveryTarget, t]);
+
+  const copyRecoveryToken = useCallback(async () => {
+    if (!recoveryResult?.enrollmentToken) return;
+    try {
+      await navigator.clipboard.writeText(recoveryResult.enrollmentToken);
+      message.success(t('host.tokenCopied'));
+    } catch {
+      message.error(t('common.copyFailed'));
+    }
+  }, [recoveryResult, t]);
+
   const handleBatchDeploy = useCallback(async () => {
     if (batchPending.current) return;
     // Filter selected rows to get credential IDs where status is PENDING, FAILED, or UNINSTALLED
@@ -464,10 +510,20 @@ const Host: React.FC = () => {
     {
       title: t('host.status'),
       key: 'status',
-      width: 110,
+      width: 170,
       render: (_, record) => {
         if (record.agentStatus != null) {
           const s = hostStatusMap[record.agentStatus] || hostStatusMap[0];
+          if (record.agentStatus === 0) {
+            return (
+              <Space direction="vertical" size={0}>
+                <Tag color={s.color}>{t(s.text)}</Tag>
+                <Tooltip title={t('host.keyExpiredTooltip')}>
+                  <Text type="warning" style={{ fontSize: 12 }}>{t('host.keyExpiredReinstall')}</Text>
+                </Tooltip>
+              </Space>
+            );
+          }
           return <Tag color={s.color}>{t(s.text)}</Tag>;
         }
         const ps = provisionStatusMap[record.provisionStatus] || provisionStatusMap.PENDING;
@@ -613,7 +669,7 @@ const Host: React.FC = () => {
     {
       title: t('common.actions'),
       key: 'action',
-      width: 320,
+      width: 410,
       fixed: 'right',
       search: false,
       render: (_, record) => {
@@ -623,6 +679,9 @@ const Host: React.FC = () => {
             <Space size={4} wrap>
               <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button>
               <Button type="link" size="small" icon={<CodeOutlined />} onClick={() => navigate(`/terminal/${record.agentId}`)} disabled={record.agentStatus !== 1}>{t('host.terminal')}</Button>
+              {record.agentStatus === 0 && (
+                <Button type="link" size="small" icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>
+              )}
               <Tooltip title={t('host.remoteUninstallUnavailable', { defaultValue: 'Remote uninstall is temporarily unavailable. Deleting a record does not uninstall the remote agent.' })}>
                 <span><Button type="link" size="small" danger disabled icon={<DisconnectOutlined />}>{t('host.uninstall')}</Button></span>
               </Tooltip>
@@ -791,10 +850,14 @@ const Host: React.FC = () => {
         <Space wrap style={{ marginBottom: 24 }}><Button type="primary" icon={<PlusOutlined />} onClick={() => setAddModalVisible(true)}>{t('host.addServer')}</Button><Button icon={<ImportOutlined />} onClick={() => setImportModalVisible(true)}>{t('host.importCSV')}</Button><Button icon={<HistoryOutlined />} onClick={() => { setHistoryDrawerVisible(true); void loadProvisionHistory(); }}>{t('host.deployHistory')}</Button><Button icon={<DownloadOutlined />} disabled={!dataSource.length} onClick={() => exportCSV(dataSource, agentTags, t)}>{t('host.exportCSV')}</Button>{dataset === 'provision' && <Button disabled={!selectedCredentials.length} onClick={() => void handleBatchDeploy()}>{t('host.batchDeploy')}</Button>}</Space>
         {dataset === 'provision' && historyState === 'error' ? <Alert type="error" message={t('host.loadHistoryFailed')} /> : (() => {
           const records = (dataset === 'provision' ? provisionRecords : dataSource).filter(record => `${record.hostname || record.hostName || ''} ${record.ip}`.toLowerCase().includes(hostSearch.toLowerCase()));
-          const actions = (record: HostCredentialVO) => record.agentId ? <Space wrap><Button onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button><Button disabled={record.agentStatus !== 1} onClick={() => navigate(`/terminal/${record.agentId}`)}>{t('host.terminal')}</Button></Space> : <ConnectionActions record={record} onDeploy={handleRetry} onArchive={handleDelete} onUpdated={handleUpdatedRecord} />;
+          const actions = (record: HostCredentialVO) => record.agentId ? <Space wrap><Button onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button><Button disabled={record.agentStatus !== 1} onClick={() => navigate(`/terminal/${record.agentId}`)}>{t('host.terminal')}</Button>{record.agentStatus === 0 && <Button icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>}</Space> : <ConnectionActions record={record} onDeploy={handleRetry} onArchive={handleDelete} onUpdated={handleUpdatedRecord} />;
           const status = (record: HostCredentialVO) => record.agentId ? t((hostStatusMap[record.agentStatus ?? 0] || hostStatusMap[0]).text) : record.archived ? t('host.archived') : t(CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus].text : 'host.legacyUnverified');
            return cardView ? <Row gutter={[16, 16]}>{!records.length && <Col span={24}><Empty description={t(dataset === 'agents' && agentState === 'loading' ? 'common.loading' : 'host.noMatchingRecords')} /></Col>}{records.map(record => <Col xs={24} md={12} xl={8} key={getRowKey(record)}><Card style={{ height: '100%', borderRadius: 12 }} styles={{ body: { padding: 24 } }}>
              <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 16 }}><DesktopOutlined style={{ padding: 12, borderRadius: 8, background: token.colorFillTertiary, color: token.colorPrimary, fontSize: 20 }} /><div style={{ minWidth: 0, flex: 1 }}><Text strong style={{ fontSize: 17, overflowWrap: 'anywhere' }}>{record.hostname || record.hostName || record.ip || '—'}</Text>{(record.hostname || record.hostName) && <div><Text type="secondary">{record.ip || '—'}</Text></div>}</div><Tag color={record.agentStatus === 1 ? 'success' : 'default'}>{status(record)}</Tag></div>
+             {record.agentId && record.agentStatus === 0 && (
+               <Alert type="warning" showIcon style={{ marginBottom: 12 }}
+                 message={t('host.keyExpiredReinstall')} description={t('host.keyExpiredTooltip')} />
+             )}
              {record.agentId ? <>
                <Text type="secondary">{[record.os, record.arch, record.memTotal ? formatBytes(record.memTotal) : null].filter(Boolean).join(' · ') || '—'}</Text>
                <div style={{ margin: '16px 0' }}>{[['CPU', record.cpuUsage], [t('host.memory'), record.memUsage], [t('host.disk'), record.diskUsage]].map(([label, value]) => <div key={String(label)} style={{ display: 'flex', gap: 12, alignItems: 'center' }}><Text type="secondary" style={{ minWidth: 48, fontSize: 12 }}>{label}</Text>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}</div>)}</div>
@@ -1050,6 +1113,37 @@ const Host: React.FC = () => {
           </div>
         ) : null}
       </Drawer>
+
+      <Modal
+        title={t('host.updateAgentTitle')}
+        open={!!recoveryTarget}
+        onCancel={closeRecovery}
+        footer={recoveryResult ? [
+          <Button key="close" onClick={closeRecovery}>{t('common.close')}</Button>,
+        ] : [
+          <Button key="cancel" onClick={closeRecovery} disabled={recoveryLoading}>{t('common.cancel')}</Button>,
+          <Button key="recover" type="primary" loading={recoveryLoading}
+            onClick={() => void handleRecoverIdentity()}>{t('host.generateReinstallToken')}</Button>,
+        ]}
+        destroyOnClose
+      >
+        {!recoveryResult ? <>
+          <Alert type="warning" showIcon message={t('host.keyExpiredReinstall')}
+            description={t('host.updateAgentWarning')} style={{ marginBottom: 16 }} />
+          <p>{t('host.updateAgentDescription')}</p>
+          <Text type="secondary">{t('host.recoveryTarget')}: {recoveryTarget?.hostname || recoveryTarget?.ip || recoveryTarget?.agentId}</Text>
+          {recoveryError && <Alert type="error" showIcon message={recoveryError} style={{ marginTop: 12 }} />}
+        </> : <>
+          <Alert type="success" showIcon message={t('host.reinstallTokenGenerated')}
+            description={t('host.reinstallTokenWarning')} style={{ marginBottom: 16 }} />
+          <Text strong>{t('host.reinstallGeneration')}: {recoveryResult.generation}</Text>
+          <div style={{ marginTop: 4 }}><Text type="secondary">{t('host.reinstallExpiresAt')}: {dayjs(recoveryResult.expiresAt).format('YYYY-MM-DD HH:mm:ss')}</Text></div>
+          <Input.TextArea readOnly value={recoveryResult.enrollmentToken} autoSize={{ minRows: 2, maxRows: 4 }}
+            style={{ marginTop: 12, fontFamily: 'monospace' }} />
+          <Button icon={<CopyOutlined />} onClick={() => void copyRecoveryToken()} style={{ marginTop: 8 }}>{t('host.copyToken')}</Button>
+          <p style={{ marginTop: 12 }}>{t('host.reinstallInstructions')}</p>
+        </>}
+      </Modal>
     </>
   );
 };

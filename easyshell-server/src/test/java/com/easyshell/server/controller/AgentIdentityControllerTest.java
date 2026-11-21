@@ -20,9 +20,11 @@ class AgentIdentityControllerTest {
         Bind bind = new Bind(); bind.agentId = "host";
         Target target = new Target(); target.agentId = "host";
         Proof proof = new Proof(); proof.agentId = "host";
+        Recovery recovery = new Recovery(); recovery.confirm = true;
         assertThrows(IllegalStateException.class, () -> controller.bind(bind, request, response));
         assertThrows(IllegalStateException.class, () -> controller.challenge(target, request, response));
         assertThrows(IllegalStateException.class, () -> controller.authenticate(proof, request, response));
+        assertThrows(IllegalStateException.class, () -> controller.recover("host", recovery, null, request, response));
         assertEquals("no-store", response.getHeader("Cache-Control"));
         verifyNoInteractions(identities);
     }

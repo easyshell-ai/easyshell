@@ -81,6 +81,47 @@ public class AgentIdentityEnrollmentService {
             return new AgentRegisterVO(result[0], token);
         } catch (IllegalArgumentException e) { throw new BusinessException(401, "Invalid agent proof"); }
     }
+    /**
+     * Offline-host recovery for a lost or expired bound key. This is deliberately narrower
+     * than enrollment: the host must already have a live identity, it must be offline, and
+     * the caller must explicitly confirm that the old key is being invalidated.
+     */
+    @Transactional
+    public RecoveryResult recover(String agentId, Recovery request, Authentication auth, String peer) {
+        var actor = users.requireActive(auth);
+        if (request == null || !request.confirm) {
+            throw new BusinessException(400, "Explicit identity recovery confirmation required");
+        }
+        if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}")) {
+            throw new BusinessException(400, "Invalid agent identity");
+        }
+        Agent agent = agents.findById(agentId).orElseThrow(() -> new BusinessException(404, "Agent not found"));
+        requireOffline(agent);
+        var identity = identities.lock(agentId);
+        if (!identity.active() || identity.generation() <= 0) {
+            throw new BusinessException(409, "Agent identity is not active");
+        }
+        var next = identities.rotate(identity);
+        // The generation bump already invalidates old JWTs. Removing the old public keys and
+        // challenges makes the key rotation explicit and lets exactly one new key bind.
+        jdbc.update("DELETE FROM agent_bound_key WHERE agent_id = ?", agentId);
+        jdbc.update("DELETE FROM agent_key_challenge WHERE agent_id = ?", agentId);
+        Instant expires = Instant.now().plusSeconds(30 * 60);
+        String token = tokens.issue(agentId, next.generation(), actor.getId(), expires);
+        audit.logSync(actor.getId(), actor.getUsername(), "AGENT_IDENTITY_RECOVERY", "agent", agentId,
+                "generation=" + next.generation(), peer, "success");
+        return new RecoveryResult(agentId, next.generation(), token, expires);
+    }
+
+    private static void requireOffline(Agent agent) {
+        // A live WebSocket is authoritative. A stale status=1 row with an old heartbeat may
+        // still be recovered, because the heartbeat proves the host is no longer connected.
+        if (Integer.valueOf(1).equals(agent.getStatus()) && agent.getLastHeartbeat() != null
+                && agent.getLastHeartbeat().isAfter(java.time.LocalDateTime.now().minusMinutes(2))) {
+            throw new BusinessException(409, "Agent must be offline before identity recovery");
+        }
+    }
+
     private Agent requireTarget(String agentId, long generation) {
         if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}") || generation <= 0)
             throw new BusinessException(400, "Invalid agent identity");
@@ -108,6 +149,12 @@ public class AgentIdentityEnrollmentService {
     public static final class EnrollmentResult {
         public final String agentId; public final long generation; public final String enrollmentToken; public final Instant expiresAt;
         EnrollmentResult(String id, long gen, String token, Instant expires) {
+            agentId = id; generation = gen; enrollmentToken = token; expiresAt = expires;
+        }
+    }
+    public static final class RecoveryResult {
+        public final String agentId; public final long generation; public final String enrollmentToken; public final Instant expiresAt;
+        RecoveryResult(String id, long gen, String token, Instant expires) {
             agentId = id; generation = gen; enrollmentToken = token; expiresAt = expires;
         }
     }

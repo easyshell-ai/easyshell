@@ -7,6 +7,7 @@ import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.security.LiteUserAccess;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -103,6 +104,47 @@ class AgentIdentityEnrollmentServiceTest {
         assertThrows(BusinessException.class, () -> service.authenticate(proof, "peer"));
         verify(agents, times(1)).saveAndFlush(agent);
     }
+    @Test void offlineRecoveryRotatesGenerationInvalidatesOldKeysAndAudits() {
+        Agent agent = new Agent(); agent.setId("host"); agent.setStatus(0);
+        agent.setLastHeartbeat(LocalDateTime.now().minusHours(1));
+        when(agents.findById("host")).thenReturn(Optional.of(agent));
+        when(identity.rotate(new HostIdentityService.Identity("host", 7, true)))
+                .thenReturn(new HostIdentityService.Identity("host", 8, true));
+        when(tokens.issue(eq("host"), eq(8L), anyLong(), any())).thenReturn("NEW_TOKEN");
+        Recovery request = new Recovery(); request.confirm = true;
+
+        var result = service.recover("host", request, account(1), "peer");
+
+        assertEquals("host", result.agentId);
+        assertEquals(8, result.generation);
+        assertEquals("NEW_TOKEN", result.enrollmentToken);
+        verify(jdbc).update("DELETE FROM agent_bound_key WHERE agent_id = ?", "host");
+        verify(jdbc).update("DELETE FROM agent_key_challenge WHERE agent_id = ?", "host");
+        verify(tokens).issue(eq("host"), eq(8L), eq(1L), any());
+        verify(audit).logSync(1L, "user1", "AGENT_IDENTITY_RECOVERY", "agent", "host",
+                "generation=8", "peer", "success");
+    }
+
+    @Test void recoveryRequiresConfirmationOfflineHostAndLiveIdentity() {
+        var auth = account(1);
+        Recovery request = new Recovery(); request.confirm = false;
+        assertThrows(BusinessException.class, () -> service.recover("host", request, auth, "peer"));
+
+        request.confirm = true;
+        Agent online = new Agent(); online.setId("host"); online.setStatus(1);
+        online.setLastHeartbeat(LocalDateTime.now());
+        when(agents.findById("host")).thenReturn(Optional.of(online));
+        assertThrows(BusinessException.class, () -> service.recover("host", request, auth, "peer"));
+
+        Agent offline = new Agent(); offline.setId("host"); offline.setStatus(0);
+        when(agents.findById("host")).thenReturn(Optional.of(offline));
+        when(identity.lock("host")).thenReturn(new HostIdentityService.Identity("host", 0, false));
+        assertThrows(BusinessException.class, () -> service.recover("host", request, auth, "peer"));
+
+        verify(identity, never()).rotate(any());
+        verify(tokens, never()).issue(anyString(), anyLong(), anyLong(), any());
+    }
+
     @Test void secretDtosDoNotPrintSecretsAndValidationIsBounded() {
         Bind bind = new Bind(); bind.enrollmentToken = "PRIVATE_TOKEN";
         Proof proof = new Proof(); proof.signature = "PRIVATE_SIGNATURE";

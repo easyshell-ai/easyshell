@@ -10,6 +10,9 @@ public final class AgentIdentityRequests {
         @Positive public long generation;
         @AssertTrue public boolean confirm;
     }
+    public static class Recovery {
+        @AssertTrue public boolean confirm;
+    }
     public static class Target {
         @NotNull @Pattern(regexp = "[A-Za-z0-9_.:-]{1,64}") public String agentId;
         @Positive public long generation;

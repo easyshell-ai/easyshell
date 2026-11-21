@@ -29,6 +29,21 @@ public class HostIdentityService {
                 (rs, row) -> new Identity(agentId, rs.getLong(1), rs.getBoolean(2)), agentId);
     }
 
+    /**
+     * Rotate an existing live identity after an explicit human recovery. The old generation
+     * stops validating immediately; the caller must also remove its bound keys in the same
+     * transaction before issuing the new enrollment token.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Identity rotate(Identity locked) {
+        if (locked == null || locked.generation() <= 0) {
+            throw new IllegalArgumentException("Cannot rotate an identity that was never active");
+        }
+        long next = Math.addExact(locked.generation(), 1);
+        jdbc.update("UPDATE host_identity SET generation = ?, active = 1 WHERE agent_id = ?", next, locked.agentId());
+        return new Identity(locked.agentId(), next, true);
+    }
+
     /** Called under lock when an agent is present or is being created. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Identity activate(Identity locked) {
