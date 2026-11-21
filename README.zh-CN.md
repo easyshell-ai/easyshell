@@ -450,9 +450,9 @@ docker compose up -d
 `scripts/deploy.sh` 是可选封装，额外等待健康检查通过并打印登录信息：
 
 ```bash
-./scripts/deploy.sh            # docker compose up -d + 等待就绪 + 显示登录方式
-./scripts/deploy.sh --build    # 用当前源码构建镜像后启动（而非拉取预构建镜像）
-./scripts/deploy.sh --down     # 停止全部组件（保留数据卷）
+./install.sh            # docker compose up -d + 等待就绪 + 显示登录方式
+./install.sh --build    # 用当前源码构建镜像后启动（而非拉取预构建镜像）
+./install.sh uninstall     # 停止全部组件（保留数据卷）
 ```
 
 默认路径无需本地构建 —— 预构建镜像将自动从 [Docker Hub](https://hub.docker.com/u/laolupaojiao) 拉取；

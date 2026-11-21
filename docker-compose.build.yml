@@ -43,7 +43,7 @@ services:
       - "127.0.0.1:${MYSQL_PORT:-13306}:3306"
     volumes:
       - db_root_secret:/secrets:ro
-      - mysql_data:/var/lib/mysql
+      - mysql84_data:/var/lib/mysql
       - ./scripts/mysql84-entrypoint.sh:/usr/local/bin/mysql84-entrypoint.sh:ro
     entrypoint: ["/bin/sh", "/usr/local/bin/mysql84-entrypoint.sh"]
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --log-bin-trust-function-creators=1
@@ -228,7 +228,7 @@ volumes:
   redis_conf:
   sandbox_secrets:
   sandbox_state:
-  mysql_data:
+  mysql84_data:
   redis_data:
   chat_attachments:
   agent_binaries:

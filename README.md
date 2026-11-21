@@ -456,13 +456,13 @@ boot a one-shot container creates the database password, JWT secret, encryption 
 agent registration secret, stores them in the `easyshell_secrets` Docker volume and every
 later start reuses them.
 
-`scripts/deploy.sh` is a convenience wrapper that also waits for the health check and prints
+`install.sh` is the single entry point; it also waits for the health check and prints
 the sign-in details:
 
 ```bash
-./scripts/deploy.sh            # docker compose up -d + wait + show credentials
-./scripts/deploy.sh --build    # build the images from this source tree instead of pulling
-./scripts/deploy.sh --down     # stop everything (data volumes are kept)
+./install.sh            # docker compose up -d + wait + show credentials
+./install.sh --build    # build the images from this source tree instead of pulling
+./install.sh uninstall     # stop everything (data volumes are kept)
 ```
 
 No local build is required for the default path — pre-built images are pulled automatically

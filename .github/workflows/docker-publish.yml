@@ -345,3 +345,31 @@ jobs:
           path: ${{ runner.temp }}/security-evidence/
           retention-days: 90
           if-no-files-found: error
+
+  deploy-bundle:
+    name: Package deployment bundle
+    needs: [build-and-push]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Package release assets
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/easyshell"
+          mkdir -p "$stage/scripts"
+          cp install.sh docker-compose.yml docker-compose.build.yml docker-compose.trial.yml .env.example "$stage/"
+          cp scripts/*.sh "$stage/scripts/"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/easyshell-deploy.tar.gz" easyshell
+          (cd "$RUNNER_TEMP" && sha256sum easyshell-deploy.tar.gz > SHA256SUMS)
+      - name: Upload deployment bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: easyshell-deploy-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/easyshell-deploy.tar.gz
+            ${{ runner.temp }}/SHA256SUMS
+          retention-days: 90
+          if-no-files-found: error

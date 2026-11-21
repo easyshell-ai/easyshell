@@ -77,17 +77,17 @@ assert server.get("SPRING_FLYWAY_LOCATIONS")=="classpath:db/finalmigration"
 assert server.get("SPRING_PROFILES_ACTIVE")=="workspace-final", "final migration chain requires workspace-final profile"
 assert server.get("SPRING_JPA_HIBERNATE_DDL_AUTO")=="none"
 assert server.get("EASYSHELL_AI_ATTACHMENTS_DIRECTORY")=="/var/lib/easyshell/chat-attachments"
-for service,target,key in (("easyshell-mysql","/var/lib/mysql","mysql_data"),("easyshell-mysql","/secrets","easyshell_secrets"),("easyshell-server","/secrets","easyshell_secrets"),("easyshell-redis","/data","redis_data"),("easyshell-server","/var/lib/easyshell/chat-attachments","chat_attachments")):
+for service,target,key in (("easyshell-mysql","/var/lib/mysql","mysql84_data"),("easyshell-mysql","/secrets","easyshell_secrets"),("easyshell-server","/secrets","easyshell_secrets"),("easyshell-redis","/data","redis_data"),("easyshell-server","/var/lib/easyshell/chat-attachments","chat_attachments")):
  mounts=[v for v in s[service].get("volumes",[]) if v.get("target")==target]
  assert len(mounts)==1 and mounts[0].get("type")=="volume" and mounts[0].get("source")==key
 print(db)
-for key in ("mysql_data","easyshell_secrets","redis_data","sandbox_secrets","sandbox_state","chat_attachments"):
+for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","sandbox_state","chat_attachments"):
  print(c.get("volumes",{}).get(key,{}).get("name", "-"))
 ' 2>/dev/null) || die 'cannot resolve supported Compose configuration'
   mapfile -t fields <<< "$config"
   db=${fields[0]}
   [[ "$db" =~ ^[A-Za-z0-9_]+$ ]] || die 'unsupported database name'
-  volume_keys=(mysql_data easyshell_secrets redis_data sandbox_secrets sandbox_state chat_attachments)
+  volume_keys=(mysql84_data easyshell_secrets redis_data sandbox_secrets sandbox_state chat_attachments)
   volumes=("${fields[@]:1}")
   mysql=$(cid easyshell-mysql); server=$(cid easyshell-server); redis=$(cid easyshell-redis)
   [[ -n "$mysql" && -n "$server" && -n "$redis" && "$mysql$server$redis" != *$'\n'* ]] || die 'original single-instance mysql/server/redis containers required'

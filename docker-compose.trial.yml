@@ -25,7 +25,7 @@ services:
       MYSQL_DATABASE: easyshell_trial
     volumes:
       - trial_secrets:/secrets:ro
-      - trial_mysql:/var/lib/mysql
+      - trial_mysql84:/var/lib/mysql
       - ./scripts/mysql84-entrypoint.sh:/usr/local/bin/mysql84-entrypoint.sh:ro
     entrypoint: ["/bin/sh", "/usr/local/bin/mysql84-entrypoint.sh"]
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
@@ -110,5 +110,5 @@ networks:
 
 volumes:
   trial_secrets:
-  trial_mysql:
+  trial_mysql84:
   trial_redis:
