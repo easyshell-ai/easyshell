@@ -15,10 +15,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class ScriptDashboardCountTest {
     @org.springframework.context.annotation.Configuration
     @org.springframework.boot.autoconfigure.ImportAutoConfiguration({
-            org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration.class,
-            org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration.class,
-            org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration.class})
-    @org.springframework.boot.autoconfigure.domain.EntityScan(basePackageClasses=Script.class)
+            org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration.class,
+            org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration.class,
+            org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration.class})
+    @org.springframework.boot.persistence.autoconfigure.EntityScan(basePackageClasses=Script.class)
     @org.springframework.data.jpa.repository.config.EnableJpaRepositories(basePackageClasses=ScriptRepository.class)
     @org.springframework.data.jpa.repository.config.EnableJpaAuditing
     static class Config { }

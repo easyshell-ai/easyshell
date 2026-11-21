@@ -8,8 +8,8 @@ import com.easyshell.server.service.SetupService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,12 +27,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, JwtAuthenticationFilter.class, SecurityConfigIsolationTest.ProbeController.class})
 class SecurityConfigIsolationTest {
     @Autowired MockMvc mvc;
-    @MockBean JwtUtils jwt;
-    @MockBean UserSessionAccess sessions;
-    @MockBean AgentCredentialGenerationValidator agents;
-    @MockBean HostAclStartupBarrier startup;
-    @MockBean SetupService setup;
-    @MockBean com.easyshell.server.security.CurrentUserArgumentResolver currentUserArgumentResolver;
+    @MockitoBean JwtUtils jwt;
+    @MockitoBean UserSessionAccess sessions;
+    @MockitoBean AgentCredentialGenerationValidator agents;
+    @MockitoBean HostAclStartupBarrier startup;
+    @MockitoBean SetupService setup;
+    @MockitoBean com.easyshell.server.security.CurrentUserArgumentResolver currentUserArgumentResolver;
 
     @BeforeEach
     void startupComplete() {

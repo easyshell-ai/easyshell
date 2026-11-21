@@ -14,11 +14,10 @@ import org.springframework.ai.ollama.api.OllamaApi;
 import org.springframework.ai.ollama.api.OllamaEmbeddingOptions;
 import org.springframework.ai.openai.OpenAiEmbeddingModel;
 import org.springframework.ai.openai.OpenAiEmbeddingOptions;
-import org.springframework.ai.openai.api.OpenAiApi;
-import org.springframework.ai.retry.RetryUtils;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -36,6 +35,8 @@ public class EmbeddingModelFactory {
     private final AgenticConfigService agenticConfigService;
     private final ProviderConnectionService providerConnections;
     private final ModelOutboundPolicy modelOutboundPolicy;
+
+    private static final Duration MODEL_TIMEOUT = Duration.ofSeconds(180);
 
     private final Map<String, EmbeddingModel> modelCache = new ConcurrentHashMap<>();
 
@@ -90,7 +91,7 @@ public class EmbeddingModelFactory {
                                 .restClientBuilder(modelOutboundPolicy.restClientBuilder())
                                 .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                                 .build())
-                        .defaultOptions(OllamaEmbeddingOptions.builder().model(model).build())
+                        .options(OllamaEmbeddingOptions.builder().model(model).build())
                         .build();
             }
             case "OPENAI_CHAT_COMPATIBLE", "GEMINI_COMPATIBLE" -> {
@@ -100,15 +101,15 @@ public class EmbeddingModelFactory {
                 String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
                         ? defaultBase : connection.baseUrl();
                 modelOutboundPolicy.assertAllowed(baseUrl);
-                var api = OpenAiApi.builder()
-                        .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
-                        .baseUrl(baseUrl)
-                        .restClientBuilder(modelOutboundPolicy.restClientBuilder())
-                        .webClientBuilder(modelOutboundPolicy.webClientBuilder())
+                yield OpenAiEmbeddingModel.builder()
+                        .metadataMode(MetadataMode.EMBED)
+                        .options(OpenAiEmbeddingOptions.builder()
+                                .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
+                                .baseUrl(ChatModelFactory.openAiCompatibleBaseUrl(baseUrl))
+                                .model(model)
+                                .timeout(MODEL_TIMEOUT)
+                                .build())
                         .build();
-                yield new OpenAiEmbeddingModel(api, MetadataMode.EMBED,
-                        OpenAiEmbeddingOptions.builder().model(model).build(),
-                        RetryUtils.DEFAULT_RETRY_TEMPLATE);
             }
             default -> throw new BusinessException(400, "该连接协议不支持 Embedding: " + connection.protocol());
         });
@@ -131,20 +132,15 @@ public class EmbeddingModelFactory {
         String baseUrl = getConfigValue("ai.openai.base-url", "https://api.openai.com");
         modelOutboundPolicy.assertAllowed(baseUrl);
 
-        var api = OpenAiApi.builder()
-                .apiKey(apiKey)
-                .baseUrl(baseUrl)
-                .restClientBuilder(modelOutboundPolicy.restClientBuilder())
-                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
-                .build();
-
-        return new OpenAiEmbeddingModel(
-                api,
-                MetadataMode.EMBED,
-                OpenAiEmbeddingOptions.builder()
+        return OpenAiEmbeddingModel.builder()
+                .metadataMode(MetadataMode.EMBED)
+                .options(OpenAiEmbeddingOptions.builder()
+                        .apiKey(apiKey)
+                        .baseUrl(ChatModelFactory.openAiCompatibleBaseUrl(baseUrl))
                         .model(model)
-                        .build(),
-                RetryUtils.DEFAULT_RETRY_TEMPLATE);
+                        .timeout(MODEL_TIMEOUT)
+                        .build())
+                .build();
     }
 
     /**
@@ -156,20 +152,15 @@ public class EmbeddingModelFactory {
         String baseUrl = getConfigValue("ai.openai.base-url", "https://dashscope.aliyuncs.com/compatible-mode/");
         modelOutboundPolicy.assertAllowed(baseUrl);
 
-        var api = OpenAiApi.builder()
-                .apiKey(apiKey)
-                .baseUrl(baseUrl)
-                .restClientBuilder(modelOutboundPolicy.restClientBuilder())
-                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
-                .build();
-
-        return new OpenAiEmbeddingModel(
-                api,
-                MetadataMode.EMBED,
-                OpenAiEmbeddingOptions.builder()
+        return OpenAiEmbeddingModel.builder()
+                .metadataMode(MetadataMode.EMBED)
+                .options(OpenAiEmbeddingOptions.builder()
+                        .apiKey(apiKey)
+                        .baseUrl(ChatModelFactory.openAiCompatibleBaseUrl(baseUrl))
                         .model(model)
-                        .build(),
-                RetryUtils.DEFAULT_RETRY_TEMPLATE);
+                        .timeout(MODEL_TIMEOUT)
+                        .build())
+                .build();
     }
 
     private OllamaEmbeddingModel createOllamaEmbeddingModel(String model) {
@@ -184,7 +175,7 @@ public class EmbeddingModelFactory {
 
         return OllamaEmbeddingModel.builder()
                 .ollamaApi(api)
-                .defaultOptions(OllamaEmbeddingOptions.builder()
+                .options(OllamaEmbeddingOptions.builder()
                         .model(model)
                         .build())
                 .build();
@@ -199,20 +190,15 @@ public class EmbeddingModelFactory {
                 "https://generativelanguage.googleapis.com/v1beta/openai/");
         modelOutboundPolicy.assertAllowed(baseUrl);
 
-        var api = OpenAiApi.builder()
-                .apiKey(apiKey)
-                .baseUrl(baseUrl)
-                .restClientBuilder(modelOutboundPolicy.restClientBuilder())
-                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
-                .build();
-
-        return new OpenAiEmbeddingModel(
-                api,
-                MetadataMode.EMBED,
-                OpenAiEmbeddingOptions.builder()
+        return OpenAiEmbeddingModel.builder()
+                .metadataMode(MetadataMode.EMBED)
+                .options(OpenAiEmbeddingOptions.builder()
+                        .apiKey(apiKey)
+                        .baseUrl(ChatModelFactory.openAiCompatibleBaseUrl(baseUrl))
                         .model(model)
-                        .build(),
-                RetryUtils.DEFAULT_RETRY_TEMPLATE);
+                        .timeout(MODEL_TIMEOUT)
+                        .build())
+                .build();
     }
 
     private String getConfigValue(String key, String defaultValue) {

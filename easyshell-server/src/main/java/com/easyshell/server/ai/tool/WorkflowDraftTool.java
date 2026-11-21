@@ -94,23 +94,27 @@ public final class WorkflowDraftTool {
             this.context = context;
         }
 
-        @Tool(description = "Create a persistent workflow draft only; never publish or execute. Not idempotent: never automatically retry this callback, even after a timeout. / 创建持久草稿，不发布、不执行；禁止自动重试。")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Create a persistent workflow draft only; never publish or execute. Not idempotent: never automatically retry this callback, even after a timeout. / 创建持久草稿，不发布、不执行；禁止自动重试。")
         public Result createWorkflowDraft(WorkflowCreateRequest metadata, JsonNode definition,
                 @ToolParam(required = false) String changelog) {
             return call(() -> application.create(context, metadata, definition, changelog));
         }
 
-        @Tool(description = "Read a persisted workflow or one of its versions. / 读取持久工作流或其指定版本。")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Read a persisted workflow or one of its versions. / 读取持久工作流或其指定版本。")
         public Result readWorkflow(Long workflowId, @ToolParam(required = false) Long versionId) {
             return call(() -> application.read(context, workflowId, versionId));
         }
 
-        @Tool(description = "Validate a workflow definition without executing nodes; valid=false is a validation result. / 校验定义，不执行节点。")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Validate a workflow definition without executing nodes; valid=false is a validation result. / 校验定义，不执行节点。")
         public Result validateWorkflowDefinition(JsonNode definition) {
             return call(() -> application.validate(context, definition));
         }
 
-        @Tool(description = "Save draft with exact server revision tokens. Conflict requires reread and user review; never overwrite, copy or automatically retry. / 使用服务端令牌保存草稿；冲突后重读并由用户核对，禁止覆盖或自动重试。")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Save draft with exact server revision tokens. Conflict requires reread and user review; never overwrite, copy or automatically retry. / 使用服务端令牌保存草稿；冲突后重读并由用户核对，禁止覆盖或自动重试。")
         public Result saveWorkflowDraft(Long workflowId, JsonNode definition,
                 @ToolParam(required = false) String changelog, Boolean expectedAbsent,
                 @ToolParam(required = false) Long draftId, Integer baseVersion,

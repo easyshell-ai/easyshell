@@ -9,9 +9,9 @@ import com.easyshell.server.workflow.approval.WorkflowApprovalStore;
 import com.easyshell.server.workflow.approval.WorkflowApprovalAttemptBinding;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -56,7 +56,7 @@ class WorkflowDispatchApprovalSuspensionServiceTest {
     @Autowired WorkflowDispatchApprovalBindingRepository bindingRepository;
     @Autowired PlatformTransactionManager manager;
     @Autowired JdbcTemplate jdbc;
-    @MockBean WorkflowDispatchApprovalBindingService bindings;
+    @MockitoBean WorkflowDispatchApprovalBindingService bindings;
 
     private WorkflowDispatchApprovalBindingService.Intent intent(String id) {
         return new WorkflowDispatchApprovalBindingService.Intent("run-" + id, id, 1, 7,

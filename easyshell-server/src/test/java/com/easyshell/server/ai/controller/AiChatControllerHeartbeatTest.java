@@ -42,7 +42,7 @@ class AiChatControllerHeartbeatTest {
             assertThat(result).singleElement().satisfies(event -> {
                 assertThat(event.event()).isEqualTo("reset");
                 assertThat(event.id()).isNull();
-                assertThat(event.data().path("code").asText()).isEqualTo("EVENT_GAP");
+                assertThat(event.data()).contains("\"code\":\"EVENT_GAP\"");
             });
             verify(service, times(1)).runEvents("run", 1L, 1L);
         }

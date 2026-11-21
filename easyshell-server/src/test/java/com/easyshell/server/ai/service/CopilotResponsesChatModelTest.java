@@ -116,7 +116,7 @@ class CopilotResponsesChatModelTest {
             @Override
             public String call(String input) { throw new AssertionError("Model must not execute tools"); }
         };
-        var options = ToolCallingChatOptions.builder().toolCallbacks(callback).internalToolExecutionEnabled(false).build();
+        var options = ToolCallingChatOptions.builder().toolCallbacks(callback).build();
         List<org.springframework.ai.chat.messages.Message> history = List.of(new UserMessage("hello"), AssistantMessage.builder().content("")
                         .toolCalls(List.of(new AssistantMessage.ToolCall("call_old", "function", "delegate_task", "{}"))).build(),
                 ToolResponseMessage.builder().responses(List.of(

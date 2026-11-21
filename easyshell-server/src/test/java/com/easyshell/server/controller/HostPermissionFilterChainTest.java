@@ -10,8 +10,8 @@ import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.service.HostPermissionQueryService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -24,14 +24,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({HostPermissionNoStoreFilter.class, HostAclStartupFilter.class, SecurityConfig.class, JwtAuthenticationFilter.class})
 class HostPermissionFilterChainTest {
     @Autowired MockMvc mvc;
-    @MockBean HostAclStartupBarrier barrier;
-    @MockBean HostPermissionQueryService service;
-    @MockBean JwtUtils jwtUtils;
-    @MockBean UserRepository userRepository;
-    @MockBean AgentCredentialGenerationValidator generationValidator;
-    @MockBean com.easyshell.server.security.UserSessionAccess userSessions;
-    @MockBean com.easyshell.server.service.SetupService setup;
-    @MockBean com.easyshell.server.security.CurrentUserArgumentResolver currentUserArgumentResolver;
+    @MockitoBean HostAclStartupBarrier barrier;
+    @MockitoBean HostPermissionQueryService service;
+    @MockitoBean JwtUtils jwtUtils;
+    @MockitoBean UserRepository userRepository;
+    @MockitoBean AgentCredentialGenerationValidator generationValidator;
+    @MockitoBean com.easyshell.server.security.UserSessionAccess userSessions;
+    @MockitoBean com.easyshell.server.service.SetupService setup;
+    @MockitoBean com.easyshell.server.security.CurrentUserArgumentResolver currentUserArgumentResolver;
 
     @Test
     void barrierAndSecurityRejectionsBothCarryNoStore() throws Exception {

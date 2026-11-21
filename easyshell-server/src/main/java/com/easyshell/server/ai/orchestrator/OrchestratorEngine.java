@@ -16,6 +16,7 @@ import com.easyshell.server.ai.memory.MemoryRetriever;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.SessionSteerService;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.service.CopilotAuthService;
 import com.easyshell.server.ai.tool.*;
@@ -41,7 +42,6 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.context.MessageSource;
@@ -735,10 +735,7 @@ public class OrchestratorEngine {
             repeatedStop = replaySuspendedTurn(resume, toolMap, messages, request, sink, repeatedCalls);
         }
 
-        ToolCallingChatOptions chatOptions = ToolCallingChatOptions.builder()
-                .toolCallbacks(toolCallbacks)
-                .internalToolExecutionEnabled(false)
-                .build();
+        ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, List.of(toolCallbacks));
 
         agentLoop: while (!repeatedStop && !request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());
@@ -1464,10 +1461,7 @@ public class OrchestratorEngine {
 
         int maxErrors = agenticConfigService.getInt("ai.orchestrator.max-consecutive-errors", 3);
 
-        ToolCallingChatOptions chatOptions = ToolCallingChatOptions.builder()
-                .toolCallbacks(filteredCallbacks)
-                .internalToolExecutionEnabled(false)
-                .build();
+        ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, List.of(filteredCallbacks));
 
         StringBuilder result = new StringBuilder();
         int iteration = 0;
@@ -1672,10 +1666,7 @@ public class OrchestratorEngine {
 
         int maxErrors = agenticConfigService.getInt("ai.orchestrator.max-consecutive-errors", 3);
 
-        ToolCallingChatOptions plannerOptions = ToolCallingChatOptions.builder()
-                .toolCallbacks(plannerCallbacks)
-                .internalToolExecutionEnabled(false)
-                .build();
+        ChatOptions plannerOptions = ChatModelFactory.toolChatOptions(plannerModel, List.of(plannerCallbacks));
 
         StringBuilder plannerResponse = new StringBuilder();
         int iteration = 0;

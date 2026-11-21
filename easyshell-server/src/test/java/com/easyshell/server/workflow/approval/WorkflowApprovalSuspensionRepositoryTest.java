@@ -9,9 +9,9 @@ import com.easyshell.server.workflow.engine.WorkflowEvent;
 import com.easyshell.server.workflow.model.WorkflowNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -44,7 +44,7 @@ class WorkflowApprovalSuspensionRepositoryTest {
     @Autowired WorkflowNodeRunRepository nodes;
     @Autowired PlatformTransactionManager manager;
     @Autowired JdbcTemplate jdbc;
-    @SpyBean WorkflowApprovalStore approvals;
+    @MockitoSpyBean WorkflowApprovalStore approvals;
 
     private NodeContext setup(List<WorkflowEvent> events) {
         String id = UUID.randomUUID().toString();

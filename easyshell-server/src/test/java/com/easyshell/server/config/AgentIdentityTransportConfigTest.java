@@ -1,7 +1,7 @@
 package com.easyshell.server.config;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.web.embedded.tomcat.TomcatServletWebServerFactory;
+import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AgentIdentityTransportConfigTest {
@@ -9,9 +9,9 @@ class AgentIdentityTransportConfigTest {
         var factory = new TomcatServletWebServerFactory(18080);
         var config = new AgentIdentityTransportConfig();
         config.agentIdentityConnector(false, 18081).customize(factory);
-        assertTrue(factory.getAdditionalTomcatConnectors().isEmpty());
+        assertTrue(factory.getAdditionalConnectors().isEmpty());
         config.agentIdentityConnector(true, 18081).customize(factory);
-        var connector = factory.getAdditionalTomcatConnectors().get(0);
+        var connector = factory.getAdditionalConnectors().get(0);
         assertEquals(18081, connector.getPort());
         assertEquals("127.0.0.1", ((java.net.InetAddress) connector.getProperty("address")).getHostAddress());
     }

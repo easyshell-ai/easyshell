@@ -1,6 +1,6 @@
 plugins {
     java
-    id("org.springframework.boot") version "3.5.16"
+    id("org.springframework.boot") version "4.1.3"
     id("io.spring.dependency-management") version "1.1.7"
 }
 
@@ -24,7 +24,7 @@ repositories {
 }
 
 val queryDslVersion = "5.1.0"
-val springAiVersion = "1.1.8"
+val springAiVersion = "2.0.3"
 
 dependencyManagement {
     imports {
@@ -42,12 +42,16 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-data-redis")
+    // Boot 4 defaults to Jackson 3; the app's DTOs and injected ObjectMapper stay on
+    // Jackson 2 for this upgrade (official compatibility auto-configuration).
+    implementation("org.springframework.boot:spring-boot-jackson2")
 
     // Database
     runtimeOnly("com.mysql:mysql-connector-j")
 
     // Flyway（1.2.0 数据层地基）：只纳管 workflow* 五张新表，
     // 存量表仍由 ddl-auto 管理，"双主管"对冲见 WorkflowSchemaFilterProvider
+    implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.flywaydb:flyway-core")
     // Flyway 10+ 起数据库支持模块化，MySQL 方言支持需要显式引入
     runtimeOnly("org.flywaydb:flyway-mysql")
@@ -76,7 +80,7 @@ dependencies {
     implementation("com.github.mwiede:jsch:2.28.8")
 
     // API Docs
-    implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:2.10.0")
+    implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1")
 
     // Utils
     compileOnly("org.projectlombok:lombok")
@@ -85,6 +89,8 @@ dependencies {
     implementation("com.github.ben-manes.caffeine:caffeine")
     implementation("cn.hutool:hutool-crypto:5.8.48")
     implementation("org.jsoup:jsoup:1.24.1")
+    // Boot 4 no longer pulls YAML support into every app; DataFormatTool serializes YAML.
+    implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-yaml")
     // Web fetch: the DNS resolver is part of the connection manager, so the address policy
     // is bound to the actual connection instead of a separate pre-check.
     implementation("org.apache.httpcomponents.client5:httpclient5")
@@ -101,6 +107,10 @@ dependencies {
 
     // Test
     testImplementation("org.springframework.boot:spring-boot-starter-test")
+    // Boot 4 splits test slices into per-technology modules.
+    testImplementation("org.springframework.boot:spring-boot-webmvc-test")
+    testImplementation("org.springframework.boot:spring-boot-data-jpa-test")
+    testImplementation("org.springframework.boot:spring-boot-jdbc-test")
     testImplementation("org.springframework.security:spring-security-test")
     testRuntimeOnly("com.h2database:h2")
 }

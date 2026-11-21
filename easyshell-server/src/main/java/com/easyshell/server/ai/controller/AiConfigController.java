@@ -24,20 +24,18 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
+import com.anthropic.models.messages.Model;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
-import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.ai.anthropic.AnthropicChatModel;
 import org.springframework.ai.anthropic.AnthropicChatOptions;
-import org.springframework.ai.anthropic.api.AnthropicApi;
 import org.springframework.ai.ollama.OllamaChatModel;
 import org.springframework.ai.ollama.api.OllamaApi;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.util.LinkedMultiValueMap;
-import org.springframework.util.MultiValueMap;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -421,30 +419,28 @@ public class AiConfigController {
                 String baseUrl = testValue(request.getBaseUrl(), "ai.openai.base-url", "https://api.openai.com");
                 String model = testValue(request.getModel(), "ai.openai.model", "gpt-4o");
                 chatModelFactory.validateModelEndpoint(baseUrl);
-                var api = OpenAiApi.builder()
-                        .apiKey(apiKey)
-                        .baseUrl(baseUrl)
-                        .restClientBuilder(chatModelFactory.modelRestClientBuilder())
-                        .webClientBuilder(chatModelFactory.modelWebClientBuilder())
-                        .build();
                 yield OpenAiChatModel.builder()
-                        .openAiApi(api)
-                        .defaultOptions(OpenAiChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens()).build())
+                        .options(OpenAiChatOptions.builder()
+                                .apiKey(apiKey)
+                                .baseUrl(ChatModelFactory.openAiCompatibleBaseUrl(baseUrl))
+                                .model(model)
+                                .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
+                                .timeout(Duration.ofSeconds(180))
+                                .build())
                         .build();
             }
             case "anthropic" -> {
                 String model = testValue(request.getModel(), "ai.anthropic.model", "claude-sonnet-4-20250514");
-                String baseUrl = AnthropicApi.DEFAULT_BASE_URL;
+                String baseUrl = "https://api.anthropic.com";
                 chatModelFactory.validateModelEndpoint(baseUrl);
-                var api = AnthropicApi.builder()
-                        .apiKey(apiKey)
-                        .baseUrl(baseUrl)
-                        .restClientBuilder(chatModelFactory.modelRestClientBuilder())
-                        .webClientBuilder(chatModelFactory.modelWebClientBuilder())
-                        .build();
                 yield AnthropicChatModel.builder()
-                        .anthropicApi(api)
-                        .defaultOptions(AnthropicChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens()).build())
+                        .options(AnthropicChatOptions.builder()
+                                .apiKey(apiKey)
+                                .baseUrl(baseUrl)
+                                .model(Model.of(model))
+                                .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
+                                .timeout(Duration.ofSeconds(180))
+                                .build())
                         .build();
             }
             case "ollama" -> {
@@ -458,22 +454,21 @@ public class AiConfigController {
                         .build();
                 yield OllamaChatModel.builder()
                         .ollamaApi(api)
-                        .defaultOptions(OllamaChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).numPredict(options.maxTokens()).build())
+                        .options(OllamaChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).numPredict(options.maxTokens()).build())
                         .build();
             }
             case "gemini" -> {
                 String baseUrl = testValue(request.getBaseUrl(), "ai.gemini.base-url", "https://generativelanguage.googleapis.com/v1beta/openai/");
                 String model = testValue(request.getModel(), "ai.gemini.model", "gemini-2.0-flash");
                 chatModelFactory.validateModelEndpoint(baseUrl);
-                var api = OpenAiApi.builder()
-                        .apiKey(apiKey)
-                        .baseUrl(baseUrl)
-                        .restClientBuilder(chatModelFactory.modelRestClientBuilder())
-                        .webClientBuilder(chatModelFactory.modelWebClientBuilder())
-                        .build();
                 yield OpenAiChatModel.builder()
-                        .openAiApi(api)
-                        .defaultOptions(OpenAiChatOptions.builder().model(model).temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens()).build())
+                        .options(OpenAiChatOptions.builder()
+                                .apiKey(apiKey)
+                                .baseUrl(ChatModelFactory.openAiCompatibleBaseUrl(baseUrl))
+                                .model(model)
+                                .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
+                                .timeout(Duration.ofSeconds(180))
+                                .build())
                         .build();
             }
             case "github-copilot" -> {
@@ -484,22 +479,18 @@ public class AiConfigController {
                 if (ChatModelFactory.requiresResponsesApi(model)) {
                     yield new com.easyshell.server.ai.service.CopilotResponsesChatModel(baseUrl, bearerToken, model, options.maxTokens());
                 }
-                var copilotHeaders = new LinkedMultiValueMap<String, String>();
-                copilotHeaders.add("Editor-Version", "vscode/1.80.1");
-                copilotHeaders.add("Editor-Plugin-Version", "copilot.vim/1.16.0");
-                copilotHeaders.add("Copilot-Integration-Id", "vscode-chat");
-                copilotHeaders.add("User-Agent", "EasyShell/1.2.0");
-                var api = OpenAiApi.builder()
-                        .apiKey(bearerToken)
-                        .baseUrl(baseUrl)
-                        .completionsPath("/chat/completions")
-                        .headers(copilotHeaders)
-                        .restClientBuilder(chatModelFactory.modelRestClientBuilder())
-                        .webClientBuilder(chatModelFactory.modelWebClientBuilder())
-                        .build();
+                var copilotHeaders = new LinkedHashMap<String, String>();
+                copilotHeaders.put("Editor-Version", "vscode/1.80.1");
+                copilotHeaders.put("Editor-Plugin-Version", "copilot.vim/1.16.0");
+                copilotHeaders.put("Copilot-Integration-Id", "vscode-chat");
+                copilotHeaders.put("User-Agent", "EasyShell/1.2.0");
                 yield OpenAiChatModel.builder()
-                        .openAiApi(api)
-                        .defaultOptions(ChatModelFactory.copilotOptions(model, options))
+                        .options(ChatModelFactory.copilotOptions(model, options).mutate()
+                                .apiKey(bearerToken)
+                                .baseUrl(baseUrl)
+                                .customHeaders(copilotHeaders)
+                                .timeout(Duration.ofSeconds(180))
+                                .build())
                         .build();
             }
             default -> throw new IllegalArgumentException("不支持的 Provider: " + request.getProvider());

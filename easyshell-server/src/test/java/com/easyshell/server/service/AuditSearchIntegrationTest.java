@@ -4,7 +4,7 @@ import com.easyshell.server.model.entity.AuditLog;
 import com.easyshell.server.repository.AuditLogRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.ActiveProfiles;
 
@@ -12,8 +12,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @DataJpaTest
 @ActiveProfiles("test")
-@org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase(
-        replace = org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase.Replace.NONE)
+@org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase(
+        replace = org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace.NONE)
 @org.springframework.test.context.TestPropertySource(properties =
         "spring.datasource.url=jdbc:h2:mem:lite-audit-search;DB_CLOSE_DELAY=-1;MODE=MySQL")
 class AuditSearchIntegrationTest {

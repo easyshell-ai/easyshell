@@ -5,15 +5,19 @@ import com.easyshell.server.ai.service.*;
 import com.easyshell.server.ai.service.stream.*;
 import com.easyshell.server.security.JwtUtils;
 import com.fasterxml.jackson.databind.JsonNode;
-import org.junit.jupiter.api.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.*;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.client.RestClient;
 import reactor.core.publisher.Flux;
 import java.util.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,7 +33,8 @@ import static org.mockito.Mockito.*;
 class FinalWorkspaceHttpTest {
     @MockitoBean StringRedisTemplate redis;
     @MockitoBean OrchestratorEngine engine;
-    @Autowired TestRestTemplate http;
+    @LocalServerPort int port;
+    private RestClient http;
     @Autowired JdbcTemplate jdbc;
     @Autowired JwtUtils jwt;
     @Autowired ChatRunStore runs;
@@ -38,23 +43,32 @@ class FinalWorkspaceHttpTest {
     private long actor;
 
     @BeforeEach void actor() {
+        http = RestClient.builder().baseUrl("http://127.0.0.1:" + port)
+                .messageConverters(converters -> {
+                    converters.removeIf(converter ->
+                            converter instanceof org.springframework.http.converter.AbstractJacksonHttpMessageConverter);
+                    converters.add(new MappingJackson2HttpMessageConverter(
+                            new ObjectMapper().findAndRegisterModules()));
+                })
+                .defaultStatusHandler(status -> true, (request, response) -> { })
+                .build();
         assertThat(startupBarrier.isOpen()).as("Real startup runner must commit identity/default data and open its barrier").isTrue();
-        var setupStatus=http.getForEntity("/api/v1/setup/status",JsonNode.class);
+        var setupStatus=http.get().uri("/api/v1/setup/status").retrieve().toEntity(JsonNode.class);
         assertThat(setupStatus.getStatusCode()).as("setup status: %s",setupStatus.getBody()).isEqualTo(HttpStatus.OK);
         if(!setupStatus.getBody().path("data").path("initialized").asBoolean()) {
             // Prove the real setup gate is active, then provision through its public contract.
-            var blocked=http.getForEntity("/api/v1/ai/chat/sessions",JsonNode.class);
+            var blocked=http.get().uri("/api/v1/ai/chat/sessions").retrieve().toEntity(JsonNode.class);
             assertThat(blocked.getStatusCode()).as("pre-setup response: %s",blocked.getBody()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
             assertThat(blocked.getBody().path("message").asText()).isEqualTo("SETUP_REQUIRED");
-            var completed=http.postForEntity("/api/v1/setup/complete",Map.of(
+            var completed=http.post().uri("/api/v1/setup/complete").body(Map.of(
                     "setupToken","final-http-fixture-setup-token",
                     "username","final-http-bootstrap",
                     "password","fixture-password-123",
-                    "externalUrl","http://localhost:18880"),JsonNode.class);
+                    "externalUrl","http://localhost:18880")).retrieve().toEntity(JsonNode.class);
             assertThat(completed.getStatusCode()).as("real setup response: %s",completed.getBody()).isEqualTo(HttpStatus.OK);
             assertThat(completed.getBody().path("code").asInt()).isEqualTo(200);
         }
-        var ready=http.getForEntity("/api/v1/setup/status",JsonNode.class);
+        var ready=http.get().uri("/api/v1/setup/status").retrieve().toEntity(JsonNode.class);
         assertThat(ready.getBody().path("data").path("initialized").asBoolean()).isTrue();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='SETUP_COMPLETE'",Integer.class)).isEqualTo(1);
         actor=Math.abs(UUID.randomUUID().getMostSignificantBits()%1000000000L)+1000;
@@ -72,7 +86,7 @@ class FinalWorkspaceHttpTest {
         var usage=request(HttpMethod.GET,"/api/ai/usage?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",null,null);
         assertThat(usage.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(usage.getBody().path("data").path("coverage").asText()).isEqualTo("RECORDED_CHAT_ONLY");
-        assertThat(http.getForEntity("/api/v1/ai/chat/sessions",String.class).getStatusCode())
+        assertThat(http.get().uri("/api/v1/ai/chat/sessions").retrieve().toEntity(String.class).getStatusCode())
                 .isIn(HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN);
     }
     @Test void finalRejectsBothLegacyWriteEntrypointsWithoutStartingAnything() {
@@ -150,12 +164,12 @@ class FinalWorkspaceHttpTest {
         assertThat(recovered.getBody().path("data").path("run").path("runId").asText()).isEqualTo(run);
         var eventHeaders=new HttpHeaders();eventHeaders.setBearerAuth(token);eventHeaders.set("Last-Event-ID","invalid");
         eventHeaders.setAccept(List.of(MediaType.TEXT_EVENT_STREAM));
-        var invalidCursor=http.exchange("/api/v1/ai/chat/runs/"+run+"/events",HttpMethod.GET,new HttpEntity<>(eventHeaders),String.class);
+        var invalidCursor=sse(run,eventHeaders);
         assertThat(invalidCursor.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(invalidCursor.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
         assertThat(invalidCursor.getBody()).contains("Invalid Last-Event-ID");
         eventHeaders.set("Last-Event-ID","0");
-        var events=http.exchange("/api/v1/ai/chat/runs/"+run+"/events",HttpMethod.GET,new HttpEntity<>(eventHeaders),String.class);
+        var events=sse(run,eventHeaders);
         assertThat(events.getStatusCode()).as("SSE response: %s",events.getBody()).isEqualTo(HttpStatus.OK);
         assertThat(events.getHeaders().getContentType()).isNotNull();
         assertThat(events.getHeaders().getContentType().isCompatibleWith(MediaType.TEXT_EVENT_STREAM)).isTrue();
@@ -163,10 +177,11 @@ class FinalWorkspaceHttpTest {
         assertThat(events.getHeaders().getCacheControl()).contains("no-cache");
         assertThat(events.getBody()).contains("id:1","data:","retained SSE proof");
         eventHeaders.set("Last-Event-ID","1");
-        var drained=http.exchange("/api/v1/ai/chat/runs/"+run+"/events",HttpMethod.GET,new HttpEntity<>(eventHeaders),String.class);
+        var drained=sse(run,eventHeaders);
         assertThat(drained.getStatusCode()).as("drained SSE response: %s",drained.getBody()).isEqualTo(HttpStatus.OK);
         assertThat(drained.getBody()==null?"":drained.getBody()).doesNotContain("retained SSE proof");
-        assertThat(http.getForEntity("/api/v1/ai/chat/runs/"+run+"/events",String.class).getStatusCode().is4xxClientError()).isTrue();
+        assertThat(http.get().uri("/api/v1/ai/chat/runs/"+run+"/events").retrieve()
+                .toEntity(String.class).getStatusCode().is4xxClientError()).isTrue();
         for(String path:List.of("/api/v1/ai/chat","/api/v1/ai/chat/sessions/"+child+"/process-data","/api/v1/ai/chat/sessions/"+child+"/plan/confirm")) {
             var response=request(HttpMethod.POST,path,Map.of("sessionId",child,"message","forged","processData","{}","planId","forged"),null);
             assertThat(response.getStatusCode().is4xxClientError()).as(path).isTrue();
@@ -175,8 +190,16 @@ class FinalWorkspaceHttpTest {
         verifyNoInteractions(engine);
     }
     private ResponseEntity<JsonNode> request(HttpMethod method,String path,Object body,String key) {
-        var headers=new HttpHeaders();headers.setBearerAuth(token);headers.setContentType(MediaType.APPLICATION_JSON);
-        if(key!=null)headers.set("Idempotency-Key",key);
-        return http.exchange(path,method,new HttpEntity<>(body,headers),JsonNode.class);
+        var spec=http.method(method).uri(path).headers(headers -> {
+            headers.setBearerAuth(token);headers.setContentType(MediaType.APPLICATION_JSON);
+            if(key!=null)headers.set("Idempotency-Key",key);
+        });
+        if(body!=null)spec.body(body);
+        return spec.retrieve().toEntity(JsonNode.class);
+    }
+    private ResponseEntity<String> sse(String run,HttpHeaders headers) {
+        return http.method(HttpMethod.GET).uri("/api/v1/ai/chat/runs/"+run+"/events")
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .retrieve().toEntity(String.class);
     }
 }

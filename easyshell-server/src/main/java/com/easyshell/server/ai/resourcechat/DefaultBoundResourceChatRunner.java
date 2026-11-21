@@ -16,7 +16,6 @@ import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
@@ -94,8 +93,7 @@ public final class DefaultBoundResourceChatRunner implements BoundResourceChatRu
             }
             stage = Stage.MODEL_SETUP;
             ChatModel model = models.getChatModel(request.provider(), request.model());
-            var options = ToolCallingChatOptions.builder().toolCallbacks(callbacks)
-                    .internalToolExecutionEnabled(false).build();
+            var options = ChatModelFactory.toolChatOptions(model, List.of(callbacks));
             sink.next(AgentEvent.session(safe(request.context().sessionId())));
             int calls = 0;
             int errors = 0;

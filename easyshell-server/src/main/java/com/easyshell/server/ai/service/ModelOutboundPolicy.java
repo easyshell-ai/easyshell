@@ -39,11 +39,14 @@ import java.util.function.Supplier;
  * operator lists them in {@link #ALLOWLIST_KEY}. The web-fetch policy itself never reads
  * this allowlist.
  *
- * <p>Model HTTP clients use an Apache HttpClient {@link DnsResolver} so the checked address
- * set is the set the client connects to. Streaming WebClient requests validate the target
- * before each exchange; Reactor Netty performs its own resolution after that check, so the
- * streaming path retains a small DNS-rebinding window. Provider model discovery uses the
- * pinned client as well.</p>
+ * <p>Ollama and provider model discovery use an Apache HttpClient {@link DnsResolver} so the
+ * checked address set is the set the client connects to. Spring AI 2's OpenAI and Anthropic
+ * SDK clients use OkHttp; the official {@code OpenAiHttpClientBuilderCustomizer} /
+ * {@code AnthropicHttpClientBuilderCustomizer} expose interceptors, TLS, proxy and timeouts
+ * but not DNS, so those calls are checked once before the model is built and then resolve
+ * the host again inside OkHttp. That leaves a small DNS-rebinding window after the check.
+ * Streaming WebClient requests validate the target before each exchange; Reactor Netty
+ * performs its own resolution after that check, so that path has the same window.</p>
  */
 @Slf4j
 @Service
@@ -150,16 +153,16 @@ public class ModelOutboundPolicy {
         }
     }
 
-    /** Non-streaming model calls use this pinned client; no system proxy is consulted. */
+    /** RestClient-based model calls (Ollama) use this pinned client; no system proxy. */
     public RestClient.Builder restClientBuilder() {
         return RestClient.builder().requestFactory(
                 new HttpComponentsClientHttpRequestFactory(modelClient()));
     }
 
     /**
-     * Streaming model calls validate the final request URL before each exchange. Reactor
-     * Netty resolves the host again for the actual connection; that is the documented
-     * remaining rebinding window.
+     * WebClient-based streaming model calls (Ollama) validate the final request URL before
+     * each exchange. Reactor Netty resolves the host again for the actual connection; that
+     * is the documented remaining rebinding window.
      */
     public WebClient.Builder webClientBuilder() {
         return WebClient.builder().filter((request, next) ->

@@ -61,7 +61,6 @@ class BoundResourceChatRunnerTest {
         when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
             Prompt prompt = invocation.getArgument(0);
             var options = (ToolCallingChatOptions) prompt.getOptions();
-            assertThat(options.getInternalToolExecutionEnabled()).isFalse();
             assertThat(options.getToolCallbacks()).extracting(callback -> callback.getToolDefinition().name())
                     .containsExactlyInAnyOrder("listHosts", "listHostsByStatus", "getHostTags", "getDashboardStats");
             return round.getAndIncrement() == 0

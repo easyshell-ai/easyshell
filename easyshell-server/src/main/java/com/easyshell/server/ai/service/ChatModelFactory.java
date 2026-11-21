@@ -7,32 +7,36 @@ import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.util.CryptoUtils;
 import org.springframework.context.annotation.Lazy;
 import lombok.extern.slf4j.Slf4j;
+import com.anthropic.models.messages.Model;
 import org.springframework.ai.anthropic.AnthropicChatModel;
 import org.springframework.ai.anthropic.AnthropicChatOptions;
-import org.springframework.ai.anthropic.api.AnthropicApi;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.ollama.OllamaChatModel;
 import org.springframework.ai.ollama.api.OllamaApi;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
-import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.lang.Nullable;
-import org.springframework.retry.support.RetryTemplate;
-import org.springframework.util.LinkedMultiValueMap;
-import org.springframework.util.MultiValueMap;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.net.InetAddress;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 @Slf4j
 @Service
 public class ChatModelFactory {
+
+    /** Matches the previous RestClient read timeout for long model calls. */
+    private static final Duration MODEL_TIMEOUT = Duration.ofSeconds(180);
 
     private final SystemConfigRepository systemConfigRepository;
     private final CryptoUtils cryptoUtils;
@@ -228,18 +232,14 @@ public class ChatModelFactory {
             String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
                     ? "https://api.anthropic.com" : connection.baseUrl();
             modelOutboundPolicy.assertAllowed(baseUrl);
-            var api = AnthropicApi.builder()
-                    .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
-                    .baseUrl(baseUrl)
-                    .restClientBuilder(restClientWithTimeout())
-                    .webClientBuilder(modelOutboundPolicy.webClientBuilder())
-                    .build();
             return new AiCallAdmission(systemConfigRepository).guard(
                     AnthropicChatModel.builder()
-                            .anthropicApi(api)
-                            .defaultOptions(AnthropicChatOptions.builder()
-                                    .model(connection.modelId())
+                            .options(AnthropicChatOptions.builder()
+                                    .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
+                                    .baseUrl(baseUrl)
+                                    .model(Model.of(connection.modelId()))
                                     .temperature(resolvedTemperature).topP(topP).maxTokens(maxTokens)
+                                    .timeout(MODEL_TIMEOUT)
                                     .build())
                             .build());
         }
@@ -254,7 +254,7 @@ public class ChatModelFactory {
                                     .restClientBuilder(restClientWithTimeout())
                                     .webClientBuilder(modelOutboundPolicy.webClientBuilder())
                                     .build())
-                            .defaultOptions(OllamaChatOptions.builder()
+                            .options(OllamaChatOptions.builder()
                                     .model(connection.modelId())
                                     .temperature(resolvedTemperature).topP(topP).numPredict(maxTokens)
                                     .build())
@@ -266,18 +266,14 @@ public class ChatModelFactory {
         String baseUrl = connection.baseUrl() == null || connection.baseUrl().isBlank()
                 ? defaultBase : connection.baseUrl();
         modelOutboundPolicy.assertAllowed(baseUrl);
-        var api = OpenAiApi.builder()
-                .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
-                .baseUrl(baseUrl)
-                .restClientBuilder(restClientWithTimeout())
-                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
-                .build();
         return new AiCallAdmission(systemConfigRepository).guard(
                 OpenAiChatModel.builder()
-                        .openAiApi(api)
-                        .defaultOptions(OpenAiChatOptions.builder()
+                        .options(OpenAiChatOptions.builder()
+                                .apiKey(connection.apiKey().isBlank() ? "not-needed" : connection.apiKey())
+                                .baseUrl(openAiCompatibleBaseUrl(baseUrl))
                                 .model(connection.modelId())
                                 .temperature(resolvedTemperature).topP(topP).maxTokens(maxTokens)
+                                .timeout(MODEL_TIMEOUT)
                                 .build())
                         .build());
     }
@@ -294,18 +290,13 @@ public class ChatModelFactory {
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.openai.model", defaultModel("openai"));
         modelOutboundPolicy.assertAllowed(baseUrl);
 
-        var api = OpenAiApi.builder()
-                .apiKey(apiKey)
-                .baseUrl(baseUrl)
-                .restClientBuilder(restClientWithTimeout())
-                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
-                .build();
-
         return OpenAiChatModel.builder()
-                .openAiApi(api)
-                .defaultOptions(OpenAiChatOptions.builder()
+                .options(OpenAiChatOptions.builder()
+                        .apiKey(apiKey)
+                        .baseUrl(openAiCompatibleBaseUrl(baseUrl))
                         .model(model)
                         .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
+                        .timeout(MODEL_TIMEOUT)
                         .build())
                 .build();
     }
@@ -314,21 +305,16 @@ public class ChatModelFactory {
         var options = resolveOptions("anthropic", temperature);
         String apiKey = decryptConfig("ai.anthropic.api-key");
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.anthropic.model", defaultModel("anthropic"));
-        String baseUrl = AnthropicApi.DEFAULT_BASE_URL;
+        String baseUrl = "https://api.anthropic.com";
         modelOutboundPolicy.assertAllowed(baseUrl);
 
-        var api = AnthropicApi.builder()
-                .apiKey(apiKey)
-                .baseUrl(baseUrl)
-                .restClientBuilder(restClientWithTimeout())
-                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
-                .build();
-
         return AnthropicChatModel.builder()
-                .anthropicApi(api)
-                .defaultOptions(AnthropicChatOptions.builder()
-                        .model(model)
+                .options(AnthropicChatOptions.builder()
+                        .apiKey(apiKey)
+                        .baseUrl(baseUrl)
+                        .model(Model.of(model))
                         .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
+                        .timeout(MODEL_TIMEOUT)
                         .build())
                 .build();
     }
@@ -347,7 +333,7 @@ public class ChatModelFactory {
 
         return OllamaChatModel.builder()
                 .ollamaApi(api)
-                .defaultOptions(OllamaChatOptions.builder()
+                .options(OllamaChatOptions.builder()
                         .model(model)
                         .temperature(options.temperature()).topP(options.topP()).numPredict(options.maxTokens())
                         .build())
@@ -362,18 +348,13 @@ public class ChatModelFactory {
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.gemini.model", defaultModel("gemini"));
         modelOutboundPolicy.assertAllowed(baseUrl);
 
-        var api = OpenAiApi.builder()
-                .apiKey(apiKey)
-                .baseUrl(baseUrl)
-                .restClientBuilder(restClientWithTimeout())
-                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
-                .build();
-
         return OpenAiChatModel.builder()
-                .openAiApi(api)
-                .defaultOptions(OpenAiChatOptions.builder()
+                .options(OpenAiChatOptions.builder()
+                        .apiKey(apiKey)
+                        .baseUrl(openAiCompatibleBaseUrl(baseUrl))
                         .model(model)
                         .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
+                        .timeout(MODEL_TIMEOUT)
                         .build())
                 .build();
     }
@@ -392,18 +373,15 @@ public class ChatModelFactory {
         }
 
         log.debug("Using Copilot Chat Completions API (/chat/completions) for model: {}", model);
-        var api = OpenAiApi.builder()
+        var chatOptions = copilotOptions(model, options).mutate()
                 .apiKey(bearerToken)
                 .baseUrl(baseUrl)
-                .completionsPath("/chat/completions")
-                .headers(copilotHeaders())
-                .restClientBuilder(restClientWithTimeout())
-                .webClientBuilder(modelOutboundPolicy.webClientBuilder())
+                .customHeaders(copilotHeaders())
+                .timeout(MODEL_TIMEOUT)
                 .build();
 
         return OpenAiChatModel.builder()
-                .openAiApi(api)
-                .defaultOptions(copilotOptions(model, options))
+                .options(chatOptions)
                 .build();
     }
 
@@ -460,12 +438,12 @@ public class ChatModelFactory {
         }
     }
 
-    private MultiValueMap<String, String> copilotHeaders() {
-        var headers = new LinkedMultiValueMap<String, String>();
-        headers.add("Editor-Version", "vscode/1.80.1");
-        headers.add("Editor-Plugin-Version", "copilot.vim/1.16.0");
-        headers.add("Copilot-Integration-Id", "vscode-chat");
-        headers.add("User-Agent", "EasyShell/1.2.0");
+    private Map<String, String> copilotHeaders() {
+        var headers = new LinkedHashMap<String, String>();
+        headers.put("Editor-Version", "vscode/1.80.1");
+        headers.put("Editor-Plugin-Version", "copilot.vim/1.16.0");
+        headers.put("Copilot-Integration-Id", "vscode-chat");
+        headers.put("User-Agent", "EasyShell/1.2.0");
         return headers;
     }
 
@@ -545,13 +523,30 @@ public class ChatModelFactory {
     }
 
     /**
-     * Create a RetryTemplate with reduced retries, suitable for scheduled/background tasks.
-     * Default Spring AI retry (10 attempts, exponential backoff) can block for 8+ minutes.
+     * Spring AI 2 ChatModel implementations replace prompt options instead of merging them
+     * and cast them to the provider-specific type. Build the per-call tool options from the
+     * model's own defaults so the user-controlled {@code ChatModel} loop keeps its sampling
+     * configuration and never hands a generic options instance to a provider model.
      */
-    static RetryTemplate schedulerRetryTemplate() {
-        return RetryTemplate.builder()
-                .maxAttempts(3)
-                .exponentialBackoff(Duration.ofSeconds(2), 2.0, Duration.ofSeconds(10))
-                .build();
+    public static ChatOptions toolChatOptions(ChatModel model, List<ToolCallback> callbacks) {
+        ChatOptions toolOptions = ToolCallingChatOptions.builder().toolCallbacks(callbacks).build();
+        ChatOptions defaults = model.getDefaultOptions();
+        if (defaults == null) {
+            return toolOptions;
+        }
+        return defaults.mutate().combineWith(toolOptions.mutate()).build();
+    }
+
+    /**
+     * The 1.x OpenAI API appended {@code /v1/chat/completions} to the configured base URL.
+     * The 2.x SDK appends only {@code /chat/completions}, so carry the version segment over
+     * to keep existing OpenAI-compatible endpoint configuration working unchanged.
+     */
+    public static String openAiCompatibleBaseUrl(@Nullable String baseUrl) {
+        String value = baseUrl == null || baseUrl.isBlank() ? "https://api.openai.com/v1" : baseUrl.trim();
+        while (value.endsWith("/")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value.endsWith("/v1") ? value : value + "/v1";
     }
 }
