@@ -73,9 +73,9 @@ for (const width of [360, 1440]) {
     await page.getByRole('dialog').locator('button.ant-modal-close').click();
     await openMessageMenu('Inherited source question');
     await page.getByRole('menuitem', { name: '回退到此消息之前', exact: true }).click();
-    await expect(page.getByRole('dialog')).toContainText('外部操作不会自动撤销');
-    expect(mutations).toHaveLength(0);
-    await page.getByRole('dialog').locator('.ant-modal-footer button.ant-btn-primary').click();
+    // Revert is immediate and inline: no confirmation dialog and no top banner.
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(() => mutations.length).toBe(1);
     await page.getByRole('button', { name: '恢复已回退消息', exact: true }).click();
     await page.getByRole('dialog').locator('.ant-modal-footer button.ant-btn-primary').click();
     await expect(page.getByText('Completed inherited answer', { exact: true })).toBeVisible();
