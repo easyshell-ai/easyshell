@@ -925,19 +925,25 @@ public class AiChatService {
 
     public int triggerAllSessionSummarization(Long userId) {
         liteUsers.requireActive(userId);
-        List<AiChatSession> userSessions = sessionRepository.findAll();
         int triggered = 0;
-        for (AiChatSession s : userSessions) {
-            if (!com.easyshell.server.ai.security.AiSessionAccess.isLegacyWritable(s)) continue;
-            if (s.getResourceAgentId() != null) continue;
-            if (s.getUserId() == null || s.getUserId() <= 0) continue;
-            if (Boolean.TRUE.equals(s.getSummaryGenerated())) continue;
-            if (s.getMessageCount() != null && s.getMessageCount() >= 3) {
-                log.info("[Memory] Manual trigger: summarizing session {} (user={}, msgCount={})",
-                        s.getId(), s.getUserId(), s.getMessageCount());
-                sessionSummarizer.summarizeSession(s.getId(), s.getUserId());
-                triggered++;
+        String cursor = "";
+        while (true) {
+            List<AiChatSession> page = sessionRepository.findSummarizationCandidatesAfter(cursor,
+                    org.springframework.data.domain.PageRequest.of(0, 200));
+            if (page.isEmpty()) break;
+            for (AiChatSession s : page) {
+                if (!com.easyshell.server.ai.security.AiSessionAccess.isLegacyWritable(s)) continue;
+                if (s.getResourceAgentId() != null) continue;
+                if (s.getUserId() == null || s.getUserId() <= 0) continue;
+                if (Boolean.TRUE.equals(s.getSummaryGenerated())) continue;
+                if (s.getMessageCount() != null && s.getMessageCount() >= 3) {
+                    log.info("[Memory] Manual trigger: summarizing session {} (user={}, msgCount={})",
+                            s.getId(), s.getUserId(), s.getMessageCount());
+                    sessionSummarizer.summarizeSession(s.getId(), s.getUserId());
+                    triggered++;
+                }
             }
+            cursor = page.get(page.size() - 1).getId();
         }
         log.info("[Memory] Manual trigger: {} sessions queued for summarization", triggered);
         return triggered;

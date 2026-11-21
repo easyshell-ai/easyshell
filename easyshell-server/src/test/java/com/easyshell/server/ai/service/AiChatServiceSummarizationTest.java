@@ -43,18 +43,42 @@ class AiChatServiceSummarizationTest {
         bound.setResourceAgentId("resource-1");
         AiChatSession archived = session("archived", 1L, 5, false);
         archived.setArchivedAt(java.time.LocalDateTime.now());
-        when(sessions.findAll()).thenReturn(List.of(
-                bound,
-                archived,
-                session("own", 1L, 3, false), session("other", 2L, 5, false),
-                session("missing-owner", null, 5, false), session("short", 1L, 2, false),
-                session("no-count", 1L, null, false), session("done", 1L, 5, true)));
+        when(sessions.findSummarizationCandidatesAfter(eq(""),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(List.of(
+                        bound,
+                        archived,
+                        session("own", 1L, 3, false), session("other", 2L, 5, false),
+                        session("missing-owner", null, 5, false), session("short", 1L, 2, false),
+                        session("no-count", 1L, null, false), session("done", 1L, 5, true)));
 
         assertThat(service.triggerAllSessionSummarization(1L)).isEqualTo(2);
         verify(summarizer).summarizeSession("own", 1L);
         verify(summarizer).summarizeSession("other", 2L);
         verifyNoMoreInteractions(summarizer);
-        verify(sessions).findAll();
+        verify(sessions, never()).findAll();
+        verify(sessions, times(2)).findSummarizationCandidatesAfter(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.domain.Pageable.class));
+    }
+
+    @Test void manualTriggerPagesCandidatesByKeysetCursor() {
+        var firstPage = List.of(session("a", 1L, 3, false), session("b", 1L, 3, false));
+        var secondPage = List.of(session("c", 1L, 3, false));
+        when(sessions.findSummarizationCandidatesAfter(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(firstPage, secondPage, List.of());
+
+        assertThat(service.triggerAllSessionSummarization(1L)).isEqualTo(3);
+
+        var cursors = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(sessions, times(3)).findSummarizationCandidatesAfter(cursors.capture(),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.domain.Pageable.class));
+        assertThat(cursors.getAllValues()).containsExactly("", "b", "c");
+        verify(summarizer).summarizeSession("a", 1L);
+        verify(summarizer).summarizeSession("b", 1L);
+        verify(summarizer).summarizeSession("c", 1L);
     }
 
     @Test void rejectsInvalidUserBeforeQuerying() {
