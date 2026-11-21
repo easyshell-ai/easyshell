@@ -136,7 +136,7 @@ for key in ("mysql_data","easyshell_secrets","redis_data","sandbox_secrets","san
   helper_image=$(inspect '{{.Image}}' "$mysql")
   quiet docker exec "$mysql" sh -ec 'command -v mysql; command -v mysqldump; command -v tar; test -s /secrets/db_password; test -s /secrets/encryption_key; test -s /secrets/jwt_secret; test -d /var/lib/mysql/mysql' || die 'missing database tools, initialized data or original secrets'
   mysql_version=$(docker exec "$mysql" sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot -Nse "SELECT VERSION()"' 2>/dev/null) || die 'MySQL authentication/version probe failed'
-  [[ "$mysql_version" =~ ^8\.0\.[0-9]+ ]] || die 'only MySQL 8.0.x is supported; separate database-engine upgrades'
+  [[ "$mysql_version" =~ ^8\.(0|4)\.[0-9]+ ]] || die 'only MySQL 8.0.x/8.4.x is supported; separate database-engine upgrades'
   local count
   count=$(docker exec "$mysql" sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot --database "$1" -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type=0x42415345205441424c45"' sh "$db" 2>/dev/null) || die 'database census failed'
   [[ "$count" =~ ^[0-9]+$ ]] && ((count >= 22)) || die 'database is empty/incomplete; refusing upgrade'
