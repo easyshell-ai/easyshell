@@ -14,6 +14,7 @@ import { TriggerModal } from '../workflow/editor/modals';
 import type { WorkflowDefinition, WorkflowSummary, WorkflowRunControlSummary } from '../workflow/types';
 import { getTaskList, getTaskDetail } from '../../api/task';
 import { useReconnectingWebSocket } from '../../hooks/useReconnectingWebSocket';
+import { usePoller } from '../../hooks/usePolling';
 import { buildTaskLogWsUrl } from '../../utils/ws';
 import { formatTaskLogLines } from '../../utils/taskLog';
 import type { Task, TaskDetail, Job } from '../../types';
@@ -62,7 +63,6 @@ const TaskPage: React.FC = () => {
   const [wsTaskId, setWsTaskId] = useState<string | null>(null);
   const [hasRealLogs, setHasRealLogs] = useState(false);
   const logContainerRef = useRef<HTMLDivElement>(null);
-  const detailTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wsStatus = useReconnectingWebSocket(
     (ticket) => buildTaskLogWsUrl(wsTaskId || '', ticket, window.location),
     {
@@ -90,16 +90,19 @@ const TaskPage: React.FC = () => {
       if (request !== detailRequestRef.current) return;
       if (res.code === 200 && res.data?.task?.id === taskId) {
         setTaskDetail(res.data);
-        const status = res.data?.task?.status;
-        if (status !== undefined && status !== 0 && status !== 1 && status !== 6 && status !== 7) {
-          if (detailTimerRef.current) {
-            clearInterval(detailTimerRef.current);
-            detailTimerRef.current = null;
-          }
-        }
       }
     }).catch(() => {});
   }, []);
+
+  // A terminal task no longer changes; UNKNOWN (7) stays polled because it can still be
+  // reconciled by the server. Logs keep streaming over the WebSocket in the meantime.
+  const taskTerminal = !!taskDetail && taskDetail.task.status >= 2 && taskDetail.task.status !== 7;
+  usePoller(() => {
+    if (wsTaskId) refreshTaskDetail(wsTaskId);
+  }, {
+    interval: 5000,
+    enabled: drawerOpen && !!wsTaskId && !taskTerminal,
+  });
 
   const fetchTasks = useCallback(() => {
     const requestId = ++taskListRequestRef.current;
@@ -135,10 +138,6 @@ const TaskPage: React.FC = () => {
       ++detailRequestRef.current;
       ++workflowRequestRef.current;
       ++taskListRequestRef.current;
-      if (detailTimerRef.current) {
-        clearInterval(detailTimerRef.current);
-        detailTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -148,7 +147,6 @@ const TaskPage: React.FC = () => {
     setDetailLoading(true);
     setTaskDetail(null);
     setWsTaskId(null);
-    if (detailTimerRef.current) { clearInterval(detailTimerRef.current); detailTimerRef.current = null; }
     setLogs([]);
     setHasRealLogs(false);
     getTaskDetail(taskId)
@@ -157,14 +155,13 @@ const TaskPage: React.FC = () => {
         if (res.code === 200 && res.data?.task?.id === taskId) {
           setTaskDetail(res.data);
           setWsTaskId(taskId);
-          detailTimerRef.current = setInterval(() => refreshTaskDetail(taskId), 2000);
         } else {
           message.error(res.code === 403 ? t('workflow.error.403') : t('task.detailLoadFailed'));
         }
       })
       .catch(() => { if (requestId === detailRequestRef.current) message.error(t('task.detailLoadFailed')); })
       .finally(() => { if (requestId === detailRequestRef.current) setDetailLoading(false); });
-  }, [refreshTaskDetail, t]);
+  }, [t]);
 
   useEffect(() => {
     if (taskIdFromUrl) handleViewDetail(taskIdFromUrl);
@@ -178,10 +175,6 @@ const TaskPage: React.FC = () => {
     setLogs([]);
     setHasRealLogs(false);
     setWsTaskId(null);
-    if (detailTimerRef.current) {
-      clearInterval(detailTimerRef.current);
-      detailTimerRef.current = null;
-    }
   };
 
   const loadWorkflows = async (page: number) => {
