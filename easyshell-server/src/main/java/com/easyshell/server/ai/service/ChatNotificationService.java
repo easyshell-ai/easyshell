@@ -20,11 +20,15 @@ public class ChatNotificationService {
 
     private final JdbcTemplate jdbc;
     private final SensitiveDataFilter filter;
+    private io.micrometer.core.instrument.MeterRegistry metrics;
 
     public ChatNotificationService(JdbcTemplate jdbc, SensitiveDataFilter filter) {
         this.jdbc = jdbc;
         this.filter = filter;
     }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMetrics(io.micrometer.core.instrument.MeterRegistry metrics) { this.metrics = metrics; }
 
     public record NotificationView(String id, String sessionId, String groupSessionId, String runId,
                                    String requestId, String kind, String title, String body, String state,
@@ -73,7 +77,9 @@ public class ChatNotificationService {
         try {
             jdbc.update("UPDATE ai_chat_notification SET state='READ', read_at=NOW(6) "
                     + "WHERE request_id=? AND state='UNREAD'", requestId);
-        } catch (RuntimeException ignored) { }
+        } catch (RuntimeException failure) {
+            reportFailure("chat-notification-resolve", failure);
+        }
     }
 
     public List<NotificationView> list(Long userId, String excludeSessionId, int limit) {
@@ -140,7 +146,19 @@ public class ChatNotificationService {
         } catch (DuplicateKeyException duplicate) {
             // Same event or same storm bucket; the existing unread fact is authoritative.
         } catch (RuntimeException unavailable) {
-            log.warn("AI_CHAT_NOTIFICATION_WRITE_FAILED kind={}", kind);
+            log.warn("AI_CHAT_NOTIFICATION_WRITE_FAILED kind={} exceptionClass={}",
+                    kind, unavailable.getClass().getSimpleName());
+            if (metrics != null) {
+                metrics.counter("easyshell.ai.notification.failures", "stage", "write").increment();
+            }
+        }
+    }
+
+    private void reportFailure(String stage, RuntimeException failure) {
+        log.warn("AI_CHAT_NOTIFICATION_FAILED stage={} exceptionClass={}", stage,
+                failure.getClass().getSimpleName());
+        if (metrics != null) {
+            metrics.counter("easyshell.ai.notification.failures", "stage", stage).increment();
         }
     }
 

@@ -23,7 +23,11 @@ class ChatNotificationServiceTest {
         db.support.ChatNotificationSchema.DDL.forEach(jdbc::execute);
         notifications = new ChatNotificationService(jdbc, new SensitiveDataFilter());
         jdbc.update("INSERT INTO ai_chat_session VALUES('root',1,'Root',NULL),('child',1,'Child','root')");
+        notifications.setMetrics(metrics);
     }
+
+    private final io.micrometer.core.instrument.simple.SimpleMeterRegistry metrics =
+            new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
 
     @Test void unreadIsPersistentAndCanBeMarkedRead() {
         notifications.runFinished("root", "run-1", "COMPLETED");
@@ -57,5 +61,14 @@ class ChatNotificationServiceTest {
         assertThat(notifications.list(1L, null, 20).get(0).requestState()).isEqualTo("PENDING");
         notifications.resolveRequest("q1");
         assertThat(notifications.unread(1L, null)).isZero();
+    }
+
+    @Test void resolveFailureIsCountedAndDoesNotEscape() {
+        jdbc.execute("DROP TABLE ai_chat_notification");
+
+        notifications.resolveRequest("q1");
+
+        assertThat(metrics.counter("easyshell.ai.notification.failures", "stage", "chat-notification-resolve").count())
+                .isEqualTo(1.0);
     }
 }

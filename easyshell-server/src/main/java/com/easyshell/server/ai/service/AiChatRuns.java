@@ -7,6 +7,9 @@ import com.easyshell.server.ai.service.stream.ChatRunStore;
 import com.easyshell.server.common.exception.BusinessException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
@@ -20,6 +23,7 @@ import java.util.function.Supplier;
 /** Persistent recovery facts. No execution is ever reconstructed from a read request. */
 @Component
 public class AiChatRuns {
+    private static final Logger log = LoggerFactory.getLogger(AiChatRuns.class);
     private static final int MAX_RUNS = 256;
     private static final int MAX_EVENTS = 512;
     private static final int MAX_BYTES = 2 * 1024 * 1024;
@@ -30,12 +34,16 @@ public class AiChatRuns {
     private final com.easyshell.server.ai.security.SensitiveDataFilter filter = new com.easyshell.server.ai.security.SensitiveDataFilter();
     private ChatNotificationService notifications;
     private ChatRunStatsService stats;
+    private MeterRegistry metrics;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setNotifications(ChatNotificationService notifications) { this.notifications = notifications; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setStats(ChatRunStatsService stats) { this.stats = stats; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMetrics(MeterRegistry metrics) { this.metrics = metrics; }
 
     /** Compatibility for isolated legacy unit tests only; Spring must use the required store constructor. */
     public AiChatRuns() { this.store = null; }
@@ -400,7 +408,7 @@ public class AiChatRuns {
             persistSafely();
             if (notifications != null) {
                 try { notifications.runFinished(sessionId, id, status); }
-                catch (RuntimeException ignored) { }
+                catch (RuntimeException failure) { reportFailure("chat-run-notification", id, failure); }
             }
             if (stats != null) {
                 try {
@@ -409,7 +417,7 @@ public class AiChatRuns {
                     Long modelTimeMs = execution == null ? null : execution.modelTimeMs();
                     stats.record(id, sessionId, status, startedAtMs, finishedAtMs, firstTokenMs,
                             modelTimeMs, toolTimeMs, steps);
-                } catch (RuntimeException ignored) { }
+                } catch (RuntimeException failure) { reportFailure("chat-run-stats", id, failure); }
             }
         }
 
@@ -423,6 +431,14 @@ public class AiChatRuns {
             this.error = filter.filter(sourceFailure.getMessage());
             dirty = true;
             persistSafely();
+        }
+
+        private void reportFailure(String stage, String runId, Throwable failure) {
+            log.warn("AI run side effect failed: stage={} run={} exceptionClass={}",
+                    stage, runId, failure.getClass().getSimpleName());
+            if (metrics != null) {
+                metrics.counter("easyshell.ai.run.side-effect.failures", "stage", stage).increment();
+            }
         }
 
         synchronized Snapshot snapshot() {
@@ -453,6 +469,7 @@ public class AiChatRuns {
         }
 
         void storageFailed(Throwable error) {
+            reportFailure("chat-run-persist", id, error);
             Disposable subscription;
             synchronized (this) {
                 failure = new BusinessException(503, "Chat recovery storage unavailable");

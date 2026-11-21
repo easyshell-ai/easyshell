@@ -185,6 +185,37 @@ class AiChatRunsTest {
         assertThat(runs.snapshot(snapshot.runId()).finalized()).isTrue();
     }
 
+    @Test void sideEffectFailuresAreCountedWithoutChangingOutcome() {
+        var runs = new AiChatRuns();
+        var metrics = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        runs.setMetrics(metrics);
+        var notifications = org.mockito.Mockito.mock(ChatNotificationService.class);
+        var stats = org.mockito.Mockito.mock(ChatRunStatsService.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("notification down"))
+                .when(notifications).runFinished(org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.doThrow(new IllegalStateException("stats down")).when(stats)
+                .record(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong(),
+                        org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong(),
+                        org.mockito.ArgumentMatchers.anyInt());
+        runs.setNotifications(notifications);
+        runs.setStats(stats);
+        var finalized = new CompletableFuture<Void>();
+        var snapshot = runs.start("session", Flux.empty(), finalized, () -> null);
+
+        finalized.complete(null);
+
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+            assertThat(runs.snapshot(snapshot.runId()).status()).isEqualTo("COMPLETED");
+            assertThat(metrics.counter("easyshell.ai.run.side-effect.failures",
+                    "stage", "chat-run-notification").count()).isEqualTo(1.0);
+            assertThat(metrics.counter("easyshell.ai.run.side-effect.failures",
+                    "stage", "chat-run-stats").count()).isEqualTo(1.0);
+        });
+    }
+
     @Test void oversizedEventForcesGapWithoutKeepingPayload() throws Exception {
         var runs = new AiChatRuns();
         var done = new CompletableFuture<Void>();

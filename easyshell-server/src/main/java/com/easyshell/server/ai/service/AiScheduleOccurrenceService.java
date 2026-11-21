@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -13,11 +15,16 @@ import java.util.UUID;
 /** Cross-instance occurrence claims. A claimed slot is never re-dispatched as a new occurrence. */
 @Service
 public class AiScheduleOccurrenceService {
+    private static final Logger log = LoggerFactory.getLogger(AiScheduleOccurrenceService.class);
     private static final int SLOT_SECONDS = 5;
 
     private final JdbcTemplate jdbc;
+    private io.micrometer.core.instrument.MeterRegistry metrics;
 
     public AiScheduleOccurrenceService(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMetrics(io.micrometer.core.instrument.MeterRegistry metrics) { this.metrics = metrics; }
 
     public record Occurrence(String id, long scheduledTaskId, String slotKey, String state,
                              Long reportId, String taskId, String error, String createdAt,
@@ -55,7 +62,8 @@ public class AiScheduleOccurrenceService {
         String state = "SUCCESS".equals(terminal) || "COMPLETED".equals(terminal) ? "COMPLETED"
                 : "FAILED".equals(terminal) ? "FAILED" : "UNKNOWN";
         try { jdbc.update("UPDATE ai_schedule_occurrence SET state=?,updated_at=? WHERE id=?",
-                state, LocalDateTime.now(ZoneOffset.UTC), id); } catch (RuntimeException ignored) { }
+                state, LocalDateTime.now(ZoneOffset.UTC), id); }
+        catch (RuntimeException failure) { reportFailure("complete", id, failure); }
     }
 
     public List<Occurrence> list(long scheduledTaskId, int limit) {
@@ -77,7 +85,15 @@ public class AiScheduleOccurrenceService {
                             + "WHERE id=? AND state='CLAIMED'",
                     state, reportId, taskId, error == null ? null : error.substring(0, Math.min(500, error.length())),
                     LocalDateTime.now(ZoneOffset.UTC), id);
-        } catch (RuntimeException ignored) { }
+        } catch (RuntimeException failure) { reportFailure("update", id, failure); }
+    }
+
+    private void reportFailure(String stage, String occurrenceId, RuntimeException failure) {
+        log.warn("AI_SCHEDULE_OCCURRENCE_UPDATE_FAILED stage={} occurrence={} exceptionClass={}",
+                stage, occurrenceId, failure.getClass().getSimpleName());
+        if (metrics != null) {
+            metrics.counter("easyshell.ai.schedule.occurrence.failures", "stage", stage).increment();
+        }
     }
 
     private static String safeZone(String value) {

@@ -18,7 +18,11 @@ class AiScheduleOccurrenceServiceTest {
         jdbc.execute("CREATE TABLE ai_scheduled_task(id bigint primary key)");
         db.support.ScheduleOccurrenceSchema.DDL.forEach(jdbc::execute);
         occurrences = new AiScheduleOccurrenceService(jdbc);
+        occurrences.setMetrics(metrics);
     }
+
+    private final io.micrometer.core.instrument.simple.SimpleMeterRegistry metrics =
+            new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
 
     @Test void aManualClaimIsAlwaysUniqueAndRecordsSentFacts() {
         String first = occurrences.claim(7L, "Asia/Shanghai", true);
@@ -39,5 +43,25 @@ class AiScheduleOccurrenceServiceTest {
         assertThat(second).isNull();
         occurrences.failed(first, "boom");
         assertThat(occurrences.list(8L, 20).get(0).state()).isEqualTo("FAILED");
+    }
+
+    @Test void updateFailuresAreLoggedAndCounted() {
+        var source = new DriverManagerDataSource("jdbc:h2:mem:occurrence-broken-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        var jdbc = new JdbcTemplate(source);
+        jdbc.execute("CREATE TABLE ai_scheduled_task(id bigint primary key)");
+        db.support.ScheduleOccurrenceSchema.DDL.forEach(jdbc::execute);
+        var service = new AiScheduleOccurrenceService(jdbc);
+        service.setMetrics(metrics);
+        String id = service.claim(9L, "UTC", true);
+        jdbc.execute("DROP TABLE ai_schedule_occurrence");
+
+        service.failed(id, "boom");
+        service.complete(id, "SUCCESS");
+
+        assertThat(metrics.counter("easyshell.ai.schedule.occurrence.failures", "stage", "update").count())
+                .isEqualTo(1.0);
+        assertThat(metrics.counter("easyshell.ai.schedule.occurrence.failures", "stage", "complete").count())
+                .isEqualTo(1.0);
     }
 }
