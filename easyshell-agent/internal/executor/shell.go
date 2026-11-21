@@ -31,10 +31,44 @@ const LineTruncatedMarker = "[AGENT] output line exceeded 1 MiB; line discarded"
 
 type LogCallback func(line string)
 
-type Executor struct{}
+type Executor struct {
+	mu      sync.Mutex
+	running map[*exec.Cmd]struct{}
+}
 
 func New() *Executor {
-	return &Executor{}
+	return &Executor{running: make(map[*exec.Cmd]struct{})}
+}
+
+func (e *Executor) track(cmd *exec.Cmd) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.running == nil {
+		e.running = make(map[*exec.Cmd]struct{})
+	}
+	e.running[cmd] = struct{}{}
+}
+
+func (e *Executor) untrack(cmd *exec.Cmd) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.running, cmd)
+}
+
+// KillAll terminates every script's process group. Shutdown calls it only
+// after cancellation has had its grace period; normal job cancellation already
+// kills the group through configureProcess. It returns how many groups were
+// signalled.
+func (e *Executor) KillAll() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	killed := 0
+	for cmd := range e.running {
+		if killProcessGroup(cmd) == nil {
+			killed++
+		}
+	}
+	return killed
 }
 
 // streamLines forwards newline-delimited output without Scanner's 1 MiB token
@@ -125,6 +159,8 @@ func (e *Executor) ExecuteWithCallback(ctx context.Context, script string, onLog
 		_ = stderrW.Close()
 		return -1, err
 	}
+	e.track(cmd)
+	defer e.untrack(cmd)
 	// The child owns the write ends now. Keeping ours open would hide EOF.
 	_ = stdoutW.Close()
 	_ = stderrW.Close()

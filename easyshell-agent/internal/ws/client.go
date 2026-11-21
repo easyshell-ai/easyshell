@@ -47,6 +47,9 @@ type Client struct {
 	downloads   chan struct{}
 	writeCh     chan outbound
 	writerDone  chan struct{}
+	jobsMu      sync.Mutex
+	jobsWG      sync.WaitGroup
+	stopping    bool
 }
 
 type outbound struct {
@@ -86,6 +89,36 @@ func NewClient(serverURL string, agentID string, httpClient *client.HTTPClient, 
 		fileHandler: fileHandler,
 		jobs:        make(chan struct{}, maxConcurrentJobs),
 		downloads:   make(chan struct{}, 2),
+	}
+}
+
+func (c *Client) beginJob() bool {
+	c.jobsMu.Lock()
+	defer c.jobsMu.Unlock()
+	if c.stopping {
+		return false
+	}
+	c.jobsWG.Add(1)
+	return true
+}
+
+// Wait stops accepting new jobs and waits for running jobs, including their
+// terminal result report. It returns false when ctx ends first; callers must
+// then kill the task process groups and give reporting one last short window.
+func (c *Client) Wait(ctx context.Context) bool {
+	c.jobsMu.Lock()
+	c.stopping = true
+	c.jobsMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		c.jobsWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -257,8 +290,23 @@ func (c *Client) handleMessage(ctx context.Context, data []byte) {
 		}
 		select {
 		case c.jobs <- struct{}{}:
+			if !c.beginJob() {
+				<-c.jobs
+				slog.Warn("agent is shutting down, rejecting job", "job_id", execMsg.JobID)
+				c.reportResult(ctx, ResultMessage{
+					Type:     "result",
+					JobID:    execMsg.JobID,
+					Status:   3,
+					ExitCode: -1,
+					Output:   "agent is shutting down",
+				})
+				return
+			}
 			go func() {
-				defer func() { <-c.jobs }()
+				defer func() {
+					<-c.jobs
+					c.jobsWG.Done()
+				}()
 				c.executeJob(ctx, execMsg)
 			}()
 		default:

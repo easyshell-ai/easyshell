@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -44,6 +45,12 @@ func main() {
 
 	setupLogger(cfg.Log.Level)
 	warnIfWorldReadableConfig(*configPath)
+
+	// The registration phase must be interruptible too: a SIGTERM while bound
+	// enrollment is waiting for the server should stop promptly instead of
+	// leaving the process until the next network timeout.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	if warning := cfg.WarnAboutFileRoot(); warning != "" {
 		slog.Warn("file server configuration warning", "detail", warning)
@@ -96,7 +103,7 @@ func main() {
 			httpClient, err = client.NewBoundWithIdentityOrigin(cfg.Server.URL, cfg.Agent.IdentityServerURL, cfg.Agent.IdentityDir, agentID, cfg.Agent.Generation)
 		}
 		if err == nil {
-			err = httpClient.StartBound(context.Background(), cfg.Agent.EnrollmentFile, regReq)
+			err = httpClient.StartBound(ctx, cfg.Agent.EnrollmentFile, regReq)
 		}
 	} else {
 		err = httpClient.Register(regReq)
@@ -106,11 +113,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	hbService := heartbeat.NewService(httpClient, agentID, cfg.Heartbeat.Interval)
-	go hbService.Start(ctx)
 
 	exec := executor.New()
 
@@ -129,19 +132,57 @@ func main() {
 	fileHandler.CleanupStaleTempFiles()
 	fileHandler.StartUploadReaper(ctx)
 
-	wsClient := ws.NewClient(cfg.Server.URL, agentID, httpClient, exec, fileHandler)
-	go wsClient.Start(ctx)
+	var background sync.WaitGroup
+	background.Add(3)
 
-	go pollConfig(ctx, httpClient, agentID, hbService)
+	wsClient := ws.NewClient(cfg.Server.URL, agentID, httpClient, exec, fileHandler)
+	go func() {
+		defer background.Done()
+		wsClient.Start(ctx)
+	}()
+	go func() {
+		defer background.Done()
+		hbService.Start(ctx)
+	}()
+	go func() {
+		defer background.Done()
+		pollConfig(ctx, httpClient, agentID, hbService)
+	}()
 
 	slog.Info("easyshell-agent is running", "agent_id", agentID)
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-ctx.Done()
+	slog.Info("received signal, shutting down")
+	stop() // cancel the context and restore default signal handling
 
-	sig := <-sigCh
-	slog.Info("received signal, shutting down", "signal", sig)
-	cancel()
+	// AGT-11: running jobs hold the task's process group. Cancellation kills
+	// the group through AGT-01 and executeJob reports the failure; give that
+	// report time to reach the server, but never turn shutdown into a hang.
+	shutdownDeadline := time.Now().Add(30 * time.Second)
+	jobsCtx, cancelJobs := context.WithDeadline(context.Background(), shutdownDeadline.Add(-5*time.Second))
+	jobsStopped := wsClient.Wait(jobsCtx)
+	cancelJobs()
+	if !jobsStopped {
+		slog.Warn("running tasks did not stop before the shutdown grace period; killing task process groups")
+		slog.Warn("task process groups killed during shutdown", "count", exec.KillAll())
+		finalCtx, cancelFinal := context.WithDeadline(context.Background(), shutdownDeadline)
+		jobsStopped = wsClient.Wait(finalCtx)
+		cancelFinal()
+	}
+
+	backgroundDone := make(chan struct{})
+	go func() {
+		background.Wait()
+		close(backgroundDone)
+	}()
+	select {
+	case <-backgroundDone:
+	case <-time.After(time.Until(shutdownDeadline)):
+		slog.Warn("background services did not stop before the shutdown deadline")
+	}
+	if !jobsStopped {
+		slog.Error("running task termination could not be confirmed before shutdown")
+	}
 
 	slog.Info("easyshell-agent stopped")
 }
