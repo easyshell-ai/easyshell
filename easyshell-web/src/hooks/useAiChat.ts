@@ -60,20 +60,22 @@ const deletedSessions = new Set<string>();
 const deleteSubscribers = new Set<(sessionId: string) => void>();
 const streamSubscribers = new WeakMap<ActiveStreamState, Set<() => void>>();
 const scheduledStreams = new Set<ActiveStreamState>();
-let streamFrameScheduled = false;
+let streamFlushScheduled = false;
 function flushStreams() {
-  streamFrameScheduled = false;
+  streamFlushScheduled = false;
   const pending = [...scheduledStreams];
   scheduledStreams.clear();
   for (const stream of pending) streamSubscribers.get(stream)?.forEach(listener => listener());
 }
 function notifyStream(stream: ActiveStreamState) {
   scheduledStreams.add(stream);
-  if (streamFrameScheduled) return;
-  streamFrameScheduled = true;
+  if (streamFlushScheduled) return;
+  streamFlushScheduled = true;
   if (import.meta.env.MODE === 'test') { flushStreams(); return; }
-  if (typeof document !== 'undefined' && document.hidden) setTimeout(flushStreams, 250);
-  else requestAnimationFrame(flushStreams);
+  // Re-parsing a growing Markdown tail on every animation frame makes long answers
+  // stutter. 20fps keeps the text visibly streaming while letting each render finish.
+  const delay = typeof document !== 'undefined' && document.hidden ? 250 : 50;
+  setTimeout(flushStreams, delay);
 }
 function notifyStreamNow(stream: ActiveStreamState) {
   scheduledStreams.delete(stream);
