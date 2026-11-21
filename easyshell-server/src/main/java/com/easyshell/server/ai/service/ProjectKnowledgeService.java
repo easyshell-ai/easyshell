@@ -4,6 +4,7 @@ import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.common.exception.BusinessException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -18,6 +19,7 @@ import java.time.ZoneOffset;
 import java.util.*;
 
 /** Project notes/plans/todos and per-session pins; text is reference, never a tool grant. */
+@Slf4j
 @Service
 public class ProjectKnowledgeService {
     private static final int MAX_TITLE = 200;
@@ -450,19 +452,27 @@ public class ProjectKnowledgeService {
     }
 
     private String encode(List<String> values) {
-        try { return json.writeValueAsString(values); }
-        catch (Exception impossible) { return "[]"; }
+        try {
+            return json.writeValueAsString(values);
+        } catch (Exception impossible) {
+            throw new IllegalStateException("Unable to encode project knowledge dependencies", impossible);
+        }
     }
 
     private List<String> parseDependencies(String value) {
         if (value == null || value.isBlank()) return new ArrayList<>();
         try {
             JsonNode node = json.readTree(value);
+            if (!node.isArray()) throw new IllegalArgumentException("Dependencies must be a JSON array");
             List<String> result = new ArrayList<>();
-            if (node.isArray()) node.forEach(item -> { if (item.isTextual()) result.add(item.asText()); });
+            for (JsonNode item : node) {
+                if (!item.isTextual()) throw new IllegalArgumentException("Dependency ids must be strings");
+                result.add(item.asText());
+            }
             return result;
-        } catch (Exception ignored) {
-            return new ArrayList<>();
+        } catch (Exception corrupted) {
+            log.error("Project knowledge dependency data is corrupted", corrupted);
+            throw new BusinessException(500, "Project knowledge dependency data is corrupted");
         }
     }
 

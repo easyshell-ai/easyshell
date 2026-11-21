@@ -61,6 +61,23 @@ class ProjectKnowledgeServiceTest {
                 .extracting("code").isEqualTo(409);
     }
 
+    @Test void corruptedDependencyDataFailsWith500AndNoWrite() {
+        var todo = knowledge.create(new ProjectKnowledgeService.CreateRequest(7L, "TODO", "Original", null,
+                null, List.of(), null, null), 1L);
+        jdbc.update("UPDATE ai_project_knowledge SET depends_on_json='{broken' WHERE id=?", todo.id());
+
+        assertThatThrownBy(() -> knowledge.update(todo.id(), new ProjectKnowledgeService.UpdateRequest(
+                "Changed", "Changed body", true, null, null, null, todo.version()), 1L))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(500));
+
+        assertThat(jdbc.queryForObject("SELECT title FROM ai_project_knowledge WHERE id=?", String.class, todo.id()))
+                .isEqualTo("Original");
+        assertThat(jdbc.queryForObject("SELECT depends_on_json FROM ai_project_knowledge WHERE id=?", String.class,
+                todo.id())).isEqualTo("{broken");
+        assertThat(jdbc.queryForObject("SELECT version FROM ai_project_knowledge WHERE id=?", Long.class, todo.id()))
+                .isEqualTo(todo.version());
+    }
+
     @Test void crossPlanDependenciesAndCyclesAreRejected() {
         var planA = knowledge.create(new ProjectKnowledgeService.CreateRequest(7L, "PLAN", "A", null,
                 null, null, null, null), 1L);
