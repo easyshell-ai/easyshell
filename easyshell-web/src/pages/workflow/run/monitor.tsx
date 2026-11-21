@@ -443,7 +443,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
               </Descriptions>
             </Card>
             <Card size="small" title={t('workflow.run.logs')}>
-              <RunLogPanel runId={run.id} active={!TERMINAL.includes(run.status)} />
+              <RunLogPanel key={run.id} runId={run.id} active={!TERMINAL.includes(run.status)} />
             </Card>
           </Space>
         </Col>

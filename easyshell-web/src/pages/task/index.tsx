@@ -13,7 +13,7 @@ import { getRecentWorkflowRuns } from '../../api/taskHistory';
 import { TriggerModal } from '../workflow/editor/modals';
 import type { WorkflowDefinition, WorkflowSummary, WorkflowRunControlSummary } from '../workflow/types';
 import { getTaskList, getTaskDetail } from '../../api/task';
-import { getToken } from '../../api/request';
+import { useReconnectingWebSocket } from '../../hooks/useReconnectingWebSocket';
 import { buildTaskLogWsUrl } from '../../utils/ws';
 import { formatTaskLogLines } from '../../utils/taskLog';
 import type { Task, TaskDetail, Job } from '../../types';
@@ -59,11 +59,30 @@ const TaskPage: React.FC = () => {
   const [taskDetail, setTaskDetail] = useState<TaskDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
-  const [wsStatus, setWsStatus] = useState<'idle' | 'connected' | 'disconnected'>('idle');
+  const [wsTaskId, setWsTaskId] = useState<string | null>(null);
   const [hasRealLogs, setHasRealLogs] = useState(false);
-  const wsRef = useRef<WebSocket | null>(null);
   const logContainerRef = useRef<HTMLDivElement>(null);
   const detailTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const wsStatus = useReconnectingWebSocket(
+    (ticket) => buildTaskLogWsUrl(wsTaskId || '', ticket, window.location),
+    {
+      enabled: drawerOpen && !!wsTaskId,
+      connectKey: wsTaskId,
+      onMessage: (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          const lines = formatTaskLogLines(data.jobId, data.log);
+          setHasRealLogs(true);
+          setLogs((prev) => [...prev, ...lines].slice(-MAX_TASK_LOG_LINES));
+        } catch {
+          setHasRealLogs(true);
+          setLogs((prev) => [...prev, event.data].slice(-MAX_TASK_LOG_LINES));
+        }
+      },
+    },
+  ).status;
+  // 'reconnecting' is shown as disconnected until the next socket opens.
+  const wsDisplayStatus = wsStatus === 'connected' ? 'connected' : wsStatus === 'idle' ? 'idle' : 'disconnected';
 
   const refreshTaskDetail = useCallback((taskId: string) => {
     const request = detailRequestRef.current;
@@ -116,10 +135,6 @@ const TaskPage: React.FC = () => {
       ++detailRequestRef.current;
       ++workflowRequestRef.current;
       ++taskListRequestRef.current;
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
-      }
       if (detailTimerRef.current) {
         clearInterval(detailTimerRef.current);
         detailTimerRef.current = null;
@@ -127,52 +142,21 @@ const TaskPage: React.FC = () => {
     };
   }, []);
 
-  const connectWebSocket = (taskId: string) => {
-    if (wsRef.current) wsRef.current.close();
-    setLogs([]);
-    setHasRealLogs(false);
-    setWsStatus('idle');
-
-    // Browsers cannot set headers on the WebSocket API, so the access token travels in the
-    // query string; the server validates it during the handshake (see utils/ws.ts).
-    const wsUrl = buildTaskLogWsUrl(taskId, getToken(), window.location);
-    const ws = new WebSocket(wsUrl);
-
-    ws.onopen = () => { if (wsRef.current === ws) setWsStatus('connected'); };
-    ws.onmessage = (event) => {
-      if (wsRef.current !== ws) return;
-      try {
-        const data = JSON.parse(event.data);
-        const lines = formatTaskLogLines(data.jobId, data.log);
-        setHasRealLogs(true);
-        setLogs((prev) => [...prev, ...lines].slice(-MAX_TASK_LOG_LINES));
-      } catch {
-        setHasRealLogs(true);
-        setLogs((prev) => [...prev, event.data].slice(-MAX_TASK_LOG_LINES));
-      }
-    };
-    ws.onclose = () => { if (wsRef.current === ws) setWsStatus('disconnected'); };
-    ws.onerror = () => { if (wsRef.current === ws) setWsStatus('disconnected'); };
-
-    wsRef.current = ws;
-  };
-
   const handleViewDetail = useCallback((taskId: string) => {
     const requestId = ++detailRequestRef.current;
     setDrawerOpen(true);
     setDetailLoading(true);
     setTaskDetail(null);
-    if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
+    setWsTaskId(null);
     if (detailTimerRef.current) { clearInterval(detailTimerRef.current); detailTimerRef.current = null; }
     setLogs([]);
     setHasRealLogs(false);
-    setWsStatus('idle');
     getTaskDetail(taskId)
       .then((res) => {
         if (requestId !== detailRequestRef.current) return;
         if (res.code === 200 && res.data?.task?.id === taskId) {
           setTaskDetail(res.data);
-          connectWebSocket(taskId);
+          setWsTaskId(taskId);
           detailTimerRef.current = setInterval(() => refreshTaskDetail(taskId), 2000);
         } else {
           message.error(res.code === 403 ? t('workflow.error.403') : t('task.detailLoadFailed'));
@@ -180,8 +164,6 @@ const TaskPage: React.FC = () => {
       })
       .catch(() => { if (requestId === detailRequestRef.current) message.error(t('task.detailLoadFailed')); })
       .finally(() => { if (requestId === detailRequestRef.current) setDetailLoading(false); });
-  // connectWebSocket uses stable setters and refs only.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshTaskDetail, t]);
 
   useEffect(() => {
@@ -195,11 +177,7 @@ const TaskPage: React.FC = () => {
     setTaskDetail(null);
     setLogs([]);
     setHasRealLogs(false);
-    setWsStatus('idle');
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
+    setWsTaskId(null);
     if (detailTimerRef.current) {
       clearInterval(detailTimerRef.current);
       detailTimerRef.current = null;
@@ -501,7 +479,7 @@ const TaskPage: React.FC = () => {
                 // Otherwise fall back to job outputs from the API
                 const displayLogs: string[] = [];
 
-                if (wsStatus === 'connected') {
+                if (wsDisplayStatus === 'connected') {
                   displayLogs.push(`[${t('task.system')}] ${t('task.logConnected')}`);
                 }
 
@@ -511,7 +489,7 @@ const TaskPage: React.FC = () => {
                   displayLogs.push(...jobOutputs);
                 }
 
-                if (wsStatus === 'disconnected') {
+                if (wsDisplayStatus === 'disconnected') {
                   displayLogs.push(`[${t('task.system')}] ${t('task.logDisconnected')}`);
                 }
 

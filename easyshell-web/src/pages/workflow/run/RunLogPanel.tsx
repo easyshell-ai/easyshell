@@ -1,13 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { getToken } from '../../../api/request';
+import { useReconnectingWebSocket } from '../../../hooks/useReconnectingWebSocket';
 import { buildWorkflowRunWsUrl } from '../../../utils/ws';
 import { parseAnsi } from './ansi';
 import '../workflow.css';
 
 /**
- * 运行实时日志（§6.4：/ws/workflow/run/{runId}，token 走 query——浏览器没法给 WS 设 header，
+ * 运行实时日志（§6.4：/ws/workflow/run/{runId}，一次性 ticket 走 query——浏览器没法给 WS 设 header，
  * 与 pages/task/index.tsx 修好后的范式一致；script-exec 的节点日志另走 /ws/task/log/{taskId}）。
  *
  * S6：ANSI 解析产 React 元素（parseAnsi → <span style>），全仓 0 处 dangerouslySetInnerHTML。
@@ -29,48 +29,29 @@ interface LogEntry {
 const RunLogPanel: React.FC<RunLogPanelProps> = ({ runId, active }) => {
   const { t } = useTranslation();
   const [lines, setLines] = useState<LogEntry[]>([]);
-  const [status, setStatus] = useState<'idle' | 'connected' | 'disconnected'>('idle');
-  const wsRef = useRef<WebSocket | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const seqRef = useRef(0);
 
-  const connect = useCallback(() => {
-    if (wsRef.current) wsRef.current.close();
-    setLines([]);
-    setStatus('idle');
-    const ws = new WebSocket(buildWorkflowRunWsUrl(runId, getToken(), window.location));
-    ws.onopen = () => setStatus('connected');
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data) as { type?: string; nodeKey?: string; message?: string };
-        const prefix = data.nodeKey ? `[${data.nodeKey}] ` : '';
-        const text = `${prefix}${data.type || 'EVENT'}${data.message ? `: ${data.message}` : ''}`;
-        seqRef.current += 1;
-        setLines((prev) => [...prev, { id: seqRef.current, text }].slice(-MAX_LINES));
-      } catch {
-        seqRef.current += 1;
-        setLines((prev) => [...prev, { id: seqRef.current, text: String(event.data) }].slice(-MAX_LINES));
-      }
-    };
-    ws.onclose = () => setStatus('disconnected');
-    ws.onerror = () => setStatus('disconnected');
-    wsRef.current = ws;
-  }, [runId]);
-
-  useEffect(() => {
-    if (!active) {
-      // 终态运行不再建连：服务端会立即关闭，浏览器控制台留下无意义的 WS 错误。
-      wsRef.current?.close();
-      wsRef.current = null;
-      setStatus('idle');
-      return;
-    }
-    connect();
-    return () => {
-      wsRef.current?.close();
-      wsRef.current = null;
-    };
-  }, [connect, active]);
+  const wsStatus = useReconnectingWebSocket(
+    (ticket) => buildWorkflowRunWsUrl(runId, ticket, window.location),
+    {
+      enabled: active,
+      connectKey: runId,
+      onMessage: (event) => {
+        try {
+          const data = JSON.parse(event.data) as { type?: string; nodeKey?: string; message?: string };
+          const prefix = data.nodeKey ? `[${data.nodeKey}] ` : '';
+          const text = `${prefix}${data.type || 'EVENT'}${data.message ? `: ${data.message}` : ''}`;
+          seqRef.current += 1;
+          setLines((prev) => [...prev, { id: seqRef.current, text }].slice(-MAX_LINES));
+        } catch {
+          seqRef.current += 1;
+          setLines((prev) => [...prev, { id: seqRef.current, text: String(event.data) }].slice(-MAX_LINES));
+        }
+      },
+    },
+  ).status;
+  const status = !active ? 'idle' : wsStatus === 'connected' ? 'connected' : wsStatus === 'idle' ? 'idle' : 'disconnected';
 
   useEffect(() => {
     if (containerRef.current) containerRef.current.scrollTop = containerRef.current.scrollHeight;
