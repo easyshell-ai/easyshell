@@ -662,8 +662,9 @@ class Release112MigrationMySqlTest {
         private Target inspectReadOnly(Connection connection) throws SQLException {
             DatabaseMetaData metadata = connection.getMetaData();
             require("MySQL".equals(metadata.getDatabaseProductName())
-                            && metadata.getDatabaseMajorVersion() == 8 && metadata.getDatabaseMinorVersion() == 0,
-                    "The proof server must be MySQL 8.0");
+                            && metadata.getDatabaseMajorVersion() == 8
+                            && (metadata.getDatabaseMinorVersion() == 0 || metadata.getDatabaseMinorVersion() == 4),
+                    "The proof server must be MySQL 8.0 or 8.4");
             String currentUser;
             String uuid;
             try (Statement statement = connection.createStatement();
@@ -675,7 +676,7 @@ class Release112MigrationMySqlTest {
                 currentUser = result.getString(4);
                 uuid = result.getString(5);
                 require(DATABASE.equals(database), "The selected database is not the proof database");
-                require(version != null && version.matches("8\\.0\\.[0-9]+.*"), "The server is not MySQL 8.0");
+                require(version != null && version.matches("8\\.(0|4)\\.[0-9]+.*"), "The server is not MySQL 8.0 or 8.4");
                 require(USERNAME.equals(accountName(loginUser)) && USERNAME.equals(accountName(currentUser)),
                         "The authenticated MySQL account must be proof");
                 require(uuid != null && !uuid.isBlank(), "MySQL server UUID is unavailable");
