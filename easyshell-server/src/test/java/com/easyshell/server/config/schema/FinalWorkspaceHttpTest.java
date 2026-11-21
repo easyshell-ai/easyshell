@@ -176,6 +176,10 @@ class FinalWorkspaceHttpTest {
         assertThat(events.getHeaders().getFirst("X-Accel-Buffering")).isEqualTo("no");
         assertThat(events.getHeaders().getCacheControl()).contains("no-cache");
         assertThat(events.getBody()).contains("id:1","data:","retained SSE proof");
+        // The SSE data must be a raw JSON object. Serializing a String payload makes the
+        // browser receive a JSON string, so every incremental event is silently ignored.
+        assertThat(events.getBody()).contains("data:{\"type\":\"CONTENT\"");
+        assertThat(events.getBody()).doesNotContain("data:\"{\\\"type\\\"");
         eventHeaders.set("Last-Event-ID","1");
         var drained=sse(run,eventHeaders);
         assertThat(drained.getStatusCode()).as("drained SSE response: %s",drained.getBody()).isEqualTo(HttpStatus.OK);

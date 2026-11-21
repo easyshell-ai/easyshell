@@ -138,7 +138,7 @@ public class AiChatController {
     }
 
     @GetMapping(value = "/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<Flux<ServerSentEvent<String>>> runEvents(
+    public ResponseEntity<Flux<ServerSentEvent<com.fasterxml.jackson.databind.JsonNode>>> runEvents(
             @PathVariable String runId, @RequestParam(defaultValue = "0") long after,
             @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId, Authentication auth) {
         long cursor = after;
@@ -150,21 +150,22 @@ public class AiChatController {
         // Defer cursor validation so an already-evicted cursor uses the same reset
         // contract as eviction that happens while the reader is connected.
         var events = Flux.defer(() -> aiChatService.runEvents(runId, (Long) auth.getPrincipal(), requestedCursor))
-                // Serialize with Jackson 2 while still a tree; Spring AI 2 / Boot 4 encode
-                // with Jackson 3, which treats this tree as a POJO.
-                .map(event -> ServerSentEvent.<String>builder()
-                        .id(Long.toString(event.sequence())).data(event.event().toString()).build())
+                // Keep the service-owned Jackson 2 tree. The Jackson 2 MVC converter is
+                // registered before Jackson 3, so the SSE writer emits a raw JSON object
+                // rather than re-quoting a String payload.
+                .map(event -> ServerSentEvent.<com.fasterxml.jackson.databind.JsonNode>builder()
+                        .id(Long.toString(event.sequence())).data(event.event()).build())
                 .onErrorResume(BusinessException.class, error -> {
                     if (error.getCode() != 409) return Flux.error(error);
                     var reset = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
                     reset.put("code", "EVENT_GAP");
                     reset.put("snapshotUrl", "/api/v1/ai/chat/runs/" + runId);
-                    return Flux.just(ServerSentEvent.<String>builder()
-                            .event("reset").data(reset.toString()).build());
+                    return Flux.just(ServerSentEvent.<com.fasterxml.jackson.databind.JsonNode>builder()
+                            .event("reset").data(reset).build());
                 });
         var heartbeat = events.publish(shared -> Flux.merge(shared,
                 Flux.interval(HEARTBEAT_INTERVAL).onBackpressureDrop()
-                        .map(tick -> ServerSentEvent.<String>builder()
+                        .map(tick -> ServerSentEvent.<com.fasterxml.jackson.databind.JsonNode>builder()
                                 .comment("heartbeat").build())
                         .takeUntilOther(shared.ignoreElements())));
         return ResponseEntity.ok().header("X-Accel-Buffering", "no")
