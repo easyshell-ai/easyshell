@@ -3,6 +3,7 @@ package com.easyshell.server.config;
 import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.security.UserSessionAccess;
 import com.easyshell.server.security.AgentCredentialGenerationValidator;
+import com.easyshell.server.security.WebSocketTicketStore;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.server.ServerHttpRequest;
@@ -17,11 +18,12 @@ import java.util.Map;
 
 /**
  * Authenticates every WebSocket handshake. Browsers cannot set request headers on
- * the WebSocket API, so the token is accepted from the {@code token} query parameter
- * or from the {@code Sec-WebSocket-Protocol} header ("bearer, &lt;jwt&gt;").
+ * the WebSocket API, so user channels accept a single-use {@code ticket} query parameter
+ * (see {@code POST /api/v1/ws/ticket}) and, during the transition, the {@code token}
+ * query parameter or the {@code Sec-WebSocket-Protocol} header ("bearer, &lt;jwt&gt;").
  *
  * <ul>
- *   <li>{@code /ws/terminal/*} and {@code /ws/task/log/*} require a user access token.</li>
+ *   <li>{@code /ws/terminal/*} and {@code /ws/task/log/*} require a user ticket or access token.</li>
  *   <li>{@code /ws/agent/*} requires an agent token whose subject equals the agentId in the path.</li>
  * </ul>
  */
@@ -48,6 +50,7 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
     private final JwtUtils jwtUtils;
     private final UserSessionAccess userSessions;
     private final AgentCredentialGenerationValidator generationValidator;
+    private final WebSocketTicketStore ticketStore;
     private com.easyshell.server.service.HostIdentityService hostIdentities;
 
     @org.springframework.beans.factory.annotation.Value("${easyshell.agent.legacy-token-cutoff:"
@@ -63,6 +66,13 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
     public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
                                    WebSocketHandler wsHandler, Map<String, Object> attributes) {
         String path = request.getURI().getPath();
+        String ticket = queryParameter(request, "ticket");
+        if (ticket != null) {
+            if (path != null && path.startsWith("/ws/agent/")) {
+                return reject(response, path, "agent token required");
+            }
+            return acceptTicket(ticket, response, path, attributes);
+        }
         String token = extractToken(request);
         if (token == null) {
             return reject(response, path, "missing token");
@@ -157,6 +167,36 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
         // no-op
     }
 
+    private boolean acceptTicket(String ticket, ServerHttpResponse response, String path,
+                                 Map<String, Object> attributes) {
+        WebSocketTicketStore.TicketIdentity identity;
+        try {
+            identity = ticketStore.consume(ticket).orElse(null);
+        } catch (RuntimeException unavailable) {
+            return reject(response, path, "ticket store unavailable: " + unavailable.getClass().getSimpleName());
+        }
+        if (identity == null) {
+            return reject(response, path, "invalid or expired ticket");
+        }
+        if (!identity.expiresAt().isAfter(java.time.Instant.now())) {
+            return reject(response, path, "expired ticket");
+        }
+        try {
+            var user = userSessions.requireCurrent(identity.userId(), identity.sessionGeneration());
+            if (!StringUtils.hasText(user.getUsername())) {
+                return reject(response, path, "user unavailable");
+            }
+            attributes.put(ATTR_USER_ID, identity.userId());
+            attributes.put(ATTR_USERNAME, user.getUsername());
+            attributes.put(ATTR_ROLE, "user");
+            attributes.put(ATTR_SESSION_GENERATION, identity.sessionGeneration());
+            attributes.put(ATTR_SESSION_EXPIRES_AT, identity.expiresAt());
+            return true;
+        } catch (RuntimeException rejected) {
+            return reject(response, path, "ticket rejected: " + rejected.getClass().getSimpleName());
+        }
+    }
+
     private boolean reject(ServerHttpResponse response, String path, String reason) {
         log.warn("Rejected WebSocket handshake for {}: {}", path, reason);
         response.setStatusCode(org.springframework.http.HttpStatus.UNAUTHORIZED);
@@ -167,6 +207,23 @@ public class WebSocketAuthInterceptor implements HandshakeInterceptor {
             // best effort
         }
         return false;
+    }
+
+    private String queryParameter(ServerHttpRequest request, String name) {
+        String query = request.getURI().getQuery();
+        if (query == null) {
+            return null;
+        }
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0 && name.equals(pair.substring(0, eq))) {
+                String value = pair.substring(eq + 1);
+                if (!value.isBlank()) {
+                    return java.net.URLDecoder.decode(value, StandardCharsets.UTF_8);
+                }
+            }
+        }
+        return null;
     }
 
     private String extractToken(ServerHttpRequest request) {

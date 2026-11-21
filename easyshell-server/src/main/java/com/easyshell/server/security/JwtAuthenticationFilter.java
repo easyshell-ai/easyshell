@@ -31,6 +31,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     public static final String ATTR_AGENT_ID = "AGENT_ID";
     public static final String ATTR_BOUND_AGENT_TOKEN = "BOUND_AGENT_TOKEN";
+    public static final String ATTR_SESSION_GENERATION = "AUTH_SESSION_GENERATION";
+    public static final String ATTR_SESSION_EXPIRES_AT = "AUTH_SESSION_EXPIRES_AT";
 
     private final JwtUtils jwtUtils;
     private final UserSessionAccess userSessions;
@@ -101,11 +103,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     }
                 } else if (JwtUtils.TOKEN_TYPE_ACCESS.equals(type)) {
                     Long userId = jwtUtils.getUserIdFromToken(token);
-                    var user = userSessions.requireCurrent(userId, jwtUtils.getSessionGeneration(token));
+                    Long sessionGeneration = jwtUtils.getSessionGeneration(token);
+                    var user = userSessions.requireCurrent(userId, sessionGeneration);
                     if (StringUtils.hasText(user.getUsername())) {
                         var authorities = List.of(new SimpleGrantedAuthority("ROLE_USER"));
                         var authentication = new UsernamePasswordAuthenticationToken(userId, user.getUsername(), authorities);
                         SecurityContextHolder.getContext().setAuthentication(authentication);
+                        // Ticket issuance binds to the same session identity as this access token.
+                        request.setAttribute(ATTR_SESSION_GENERATION, sessionGeneration);
+                        request.setAttribute(ATTR_SESSION_EXPIRES_AT,
+                                jwtUtils.parseToken(token).getExpiration().toInstant());
                     } else {
                         SecurityContextHolder.clearContext();
                     }

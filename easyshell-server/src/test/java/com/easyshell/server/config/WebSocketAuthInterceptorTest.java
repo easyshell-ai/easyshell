@@ -2,10 +2,14 @@ package com.easyshell.server.config;
 
 import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.security.AgentCredentialGenerationValidator;
+import com.easyshell.server.security.WebSocketTicketStore;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -13,10 +17,14 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.socket.WebSocketHandler;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -35,6 +43,8 @@ class WebSocketAuthInterceptorTest {
     private UserRepository userRepository;
     private AgentCredentialGenerationValidator generationValidator;
     private com.easyshell.server.repository.UserRefreshGenerationRepository generations;
+    private ValueOperations<String, String> redisValues;
+    private WebSocketTicketStore ticketStore;
 
     @BeforeEach
     void setUp() {
@@ -49,9 +59,16 @@ class WebSocketAuthInterceptorTest {
         when(generationValidator.permitsLegacy(org.mockito.ArgumentMatchers.any())).thenReturn(true);
         generations = mock(com.easyshell.server.repository.UserRefreshGenerationRepository.class);
         when(generations.read(7L)).thenReturn(3L);
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        redisValues = values;
+        when(redis.opsForValue()).thenReturn(values);
+        ticketStore = new WebSocketTicketStore(redis);
         interceptor = new WebSocketAuthInterceptor(jwtUtils,
                 new com.easyshell.server.security.UserSessionAccess(
-                        new com.easyshell.server.security.LiteUserAccess(userRepository), generations), generationValidator);
+                        new com.easyshell.server.security.LiteUserAccess(userRepository), generations), generationValidator,
+                ticketStore);
         var hostIdentities = mock(com.easyshell.server.service.HostIdentityService.class);
         when(hostIdentities.activeGeneration(org.mockito.ArgumentMatchers.anyString()))
                 .thenReturn(java.util.OptionalLong.of(3));
@@ -222,9 +239,75 @@ class WebSocketAuthInterceptorTest {
         assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_USER_ID)).isEqualTo(7L);
     }
 
+    @Test
+    void ticketIsConsumedOnceAndCarriesTheUserSession() {
+        Instant expiresAt = Instant.now().plusSeconds(60);
+        when(redisValues.getAndDelete(anyString()))
+                .thenReturn("7:3:" + expiresAt.toEpochMilli())
+                .thenReturn(null);
+        String ticket = ticketStore.issue(7L, 3L, expiresAt);
+        Map<String, Object> attributes = new java.util.HashMap<>();
+
+        assertThat(ticketHandshake("/ws/task/log/1", ticket, attributes)).isTrue();
+        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_USER_ID)).isEqualTo(7L);
+        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_USERNAME)).isEqualTo("alice");
+        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_ROLE)).isEqualTo("user");
+        assertThat(attributes.get(WebSocketAuthInterceptor.ATTR_SESSION_GENERATION)).isEqualTo(3L);
+        assertThat(((Instant) attributes.get(WebSocketAuthInterceptor.ATTR_SESSION_EXPIRES_AT)).toEpochMilli())
+                .isEqualTo(expiresAt.toEpochMilli());
+
+        attributes.clear();
+        assertThat(ticketHandshake("/ws/task/log/1", ticket, attributes)).isFalse();
+        assertThat(attributes).isEmpty();
+    }
+
+    @Test
+    void expiredUnknownAndMalformedTicketsAreRejected() {
+        Instant past = Instant.now().minusSeconds(1);
+        when(redisValues.getAndDelete(anyString()))
+                .thenReturn("7:3:" + past.toEpochMilli())
+                .thenReturn(null);
+        String expired = ticketStore.issue(7L, 3L, past);
+        String unknown = ticketStore.issue(7L, 3L, Instant.now().plusSeconds(60));
+
+        assertThat(ticketHandshake("/ws/task/log/1", expired, null)).isFalse();
+        assertThat(ticketHandshake("/ws/task/log/1", unknown, null)).isFalse();
+        assertThat(ticketHandshake("/ws/task/log/1", "not-a-ticket", null)).isFalse();
+    }
+
+    @Test
+    void redisFailureRejectsTicketHandshake() {
+        when(redisValues.getAndDelete(anyString()))
+                .thenThrow(new RedisConnectionFailureException("redis unavailable"));
+        String ticket = ticketStore.issue(7L, 3L, Instant.now().plusSeconds(60));
+
+        assertThat(ticketHandshake("/ws/task/log/1", ticket, null)).isFalse();
+    }
+
+    @Test
+    void ticketIsRejectedOnAgentChannel() {
+        String ticket = ticketStore.issue(7L, 3L, Instant.now().plusSeconds(60));
+        assertThat(ticketHandshake("/ws/agent/host", ticket, null)).isFalse();
+        verify(redisValues, never()).getAndDelete(anyString());
+    }
+
+    @Test
+    void ticketForRevokedSessionIsRejected() {
+        when(redisValues.getAndDelete(anyString())).thenReturn("7:2:" + Instant.now().plusSeconds(60).toEpochMilli());
+        String ticket = ticketStore.issue(7L, 2L, Instant.now().plusSeconds(60));
+        assertThat(ticketHandshake("/ws/task/log/1", ticket, null)).isFalse();
+    }
+
+    private boolean ticketHandshake(String path, String ticket, Map<String, Object> attributes) {
+        return handshakeUri(path + "?ticket=" + ticket, attributes, null);
+    }
+
     private boolean handshake(String path, String queryToken, Map<String, Object> attributes,
                               String protocolToken) {
-        String uri = path + (queryToken != null ? "?token=" + queryToken : "");
+        return handshakeUri(path + (queryToken != null ? "?token=" + queryToken : ""), attributes, protocolToken);
+    }
+
+    private boolean handshakeUri(String uri, Map<String, Object> attributes, String protocolToken) {
         MockHttpServletRequest servletRequest = new MockHttpServletRequest("GET", uri);
         if (protocolToken != null) {
             servletRequest.addHeader("Sec-WebSocket-Protocol", "bearer, " + protocolToken);
