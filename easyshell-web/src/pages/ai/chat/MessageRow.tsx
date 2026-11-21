@@ -36,12 +36,12 @@ export const StreamingToolGroup: React.FC<{
   return <div className="workspace-tool-group">
     <button type="button" className="workspace-disclosure" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
-      <span>{t('workspace.toolExecutions', { defaultValue: '工具执行' })}</span>
+      <span>{t('workspace.toolExecutions')}</span>
       <Tag>{calls.length}</Tag>
       <span className="workspace-disclosure-summary">
         {Array.from(new Set(calls.map(call => call.toolName))).slice(0, 3).join(' · ')}
       </span>
-      {pending && <Tag color="processing">{t('workspace.toolRunning', { defaultValue: '执行中' })}</Tag>}
+      {pending && <Tag color="processing">{t('workspace.toolRunning')}</Tag>}
     </button>
     {open && <div className="workspace-tool-list">
       {calls.map((call, index) => {
@@ -156,8 +156,8 @@ const MessageRow: React.FC<MessageRowProps> = ({
     {time && <time className="workspace-message-time" dateTime={message.createdAt}
       title={new Date(message.createdAt).toLocaleString()}>{time}</time>}
     <Dropdown menu={menu} trigger={['click']} placement={isUser ? 'bottomRight' : 'bottomLeft'}>
-      <Button type="text" size="small" aria-label={t('workspace.messageMore', { defaultValue: '更多操作' })}
-        title={t('workspace.messageMore', { defaultValue: '更多操作' })} icon={<MoreOutlined />} />
+      <Button type="text" size="small" aria-label={t('workspace.messageMore')}
+        title={t('workspace.messageMore')} icon={<MoreOutlined />} />
     </Dropdown>
   </div>;
   const article = isUser

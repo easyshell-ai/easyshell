@@ -101,38 +101,38 @@ export default function TaskCenter() {
   }, [refresh]);
 
   const content = <div className="task-center-panel" style={{ background: token.colorBgElevated, color: token.colorText }}>
-    <div className="task-center-header"><strong>{t('nav.taskCenter.title', { defaultValue: '任务中心' })}</strong><Link onClick={() => setOpen(false)} to="/task">{t('nav.taskCenter.viewAll', { defaultValue: '查看全部' })}</Link></div>
+    <div className="task-center-header"><strong>{t('nav.taskCenter.title')}</strong><Link onClick={() => setOpen(false)} to="/task">{t('nav.taskCenter.viewAll')}</Link></div>
     <div className="task-center-notifications">
       <div className="task-center-notifications-head">
-        <span>{t('nav.taskCenter.notifications', { defaultValue: '通知' })}{notes.unread > 0 ? ` · ${notes.unread}` : ''}</span>
-        {notes.unread > 0 && <Button type="link" size="small" onClick={() => void notes.markAllRead()}>{t('nav.taskCenter.readAll', { defaultValue: '全部已读' })}</Button>}
+        <span>{t('nav.taskCenter.notifications')}{notes.unread > 0 ? ` · ${notes.unread}` : ''}</span>
+        {notes.unread > 0 && <Button type="link" size="small" onClick={() => void notes.markAllRead()}>{t('nav.taskCenter.readAll')}</Button>}
       </div>
-      {!notes.items.length && <div className="task-center-notification-empty">{t('nav.taskCenter.noNotifications', { defaultValue: '暂无新通知' })}</div>}
+      {!notes.items.length && <div className="task-center-notification-empty">{t('nav.taskCenter.noNotifications')}</div>}
       {notes.items.slice(0, 6).map(item => <NotificationRow key={item.id} item={item} onClose={() => setOpen(false)} onRead={() => void notes.markRead([item.id])} />)}
     </div>
     <Tabs activeKey={view} onChange={key => { generation.current++; setState({ entries: [], approvals: 0, pages: 1, error: false }); setView(key as View); setPage(0); }} items={[
-       { key: 'active', label: t('nav.taskCenter.active', { defaultValue: '进行中' }) },
-       { key: 'completed', label: t('nav.taskCenter.completed', { defaultValue: '已完成' }) },
-       { key: 'history', label: t('nav.taskCenter.history', { defaultValue: '历史' }) },
+       { key: 'active', label: t('nav.taskCenter.active') },
+       { key: 'completed', label: t('nav.taskCenter.completed') },
+       { key: 'history', label: t('nav.taskCenter.history') },
     ]} />
-    {state.error && <Alert type="error" showIcon title={t('nav.taskCenter.loadFailed', { defaultValue: '任务数据暂时不可用，请重试' })} action={<Button size="small" onClick={() => void refresh()}>{t('common.refresh')}</Button>} />}
+    {state.error && <Alert type="error" showIcon title={t('nav.taskCenter.loadFailed')} action={<Button size="small" onClick={() => void refresh()}>{t('common.refresh')}</Button>} />}
     <Spin spinning={loading}>
-       {!!state.approvals && <Link className="task-center-approval" to="/approvals" onClick={() => setOpen(false)}><ExclamationCircleOutlined /><span>{t('nav.taskCenter.pendingApprovals', { defaultValue: '待确认/业务审批：{{count}} 项', count: state.approvals })}</span><span>›</span></Link>}
+       {!!state.approvals && <Link className="task-center-approval" to="/approvals" onClick={() => setOpen(false)}><ExclamationCircleOutlined /><span>{t('nav.taskCenter.pendingApprovals', { count: state.approvals })}</span><span>›</span></Link>}
       <div className="task-center-items">
-         {!loading && !state.entries.length && !state.error && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('nav.taskCenter.empty', { defaultValue: '暂无任务' })} />}
+         {!loading && !state.entries.length && !state.error && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('nav.taskCenter.empty')} />}
         {state.entries.map(entry => <Link className="task-center-item" key={entry.key} to={entry.href} onClick={() => setOpen(false)}>
           {entry.review ? <ExclamationCircleOutlined /> : entry.active ? <LoadingOutlined /> : <CheckCircleOutlined />}
-           <span className="task-center-main"><strong>{entry.key.startsWith('task-') ? entry.name : `${t('nav.taskCenter.workflowRun', { defaultValue: '工作流运行' })} ${entry.name}`}</strong><small>{t(entry.statusKey, { defaultValue: entry.status })} · {dayjs(entry.createdAt).format('MM-DD HH:mm')}</small></span>
+           <span className="task-center-main"><strong>{entry.key.startsWith('task-') ? entry.name : `${t('nav.taskCenter.workflowRun')} ${entry.name}`}</strong><small>{t(entry.statusKey, { defaultValue: entry.status })} · {dayjs(entry.createdAt).format('MM-DD HH:mm')}</small></span>
           {entry.progress && <Tag>{entry.progress}</Tag>}
           {!entry.progress && entry.active && <ClockCircleOutlined />}
         </Link>)}
       </div>
       {state.pages > 1 && <Pagination size="small" simple current={page + 1} total={state.pages * 5} pageSize={5} onChange={next => { generation.current++; setState({ entries: [], approvals: 0, pages: state.pages, error: false }); setPage(next - 1); }} />}
     </Spin>
-     <Space style={{ marginTop: 16 }}><Link to="/task" onClick={() => setOpen(false)}>{t('nav.taskCenter.allHistory', { defaultValue: '打开全局任务历史' })}</Link><Link to="/approvals" onClick={() => setOpen(false)}>{t('nav.taskCenter.riskReview', { defaultValue: '风险确认' })}</Link></Space>
+     <Space style={{ marginTop: 16 }}><Link to="/task" onClick={() => setOpen(false)}>{t('nav.taskCenter.allHistory')}</Link><Link to="/approvals" onClick={() => setOpen(false)}>{t('nav.taskCenter.riskReview')}</Link></Space>
   </div>;
   return <Dropdown trigger={['click']} open={open} onOpenChange={setOpen} popupRender={() => content} placement="bottomRight">
-     <Badge count={notes.unread} size="small" offset={[-2, 2]}><Badge dot={hasActive || state.error}><Button className="es-header-control" icon={<BellOutlined />} aria-label={t('nav.taskCenter.title', { defaultValue: '任务中心' })} /></Badge></Badge>
+     <Badge count={notes.unread} size="small" offset={[-2, 2]}><Badge dot={hasActive || state.error}><Button className="es-header-control" icon={<BellOutlined />} aria-label={t('nav.taskCenter.title')} /></Badge></Badge>
   </Dropdown>;
 }
 

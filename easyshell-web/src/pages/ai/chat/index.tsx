@@ -560,7 +560,7 @@ const AiChat: React.FC = () => {
     const sessionId = chat.currentSessionId;
     if (!value || !sessionId || queueRequestInFlight.current) return false;
     if (currentQueuedMessages.length >= 20) {
-      message.warning(t('workspace.queue.full', { defaultValue: '单会话排队上限为 20 条' }));
+      message.warning(t('workspace.queue.full'));
       return false;
     }
     queueRequestInFlight.current = true;
@@ -570,14 +570,14 @@ const AiChat: React.FC = () => {
       const response = await enqueueChatQueue(buildQueueRequest(value));
       if (response.code !== 200 || !response.data) {
         chat.setInputValue(previousInput);
-        message.error(t('workspace.queue.failed', { defaultValue: '加入队列失败，请重试' }));
+        message.error(t('workspace.queue.failed'));
         return false;
       }
       setQueuedMessages(previous => [...previous.filter(item => item.id !== response.data!.id), response.data!]);
       return true;
     } catch {
       chat.setInputValue(previousInput);
-      message.error(t('workspace.queue.failed', { defaultValue: '加入队列失败，请重试' }));
+      message.error(t('workspace.queue.failed'));
       return false;
     } finally {
       queueRequestInFlight.current = false;
@@ -595,10 +595,10 @@ const AiChat: React.FC = () => {
         setQueuedMessages(previous => previous.map(item => item.id === response.data!.id ? response.data! : item));
         setEditingQueue(null);
       } else {
-        message.error(response.message || t('workspace.queue.editFailed', { defaultValue: '编辑排队消息失败' }));
+        message.error(response.message || t('workspace.queue.editFailed'));
       }
     } catch {
-      message.error(t('workspace.queue.editFailed', { defaultValue: '编辑排队消息失败' }));
+      message.error(t('workspace.queue.editFailed'));
     }
   };
   const removeQueuedMessage = (id: number) => {
@@ -627,7 +627,7 @@ const AiChat: React.FC = () => {
       void completeChatQueue(item.id).catch(() => {});
     } catch {
       if (queueSessionId) await refreshQueue(queueSessionId);
-      message.error(t('workspace.queue.sendFailed', { defaultValue: '发送排队消息失败，请重试' }));
+      message.error(t('workspace.queue.sendFailed'));
     } finally {
       queueRequestInFlight.current = false;
     }
@@ -783,7 +783,7 @@ const AiChat: React.FC = () => {
           onWorkAction={(id, action) => { void chatSnapshot.act(id, action); }}
         />
         <div className="workspace-resize-handle is-left" role="separator" aria-orientation="vertical"
-          aria-label={t('workspace.resizeSidebar', { defaultValue: '调整侧栏宽度' })}
+          aria-label={t('workspace.resizeSidebar')}
           onPointerDown={startResize('left', leftWidth)} />
         </>
       )}
@@ -803,8 +803,8 @@ const AiChat: React.FC = () => {
             )}
             {currentSession?.parentSessionId && (
               <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => handleSelectSession(currentSession.parentSessionId!)}
-                aria-label={t('workspace.returnToParent', { defaultValue: '返回父级' })}>
-                {t('workspace.returnToParent', { defaultValue: '返回父级' })}
+                aria-label={t('workspace.returnToParent')}>
+                {t('workspace.returnToParent')}
               </Button>
             )}
             <div className="workspace-conversation-titles">
@@ -813,15 +813,15 @@ const AiChat: React.FC = () => {
             </div>
 
             <Button className="workspace-panel-toggle" type="text" icon={<AppstoreOutlined />}
-              aria-label={t('workspace.togglePanel', { defaultValue: '打开工作台面板' })}
+              aria-label={t('workspace.togglePanel')}
               onClick={() => setMobilePanelOpen(true)} />
           </header>
         {currentSession?.parentSessionId && (
           <div className="workspace-child-context">
-            <span>{t('workspace.childContextTitle', { defaultValue: '子 Agent 会话（只读）' })}</span>
-            <span>{t('workspace.childContextHint', { defaultValue: '主 Agent 的完整对话保留在父会话；返回后可继续查看。' })}</span>
+            <span>{t('workspace.childContextTitle')}</span>
+            <span>{t('workspace.childContextHint')}</span>
             <Button type="link" size="small" onClick={() => handleSelectSession(currentSession.parentSessionId!)}>
-              {t('workspace.openParent', { defaultValue: '查看主 Agent' })}
+              {t('workspace.openParent')}
             </Button>
           </div>
         )}
@@ -925,39 +925,39 @@ const AiChat: React.FC = () => {
           runEnded={chatSnapshot.runEnded}
           answering={chatSnapshot.answering} onDecide={chatSnapshot.decide} />
         {childReadOnly ? <div className="workspace-input" style={{ padding: 16 }}>
-          <span>{t('workspace.childReadOnly', { defaultValue: '子 Agent 会话只读，请在主会话中调整任务。' })}</span>
+          <span>{t('workspace.childReadOnly')}</span>
           <Button danger disabled={!chat.isStreaming} onClick={chat.handleStop} style={{ marginInlineStart: 12 }}>
-            {t('workspace.childStop', { defaultValue: '停止子任务' })}
+            {t('workspace.childStop')}
           </Button>
         </div> : <>
           <SessionTodoStrip sessionId={chat.currentSessionId} isStreaming={chat.isStreaming} />
           {!!currentQueuedMessages.length && (
-            <div className="workspace-queued-strip" aria-label={t('workspace.queuedTitle', { defaultValue: '排队发送' })}>
+            <div className="workspace-queued-strip" aria-label={t('workspace.queuedTitle')}>
               <div className="workspace-queued-head">
-                <span>{t('workspace.queuedTitle', { defaultValue: '排队发送' })} ({currentQueuedMessages.length})</span>
-                <span>{t('workspace.queuedHint', { defaultValue: '当前任务结束后自动发送；也可以立即发送。' })}</span>
+                <span>{t('workspace.queuedTitle')} ({currentQueuedMessages.length})</span>
+                <span>{t('workspace.queuedHint')}</span>
               </div>
               {currentQueuedMessages.map(item => <div className="workspace-queued-item" key={item.id}>
                 <span className="workspace-queued-text">{maskChatSecrets(item.message)}</span>
-                {item.state === 'FAILED' && <span className="workspace-queued-state">{t('workspace.queue.failedState', { defaultValue: '发送失败' })}</span>}
+                {item.state === 'FAILED' && <span className="workspace-queued-state">{t('workspace.queue.failedState')}</span>}
                 {item.state === 'FAILED' && <Button type="text" size="small"
                   onClick={() => { void retryChatQueue(item.id).then(() => { if (queueSessionId) void refreshQueue(queueSessionId); })
                     .catch(() => message.error(t('common.error'))); }}>
-                  {t('common.retry', { defaultValue: '重试' })}
+                  {t('common.retry')}
                 </Button>}
                 <Button type="text" size="small" onClick={() => openQueueEdit(item)} disabled={item.state !== 'PENDING'}>
-                  {t('common.edit', { defaultValue: '编辑' })}
+                  {t('common.edit')}
                 </Button>
                 <Button type="text" size="small" onClick={() => void sendQueuedNow(item)} disabled={item.state !== 'PENDING'}>
-                  {t('workspace.sendNow', { defaultValue: '立即发送' })}
+                  {t('workspace.sendNow')}
                 </Button>
-                <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t('workspace.removeQueued', { defaultValue: '移除排队消息' })}
+                <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t('workspace.removeQueued')}
                   onClick={() => removeQueuedMessage(item.id)} />
               </div>)}
             </div>
           )}
           {!!mergedApprovals.length && (
-            <div className="workspace-approval-dock" aria-label={t('workspace.pendingApprovalsTitle', { defaultValue: '待审批' })}>
+            <div className="workspace-approval-dock" aria-label={t('workspace.pendingApprovalsTitle')}>
               {mergedApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval}
                 onApprove={handleApproveTask} onReject={handleRejectTask}
                 loading={chat.approvalLoading || chatSnapshot.loading} />)}
@@ -1027,7 +1027,7 @@ const AiChat: React.FC = () => {
         </>}
       </div>
       <div className="workspace-resize-handle is-right" role="separator" aria-orientation="vertical"
-        aria-label={t('workspace.resizeInfo', { defaultValue: '调整信息栏宽度' })}
+        aria-label={t('workspace.resizeInfo')}
         onPointerDown={startResize('right', rightWidth)} />
       <div className={`workspace-right-dock${mobilePanelOpen ? ' is-mobile-open' : ''}`}>
         <div className="workspace-right-content">
@@ -1051,28 +1051,28 @@ const AiChat: React.FC = () => {
             isStreaming={chat.isStreaming} />}
         </div>
         <div className="workspace-right-rail" role="toolbar" aria-orientation="vertical"
-          aria-label={t('workspace.panelTools', { defaultValue: '工作台面板' })}>
+          aria-label={t('workspace.panelTools')}>
           <Button className="workspace-rail-close" type="text" icon={<CloseOutlined />}
-            aria-label={t('common.close', { defaultValue: '关闭' })}
+            aria-label={t('common.close')}
             onClick={() => setMobilePanelOpen(false)} />
-          <Tooltip title={t('workspace.sessionInfo', { defaultValue: '会话信息' })} placement="left">
+          <Tooltip title={t('workspace.sessionInfo')} placement="left">
             <Button type="text" icon={<InfoCircleOutlined />} aria-pressed={rightMode === 'info'}
-              aria-label={t('workspace.sessionInfo', { defaultValue: '会话信息' })}
+              aria-label={t('workspace.sessionInfo')}
               onClick={() => setRightMode('info')} />
           </Tooltip>
-          <Tooltip title={t('workspace.shellExecution', { defaultValue: 'Shell 执行记录' })} placement="left">
+          <Tooltip title={t('workspace.shellExecution')} placement="left">
             <Button type="text" icon={<CodeOutlined />} aria-pressed={rightMode === 'shell'}
-              aria-label={t('workspace.shellExecution', { defaultValue: 'Shell 执行记录' })}
+              aria-label={t('workspace.shellExecution')}
               disabled={!chat.currentSessionId} onClick={() => setRightMode('shell')} />
           </Tooltip>
-          <Tooltip title={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })} placement="left">
+          <Tooltip title={t('workspace.knowledge.title')} placement="left">
             <Button type="text" icon={<BookOutlined />} aria-pressed={rightMode === 'knowledge'}
-              aria-label={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}
+              aria-label={t('workspace.knowledge.title')}
               disabled={!chat.currentSessionId} onClick={() => setRightMode('knowledge')} />
           </Tooltip>
-          <Tooltip title={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })} placement="left">
+          <Tooltip title={t('workspace.viewSessionProcess')} placement="left">
             <Button type="text" icon={<EyeOutlined />} aria-pressed={rightMode === 'process'}
-              aria-label={t('workspace.viewSessionProcess', { defaultValue: '查看会话过程' })}
+              aria-label={t('workspace.viewSessionProcess')}
               disabled={!chat.currentSessionId || traceLoading}
               onClick={() => setRightMode('process')} />
           </Tooltip>
@@ -1097,11 +1097,11 @@ const AiChat: React.FC = () => {
         <p>{t('workspace.context.externalNotice')}</p>
         {activeContextError && <Alert showIcon type="error" title={t(`workspace.context.${activeContextError}`)} />}
       </Modal>
-      <Modal open={!!editingQueue} title={t('workspace.queue.editTitle', { defaultValue: '编辑排队消息' })}
+      <Modal open={!!editingQueue} title={t('workspace.queue.editTitle')}
         onCancel={() => setEditingQueue(null)} onOk={() => void saveQueueEdit()}
-        okText={t('common.save', { defaultValue: '保存' })} cancelText={t('common.cancel', { defaultValue: '取消' })}>
+        okText={t('common.save')} cancelText={t('common.cancel')}>
         <Input.TextArea value={queueDraft} onChange={event => setQueueDraft(event.target.value)} rows={4} maxLength={60000}
-          placeholder={t('workspace.queue.editPlaceholder', { defaultValue: '修改排队消息内容' })} />
+          placeholder={t('workspace.queue.editPlaceholder')} />
       </Modal>
     </div>
   );

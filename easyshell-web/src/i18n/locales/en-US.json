@@ -144,19 +144,19 @@
     "users": "Users & access"
   },
   "workspace": {
-  "queue": {
-    "editTitle": "Edit queued message",
-    "editPlaceholder": "Update the queued message",
-    "editFailed": "Could not edit the queued message",
-    "full": "A session can queue at most 20 messages",
-    "failed": "Could not add to the queue; please retry",
-    "sendFailed": "Could not send the queued message; please retry",
-    "failedState": "Send failed"
-  },
+    "queue": {
+      "editTitle": "Edit queued message",
+      "editPlaceholder": "Update the queued message",
+      "editFailed": "Could not edit the queued message",
+      "full": "A session can queue at most 20 messages",
+      "failed": "Could not add to the queue; please retry",
+      "sendFailed": "Could not send the queued message; please retry",
+      "failedState": "Send failed"
+    },
     "sessionTodos": {
       "title": "Tasks",
       "inProgress": "Recent conversations",
-    "runningSessions": "In progress",
+      "runningSessions": "In progress",
       "hint": "A short, read-only checklist the AI maintains for this turn; it is separate from durable project todos.",
       "empty": "The AI has not created tasks yet",
       "failed": "Unable to load tasks"
@@ -406,12 +406,26 @@
     "platformOperation": {
       "pendingAria": "Platform operations awaiting confirmation",
       "title": "Confirm platform operation",
-      "action": { "add": "Add to cluster", "remove": "Remove from cluster", "create": "Create cluster", "update": "Update cluster", "delete": "Delete cluster", "addHost": "Add host", "removeHost": "Remove host", "addTag": "Add host tag", "removeTag": "Remove host tag", "createScript": "Create script" },
+      "action": {
+        "add": "Add to cluster",
+        "remove": "Remove from cluster",
+        "create": "Create cluster",
+        "update": "Update cluster",
+        "delete": "Delete cluster",
+        "addHost": "Add host",
+        "removeHost": "Remove host",
+        "addTag": "Add host tag",
+        "removeTag": "Remove host tag",
+        "createScript": "Create script"
+      },
       "risk": "This changes platform configuration or resource relationships and may affect later tasks and inspections. Nothing changes until you confirm.",
       "riskDelete": "This permanently deletes the cluster and its membership links; hosts are not uninstalled. This cannot be undone.",
       "riskAddHost": "This connects over SSH and installs the agent. Verify the address and authentication method.",
       "riskRemoveHost": "This removes the host and agent record and clears tags and metrics; remote agent files are not uninstalled.",
-      "auth": { "key": "Private-key attachment", "password": "SSH password" },
+      "auth": {
+        "key": "Private-key attachment",
+        "password": "SSH password"
+      },
       "recordOnly": "Removes the platform record only; the remote agent is not uninstalled",
       "confirm": "Confirm platform operation",
       "cancel": "Cancel"
@@ -420,7 +434,28 @@
     "resources": "Resources",
     "activity": "Activity",
     "otherSessionRunning": "Another conversation is still running. Return to it to check progress or stop it before sending.",
-    "streamInterrupted": "The connection ended without a completion status. Operations may still be running. Check their status before submitting again."
+    "streamInterrupted": "The connection ended without a completion status. Operations may still be running. Check their status before submitting again.",
+    "steerFailed": "Failed to send now. Try queueing instead.",
+    "followUpMode": "Message delivery",
+    "followUpQueue": "Queue",
+    "followUpSteer": "Now",
+    "steerMessageHint": "Send to the current task immediately, applied on the next model call",
+    "queueMessageHint": "Queue the message and send it when the current task finishes",
+    "steerMessage": "Send now",
+    "queueMessage": "Queue",
+    "toggleChildSessions": "Expand subagent sessions",
+    "defaultAgent": "Default",
+    "usageUnavailable": "Usage unavailable",
+    "processNoSession": "Select a session to view its execution process",
+    "noChildAgents": "No subagents yet",
+    "childAgents": "Subagents",
+    "childContextTitle": "Subagent session (read-only)",
+    "childContextHint": "The main agent's full conversation stays in the parent session; you can return to it at any time.",
+    "openParent": "View main agent",
+    "queuedTitle": "Queued messages",
+    "queuedHint": "Sent automatically when the current task finishes; you can also send now.",
+    "sendNow": "Send now",
+    "removeQueued": "Remove queued message"
   },
   "setup": {
     "tokenLength": "Setup token must be at most 4096 characters",
@@ -531,7 +566,8 @@
     "copy": "Copy",
     "copied": "Copied!",
     "copyFailed": "Copy failed",
-    "pasteUnavailable": "Cannot read the clipboard. Use Ctrl+Shift+V to paste."
+    "pasteUnavailable": "Cannot read the clipboard. Use Ctrl+Shift+V to paste.",
+    "reset": "Reset"
   },
   "nav": {
     "taskCenter": {
@@ -545,7 +581,10 @@
       "empty": "No tasks",
       "workflowRun": "Workflow run",
       "allHistory": "Open task history",
-      "riskReview": "Review risks"
+      "riskReview": "Review risks",
+      "notifications": "Notifications",
+      "readAll": "Mark all read",
+      "noNotifications": "No new notifications"
     },
     "script_library": "Script library",
     "ai_schedules": "AI schedules",
@@ -622,15 +661,52 @@
     "modeNote": "Read-only tools query data. Platform mutations show targets, changes and risk before the current user confirms; they are audited. Shell execution uses separate command-risk confirmation.",
     "scopeNote": "Resource-bound chats only expose tools within their bound scope. Plan mode can inspect and prepare, but cannot execute changes.",
     "modules": {
-      "hosts": { "title": "Hosts and tags", "desc": "Query hosts and tags; adding or removing host tags requires platform-operation confirmation." },
-      "clusters": { "title": "Clusters", "desc": "Query clusters; creating, editing or deleting a cluster and membership changes require platform-operation confirmation." },
-      "execution": { "title": "Tasks and scripts", "desc": "Inspect tasks and manage the script library; script creation requires platform-operation confirmation, and execution follows separate command-risk confirmation." },
-      "monitoring": { "title": "Monitoring and inspections", "desc": "Query platform statistics, host metrics, inspection tasks and reports; trigger inspections where available." },
-      "operations": { "title": "Provisioning, audit and notifications", "desc": "AI can add hosts (SSH password or a private key uploaded in chat) and remove the platform host/agent record; both use platform-operation confirmation. Audit queries and notifications keep their existing flows." },
-      "assistant": { "title": "AI assistance and workflows", "desc": "Knowledge retrieval, web search, data utilities, delegated analysis and limited workflow-draft tools." }
+      "hosts": {
+        "title": "Hosts and tags",
+        "desc": "Query hosts and tags; adding or removing host tags requires platform-operation confirmation."
+      },
+      "clusters": {
+        "title": "Clusters",
+        "desc": "Query clusters; creating, editing or deleting a cluster and membership changes require platform-operation confirmation."
+      },
+      "execution": {
+        "title": "Tasks and scripts",
+        "desc": "Inspect tasks and manage the script library; script creation requires platform-operation confirmation, and execution follows separate command-risk confirmation."
+      },
+      "monitoring": {
+        "title": "Monitoring and inspections",
+        "desc": "Query platform statistics, host metrics, inspection tasks and reports; trigger inspections where available."
+      },
+      "operations": {
+        "title": "Provisioning, audit and notifications",
+        "desc": "AI can add hosts (SSH password or a private key uploaded in chat) and remove the platform host/agent record; both use platform-operation confirmation. Audit queries and notifications keep their existing flows."
+      },
+      "assistant": {
+        "title": "AI assistance and workflows",
+        "desc": "Knowledge retrieval, web search, data utilities, delegated analysis and limited workflow-draft tools."
+      }
     },
     "items": {
-      "listHosts": "Query hosts", "filterHosts": "Filter by status", "hostTags": "View tags / add or remove (confirmation required)", "listClusters": "Query clusters", "clusterDetail": "View cluster details", "clusterMembers": "Add/remove members (confirmation required)", "clusterLifecycle": "Create/edit/delete clusters (confirmation required)", "tasks": "Query/create tasks", "scripts": "Query scripts / create (confirmation required)", "riskConfirm": "Shell risk confirmation", "metrics": "Query metrics", "scheduledInspections": "Inspections and reports", "hostProvisioning": "Add/remove hosts (confirmation required)", "sshKey": "Uploaded private-key auth", "audit": "Query audit logs", "notifications": "Send notifications", "knowledge": "Knowledge search", "web": "Search/read web pages", "dataTools": "Data utilities", "workflows": "Workflow draft/validation"
+      "listHosts": "Query hosts",
+      "filterHosts": "Filter by status",
+      "hostTags": "View tags / add or remove (confirmation required)",
+      "listClusters": "Query clusters",
+      "clusterDetail": "View cluster details",
+      "clusterMembers": "Add/remove members (confirmation required)",
+      "clusterLifecycle": "Create/edit/delete clusters (confirmation required)",
+      "tasks": "Query/create tasks",
+      "scripts": "Query scripts / create (confirmation required)",
+      "riskConfirm": "Shell risk confirmation",
+      "metrics": "Query metrics",
+      "scheduledInspections": "Inspections and reports",
+      "hostProvisioning": "Add/remove hosts (confirmation required)",
+      "sshKey": "Uploaded private-key auth",
+      "audit": "Query audit logs",
+      "notifications": "Send notifications",
+      "knowledge": "Knowledge search",
+      "web": "Search/read web pages",
+      "dataTools": "Data utilities",
+      "workflows": "Workflow draft/validation"
     }
   },
   "login": {
@@ -1132,6 +1208,56 @@
       "systemPromptOverride": "System Prompt Override",
       "systemPromptOverrideHint": "Custom system prompt, leave empty for default",
       "systemPromptOverridePlaceholder": "Enter custom system prompt..."
+    },
+    "connections": {
+      "createFailed": "Failed to add connection",
+      "created": "Connection added; syncing models",
+      "updateFailed": "Failed to update connection",
+      "updated": "Connection updated",
+      "syncFailed": "Failed to sync models",
+      "synced": "Model list synced",
+      "testOk": "Connected successfully",
+      "testFailed": "Connection failed",
+      "archiveFailed": "Archive failed",
+      "archived": "Connection archived",
+      "defaultFailed": "Failed to save the default model",
+      "defaultSaved": "Default model saved",
+      "modelUpdateFailed": "Failed to update model",
+      "modelDeleteFailed": "Failed to delete model",
+      "title": "Additional model connections",
+      "hint": "The same protocol can have multiple endpoints and credentials; the five legacy providers remain available.",
+      "importFailed": "Failed to import legacy configuration",
+      "imported": "Legacy providers imported as connections",
+      "importLegacy": "Import legacy providers",
+      "add": "Add connection",
+      "loadFailed": "Failed to load connections",
+      "empty": "No additional connections yet",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "credential": "Stored credential",
+      "discoveryFailed": "Sync failed",
+      "manage": "Manage",
+      "sync": "Sync models",
+      "test": "Test connection",
+      "archiveConfirm": "Archive this connection? Switch the default model first.",
+      "archive": "Archive",
+      "noModels": "No models yet; sync first",
+      "modelId": "Model ID",
+      "enabledColumn": "Selector",
+      "defaults": "Defaults",
+      "chatDefault": "Chat",
+      "modelDeleteConfirm": "Remove this model from the catalog?",
+      "archivedHint": "Archived connections: {{count}} (historical references kept; no longer used for calls).",
+      "name": "Connection name",
+      "namePlaceholder": "e.g. Company OpenAI gateway",
+      "protocol": "Protocol",
+      "apiKeyPlaceholder": "Stored encrypted on the server only",
+      "manualModel": "Manual model ID (optional)",
+      "manualModelPlaceholder": "You can still sync the model catalog after saving",
+      "enabledLabel": "Enabled",
+      "replaceKey": "Replace API key (leave empty to keep)",
+      "clearKey": "Clear stored credential",
+      "requiredModelHint": "At least one enabled model is required to use this as the default. A failed sync does not delete the old catalog."
     }
   },
   "scheduled": {
@@ -1162,7 +1288,8 @@
       "targetType": "Target Type",
       "status": "Status",
       "lastRun": "Last Run",
-      "actions": "Actions"
+      "actions": "Actions",
+      "timeZone": "Time zone"
     },
     "targetType": {
       "agent": "Host",
@@ -1209,7 +1336,8 @@
       "notifyStrategyOnFailure": "On Failure",
       "notifyStrategyAiDecide": "AI Decides",
       "notifyAiPrompt": "AI Notification Criteria",
-      "notifyAiPromptPlaceholder": "Optional: e.g. 'Notify me when CPU usage exceeds 90%% or disk usage exceeds 85%%'"
+      "notifyAiPromptPlaceholder": "Optional: e.g. 'Notify me when CPU usage exceeds 90%% or disk usage exceeds 85%%'",
+      "timeZone": "Time zone"
     },
     "cron": {
       "visual": "Visual",
@@ -1266,6 +1394,22 @@
         "5": "Friday",
         "6": "Saturday"
       }
+    },
+    "occurrence": {
+      "loadFailed": "Failed to load run records",
+      "title": "History",
+      "time": "Claimed at",
+      "state": "Status",
+      "error": "Details",
+      "hint": "SENT means execution was submitted only; actual completion follows the task/report. UNKNOWN is never automatically retried."
+    },
+    "channel": {
+      "telegram": "Telegram",
+      "discord": "Discord",
+      "dingtalk": "DingTalk",
+      "feishu": "Feishu",
+      "slack": "Slack",
+      "wechatWork": "WeCom"
     }
   },
   "reports": {
@@ -1344,7 +1488,16 @@
     "confirmRejectDesc": "The task will not be executed after rejection",
     "approve": "Approve",
     "reject": "Reject",
-    "scriptModalTitle": "Script Content - {{name}}"
+    "scriptModalTitle": "Script Content - {{name}}",
+    "filter": {
+      "all": "All",
+      "pending": "Pending",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "expired": "Expired",
+      "timeout": "Timed out",
+      "cancelled": "Cancelled"
+    }
   },
   "components": {
     "toolCall": {
@@ -2009,43 +2162,43 @@
     "fetchFailed": "Unable to load audit records. Retry to verify current data.",
     "title": "Audit Log",
     "fetchError": "Failed to fetch audit log",
-      "action": {
-        "createCluster": "Create cluster",
-        "updateCluster": "Update cluster",
-        "deleteCluster": "Delete cluster",
-        "addClusterAgents": "Add cluster hosts",
-        "removeClusterAgent": "Remove cluster host",
-        "createTag": "Create tag",
-        "updateTag": "Update tag",
-        "deleteTag": "Delete tag",
-        "addAgentTag": "Add host tag",
-        "removeAgentTag": "Remove host tag",
-        "createScript": "Create script",
-        "updateScript": "Update script",
-        "deleteScript": "Delete script",
-        "createTask": "Create task",
-        "updateAiConfig": "Update AI config",
-        "updateRiskRules": "Update risk rules",
-        "aiScriptAssess": "AI script risk assessment",
-        "aiAutoExecute": "AI auto execution",
-        "scriptDispatch": "Script dispatch",
-        "updateConfig": "Update system config",
-        "deleteConfig": "Delete system config",
-        "confirmationSubmit": "Submit dispatch confirmation",
-        "confirmationApprove": "Approve dispatch confirmation",
-        "confirmationReject": "Reject dispatch confirmation",
-        "confirmationExpire": "Dispatch confirmation expired",
-        "updateAgentConfig": "Update agent config",
-        "deleteHost": "Delete host",
-        "hostCredentialSaved": "Save host SSH credential",
-        "aiPlatformConfirm": "Confirm AI platform operation",
-        "aiPlatformReject": "Reject AI platform operation",
-        "aiPlatformCreateCluster": "AI create cluster",
-        "aiPlatformUpdateCluster": "AI update cluster",
-        "aiPlatformDeleteCluster": "AI delete cluster",
-        "aiPlatformAddClusterMembers": "AI add cluster members",
-        "aiPlatformRemoveClusterMember": "AI remove cluster member"
-      },
+    "action": {
+      "createCluster": "Create cluster",
+      "updateCluster": "Update cluster",
+      "deleteCluster": "Delete cluster",
+      "addClusterAgents": "Add cluster hosts",
+      "removeClusterAgent": "Remove cluster host",
+      "createTag": "Create tag",
+      "updateTag": "Update tag",
+      "deleteTag": "Delete tag",
+      "addAgentTag": "Add host tag",
+      "removeAgentTag": "Remove host tag",
+      "createScript": "Create script",
+      "updateScript": "Update script",
+      "deleteScript": "Delete script",
+      "createTask": "Create task",
+      "updateAiConfig": "Update AI config",
+      "updateRiskRules": "Update risk rules",
+      "aiScriptAssess": "AI script risk assessment",
+      "aiAutoExecute": "AI auto execution",
+      "scriptDispatch": "Script dispatch",
+      "updateConfig": "Update system config",
+      "deleteConfig": "Delete system config",
+      "confirmationSubmit": "Submit dispatch confirmation",
+      "confirmationApprove": "Approve dispatch confirmation",
+      "confirmationReject": "Reject dispatch confirmation",
+      "confirmationExpire": "Dispatch confirmation expired",
+      "updateAgentConfig": "Update agent config",
+      "deleteHost": "Delete host",
+      "hostCredentialSaved": "Save host SSH credential",
+      "aiPlatformConfirm": "Confirm AI platform operation",
+      "aiPlatformReject": "Reject AI platform operation",
+      "aiPlatformCreateCluster": "AI create cluster",
+      "aiPlatformUpdateCluster": "AI update cluster",
+      "aiPlatformDeleteCluster": "AI delete cluster",
+      "aiPlatformAddClusterMembers": "AI add cluster members",
+      "aiPlatformRemoveClusterMember": "AI remove cluster member"
+    },
     "filterAction": "Filter Action",
     "filterResourceType": "Filter Resource Type",
     "col": {
@@ -2063,7 +2216,9 @@
     "result": {
       "success": "Success",
       "failed": "Failed"
-    }
+    },
+    "searchPlaceholder": "Search user or resource ID",
+    "filterResult": "Result"
   },
   "terminal": {
     "title": "Terminal",
@@ -2420,7 +2575,7 @@
       "stats": {
         "total": "Total",
         "inProgress": "Recent conversations",
-    "runningSessions": "In progress",
+        "runningSessions": "In progress",
         "unknown": "Status unresolved"
       },
       "title": "Workflows",
@@ -2638,6 +2793,10 @@
         "step4": "Declare final outputs on the End node",
         "useTemplate": "Start from a template",
         "dragHint": "You can also drag nodes from the left palette"
+      },
+      "aria": {
+        "node": "Workflow node: Enter opens configuration, arrow keys move 20 px (Shift: 4 px), Delete removes it, Escape clears the selection",
+        "edge": "Workflow edge: double-click to edit the condition"
       }
     },
     "form": {
@@ -2753,7 +2912,9 @@
       "conditionGatedDesc": "The branch is determined by sourceHandle: true runs IF, false runs ELSE. The expression is no longer edited here.",
       "sourceBranch": "Branch",
       "classifierGatedTitle": "Routing is determined by the outgoing handle",
-      "classifierGatedDesc": "Each outgoing edge of a classifier maps to one class; the run follows the branch for the matched class, and default only when nothing matched. The expression is not edited here."
+      "classifierGatedDesc": "Each outgoing edge of a classifier maps to one class; the run follows the branch for the matched class, and default only when nothing matched. The expression is not edited here.",
+      "conditionBadge": "Condition",
+      "conditionBadgeWithValue": "Condition · {{condition}}"
     },
     "json": {
       "title": "Definition JSON (read-only)",
@@ -3429,19 +3590,137 @@
     "toolCalls": "Tool calls ({{count}})",
     "executionPlan": "Execution plan",
     "noData": "No process data to show"
-  }
-,
+  },
   "questions": {
-      "title": "Your answer is needed",
-      "fromChild": "A subagent needs your answer",
-      "multiple": "Multiple choice",
-      "single": "Single choice",
-      "textPlaceholder": "Additional notes (optional)",
-      "text": "Answer text",
-      "submit": "Submit answer",
-      "skip": "Skip",
-      "reject": "Reject",
-      "newMessageDiscards": "Sending a new message discards the current question",
-      "runEnded": "This run has ended; the answer was not delivered. Send the message again to continue."
+    "title": "Your answer is needed",
+    "fromChild": "A subagent needs your answer",
+    "multiple": "Multiple choice",
+    "single": "Single choice",
+    "textPlaceholder": "Additional notes (optional)",
+    "text": "Answer text",
+    "submit": "Submit answer",
+    "skip": "Skip",
+    "reject": "Reject",
+    "newMessageDiscards": "Sending a new message discards the current question",
+    "runEnded": "This run has ended; the answer was not delivered. Send the message again to continue.",
+    "history": "Q&A history",
+    "skipped": "Skipped",
+    "rejected": "Rejected",
+    "expired": "Expired",
+    "cancelled": "Cancelled",
+    "answered": "Answered",
+    "skippedShort": "Skip",
+    "rejectedShort": "Reject",
+    "expiredShort": "Expired",
+    "cancelledShort": "Cancel"
+  },
+  "taskCenter": {
+    "shellPreview": "Shell output preview",
+    "allHistory": "Global execution history",
+    "workflowRun": "Workflow run",
+    "scriptOrWorkflow": "Script / workflow",
+    "executionNodes": "Execution nodes",
+    "nodes": "nodes"
+  },
+  "markdown": {
+    "copyCode": "Copy code"
+  },
+  "sessionExport": {
+    "title": "EasyShell session export",
+    "exportedAt": "Exported at",
+    "rootSession": "Root session",
+    "includeChildren": "Include child sessions",
+    "contextNote": "Messages reflect the active context; reverted content remains in the permanent audit but is not part of this export.",
+    "irreversibleNote": "External operations are not undone by exporting or reverting.",
+    "untitled": "Untitled session",
+    "sessionId": "Session ID",
+    "agent": "Agent",
+    "unspecified": "Unspecified",
+    "provider": "Provider",
+    "parentSession": "Parent session",
+    "none": "None",
+    "created": "Created",
+    "updated": "Updated",
+    "unknown": "Unknown",
+    "user": "User",
+    "attachments": "Attachments",
+    "timeUnknown": "Time unknown",
+    "noText": "(no text)",
+    "noMessages": "(no messages)"
+  },
+  "cron": {
+    "everyText": "Every",
+    "emptyMonths": "every month",
+    "emptyMonthDays": "every day",
+    "emptyMonthDaysShort": "day",
+    "emptyWeekDays": "every day of the week",
+    "emptyWeekDaysShort": "day of the week",
+    "emptyHours": "every hour",
+    "emptyMinutes": "every minute",
+    "emptyMinutesForHourPeriod": "every minute",
+    "yearOption": "year",
+    "monthOption": "month",
+    "weekOption": "week",
+    "dayOption": "day",
+    "hourOption": "hour",
+    "minuteOption": "minute",
+    "rebootOption": "reboot",
+    "prefixPeriod": "Every",
+    "prefixMonths": "of",
+    "prefixMonthDays": "on the",
+    "prefixWeekDays": "on",
+    "prefixWeekDaysForMonthAndYearPeriod": "and",
+    "prefixHours": "at",
+    "prefixMinutes": ":",
+    "prefixMinutesForHourPeriod": "at",
+    "suffixMinutesForHourPeriod": "minute(s)",
+    "errorInvalidCron": "Invalid cron expression",
+    "clearButtonText": "Clear",
+    "weekDays": [
+      "Sunday",
+      "Monday",
+      "Tuesday",
+      "Wednesday",
+      "Thursday",
+      "Friday",
+      "Saturday"
+    ],
+    "months": [
+      "January",
+      "February",
+      "March",
+      "April",
+      "May",
+      "June",
+      "July",
+      "August",
+      "September",
+      "October",
+      "November",
+      "December"
+    ],
+    "altWeekDays": [
+      "Sun",
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat"
+    ],
+    "altMonths": [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec"
+    ]
   }
 }

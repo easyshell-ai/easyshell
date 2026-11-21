@@ -900,10 +900,10 @@ export function useAiChat(options?: {
         if (patch.archived === false && res.data.archivedAt == null) next.archivedAt = null;
         return next;
       }));
-      if (patch.archived === true) message.success(t('workspace.archivedDone', { defaultValue: '会话已归档' }));
-      else if (patch.archived === false) message.success(t('workspace.restoreDone', { defaultValue: '会话已恢复' }));
+      if (patch.archived === true) message.success(t('workspace.archivedDone'));
+      else if (patch.archived === false) message.success(t('workspace.restoreDone'));
     } catch {
-      if (mountedRef.current && epoch === getSessionEpoch()) message.error(t('workspace.updateFailed', { defaultValue: '会话更新失败' }));
+      if (mountedRef.current && epoch === getSessionEpoch()) message.error(t('workspace.updateFailed'));
     }
   }, [t]);
 
@@ -1692,7 +1692,7 @@ export function useAiChat(options?: {
     const text = inputValue.trim();
     const hasReadyAttachment = attachmentsRef.current.some(item => item.status === 'ready');
     if (!text && !hasReadyAttachment) return;
-    doSend(text || t('chat.attachments.defaultPrompt', { defaultValue: '请读取并分析附件内容。' }));
+    doSend(text || t('chat.attachments.defaultPrompt'));
   }, [inputValue, doSend, t]);
 
   /** Send a captured composer text without waiting for the controlled input to re-render. */
@@ -1712,7 +1712,7 @@ export function useAiChat(options?: {
       if (epoch !== getSessionEpoch()) return false;
       if (response.code === 409) return false;
       if (response.code !== 200) {
-        message.error(t('workspace.steerFailed', { defaultValue: '立即发送失败，请改用排队发送。' }));
+        message.error(t('workspace.steerFailed'));
         return false;
       }
       const userMessage: AiChatMessage = {
@@ -1724,7 +1724,7 @@ export function useAiChat(options?: {
       return true;
     } catch {
       if (epoch === getSessionEpoch()) {
-        message.error(t('workspace.steerFailed', { defaultValue: '立即发送失败，请改用排队发送。' }));
+        message.error(t('workspace.steerFailed'));
       }
       return false;
     }
@@ -1733,9 +1733,7 @@ export function useAiChat(options?: {
   /** Explicit one-click continuation after a human approves a blocked shell action. */
   const handleContinueAfterApproval = useCallback(() => {
     if (!mountedRef.current || activeStream || loading || !currentSessionIdRef.current) return;
-    void doSend(t('workspace.approvalContinuePrompt', {
-      defaultValue: '审批已通过，请读取已批准任务的执行结果并继续完成剩余步骤。',
-    }));
+    void doSend(t('workspace.approvalContinuePrompt'));
   }, [doSend, loading, t]);
 
   const handleRetry = useCallback(() => {

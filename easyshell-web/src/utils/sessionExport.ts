@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type { AiChatMessage, AiChatSession } from '../types';
 import { maskChatSecrets } from './chatDisplay';
 
@@ -13,23 +14,23 @@ function line(value: string | null | undefined): string {
   return maskChatSecrets((value || '').replace(/\r\n/g, '\n').trim());
 }
 
-function sessionHeading(session: AiChatSession, depth: number): string {
+function sessionHeading(session: AiChatSession, depth: number, t: TFunction): string {
   const prefix = '#'.repeat(Math.min(6, 2 + depth));
-  return `${prefix} ${line(session.title) || '未命名会话'}\n\n`
-    + `- 会话 ID: \`${session.id}\`\n`
-    + `- Agent: ${line(session.agentName) || '未指定'}\n`
-    + `- 供应商: ${line(session.provider) || 'default'}\n`
-    + `- 父会话: ${session.parentSessionId ? `\`${session.parentSessionId}\`` : '无'}\n`
-    + `- 创建: ${session.createdAt || '未知'}\n`
-    + `- 更新: ${session.updatedAt || '未知'}\n`;
+  return `${prefix} ${line(session.title) || t('sessionExport.untitled')}\n\n`
+    + `- ${t('sessionExport.sessionId')}: \`${session.id}\`\n`
+    + `- ${t('sessionExport.agent')}: ${line(session.agentName) || t('sessionExport.unspecified')}\n`
+    + `- ${t('sessionExport.provider')}: ${line(session.provider) || 'default'}\n`
+    + `- ${t('sessionExport.parentSession')}: ${session.parentSessionId ? `\`${session.parentSessionId}\`` : t('sessionExport.none')}\n`
+    + `- ${t('sessionExport.created')}: ${session.createdAt || t('sessionExport.unknown')}\n`
+    + `- ${t('sessionExport.updated')}: ${session.updatedAt || t('sessionExport.unknown')}\n`;
 }
 
-function messageBlock(message: AiChatMessage): string {
-  const role = message.role === 'user' ? '用户' : message.role === 'assistant' ? 'Assistant' : line(message.role);
+function messageBlock(message: AiChatMessage, t: TFunction): string {
+  const role = message.role === 'user' ? t('sessionExport.user') : message.role === 'assistant' ? 'Assistant' : line(message.role);
   const attachments = (message.attachments || []).length
-    ? `\n\n附件:\n${(message.attachments || []).map(item => `- ${line(item.name)} (${item.mediaType || 'unknown'}, ${item.sizeBytes ?? 0} bytes, \`${item.id}\`)`).join('\n')}`
+    ? `\n\n${t('sessionExport.attachments')}:\n${(message.attachments || []).map(item => `- ${line(item.name)} (${item.mediaType || t('sessionExport.unknown')}, ${item.sizeBytes ?? 0} bytes, \`${item.id}\`)`).join('\n')}`
     : '';
-  return `### ${role} · ${message.createdAt || '时间未知'}\n\n${line(message.content) || '（无文本）'}${attachments}\n`;
+  return `### ${role} · ${message.createdAt || t('sessionExport.timeUnknown')}\n\n${line(message.content) || t('sessionExport.noText')}${attachments}\n`;
 }
 
 function collectIds(root: AiChatSession, sessions: AiChatSession[], includeChildren: boolean): AiChatSession[] {
@@ -57,18 +58,18 @@ function collectIds(root: AiChatSession, sessions: AiChatSession[], includeChild
 }
 
 /** Pure builder so tests can cover child recursion and malformed cycles without network. */
-export function buildSessionMarkdown(input: SessionExportInput): string {
+export function buildSessionMarkdown(input: SessionExportInput, t: TFunction): string {
   const ordered = collectIds(input.session, input.sessions, input.includeChildren);
-  const header = `# EasyShell 会话导出\n\n`
-    + `- 导出时间: ${input.exportedAt}\n`
-    + `- 根会话: \`${input.session.id}\`\n`
-    + `- 包含子会话: ${input.includeChildren ? '是' : '否'}\n`
-    + `- 消息为当前活跃上下文；已回退内容仍保留在永久审计中，但不属于本次导出。\n\n`
-    + `> 外部操作不会因导出或回退而撤销。\n\n`;
+  const header = `# ${t('sessionExport.title')}\n\n`
+    + `- ${t('sessionExport.exportedAt')}: ${input.exportedAt}\n`
+    + `- ${t('sessionExport.rootSession')}: \`${input.session.id}\`\n`
+    + `- ${t('sessionExport.includeChildren')}: ${input.includeChildren ? t('common.yes') : t('common.no')}\n`
+    + `- ${t('sessionExport.contextNote')}\n\n`
+    + `> ${t('sessionExport.irreversibleNote')}\n\n`;
   const body = ordered.map((session, index) => {
     const messages = input.messages.get(session.id) || [];
-    return `${sessionHeading(session, index === 0 ? 0 : 1)}`
-      + (messages.length ? `\n${messages.map(messageBlock).join('\n')}` : '\n（无消息）\n');
+    return `${sessionHeading(session, index === 0 ? 0 : 1, t)}`
+      + (messages.length ? `\n${messages.map(message => messageBlock(message, t)).join('\n')}` : `\n${t('sessionExport.noMessages')}\n`);
   }).join('\n---\n\n');
   return header + body;
 }
@@ -92,7 +93,7 @@ export function downloadMarkdown(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
-export async function exportSessionMarkdown(sessionId: string, includeChildren: boolean): Promise<void> {
+export async function exportSessionMarkdown(sessionId: string, includeChildren: boolean, t: TFunction): Promise<void> {
   // Load the API layer only when the user actually exports; keeps sidebar module init light.
   const { getChatMessages, getChatSessions } = await import('../api/ai');
   const sessionsResponse = await getChatSessions();
@@ -109,5 +110,5 @@ export async function exportSessionMarkdown(sessionId: string, includeChildren: 
   }
   const exportedAt = new Date().toISOString();
   downloadMarkdown(safeExportFilename(root, exportedAt),
-    buildSessionMarkdown({ session: root, sessions, messages, includeChildren, exportedAt }));
+    buildSessionMarkdown({ session: root, sessions, messages, includeChildren, exportedAt }, t));
 }

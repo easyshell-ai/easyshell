@@ -7,9 +7,17 @@ import type { ComponentProps } from 'react';
 import type { WorkspaceSessionStatus } from '../../../api/workspaceStatus';
 
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({
-  t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key,
-}) }));
+vi.mock('react-i18next', async () => {
+  const bundle = (await import('../../../i18n/locales/zh-CN.json')).default as Record<string, unknown>;
+  const translate = (key: string, options?: Record<string, unknown>) => {
+    let value: unknown = bundle;
+    for (const part of key.split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+    const fallback = typeof options?.defaultValue === 'string' ? options.defaultValue : key;
+    if (typeof value !== 'string') return fallback;
+    return Object.entries(options || {}).reduce((text, [name, item]) => name === 'defaultValue' ? text : text.replaceAll(`{{${name}}}`, String(item)), value);
+  };
+  return { useTranslation: () => ({ t: translate }) };
+});
 vi.mock('../../../api/sessionSearch', () => ({ searchChatSessions: vi.fn() }));
 beforeEach(() => {
   localStorage.clear();
@@ -72,7 +80,7 @@ it('disables a cluster containing targets absent from the authoritative host cat
 
 it('shows a catalog failure without offering stale cluster shortcuts', () => {
   render(<WorkspaceSidebar {...props()} targetsStatus="error" />);
-  expect(screen.getByText('workspace.targetLoadFailed')).toBeTruthy();
+  expect(screen.getByText('目标加载失败，请重新选择有效主机后发送。')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Production (1)' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Global conversation' })).toBeTruthy();
 });
@@ -92,11 +100,11 @@ it('nests sessions under their server projects while global conversations remain
 it('only shows in-progress conversations supplied by real runtime state and removes the legacy entrance', () => {
   const input = props();
   const view = render(<WorkspaceSidebar {...input} />);
-  expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
+  expect(screen.queryByRole('region', { name: '最近会话' })).toBeNull();
   expect(screen.queryByRole('button', { name: /旧版记录|Legacy history/ })).toBeNull();
   markRecentSession('direct');
   view.rerender(<WorkspaceSidebar {...input} />);
-  const running = screen.getByRole('region', { name: 'workspace.inProgress' });
+  const running = screen.getByRole('region', { name: '最近会话' });
   fireEvent.click(within(running).getByRole('button', { name: /Direct conversation/ }));
   expect(input.onSelectSession).toHaveBeenCalledWith('direct');
   expect(within(running).queryByText('Global conversation')).toBeNull();
@@ -109,7 +117,7 @@ it('keeps a recent project conversation inside its project instead of moving it 
   render(<WorkspaceSidebar {...input} activeWorkspaceClusterId={42} />);
   const project = screen.getByRole('region', { name: 'Production (1)' });
   expect(within(project).getByRole('button', { name: /Project recent/ })).toBeTruthy();
-  expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
+  expect(screen.queryByRole('region', { name: '最近会话' })).toBeNull();
 });
 
 it('starts a new conversation inside a project from the project action', () => {
@@ -129,7 +137,7 @@ it('expands and collapses a project conversation list again', () => {
   render(<WorkspaceSidebar {...input} />);
   const project = screen.getByRole('region', { name: 'Production (1)' });
   expect(within(project).getAllByRole('button', { name: /Project \d/ })).toHaveLength(5);
-  fireEvent.click(within(project).getByRole('button', { name: 'workspace.loadMore' }));
+  fireEvent.click(within(project).getByRole('button', { name: '加载更多' }));
   expect(within(project).getAllByRole('button', { name: /Project \d/ })).toHaveLength(7);
   fireEvent.click(within(project).getByRole('button', { name: '收起' }));
   expect(within(project).getAllByRole('button', { name: /Project \d/ })).toHaveLength(5);
@@ -143,9 +151,9 @@ it('expands the recent conversation list beyond the first five', () => {
     markRecentSession(id);
   }
   render(<WorkspaceSidebar {...input} />);
-  const recent = screen.getByRole('region', { name: 'workspace.inProgress' });
+  const recent = screen.getByRole('region', { name: '最近会话' });
   expect(within(recent).getAllByRole('button', { name: /Recent \d/ })).toHaveLength(5);
-  fireEvent.click(within(recent).getByRole('button', { name: 'workspace.loadMore' }));
+  fireEvent.click(within(recent).getByRole('button', { name: '加载更多' }));
   expect(within(recent).getAllByRole('button', { name: /Recent \d/ })).toHaveLength(7);
 });
 
@@ -170,7 +178,7 @@ it('keeps project conversations readable when the project catalog is unavailable
   const input = props();
   input.sessions.push({ ...input.sessions[0], id: 'bound', title: 'Unavailable project conversation', workspaceClusterId: 42 });
   render(<WorkspaceSidebar {...input} targetsStatus="error" />);
-  const retained = screen.getByRole('region', { name: 'workspace.unavailableProjects' });
+  const retained = screen.getByRole('region', { name: '暂不可用项目的会话' });
   fireEvent.click(within(retained).getByRole('button', { name: 'Unavailable project conversation' }));
   expect(input.onSelectSession).toHaveBeenCalledWith('bound');
   expect(input.onSelectCluster).not.toHaveBeenCalled();
@@ -200,8 +208,8 @@ it('uses global authoritative activity, deduplicates roots, and hides delegated 
 it('shows unknown status on snapshot failure without continuing stale running claims', () => {
   render(<WorkspaceSidebar {...props()} runningSessionIds={['direct']} workspaceStatusState="error"
     workspaceStatus={{ serverTime: 'old', sessions: [status('direct', { active: true })] }} />);
-  expect(screen.getByRole('status').textContent).toContain('workspace.statusUnavailable');
-  expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
+  expect(screen.getByRole('status').textContent).toContain('暂时无法获取运行状态，会话可能仍在运行。');
+  expect(screen.queryByRole('region', { name: '最近会话' })).toBeNull();
   expect(screen.getByRole('button', { name: /Direct conversation/ })).toBeTruthy();
 });
 
@@ -210,5 +218,5 @@ it('keeps delegated sessions out of ordinary roots even without a loaded status 
   input.sessions.push({ ...input.sessions[0], id: 'child', parentSessionId: 'direct', title: 'Delegated task' });
   render(<WorkspaceSidebar {...input} runningSessionIds={['child']} />);
   expect(screen.queryByText('Delegated task')).toBeNull();
-  expect(screen.queryByRole('region', { name: 'workspace.inProgress' })).toBeNull();
+  expect(screen.queryByRole('region', { name: '最近会话' })).toBeNull();
 });

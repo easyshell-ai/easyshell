@@ -144,21 +144,22 @@
     "users": "用户与权限"
   },
   "workspace": {
-  "queue": {
-    "editTitle": "编辑排队消息",
-    "editPlaceholder": "修改排队消息内容",
-    "editFailed": "编辑排队消息失败",
-    "full": "单会话排队上限为 20 条",
-    "failed": "加入队列失败，请重试",
-    "sendFailed": "发送排队消息失败，请重试",
-    "failedState": "发送失败"
-  },
+    "queue": {
+      "editTitle": "编辑排队消息",
+      "editPlaceholder": "修改排队消息内容",
+      "editFailed": "编辑排队消息失败",
+      "full": "单会话排队上限为 20 条",
+      "failed": "加入队列失败，请重试",
+      "sendFailed": "发送排队消息失败，请重试",
+      "failedState": "发送失败"
+    },
     "sessionTodos": {
       "title": "待办",
       "inProgress": "进行中",
       "hint": "AI 为当前这一轮工作维护的短清单，只读；它不同于跨会话的项目待办。",
       "empty": "AI 还没有创建待办",
-      "failed": "待办加载失败"
+      "failed": "待办加载失败",
+      "runningSessions": "进行中"
     },
     "turnStats": {
       "title": "轮次统计",
@@ -405,12 +406,26 @@
     "platformOperation": {
       "pendingAria": "待确认的平台操作",
       "title": "确认平台操作",
-      "action": { "add": "加入集群", "remove": "移出集群", "create": "创建集群", "update": "修改集群", "delete": "删除集群", "addHost": "添加主机", "removeHost": "移除主机", "addTag": "添加主机标签", "removeTag": "移除主机标签", "createScript": "创建脚本" },
+      "action": {
+        "add": "加入集群",
+        "remove": "移出集群",
+        "create": "创建集群",
+        "update": "修改集群",
+        "delete": "删除集群",
+        "addHost": "添加主机",
+        "removeHost": "移除主机",
+        "addTag": "添加主机标签",
+        "removeTag": "移除主机标签",
+        "createScript": "创建脚本"
+      },
       "risk": "该操作会改变平台配置或资源关系，可能影响后续任务与巡检。确认前不会修改平台数据。",
       "riskDelete": "将永久删除集群及其成员关系，主机不会被卸载。此操作不可撤销，请确认目标集群。",
       "riskAddHost": "将通过 SSH 连接目标主机并安装 Agent。请核对地址和认证方式。",
       "riskRemoveHost": "将从平台移除主机和 Agent 记录，并清除标签与监控数据；不会远程卸载 Agent 文件。",
-      "auth": { "key": "私钥附件", "password": "SSH 密码" },
+      "auth": {
+        "key": "私钥附件",
+        "password": "SSH 密码"
+      },
       "recordOnly": "仅移除平台记录，不卸载远端 Agent",
       "confirm": "确认平台操作",
       "cancel": "取消"
@@ -419,7 +434,28 @@
     "resources": "资源",
     "activity": "活动",
     "otherSessionRunning": "另一个对话仍在运行，请返回该对话查看进度或停止后再发送。",
-    "streamInterrupted": "连接已中断，未收到完成状态。已发起的操作可能仍在执行，请先查看任务状态，不要重复提交。"
+    "streamInterrupted": "连接已中断，未收到完成状态。已发起的操作可能仍在执行，请先查看任务状态，不要重复提交。",
+    "steerFailed": "立即发送失败，请改用排队发送。",
+    "followUpMode": "消息发送方式",
+    "followUpQueue": "排队",
+    "followUpSteer": "立即",
+    "steerMessageHint": "立即发送到当前任务，在下一轮模型调用时生效",
+    "queueMessageHint": "排队发送，当前任务结束后自动发送",
+    "steerMessage": "立即发送",
+    "queueMessage": "排队发送",
+    "toggleChildSessions": "展开子会话",
+    "defaultAgent": "默认",
+    "usageUnavailable": "用量暂不可用",
+    "processNoSession": "选择会话后查看执行过程",
+    "noChildAgents": "暂无子 Agent",
+    "childAgents": "子 Agent",
+    "childContextTitle": "子 Agent 会话（只读）",
+    "childContextHint": "主 Agent 的完整对话保留在父会话；返回后可继续查看。",
+    "openParent": "查看主 Agent",
+    "queuedTitle": "排队发送",
+    "queuedHint": "当前任务结束后自动发送；也可以立即发送。",
+    "sendNow": "立即发送",
+    "removeQueued": "移除排队消息"
   },
   "setup": {
     "tokenLength": "初始化凭据最多 4096 个字符",
@@ -530,7 +566,8 @@
     "copy": "复制",
     "copied": "已复制",
     "copyFailed": "复制失败",
-    "pasteUnavailable": "无法读取剪贴板，请使用 Ctrl+Shift+V 粘贴"
+    "pasteUnavailable": "无法读取剪贴板，请使用 Ctrl+Shift+V 粘贴",
+    "reset": "重置"
   },
   "nav": {
     "taskCenter": {
@@ -544,7 +581,10 @@
       "empty": "暂无任务",
       "workflowRun": "工作流运行",
       "allHistory": "打开全局任务历史",
-      "riskReview": "风险确认"
+      "riskReview": "风险确认",
+      "notifications": "通知",
+      "readAll": "全部已读",
+      "noNotifications": "暂无新通知"
     },
     "script_library": "脚本库",
     "ai_schedules": "AI 定时任务",
@@ -621,15 +661,52 @@
     "modeNote": "只读能力用于查询；平台写操作先展示目标、变更和风险提示，经当前用户确认后执行并记录审计。Shell 执行仍使用独立的命令风险确认。",
     "scopeNote": "资源绑定对话只提供绑定范围内的能力；Plan 模式仅查询与准备，不执行变更。",
     "modules": {
-      "hosts": { "title": "主机与标签", "desc": "查询主机和标签；添加或移除主机标签需要平台操作确认。" },
-      "clusters": { "title": "集群", "desc": "查询集群；创建、编辑、删除集群和增删成员都须经平台操作确认。" },
-      "execution": { "title": "任务与脚本", "desc": "查询任务、管理脚本库；创建脚本需要平台操作确认，执行脚本遵循独立的命令风险确认。" },
-      "monitoring": { "title": "监控与巡检", "desc": "查询平台统计、主机指标、巡检任务与报告，必要时触发巡检。" },
-      "operations": { "title": "纳管、审计与通知", "desc": "AI 可添加主机（SSH 密码或聊天中上传的私钥）并从平台移除主机/Agent 记录，二者都需要平台操作确认；审计查询和通知发送仍使用各自既有流程。" },
-      "assistant": { "title": "AI 辅助与工作流", "desc": "知识检索、网页搜索、通用数据处理、复杂分析，以及受限的工作流草稿能力。" }
+      "hosts": {
+        "title": "主机与标签",
+        "desc": "查询主机和标签；添加或移除主机标签需要平台操作确认。"
+      },
+      "clusters": {
+        "title": "集群",
+        "desc": "查询集群；创建、编辑、删除集群和增删成员都须经平台操作确认。"
+      },
+      "execution": {
+        "title": "任务与脚本",
+        "desc": "查询任务、管理脚本库；创建脚本需要平台操作确认，执行脚本遵循独立的命令风险确认。"
+      },
+      "monitoring": {
+        "title": "监控与巡检",
+        "desc": "查询平台统计、主机指标、巡检任务与报告，必要时触发巡检。"
+      },
+      "operations": {
+        "title": "纳管、审计与通知",
+        "desc": "AI 可添加主机（SSH 密码或聊天中上传的私钥）并从平台移除主机/Agent 记录，二者都需要平台操作确认；审计查询和通知发送仍使用各自既有流程。"
+      },
+      "assistant": {
+        "title": "AI 辅助与工作流",
+        "desc": "知识检索、网页搜索、通用数据处理、复杂分析，以及受限的工作流草稿能力。"
+      }
     },
     "items": {
-      "listHosts": "查询主机", "filterHosts": "按状态筛选", "hostTags": "查看标签 / 增删标签（需确认）", "listClusters": "查询集群", "clusterDetail": "查看集群详情", "clusterMembers": "增删集群成员（需确认）", "clusterLifecycle": "创建/编辑/删除集群（需确认）", "tasks": "查询/创建任务", "scripts": "查询脚本 / 创建脚本（需确认）", "riskConfirm": "Shell 风险确认", "metrics": "查询监控指标", "scheduledInspections": "巡检与报告", "hostProvisioning": "添加/移除主机（需确认）", "sshKey": "上传私钥认证", "audit": "查询审计", "notifications": "发送通知", "knowledge": "知识库检索", "web": "网页搜索/读取", "dataTools": "通用数据处理", "workflows": "工作流草稿/校验"
+      "listHosts": "查询主机",
+      "filterHosts": "按状态筛选",
+      "hostTags": "查看标签 / 增删标签（需确认）",
+      "listClusters": "查询集群",
+      "clusterDetail": "查看集群详情",
+      "clusterMembers": "增删集群成员（需确认）",
+      "clusterLifecycle": "创建/编辑/删除集群（需确认）",
+      "tasks": "查询/创建任务",
+      "scripts": "查询脚本 / 创建脚本（需确认）",
+      "riskConfirm": "Shell 风险确认",
+      "metrics": "查询监控指标",
+      "scheduledInspections": "巡检与报告",
+      "hostProvisioning": "添加/移除主机（需确认）",
+      "sshKey": "上传私钥认证",
+      "audit": "查询审计",
+      "notifications": "发送通知",
+      "knowledge": "知识库检索",
+      "web": "网页搜索/读取",
+      "dataTools": "通用数据处理",
+      "workflows": "工作流草稿/校验"
     }
   },
   "login": {
@@ -1131,6 +1208,56 @@
       "systemPromptOverride": "系统提示词覆盖",
       "systemPromptOverrideHint": "自定义系统提示词，留空使用默认",
       "systemPromptOverridePlaceholder": "输入自定义系统提示词..."
+    },
+    "connections": {
+      "createFailed": "添加连接失败",
+      "created": "连接已添加，正在同步模型",
+      "updateFailed": "更新连接失败",
+      "updated": "连接已更新",
+      "syncFailed": "同步模型失败",
+      "synced": "模型列表已同步",
+      "testOk": "连接成功",
+      "testFailed": "连接失败",
+      "archiveFailed": "归档失败",
+      "archived": "连接已归档",
+      "defaultFailed": "保存默认模型失败",
+      "defaultSaved": "默认模型已保存",
+      "modelUpdateFailed": "更新模型失败",
+      "modelDeleteFailed": "删除模型失败",
+      "title": "额外模型连接",
+      "hint": "同一协议可添加多个地址与凭据；旧版五个供应商仍保留。",
+      "importFailed": "导入旧配置失败",
+      "imported": "旧版供应商已导入为连接",
+      "importLegacy": "导入旧版供应商",
+      "add": "添加连接",
+      "loadFailed": "连接列表加载失败",
+      "empty": "还没有额外连接",
+      "enabled": "启用",
+      "disabled": "禁用",
+      "credential": "已存凭据",
+      "discoveryFailed": "同步失败",
+      "manage": "管理",
+      "sync": "同步模型",
+      "test": "测试连接",
+      "archiveConfirm": "归档该连接？默认模型需先切换。",
+      "archive": "归档",
+      "noModels": "尚无模型，请先同步",
+      "modelId": "模型 ID",
+      "enabledColumn": "选择器",
+      "defaults": "默认",
+      "chatDefault": "聊天",
+      "modelDeleteConfirm": "从目录删除该模型？",
+      "archivedHint": "已归档连接：{{count}} 个（历史引用保留，不再参与调用）。",
+      "name": "连接名称",
+      "namePlaceholder": "例如：公司 OpenAI 网关",
+      "protocol": "协议",
+      "apiKeyPlaceholder": "仅保存在服务端加密存储",
+      "manualModel": "手动模型 ID（可选）",
+      "manualModelPlaceholder": "保存后仍可同步模型目录",
+      "enabledLabel": "启用",
+      "replaceKey": "替换 API Key（留空保留）",
+      "clearKey": "清除已存凭据",
+      "requiredModelHint": "需要至少一个启用模型才能作为默认模型；同步失败不会删除旧目录。"
     }
   },
   "scheduled": {
@@ -1161,7 +1288,8 @@
       "targetType": "目标类型",
       "status": "状态",
       "lastRun": "上次执行",
-      "actions": "操作"
+      "actions": "操作",
+      "timeZone": "时区"
     },
     "targetType": {
       "agent": "主机",
@@ -1208,7 +1336,8 @@
       "notifyStrategyOnFailure": "失败时通知",
       "notifyStrategyAiDecide": "AI 智能判断",
       "notifyAiPrompt": "AI 通知判断条件",
-      "notifyAiPromptPlaceholder": "可选：例如 '当CPU使用率超过90%或磁盘使用率超过85%时通知我'"
+      "notifyAiPromptPlaceholder": "可选：例如 '当CPU使用率超过90%或磁盘使用率超过85%时通知我'",
+      "timeZone": "时区"
     },
     "cron": {
       "visual": "可视化",
@@ -1265,6 +1394,22 @@
         "5": "周五",
         "6": "周六"
       }
+    },
+    "occurrence": {
+      "loadFailed": "运行记录加载失败",
+      "title": "记录",
+      "time": "认领时间",
+      "state": "状态",
+      "error": "说明",
+      "hint": "SENT 只代表执行已提交，实际完成状态以任务/报告为准；UNKNOWN 不会被自动重派。"
+    },
+    "channel": {
+      "telegram": "Telegram",
+      "discord": "Discord",
+      "dingtalk": "钉钉",
+      "feishu": "飞书",
+      "slack": "Slack",
+      "wechatWork": "企业微信"
     }
   },
   "reports": {
@@ -1343,7 +1488,16 @@
     "confirmRejectDesc": "拒绝后任务将不会执行",
     "approve": "通过",
     "reject": "拒绝",
-    "scriptModalTitle": "脚本内容 - {{name}}"
+    "scriptModalTitle": "脚本内容 - {{name}}",
+    "filter": {
+      "all": "全部",
+      "pending": "待审批",
+      "approved": "已通过",
+      "rejected": "已拒绝",
+      "expired": "已过期",
+      "timeout": "已超时",
+      "cancelled": "已取消"
+    }
   },
   "components": {
     "toolCall": {
@@ -1703,7 +1857,8 @@
     "cpu": "CPU",
     "memory": "内存",
     "disk": "磁盘",
-    "heartbeat": "心跳时间"
+    "heartbeat": "心跳时间",
+    "arithmeticAverageSamples": "算术平均 · {{count}} 个有效样本"
   },
   "host": {
     "eligibilityUnavailable": "当前资格证据不可用或已有活动尝试，请刷新连接记录；Agent ID 不能证明托管安装归属。",
@@ -2007,43 +2162,43 @@
     "fetchFailed": "审计记录加载失败，请重试核对当前数据。",
     "title": "审计日志",
     "fetchError": "获取审计日志失败",
-      "action": {
-        "createCluster": "创建集群",
-        "updateCluster": "更新集群",
-        "deleteCluster": "删除集群",
-        "addClusterAgents": "添加集群主机",
-        "removeClusterAgent": "移除集群主机",
-        "createTag": "创建标签",
-        "updateTag": "更新标签",
-        "deleteTag": "删除标签",
-        "addAgentTag": "添加主机标签",
-        "removeAgentTag": "移除主机标签",
-        "createScript": "创建脚本",
-        "updateScript": "更新脚本",
-        "deleteScript": "删除脚本",
-        "createTask": "创建任务",
-        "updateAiConfig": "更新 AI 配置",
-        "updateRiskRules": "更新风险规则",
-        "aiScriptAssess": "AI 脚本风险评估",
-        "aiAutoExecute": "AI 自动执行",
-        "scriptDispatch": "脚本派发",
-        "updateConfig": "更新系统配置",
-        "deleteConfig": "删除系统配置",
-        "confirmationSubmit": "提交执行确认",
-        "confirmationApprove": "批准执行确认",
-        "confirmationReject": "拒绝执行确认",
-        "confirmationExpire": "执行确认过期",
-        "updateAgentConfig": "更新 Agent 配置",
-        "deleteHost": "删除主机",
-        "hostCredentialSaved": "保存主机 SSH 凭据",
-        "aiPlatformConfirm": "确认 AI 平台操作",
-        "aiPlatformReject": "取消 AI 平台操作",
-        "aiPlatformCreateCluster": "AI 创建集群",
-        "aiPlatformUpdateCluster": "AI 修改集群",
-        "aiPlatformDeleteCluster": "AI 删除集群",
-        "aiPlatformAddClusterMembers": "AI 添加集群成员",
-        "aiPlatformRemoveClusterMember": "AI 移除集群成员"
-      },
+    "action": {
+      "createCluster": "创建集群",
+      "updateCluster": "更新集群",
+      "deleteCluster": "删除集群",
+      "addClusterAgents": "添加集群主机",
+      "removeClusterAgent": "移除集群主机",
+      "createTag": "创建标签",
+      "updateTag": "更新标签",
+      "deleteTag": "删除标签",
+      "addAgentTag": "添加主机标签",
+      "removeAgentTag": "移除主机标签",
+      "createScript": "创建脚本",
+      "updateScript": "更新脚本",
+      "deleteScript": "删除脚本",
+      "createTask": "创建任务",
+      "updateAiConfig": "更新 AI 配置",
+      "updateRiskRules": "更新风险规则",
+      "aiScriptAssess": "AI 脚本风险评估",
+      "aiAutoExecute": "AI 自动执行",
+      "scriptDispatch": "脚本派发",
+      "updateConfig": "更新系统配置",
+      "deleteConfig": "删除系统配置",
+      "confirmationSubmit": "提交执行确认",
+      "confirmationApprove": "批准执行确认",
+      "confirmationReject": "拒绝执行确认",
+      "confirmationExpire": "执行确认过期",
+      "updateAgentConfig": "更新 Agent 配置",
+      "deleteHost": "删除主机",
+      "hostCredentialSaved": "保存主机 SSH 凭据",
+      "aiPlatformConfirm": "确认 AI 平台操作",
+      "aiPlatformReject": "取消 AI 平台操作",
+      "aiPlatformCreateCluster": "AI 创建集群",
+      "aiPlatformUpdateCluster": "AI 修改集群",
+      "aiPlatformDeleteCluster": "AI 删除集群",
+      "aiPlatformAddClusterMembers": "AI 添加集群成员",
+      "aiPlatformRemoveClusterMember": "AI 移除集群成员"
+    },
     "filterAction": "筛选操作",
     "filterResourceType": "筛选资源类型",
     "col": {
@@ -2061,7 +2216,9 @@
     "result": {
       "success": "成功",
       "failed": "失败"
-    }
+    },
+    "searchPlaceholder": "搜索用户或资源 ID",
+    "filterResult": "结果"
   },
   "terminal": {
     "title": "终端",
@@ -2418,7 +2575,8 @@
       "stats": {
         "total": "总次数",
         "inProgress": "进行中",
-        "unknown": "状态待确认"
+        "unknown": "状态待确认",
+        "runningSessions": "进行中"
       },
       "title": "工作流",
       "create": "新建工作流",
@@ -2635,6 +2793,10 @@
         "step4": "在「结束」节点声明最终输出",
         "useTemplate": "从模板开始",
         "dragHint": "也可以直接拖拽左侧节点到画布"
+      },
+      "aria": {
+        "node": "工作流节点：Enter 打开配置，方向键移动 20px（Shift 4px），Delete 删除，Escape 取消选择",
+        "edge": "工作流连线：双击编辑条件"
       }
     },
     "form": {
@@ -2750,7 +2912,9 @@
       "conditionGatedDesc": "条件节点的分支结果由 sourceHandle 决定：true 走 IF，false 走 ELSE。这里不再编辑表达式。",
       "sourceBranch": "当前分支",
       "classifierGatedTitle": "分类路由由出边把手决定",
-      "classifierGatedDesc": "问题分类节点的每条出边对应一个 class；运行时命中哪个 class 就走哪条边，default 只在没有命中时使用。这里不再编辑表达式。"
+      "classifierGatedDesc": "问题分类节点的每条出边对应一个 class；运行时命中哪个 class 就走哪条边，default 只在没有命中时使用。这里不再编辑表达式。",
+      "conditionBadge": "条件",
+      "conditionBadgeWithValue": "条件 · {{condition}}"
     },
     "json": {
       "title": "定义 JSON（只读）",
@@ -3426,19 +3590,137 @@
     "toolCalls": "工具调用（{{count}}）",
     "executionPlan": "执行计划",
     "noData": "没有可展示的过程数据"
-  }
-,
+  },
   "questions": {
-      "title": "需要你的回答",
-      "fromChild": "子 Agent 需要你的回答",
-      "multiple": "多选",
-      "single": "单选",
-      "textPlaceholder": "补充说明（可选）",
-      "text": "回答文本",
-      "submit": "提交回答",
-      "skip": "跳过",
-      "reject": "拒绝",
-      "newMessageDiscards": "发送新消息将放弃当前提问",
-      "runEnded": "本次运行已中断，回答未送达。可以重新发送消息继续。"
+    "title": "需要你的回答",
+    "fromChild": "子 Agent 需要你的回答",
+    "multiple": "多选",
+    "single": "单选",
+    "textPlaceholder": "补充说明（可选）",
+    "text": "回答文本",
+    "submit": "提交回答",
+    "skip": "跳过",
+    "reject": "拒绝",
+    "newMessageDiscards": "发送新消息将放弃当前提问",
+    "runEnded": "本次运行已中断，回答未送达。可以重新发送消息继续。",
+    "history": "问答记录",
+    "skipped": "已跳过",
+    "rejected": "已拒绝",
+    "expired": "已过期",
+    "cancelled": "已取消",
+    "answered": "已回答",
+    "skippedShort": "跳过",
+    "rejectedShort": "拒绝",
+    "expiredShort": "过期",
+    "cancelledShort": "取消"
+  },
+  "taskCenter": {
+    "shellPreview": "Shell 输出预览",
+    "allHistory": "全局执行历史",
+    "workflowRun": "工作流运行",
+    "scriptOrWorkflow": "脚本 / 工作流",
+    "executionNodes": "执行节点",
+    "nodes": "个节点"
+  },
+  "markdown": {
+    "copyCode": "复制代码"
+  },
+  "sessionExport": {
+    "title": "EasyShell 会话导出",
+    "exportedAt": "导出时间",
+    "rootSession": "根会话",
+    "includeChildren": "包含子会话",
+    "contextNote": "消息为当前活跃上下文；已回退内容仍保留在永久审计中，但不属于本次导出。",
+    "irreversibleNote": "外部操作不会因导出或回退而撤销。",
+    "untitled": "未命名会话",
+    "sessionId": "会话 ID",
+    "agent": "Agent",
+    "unspecified": "未指定",
+    "provider": "供应商",
+    "parentSession": "父会话",
+    "none": "无",
+    "created": "创建",
+    "updated": "更新",
+    "unknown": "未知",
+    "user": "用户",
+    "attachments": "附件",
+    "timeUnknown": "时间未知",
+    "noText": "（无文本）",
+    "noMessages": "（无消息）"
+  },
+  "cron": {
+    "everyText": "每",
+    "emptyMonths": "每月",
+    "emptyMonthDays": "每天",
+    "emptyMonthDaysShort": "每天",
+    "emptyWeekDays": "每个工作日",
+    "emptyWeekDaysShort": "每天",
+    "emptyHours": "每小时",
+    "emptyMinutes": "每分钟",
+    "emptyMinutesForHourPeriod": "每分钟",
+    "yearOption": "年",
+    "monthOption": "月",
+    "weekOption": "周",
+    "dayOption": "天",
+    "hourOption": "小时",
+    "minuteOption": "分钟",
+    "rebootOption": "重启时",
+    "prefixPeriod": "每",
+    "prefixMonths": "的",
+    "prefixMonthDays": "的",
+    "prefixWeekDays": "的",
+    "prefixWeekDaysForMonthAndYearPeriod": "且",
+    "prefixHours": "的",
+    "prefixMinutes": ":",
+    "prefixMinutesForHourPeriod": "的第",
+    "suffixMinutesForHourPeriod": "分钟",
+    "errorInvalidCron": "无效的 cron 表达式",
+    "clearButtonText": "清除",
+    "weekDays": [
+      "周日",
+      "周一",
+      "周二",
+      "周三",
+      "周四",
+      "周五",
+      "周六"
+    ],
+    "months": [
+      "一月",
+      "二月",
+      "三月",
+      "四月",
+      "五月",
+      "六月",
+      "七月",
+      "八月",
+      "九月",
+      "十月",
+      "十一月",
+      "十二月"
+    ],
+    "altWeekDays": [
+      "周日",
+      "周一",
+      "周二",
+      "周三",
+      "周四",
+      "周五",
+      "周六"
+    ],
+    "altMonths": [
+      "一月",
+      "二月",
+      "三月",
+      "四月",
+      "五月",
+      "六月",
+      "七月",
+      "八月",
+      "九月",
+      "十月",
+      "十一月",
+      "十二月"
+    ]
   }
 }

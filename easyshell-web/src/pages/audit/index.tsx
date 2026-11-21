@@ -169,7 +169,7 @@ const AuditPage: React.FC = () => {
           <AuditOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('audit.title')}
         </Typography.Title>
         <Space wrap>
-          <Input.Search allowClear style={{ width: 240 }} placeholder={t('audit.searchPlaceholder', { defaultValue: '搜索用户或资源 ID' })}
+          <Input.Search allowClear style={{ width: 240 }} placeholder={t('audit.searchPlaceholder')}
             onSearch={value => { setKeyword(value); setPage(0); }} />
           <Select
             placeholder={t('audit.filterAction')}
@@ -188,7 +188,7 @@ const AuditPage: React.FC = () => {
             options={Object.entries(resourceTypeLabelMap).map(([value, label]) => ({ value, label: t(label) }))}
           />
           <Select
-            placeholder={t('audit.filterResult', { defaultValue: '结果' })}
+            placeholder={t('audit.filterResult')}
             allowClear style={{ width: 110 }} value={filterResult}
             onChange={(val) => { setFilterResult(val); setPage(0); }}
             options={[
@@ -197,7 +197,7 @@ const AuditPage: React.FC = () => {
             ]}
           />
           <Button onClick={() => { setKeyword(''); setFilterAction(undefined); setFilterResourceType(undefined); setFilterResult(undefined); setPage(0); }}>
-            {t('common.reset', { defaultValue: '重置' })}
+            {t('common.reset')}
           </Button>
         </Space>
       </div>

@@ -7,10 +7,18 @@ import { getChildChatSessions } from '../../api/ai';
 import type { AiChatSession } from '../../types';
 import ChildSessionsPanel from './ChildSessionsPanel';
 
-vi.mock('react-i18next', async importOriginal => ({
-  ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (_key: string, options: { defaultValue: string }) => options.defaultValue }),
-}));
+vi.mock('react-i18next', async importOriginal => {
+  const bundle = (await import('../../i18n/locales/zh-CN.json')).default as Record<string, unknown>;
+  const translate = (key: string, options?: { defaultValue?: string }) => {
+    let value: unknown = bundle;
+    for (const part of key.split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+    return typeof value === 'string' ? value : options?.defaultValue ?? key;
+  };
+  return {
+    ...await importOriginal<typeof import('react-i18next')>(),
+    useTranslation: () => ({ t: translate }),
+  };
+});
 const originalAdapter = request.defaults.adapter;
 const session = (id: string, parentSessionId?: string): AiChatSession => ({
   id, parentSessionId, agentName: `Agent ${id}`, title: `Task ${id}`, provider: '',
@@ -53,10 +61,10 @@ describe('child session list boundaries', () => {
   it('shows children in one line and opens the main conversation on click', async () => {
     const open = vi.fn();
     render(view(open));
-    expect(await screen.findByText('子 Agent 任务')).toBeTruthy();
-    const child = await screen.findByRole('button', { name: /Agent child.*Working/ });
+    expect(await screen.findByText('子任务')).toBeTruthy();
+    const child = await screen.findByRole('button', { name: /Agent child.*运行中/ });
     expect(screen.queryByRole('button', { name: /Task other/ })).toBeNull();
-    expect(screen.getAllByText('Working').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('运行中').length).toBeGreaterThan(0);
     fireEvent.click(child);
     expect(open).toHaveBeenCalledWith('child');
     expect(calls.every(call => call.method === 'get')).toBe(true);
@@ -68,19 +76,19 @@ describe('child session list boundaries', () => {
     render(<ConfigProvider theme={{ token: { motion: false } }}>
       <ChildSessionsPanel parentSessionId="parent" workspaceStatus={completed} onOpenSession={vi.fn()} />
     </ConfigProvider>);
-    expect(await screen.findByText('子 Agent 任务')).toBeTruthy();
-    expect(screen.getAllByText('Completed').length).toBeGreaterThan(0);
+    expect(await screen.findByText('子任务')).toBeTruthy();
+    expect(screen.getAllByText('已完成').length).toBeGreaterThan(0);
   });
 
   it('renders nothing without a parent or children', async () => {
     render(view(vi.fn(), null));
     await act(async () => {});
-    expect(screen.queryByText('子 Agent 任务')).toBeNull();
+    expect(screen.queryByText('子任务')).toBeNull();
     cleanup();
     handler = () => [];
     render(view());
     await act(async () => {});
-    expect(screen.queryByText('子 Agent 任务')).toBeNull();
+    expect(screen.queryByText('子任务')).toBeNull();
   });
 
   it('discovers children created after the first list read through GET polling', async () => {
@@ -91,7 +99,7 @@ describe('child session list boundaries', () => {
     expect(calls).toHaveLength(1);
     added = true;
     await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
-    expect(screen.getByText('子 Agent 任务')).toBeTruthy();
+    expect(screen.getByText('子任务')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Agent late-child/ })).toBeTruthy();
     expect(calls.filter(call => call.url === '/v1/ai/chat/sessions')).toHaveLength(2);
     expect(calls.every(call => call.method === 'get')).toBe(true);

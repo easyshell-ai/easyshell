@@ -200,11 +200,6 @@ const TRANSLATE_EXTENT: [[number, number], [number, number]] = [
   [8000, 8000],
 ];
 const SNAP_GRID: [number, number] = [20, 20];
-const ARIA_LABEL_CONFIG = {
-  'node.a11yDescription.default':
-    '工作流节点：Enter 打开配置，方向键移动 20px（Shift 4px），Delete 删除，Escape 取消选择',
-  'edge.a11yDescription.default': '工作流连线：双击编辑条件',
-};
 
 /* ── 画布 ─────────────────────────────────────────────────────────── */
 
@@ -270,6 +265,13 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
 
   const selectedNodeKeys = useMemo(() => nodes.filter((n) => n.selected).map((n) => n.id), [nodes]);
   const selectedEdgeIds = useMemo(() => edges.filter((e) => e.selected).map((e) => e.id), [edges]);
+
+  // Keep the reference stable across ordinary renders: React Flow's StoreUpdater
+  // compares these props by identity. It only changes when the language changes.
+  const ariaLabelConfig = useMemo(() => ({
+    'node.a11yDescription.default': t('workflow.canvas.aria.node'),
+    'edge.a11yDescription.default': t('workflow.canvas.aria.edge'),
+  }), [t]);
 
   // 编辑态 statuses 缺省 → 原样返回 nodes（零克隆）；监控态只克隆状态变化的节点
   const decoratedNodes = useMemo(() => applyNodeStatuses(nodes, statuses), [nodes, statuses]);
@@ -560,7 +562,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
         onNodeDoubleClick={readOnly ? undefined : handleNodeDoubleClick}
         onEdgeDoubleClick={readOnly ? undefined : handleEdgeDoubleClick}
         onPaneClick={handlePaneClick}
-        ariaLabelConfig={ARIA_LABEL_CONFIG}
+        ariaLabelConfig={ariaLabelConfig}
       >
         <Background gap={20} size={1} />
         <Controls showInteractive={false} />

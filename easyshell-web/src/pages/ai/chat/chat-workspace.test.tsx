@@ -5,13 +5,22 @@ import ChatMessages from './ChatMessages';
 import ChatInput from './ChatInput';
 import ChatSidebar from './ChatSidebar';
 import { searchChatSessions } from '../../../api/sessionSearch';
-import { SUGGESTED_PROMPTS } from './constants';
 import type { AiChatAttachment } from '../../../types';
 
 vi.mock('../../../components/conversation/MessageAttachments', () => ({ default: ({ attachments, sessionId }: { attachments?: AiChatAttachment[]; sessionId: string }) =>
   attachments?.length ? <div data-testid="message-attachments" data-session-id={sessionId}>{attachments.map(item => <span key={item.id}>{item.id}</span>)}</div> : null }));
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }) }));
+vi.mock('react-i18next', async () => {
+  const bundle = (await import('../../../i18n/locales/zh-CN.json')).default as Record<string, unknown>;
+  const translate = (key: string, options?: Record<string, unknown>) => {
+    let value: unknown = bundle;
+    for (const part of key.split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+    const fallback = typeof options?.defaultValue === 'string' ? options.defaultValue : key;
+    if (typeof value !== 'string') return fallback;
+    return Object.entries(options || {}).reduce((text, [name, item]) => name === 'defaultValue' ? text : text.replaceAll(`{{${name}}}`, String(item)), value);
+  };
+  return { useTranslation: () => ({ t: translate }) };
+});
 vi.mock('../../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
   status: 'empty', groups: [], failedProviders: [], configurationUnavailable: false,
 }) }));
@@ -51,9 +60,9 @@ function messageProps(): React.ComponentProps<typeof ChatMessages> {
 it('renders suggested prompts as native buttons', () => {
   const props = messageProps();
   render(<ChatMessages {...props} />);
-  const suggestion = screen.getByRole('button', { name: SUGGESTED_PROMPTS[0].text });
+  const suggestion = screen.getByRole('button', { name: '检查所有服务器的系统状态' });
   fireEvent.click(suggestion);
-  expect(props.onSuggestedPrompt).toHaveBeenCalledWith(SUGGESTED_PROMPTS[0].text);
+  expect(props.onSuggestedPrompt).toHaveBeenCalledWith('检查所有服务器的系统状态');
 });
 
 it('keeps attachment metadata in optimistic user messages and refreshed history', () => {
@@ -84,7 +93,7 @@ it('masks user and assistant Markdown, copies displayed text, and exposes no reg
   expect(screen.getByText('password=***')).toBeTruthy();
   expect(document.body.textContent).not.toContain('user-secret');
   expect(document.body.textContent).not.toContain('assistant-secret');
-  await chooseMessageAction(1, 'chat.copy');
+  await chooseMessageAction(1, '复制');
   expect(props.onCopyMessage).toHaveBeenCalledWith('**token=***');
   expect(screen.queryByRole('button', { name: 'chat.regenerate' })).toBeNull();
   expect(props.messages[0].content).toBe('password=user-secret');
@@ -103,7 +112,7 @@ it('preserves the historical process action without retrying', async () => {
   props.messages = [{ id: 2, sessionId: 'session', role: 'assistant', content: 'done', createdAt: '' }];
   props.processDataMap = { 2: { plan: null, thinkingLog: [], toolCalls: [] } };
   render(<ChatMessages {...props} />);
-  await chooseMessageAction(0, 'chat.viewProcess');
+  await chooseMessageAction(0, '查看执行过程');
   expect(props.onViewProcess).toHaveBeenCalledWith(2);
   expect(props.onRetry).not.toHaveBeenCalled();
 });
@@ -120,9 +129,9 @@ it('keeps credentials editable and sends without transforming the input', () => 
   expect(onSend).toHaveBeenCalledOnce();
   expect(screen.queryByRole('switch', { name: 'chat.tools' })).toBeNull();
   expect(screen.queryByRole('combobox', { name: 'chat.selectTargets' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.chooseTargets' }));
-  expect(screen.getByRole('combobox', { name: 'chat.selectTargets' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: '常见凭据仅在消息展示中遮罩；输入与发送内容保持原样。' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '选择主机' }));
+  expect(screen.getByRole('combobox', { name: '选择目标主机/集群' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '消息展示时隐藏可识别的凭据，不影响你正常输入和发送。' })).toBeTruthy();
   expect(document.querySelector('.workspace-input-note')).toBeNull();
 });
 
@@ -131,7 +140,7 @@ it('offers stop instead of send during streaming', () => {
   const onSend = vi.fn();
   render(<ChatInput provider="default" model="default" enableTools inputValue="draft" loading isStreaming targetTreeData={[]} selectedTargetIds={[]} loadingTargets={false} inputRef={React.createRef()} onProviderChange={vi.fn()} onModelChange={vi.fn()} onEnableToolsChange={vi.fn()} onInputChange={vi.fn()} onSelectedTargetIdsChange={vi.fn()} onSend={onSend} onStop={onStop} onKeyDown={vi.fn()} />);
   expect(screen.queryByRole('button', { name: '发送消息' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'ai.chat.stop' }));
+  fireEvent.click(screen.getByRole('button', { name: '停止响应' }));
   expect(onStop).toHaveBeenCalledOnce();
   expect(onSend).not.toHaveBeenCalled();
 });
@@ -168,7 +177,7 @@ it('hides resource scope controls while retaining model selection and message co
   expect(screen.queryByRole('switch', { name: 'chat.tools' })).toBeNull();
   expect(screen.queryByRole('combobox', { name: 'chat.selectTargets' })).toBeNull();
   expect(screen.queryByRole('combobox', { name: '模型提供商' })).toBeNull();
-  expect(screen.getByRole('combobox', { name: 'workspaceModels.label' })).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: '模型' })).toBeTruthy();
   expect(screen.getByRole('textbox', { name: '消息输入' })).toBeTruthy();
   expect((screen.getByRole('button', { name: '发送消息' }) as HTMLButtonElement).disabled).toBe(false);
 });
@@ -185,10 +194,10 @@ it('keeps archived conversations separate and restores them from the row menu', 
     onSelectSession={vi.fn()} onNewChat={vi.fn()} onDeleteSession={vi.fn()}
     onUpdateSession={onUpdateSession} />);
   expect(screen.getByText('Active conversation')).toBeTruthy();
-  expect(screen.getByText('Active conversation').closest('section')?.getAttribute('aria-label')).not.toBe('workspace.archived');
-  expect(screen.getByText('Archived conversation').closest('section')?.getAttribute('aria-label')).toBe('workspace.archived');
-  fireEvent.click(screen.getAllByRole('button', { name: 'workspace.moreActions' })[1]);
-  fireEvent.click(await screen.findByText('workspace.restoreArchived'));
+  expect(screen.getByText('Active conversation').closest('section')?.getAttribute('aria-label')).not.toBe('已归档');
+  expect(screen.getByText('Archived conversation').closest('section')?.getAttribute('aria-label')).toBe('已归档');
+  fireEvent.click(screen.getAllByRole('button', { name: '更多操作' })[1]);
+  fireEvent.click(await screen.findByText('恢复会话'));
   expect(onUpdateSession).toHaveBeenCalledWith('archived', { archived: false });
 });
 
@@ -202,7 +211,7 @@ it('shows five conversations by default and loads more on demand', () => {
   expect(screen.getByText('Limit conversation 0')).toBeTruthy();
   expect(screen.getByText('Limit conversation 4')).toBeTruthy();
   expect(screen.queryByText('Limit conversation 5')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.loadMore' }));
+  fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
   expect(screen.getByText('Limit conversation 5')).toBeTruthy();
   expect(screen.getByText('Limit conversation 6')).toBeTruthy();
 });

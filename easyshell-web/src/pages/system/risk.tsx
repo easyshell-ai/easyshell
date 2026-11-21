@@ -263,16 +263,16 @@ const RiskConfig: React.FC = () => {
       </div>
 
       <Card style={{ marginBottom: 16 }}>
-        <Title level={5} style={{ marginTop: 0 }}>{t('risk.behavior.title', { defaultValue: '执行行为与覆盖范围' })}<HelpTip text={t('risk.behavior.coverage', { defaultValue: '覆盖任务派发、AI Shell、工作流 script-exec；不逐条覆盖交互终端和所有 SSH 运维通道。未知命令按 MEDIUM 处理，需要确认。' })} /></Title>
+        <Title level={5} style={{ marginTop: 0 }}>{t('risk.behavior.title')}<HelpTip text={t('risk.behavior.coverage')} /></Title>
         <Steps size="small" responsive={false} items={[
-          { title: t('risk.behavior.low', { defaultValue: 'LOW 自动执行' }), status: 'finish' },
-          { title: t('risk.behavior.confirm', { defaultValue: 'MEDIUM / HIGH 本人确认' }), status: 'process' },
-          { title: t('risk.behavior.banned', { defaultValue: 'BANNED 直接拒绝' }), status: 'error' },
+          { title: t('risk.behavior.low'), status: 'finish' },
+          { title: t('risk.behavior.confirm'), status: 'process' },
+          { title: t('risk.behavior.banned'), status: 'error' },
         ]} />
         {dirty && <Alert style={{ marginTop: 12 }} type="warning" showIcon
-          title={t('risk.behavior.dirty', { defaultValue: '当前有未保存草稿；下方风险测试仍使用已生效策略。' })} />}
+          title={t('risk.behavior.dirty')} />}
         {!!conflicts.length && <Alert style={{ marginTop: 12 }} type="error" showIcon
-          title={t('risk.behavior.conflict', { defaultValue: '规则冲突：{{rules}} 同时出现在低风险和高/封禁列表中。执行时按更严格等级处理，HIGH/封禁优先。', rules: conflicts.join(', ') })} />}
+          title={t('risk.behavior.conflict', { rules: conflicts.join(', ') })} />}
       </Card>
 
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
@@ -323,8 +323,8 @@ const RiskConfig: React.FC = () => {
         </Col>
         <Col xs={24} md={12}>
           {renderCommandCard(
-            t('risk.lowCompoundCommands', { defaultValue: '低风险复合命令' }),
-            t('risk.lowCompoundDescription', { defaultValue: '只匹配完整命令或带惰性参数的已验证前缀；单条规则不会授权任意后续参数。' }),
+            t('risk.lowCompoundCommands'),
+            t('risk.lowCompoundDescription'),
             <SafetyCertificateOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorSuccess }} />,
             'cyan',
             token.colorSuccess,
@@ -333,24 +333,24 @@ const RiskConfig: React.FC = () => {
             setLowCompoundCommands,
             newLowCompound,
             setNewLowCompound,
-            t('risk.lowCompoundPlaceholder', { defaultValue: '例如 git status' }),
+            t('risk.lowCompoundPlaceholder'),
           )}
         </Col>
       </Row>
 
       <Collapse style={{ marginBottom: 16 }} items={[{
         key: 'builtin',
-        label: <Space>{t('risk.builtin.title', { defaultValue: '内置规则（只读，删除自定义项不会删除它们）' })}
-          <HelpTip text={t('risk.builtin.help', { defaultValue: '在 docker-compose.yml 的 easyshell-server.environment 中设置 RISK_BUILTIN_BANNED_COMMANDS、RISK_BUILTIN_HIGH_COMMANDS、RISK_BUILTIN_LOW_COMMANDS、RISK_BUILTIN_LOW_COMPOUND_COMMANDS（逗号分隔），或修改 application.yml 的 easyshell.risk.builtin.*；留空使用代码默认规则，重启后端生效。' })} />
+        label: <Space>{t('risk.builtin.title')}
+          <HelpTip text={t('risk.builtin.help')} />
           <Tag color={builtinFromDeployment ? 'blue' : 'default'}>{builtinFromDeployment
-            ? t('risk.builtin.deployment', { defaultValue: '来自部署配置' })
-            : t('risk.builtin.code', { defaultValue: '代码默认' })}</Tag></Space>,
+            ? t('risk.builtin.deployment')
+            : t('risk.builtin.code')}</Tag></Space>,
         children: <Row gutter={[16, 16]}>
           {([
             [t('risk.bannedCommands'), defaultBanned, 'magenta'],
             [t('risk.highCommands'), defaultHigh, 'red'],
             [t('risk.lowCommands'), defaultLow, 'green'],
-            [t('risk.lowCompoundCommands', { defaultValue: '低风险复合命令' }), defaultLowCompound, 'cyan'],
+            [t('risk.lowCompoundCommands'), defaultLowCompound, 'cyan'],
           ] as const).map(([label, items, color]) => <Col xs={24} md={12} key={label}>
             <Text strong>{label}</Text>
             <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>

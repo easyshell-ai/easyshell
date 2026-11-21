@@ -300,7 +300,7 @@ const TaskPage: React.FC = () => {
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
     {
-      title: t('taskCenter.shellPreview', { defaultValue: 'Shell 输出预览' }), dataIndex: 'output', key: 'output',
+      title: t('taskCenter.shellPreview'), dataIndex: 'output', key: 'output',
       render: (value: string) => value ? <Typography.Text ellipsis style={{ maxWidth: 260, display: 'inline-block' }}>{value.split('\n').slice(0, 2).join(' · ')}</Typography.Text> : '—',
     },
   ];
@@ -317,21 +317,21 @@ const TaskPage: React.FC = () => {
         <Button icon={<PlayCircleOutlined />} onClick={() => { setWorkflowPickerOpen(true); void loadWorkflows(0); }}>{t('task.runWorkflow')}</Button>
       </Space>
       {composerOpen && !taskIdFromUrl && <TaskComposer scriptId={searchParams.get('scriptId')} onClose={closeComposer} onCreated={id => { closeComposer(); fetchTasks(); if (id) handleViewDetail(id); }} />}
-       <Card title={<span style={{ color: token.colorText }}>{t('taskCenter.allHistory', { defaultValue: '全局执行历史' })}</span>} size="small">
+       <Card title={<span style={{ color: token.colorText }}>{t('taskCenter.allHistory')}</span>} size="small">
         {loading ? <Spin /> : taskListError ? (
           <Alert type="error" showIcon message={t('task.composer.listFailed')}
           action={<Button onClick={fetchTasks}>{t('common.refresh')}</Button>} />
         ) : <>
         <Table
            columns={[
-             { title: t('task.col.name'), key: 'name', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? row.name : <><Tag color="blue">{t('taskCenter.workflowRun', { defaultValue: '工作流运行' })}</Tag> {row.name}</> },
-             { title: t('taskCenter.scriptOrWorkflow', { defaultValue: '脚本 / 工作流' }), key: 'script',
+             { title: t('task.col.name'), key: 'name', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? row.name : <><Tag color="blue">{t('taskCenter.workflowRun')}</Tag> {row.name}</> },
+             { title: t('taskCenter.scriptOrWorkflow'), key: 'script',
                render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task'
                  ? <Tooltip title={row.task.scriptPreview || row.task.scriptContent}><code style={{ fontSize: 12 }}>{(row.task.scriptPreview || (row.task.scriptContent || '').split('\n')[0]).slice(0, 48) || '—'}</code></Tooltip>
-                 : <span>{t('taskCenter.workflowRun', { defaultValue: '工作流运行' })} · #{row.run.workflowId}</span> },
-             { title: t('taskCenter.executionNodes', { defaultValue: '执行节点' }), key: 'nodes',
+                 : <span>{t('taskCenter.workflowRun')} · #{row.run.workflowId}</span> },
+             { title: t('taskCenter.executionNodes'), key: 'nodes',
                render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task'
-                 ? `${row.task.totalCount} ${t('taskCenter.nodes', { defaultValue: '个节点' })}`
+                 ? `${row.task.totalCount} ${t('taskCenter.nodes')}`
                  : (row.run.versionNo ? `v${row.run.versionNo}` : '—') },
              { title: t('task.col.status'), key: 'status', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <Tag color={taskStatusMap[row.status]?.color ?? 'warning'}>{t(taskStatusMap[row.status]?.text ?? 'common.unknown')}</Tag> : <Tag>{t(`workflow.nodeStatus.${row.status}`, { defaultValue: row.status })}</Tag> },
              { title: t('task.col.progress'), key: 'progress', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <span><Tag color="green">{row.task.successCount}</Tag>{row.task.failedCount > 0 && <Tag color="red">{row.task.failedCount}</Tag>}<span style={{ color: token.colorTextTertiary }}>/ {row.task.totalCount}</span></span> : <span style={{ color: token.colorTextTertiary }}>—</span> },

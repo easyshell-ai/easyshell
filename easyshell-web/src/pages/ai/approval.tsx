@@ -240,11 +240,11 @@ const AiApproval: React.FC = () => {
           <Select size="small" value={statusFilter} style={{ width: 130 }}
             onChange={value => setStatusFilter(value)}
             options={[
-              { value: 'all', label: t('approval.filter.all', { defaultValue: '全部' }) },
-              { value: 'pending', label: t('approval.filter.pending', { defaultValue: '待审批' }) },
-              { value: 'approved', label: t('approval.filter.approved', { defaultValue: '已通过' }) },
-              { value: 'rejected', label: t('approval.filter.rejected', { defaultValue: '已拒绝' }) },
-              { value: 'expired', label: t('approval.filter.expired', { defaultValue: '已过期' }) },
+              { value: 'all', label: t('approval.filter.all') },
+              { value: 'pending', label: t('approval.filter.pending') },
+              { value: 'approved', label: t('approval.filter.approved') },
+              { value: 'rejected', label: t('approval.filter.rejected') },
+              { value: 'expired', label: t('approval.filter.expired') },
             ]} />
           <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>
             {t('common.refresh')}

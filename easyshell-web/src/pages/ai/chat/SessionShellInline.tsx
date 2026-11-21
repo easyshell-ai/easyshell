@@ -110,7 +110,7 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
   });
 
   const commands = <div className="workspace-shell-tab-body">
-    {!rows.length ? <Typography.Text type="secondary">{t('workspace.noShellHistory', { defaultValue: '暂无 Shell 记录' })}</Typography.Text>
+    {!rows.length ? <Typography.Text type="secondary">{t('workspace.noShellHistory')}</Typography.Text>
       : <div className="workspace-shell-list">{rows.map(row => <div className="workspace-shell-item" key={`${row.id}-${row.command}`}>
         <div className="workspace-shell-meta">
           <span className="workspace-shell-status" data-state={row.status === 'SUCCESS' ? 'done' : row.status === 'FAILED' ? 'failed' : 'pending'} />
@@ -123,10 +123,10 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
 
   const approvalsPane = <div className="workspace-shell-tab-body">
     <div className="workspace-shell-subhead">
-      <span>{t('workspace.pendingApprovalsTitle', { defaultValue: '待审批' })}</span>
+      <span>{t('workspace.pendingApprovalsTitle')}</span>
       <Tag>{approvals.length}</Tag>
     </div>
-    {!approvals.length ? <Typography.Text type="secondary">{t('workspace.noPendingApprovals', { defaultValue: '暂无待审批事项' })}</Typography.Text>
+    {!approvals.length ? <Typography.Text type="secondary">{t('workspace.noPendingApprovals')}</Typography.Text>
       : <div className="workspace-approval-list">{approvals.map(approval => <div key={approval.id} className="workspace-approval-card">
         <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{maskChatSecrets(approval.name)}</div>
         <div className="workspace-shell-meta" style={{ marginTop: 4 }}>
@@ -135,18 +135,18 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
         </div>
         <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
           <Button size="small" type="primary" loading={approvalLoading} onClick={() => onApprove(approval.id)}>
-            {t('workspace.approveAndContinue', { defaultValue: '批准并继续' })}
+            {t('workspace.approveAndContinue')}
           </Button>
           <Button size="small" danger loading={approvalLoading} onClick={() => onReject(approval.id)}>
-            {t('workspace.reject', { defaultValue: '拒绝' })}
+            {t('workspace.reject')}
           </Button>
         </div>
       </div>)}</div>}
     <div className="workspace-shell-subhead" style={{ marginTop: 12 }}>
-      <span>{t('workspace.approved', { defaultValue: '已审批' })}</span>
+      <span>{t('workspace.approved')}</span>
       <Tag>{approved.length}</Tag>
     </div>
-    {!approved.length ? <Typography.Text type="secondary">{t('workspace.noApproved', { defaultValue: '暂无已审批记录' })}</Typography.Text>
+    {!approved.length ? <Typography.Text type="secondary">{t('workspace.noApproved')}</Typography.Text>
       : <div className="workspace-approval-list">{approved.map(item => <div key={item.taskId} className="workspace-shell-item">
         <div className="workspace-shell-meta">
           <Tag color={stateTone(item.approvalStatus || item.state)}>{item.approvalStatus || item.state}</Tag>
@@ -157,7 +157,7 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
   </div>;
 
   const childrenPane = <div className="workspace-shell-tab-body">
-    {!childRows.length ? <Typography.Text type="secondary">{t('workspace.noChildAgents', { defaultValue: '暂无子 Agent' })}</Typography.Text>
+    {!childRows.length ? <Typography.Text type="secondary">{t('workspace.noChildAgents')}</Typography.Text>
       : <div className="workspace-shell-tool-list">{childRows.map(row => <div className="workspace-shell-tool" key={row.id}>
         <span className="workspace-shell-status" data-state="done" />
         <span>{maskChatSecrets(row.title)}</span>
@@ -165,17 +165,17 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
       </div>)}</div>}
   </div>;
 
-  return <aside className="workspace-info-panel workspace-shell-column" aria-label={t('workspace.shellExecution', { defaultValue: 'Shell 执行记录' })}>
+  return <aside className="workspace-info-panel workspace-shell-column" aria-label={t('workspace.shellExecution')}>
     <div className="workspace-info-heading">
-      <Typography.Text strong>{t('workspace.shellExecution', { defaultValue: 'Shell 执行记录' })}</Typography.Text>
+      <Typography.Text strong>{t('workspace.shellExecution')}</Typography.Text>
       <Tag>{rows.length + approvals.length}</Tag>
     </div>
     <Spin spinning={loading}>
-      {failed && <Alert type="warning" showIcon title={t('workspace.shellHistoryFailed', { defaultValue: 'Shell 记录加载失败' })} />}
+      {failed && <Alert type="warning" showIcon title={t('workspace.shellHistoryFailed')} />}
       <Tabs size="small" className="workspace-shell-tabs" defaultActiveKey="commands" items={[
-        { key: 'commands', label: `${t('workspace.commandsTab', { defaultValue: '命令' })} ${rows.length}`, children: commands },
-        { key: 'approvals', label: `${t('workspace.approvalsTab', { defaultValue: '审批' })} ${approvals.length + approved.length}`, children: approvalsPane },
-        { key: 'children', label: `${t('workspace.childAgents', { defaultValue: '子 Agent' })} ${childRows.length}`, children: childrenPane },
+        { key: 'commands', label: `${t('workspace.commandsTab')} ${rows.length}`, children: commands },
+        { key: 'approvals', label: `${t('workspace.approvalsTab')} ${approvals.length + approved.length}`, children: approvalsPane },
+        { key: 'children', label: `${t('workspace.childAgents')} ${childRows.length}`, children: childrenPane },
       ]} />
     </Spin>
   </aside>;

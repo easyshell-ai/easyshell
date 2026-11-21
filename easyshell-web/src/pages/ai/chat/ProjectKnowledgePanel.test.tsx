@@ -3,9 +3,17 @@ import { cleanup, render, screen } from '@testing-library/react';
 import ProjectKnowledgePanel from './ProjectKnowledgePanel';
 import { getProjectKnowledge, getSessionProjectKnowledge } from '../../../api/knowledge';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }),
-}));
+vi.mock('react-i18next', async () => {
+  const bundle = (await import('../../../i18n/locales/zh-CN.json')).default as Record<string, unknown>;
+  const translate = (key: string, options?: Record<string, unknown>) => {
+    let value: unknown = bundle;
+    for (const part of key.split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+    const fallback = typeof options?.defaultValue === 'string' ? options.defaultValue : key;
+    if (typeof value !== 'string') return fallback;
+    return Object.entries(options || {}).reduce((text, [name, item]) => name === 'defaultValue' ? text : text.replaceAll(`{{${name}}}`, String(item)), value);
+  };
+  return { useTranslation: () => ({ t: translate }) };
+});
 vi.mock('../../../api/knowledge', () => ({ getSessionProjectKnowledge: vi.fn(), getProjectKnowledge: vi.fn() }));
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
@@ -18,7 +26,7 @@ describe('project knowledge panel', () => {
   afterEach(cleanup);
   it.each([
     [null, '当前会话未绑定集群'],
-    [7, '与当前集群/项目内的会话共享'],
+    [7, '与当前集群内的会话共享'],
   ])('explains the scope for cluster %s', async (clusterId, copy) => {
     vi.mocked(getSessionProjectKnowledge).mockResolvedValue({ code: 200, data: [item] } as never);
     render(<ProjectKnowledgePanel active sessionId="s1" clusterId={clusterId} />);

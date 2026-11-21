@@ -6,11 +6,17 @@ import { getAgentDefaults, getAvailableProviders, resetAgentDefault, saveAgentDe
 import type { WorkspaceAgentSettings } from '../../api/agent';
 
 vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn(), getAvailableProviders: vi.fn().mockResolvedValue({ code: 200, data: [] }), resetAgentDefault: vi.fn(), saveAgentDefault: vi.fn(), selectDefaultAgent: vi.fn() }));
-const translation = vi.hoisted(() => ({
-  t: (_key: string, options: { defaultValue: string }) => options.defaultValue,
-  i18n: { resolvedLanguage: 'en', language: 'en' },
-}));
-vi.mock('react-i18next', () => ({ useTranslation: () => translation }));
+vi.mock('react-i18next', async () => {
+  const bundle = (await import('../../i18n/locales/en-US.json')).default as Record<string, unknown>;
+  const translate = (key: string, options?: Record<string, unknown>) => {
+    let value: unknown = bundle;
+    for (const part of key.split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+    const fallback = typeof options?.defaultValue === 'string' ? options.defaultValue : key;
+    if (typeof value !== 'string') return fallback;
+    return Object.entries(options || {}).reduce((text, [name, item]) => name === 'defaultValue' ? text : text.replaceAll(`{{${name}}}`, String(item)), value);
+  };
+  return { useTranslation: () => ({ t: translate, i18n: { resolvedLanguage: 'en', language: 'en' } }) };
+});
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 

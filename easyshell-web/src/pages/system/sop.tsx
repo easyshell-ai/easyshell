@@ -261,7 +261,7 @@ const SopManagement: React.FC = () => {
           style={{ marginBottom: 16 }}
           message={t('sop.embeddingWarning')}
           description={readinessMissing.length
-            ? t('sop.readinessMissing', { defaultValue: '缺少可用配置：{{keys}}', keys: readinessMissing.join(', ') })
+            ? t('sop.readinessMissing', { keys: readinessMissing.join(', ') })
             : undefined}
           action={
             <Button size="small" type="link" onClick={() => navigate('/system/ai')}>

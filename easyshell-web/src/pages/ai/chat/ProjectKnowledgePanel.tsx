@@ -28,7 +28,7 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
         : await getProjectKnowledge(clusterId!);
       if (response.code === 200) setItems(response.data || []);
     } catch {
-      message.error(t('workspace.knowledge.loadFailed', { defaultValue: '项目知识加载失败' }));
+      message.error(t('workspace.knowledge.loadFailed'));
     } finally { setLoading(false); }
   }, [sessionId, clusterId, t]);
 
@@ -56,7 +56,7 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
     children: <div className="knowledge-list-body">
       {markdown(item.body)}
       {item.originSessionId && <div className="knowledge-item-meta">
-        {t('workspace.knowledge.fromSession', { defaultValue: '来自会话' })} {item.originSessionId.slice(0, 12)}…
+        {t('workspace.knowledge.fromSession')} {item.originSessionId.slice(0, 12)}…
       </div>}
     </div>,
   }));
@@ -69,7 +69,7 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
           <Typography.Text delete={item.completed}>{item.title}</Typography.Text>
           {todoReadyLabel(item) && <Tag color={item.ready ? 'green' : 'default'}>{todoReadyLabel(item)}</Tag>}
         </div>
-        {item.planId && <div className="knowledge-item-meta">{t('workspace.knowledge.plan', { defaultValue: '所属计划' })}: {planTitle(item.planId) || item.planId}</div>}
+        {item.planId && <div className="knowledge-item-meta">{t('workspace.knowledge.plan')}: {planTitle(item.planId) || item.planId}</div>}
       </div>
     </div>
   </div>;
@@ -91,29 +91,29 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
   });
 
   return <aside className="workspace-info-panel workspace-knowledge-column"
-    aria-label={t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}>
+    aria-label={t('workspace.knowledge.title')}>
     <div className="workspace-info-heading">
-      <Typography.Text strong><RobotOutlined /> {t('workspace.knowledge.title', { defaultValue: 'AI 项目笔记' })}</Typography.Text>
+      <Typography.Text strong><RobotOutlined /> {t('workspace.knowledge.title')}</Typography.Text>
       <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => void refresh()}
         aria-label={t('common.refresh')} />
     </div>
     <p className="knowledge-intro">
-      {!sessionId && clusterId == null ? t('workspace.knowledge.noSession', { defaultValue: '选择会话或项目后查看 AI 笔记。' })
+      {!sessionId && clusterId == null ? t('workspace.knowledge.noSession')
         : clusterId != null
-          ? t('workspace.knowledge.clusterScope', { defaultValue: '与当前集群/项目内的会话共享；内容由 AI 维护，用户只读。' })
-          : t('workspace.knowledge.sessionScope', { defaultValue: '当前会话未绑定集群，笔记只属于本会话；内容由 AI 维护，用户只读。' })}
+          ? t('workspace.knowledge.clusterScope')
+          : t('workspace.knowledge.sessionScope')}
     </p>
     <Spin spinning={loading}>
       <Tabs size="small" defaultActiveKey="notes" items={[
-        { key: 'notes', label: `${t('workspace.knowledge.notes', { defaultValue: '笔记' })} ${notes.length}`,
+        { key: 'notes', label: `${t('workspace.knowledge.notes')} ${notes.length}`,
           children: notes.length ? <Collapse size="small" ghost items={noteItems} />
-            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noNotes', { defaultValue: 'AI 还没有记录笔记' })} /> },
-        { key: 'todos', label: `${t('workspace.knowledge.todos', { defaultValue: '待办' })} ${todos.length}`,
+            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noNotes')} /> },
+        { key: 'todos', label: `${t('workspace.knowledge.todos')} ${todos.length}`,
           children: todos.length ? <div className="knowledge-todo-list">{todos.map(todoRow)}</div>
-            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noTodos', { defaultValue: 'AI 还没有创建待办' })} /> },
-        { key: 'plans', label: `${t('workspace.knowledge.plansShort', { defaultValue: '计划' })} ${plans.length}`,
+            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noTodos')} /> },
+        { key: 'plans', label: `${t('workspace.knowledge.plansShort')} ${plans.length}`,
           children: plans.length ? <Collapse size="small" ghost items={planItems} />
-            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noPlans', { defaultValue: 'AI 还没有创建计划' })} /> },
+            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noPlans')} /> },
       ]} />
     </Spin>
   </aside>;

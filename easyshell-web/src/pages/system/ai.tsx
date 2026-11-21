@@ -634,8 +634,8 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
       if ((event.target as HTMLElement).closest('.ant-select, .ant-switch, .ant-slider')) dirty.current = true;
     }}>
       <Alert style={{ marginBottom: 16 }} type="warning" showIcon
-        title={t('aiConfig.legacyPageTitle', { defaultValue: '旧版供应商兼容页面' })}
-        description={t('aiConfig.legacyPageHint', { defaultValue: '普通设置页已改为连接实例管理。这里只保留旧配置兼容；自动迁移后请优先在“AI 供应商”页管理连接与默认模型。' })} />
+        title={t('aiConfig.legacyPageTitle')}
+        description={t('aiConfig.legacyPageHint')} />
       {fetchError && <Alert type="error" title={t('aiConfig.fetchError')} action={<Button onClick={() => fetchConfig()}>{t('common.retry')}</Button>} />}
       {catalogError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={() => setCatalogAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
       <div style={{ 
@@ -698,8 +698,8 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
       {providerView === null ? (
         <Card
           style={{ borderRadius: 8, marginBottom: 16 }}
-          title={t('aiConfig.providersTitle', { defaultValue: 'AI 供应商连接' })}
-          extra={<Text type="secondary">{t('aiConfig.providersHint', { defaultValue: '选择连接查看详情；模型发现只更新候选，不会自动切换默认模型。' })}</Text>}
+          title={t('aiConfig.providersTitle')}
+          extra={<Text type="secondary">{t('aiConfig.providersHint')}</Text>}
         >
           <Row gutter={[12, 12]}>
             {allProviders().map(({ key, label }) => {
@@ -715,17 +715,17 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
                       <Text strong>{label}</Text>
                       {defaultProvider === key && <Tag color="blue">{t('aiConfig.defaultProvider')}</Tag>}
                       <Tag color={configured ? 'success' : 'default'}>
-                        {configured ? t('aiConfig.configured', { defaultValue: '已配置' })
-                          : t('aiConfig.notConfigured', { defaultValue: '未配置' })}
+                        {configured ? t('aiConfig.configured')
+                          : t('aiConfig.notConfigured')}
                       </Tag>
                     </Space>
                     <Text type="secondary" ellipsis style={{ display: 'block' }}>
-                      {form.model || t('aiConfig.provider.model')} · {form.baseUrl || (key === 'anthropic' ? 'api.anthropic.com' : t('aiConfig.noEndpoint', { defaultValue: '使用默认地址' }))}
+                      {form.model || t('aiConfig.provider.model')} · {form.baseUrl || (key === 'anthropic' ? 'api.anthropic.com' : t('aiConfig.noEndpoint'))}
                     </Text>
                     <Space wrap>
                       <Button size="small" onClick={() => setProviderView(key)}>
-                        {configured ? t('aiConfig.manageConnection', { defaultValue: '管理连接' })
-                          : t('aiConfig.configureConnection', { defaultValue: '配置连接' })}
+                        {configured ? t('aiConfig.manageConnection')
+                          : t('aiConfig.configureConnection')}
                       </Button>
                       <Button size="small" onClick={() => handleTest(key)} disabled={!enabled}>
                         {t('aiConfig.provider.testConnection')}
@@ -741,17 +741,17 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
             })}
           </Row>
           <Alert style={{ marginTop: 16 }} type="info" showIcon
-            title={t('aiConfig.multiConnectionComing', { defaultValue: '当前版本每个内置协议保留一个连接；多连接实例与独立凭据将在连接存储阶段开放。' })} />
+            title={t('aiConfig.multiConnectionComing')} />
         </Card>
       ) : (
         <Card style={{ borderRadius: 8, marginBottom: 16 }}>
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Button type="link" icon={<ArrowLeftOutlined />} style={{ padding: 0 }} onClick={() => setProviderView(null)}>
-              {t('aiConfig.backToProviders', { defaultValue: '返回供应商列表' })}
+              {t('aiConfig.backToProviders')}
             </Button>
             <div>
               <Title level={4} style={{ margin: 0 }}>{BUILTIN_PROVIDERS[providerView]?.label || providerView}</Title>
-              <Text type="secondary">{t('aiConfig.connectionDetailHint', { defaultValue: '这里只编辑该连接；Embedding 与编排参数在“高级”页管理。' })}</Text>
+              <Text type="secondary">{t('aiConfig.connectionDetailHint')}</Text>
             </div>
             {renderProviderTab(providerView)}
           </Space>

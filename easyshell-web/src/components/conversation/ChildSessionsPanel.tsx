@@ -53,8 +53,8 @@ export default function ChildSessionsPanel({ parentSessionId, running = false, w
   const statuses = new Map((workspaceStatus?.sessions || []).map(item => [item.sessionId, item]));
   const visible = sessions.filter(session => !session.archivedAt).slice(0, 8);
   if (!parentSessionId || !visible.length) return null;
-  return <div className="workspace-child-line" role="group" aria-label={t('workspace.childSessions', { defaultValue: '子 Agent 任务' })}>
-    <span className="workspace-child-line-label"><TeamOutlined /> {t('workspace.childSessions', { defaultValue: '子 Agent 任务' })}</span>
+  return <div className="workspace-child-line" role="group" aria-label={t('workspace.childSessions')}>
+    <span className="workspace-child-line-label"><TeamOutlined /> {t('workspace.childSessions')}</span>
     <div className="workspace-child-line-items">
       {visible.map(session => {
         const status = statuses.get(session.id);

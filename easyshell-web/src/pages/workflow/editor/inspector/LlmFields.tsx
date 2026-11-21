@@ -52,8 +52,8 @@ export const LlmFields: React.FC<LlmFieldsProps> = ({ groups }) => {
   return (
     <div data-testid="llm-fields">
       <Alert type="info" showIcon message={t('workflow.llm.warning')} style={{ marginBottom: 12 }} />
-      <Alert type="warning" showIcon message={t('workflow.ai.externalInputWarning', { defaultValue: '输入会发送给配置的模型，请勿输入敏感数据。' })} style={{ marginBottom: 12 }} />
-      <Alert type="warning" showIcon message={t('workflow.structured.savedProtection', { defaultValue: '严格结构化输出节点保存后，不能删除节点或修改节点标识、类型、输出模式及 Schema；其他配置仍可修改。' })} style={{ marginBottom: 12 }} />
+      <Alert type="warning" showIcon message={t('workflow.ai.externalInputWarning')} style={{ marginBottom: 12 }} />
+      <Alert type="warning" showIcon message={t('workflow.structured.savedProtection')} style={{ marginBottom: 12 }} />
       <AiProviderModelFields providerName="llmProvider" modelName="llmModel" />
       <Form.Item
         name="llmUserPrompt"

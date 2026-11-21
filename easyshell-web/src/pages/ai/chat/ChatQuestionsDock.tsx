@@ -33,9 +33,9 @@ function QuestionCard({ question, currentSessionId, busy, onDecide }: {
   return <div className="workspace-question-card">
     <div className="workspace-question-head">
       <span>{question.sessionId === currentSessionId
-        ? t('questions.title', { defaultValue: '需要你的回答' })
-        : t('questions.fromChild', { defaultValue: '子 Agent 需要你的回答' })}</span>
-      <Tag>{question.multiple ? t('questions.multiple', { defaultValue: '多选' }) : t('questions.single', { defaultValue: '单选' })}</Tag>
+        ? t('questions.title')
+        : t('questions.fromChild')}</span>
+      <Tag>{question.multiple ? t('questions.multiple') : t('questions.single')}</Tag>
     </div>
     <div className="workspace-question-text">{maskChatSecrets(question.question)}</div>
     {question.options.length > 0 && <div className="workspace-question-options">
@@ -44,14 +44,14 @@ function QuestionCard({ question, currentSessionId, busy, onDecide }: {
         aria-pressed={selected.includes(option)} onClick={() => toggle(option)}>{maskChatSecrets(option)}</button>)}
     </div>}
     {question.allowText && <Input.TextArea value={text} onChange={event => setText(event.target.value)} autoSize={{ minRows: 1, maxRows: 4 }}
-      placeholder={t('questions.textPlaceholder', { defaultValue: '补充说明（可选）' })} aria-label={t('questions.text', { defaultValue: '回答文本' })} />}
+      placeholder={t('questions.textPlaceholder')} aria-label={t('questions.text')} />}
     <div className="workspace-question-actions">
       <Button type="primary" size="small" loading={busy} disabled={!canSubmit}
-        onClick={() => decide('ANSWER')}>{t('questions.submit', { defaultValue: '提交回答' })}</Button>
+        onClick={() => decide('ANSWER')}>{t('questions.submit')}</Button>
       {question.allowSkip && <Button size="small" loading={busy}
-        onClick={() => decide('SKIP')}>{t('questions.skip', { defaultValue: '跳过' })}</Button>}
+        onClick={() => decide('SKIP')}>{t('questions.skip')}</Button>}
       <Button size="small" danger loading={busy}
-        onClick={() => decide('REJECT')}>{t('questions.reject', { defaultValue: '拒绝' })}</Button>
+        onClick={() => decide('REJECT')}>{t('questions.reject')}</Button>
     </div>
   </div>;
 }
@@ -68,7 +68,7 @@ export default function ChatQuestionsDock({ questions, currentSessionId, answeri
   return <div className="workspace-questions-dock" aria-label="questions">
     {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} />}
     {questions.length > 0 && <div className="workspace-questions-hint">
-      {t('questions.newMessageDiscards', { defaultValue: '发送新消息将放弃当前提问' })}
+      {t('questions.newMessageDiscards')}
     </div>}
     {questions.slice(0, 3).map(question => <QuestionCard key={question.id} question={question}
       currentSessionId={currentSessionId} busy={answering === question.id} onDecide={onDecide} />)}
@@ -82,32 +82,32 @@ export function ChatQuestionsHistory({ questions, currentSessionId }: {
 }) {
   const { t } = useTranslation();
   if (!questions.length) return null;
-  return <div className="workspace-question-history" aria-label={t('questions.history', { defaultValue: '问答记录' })}>
+  return <div className="workspace-question-history" aria-label={t('questions.history')}>
     {questions.slice(-20).map(question => {
       const answered = question.state === 'ANSWERED';
       const answer = answered
         ? [...(question.answerValues || []), question.answerText || ''].filter(Boolean).join(' · ')
-        : question.state === 'SKIPPED' ? t('questions.skipped', { defaultValue: '已跳过' })
-          : question.state === 'REJECTED' ? t('questions.rejected', { defaultValue: '已拒绝' })
-            : question.state === 'EXPIRED' ? t('questions.expired', { defaultValue: '已过期' })
-              : t('questions.cancelled', { defaultValue: '已取消' });
+        : question.state === 'SKIPPED' ? t('questions.skipped')
+          : question.state === 'REJECTED' ? t('questions.rejected')
+            : question.state === 'EXPIRED' ? t('questions.expired')
+              : t('questions.cancelled');
       const icon = answered ? <CheckCircleOutlined /> : question.state === 'SKIPPED' || question.state === 'CANCELLED'
         ? <StopOutlined /> : question.state === 'EXPIRED' ? <ClockCircleOutlined /> : <CloseCircleOutlined />;
       return <div className="workspace-question-history-card" key={question.id}>
         <div className="workspace-question-history-q">
           <QuestionCircleOutlined />
           <span>{maskChatSecrets(question.question)}</span>
-          {question.sessionId !== currentSessionId && <Tag>{t('questions.fromChild', { defaultValue: '子 Agent 提问' })}</Tag>}
+          {question.sessionId !== currentSessionId && <Tag>{t('questions.fromChild')}</Tag>}
         </div>
         <div className="workspace-question-history-a">
           {icon}
           <span>{maskChatSecrets(answer || '—')}</span>
           <Tag color={answered ? 'green' : question.state === 'EXPIRED' ? 'orange' : 'default'}>
-            {question.state === 'ANSWERED' ? t('questions.answered', { defaultValue: '已回答' })
-              : question.state === 'SKIPPED' ? t('questions.skippedShort', { defaultValue: '跳过' })
-                : question.state === 'REJECTED' ? t('questions.rejectedShort', { defaultValue: '拒绝' })
-                  : question.state === 'EXPIRED' ? t('questions.expiredShort', { defaultValue: '过期' })
-                    : t('questions.cancelledShort', { defaultValue: '取消' })}
+            {question.state === 'ANSWERED' ? t('questions.answered')
+              : question.state === 'SKIPPED' ? t('questions.skippedShort')
+                : question.state === 'REJECTED' ? t('questions.rejectedShort')
+                  : question.state === 'EXPIRED' ? t('questions.expiredShort')
+                    : t('questions.cancelledShort')}
           </Tag>
         </div>
       </div>;

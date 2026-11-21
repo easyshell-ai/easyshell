@@ -9,6 +9,7 @@
 
 import { HANDLE_CLASSIFIER_DEFAULT, HANDLE_FALSE, HANDLE_TRUE } from '../../graph';
 import type { WorkflowNodeType } from '../../types';
+import type { TFunction } from 'i18next';
 
 export type EdgePillKind = 'if' | 'else' | 'legacy-if' | 'class' | 'none';
 
@@ -80,6 +81,8 @@ export function edgePillOf(
 }
 
 /** 普通边上的「条件」徽标 tooltip */
-export function conditionBadgeTitle(condition?: string): string {
-  return condition ? `条件 · ${condition}` : '条件';
+export function conditionBadgeTitle(condition: string | undefined, t: TFunction): string {
+  return condition
+    ? t('workflow.edge.conditionBadgeWithValue', { condition })
+    : t('workflow.edge.conditionBadge');
 }

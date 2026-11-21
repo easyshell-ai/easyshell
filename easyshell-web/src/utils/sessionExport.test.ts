@@ -1,6 +1,33 @@
 import { describe, expect, it } from 'vitest';
+import type { TFunction } from 'i18next';
 import type { AiChatMessage, AiChatSession } from '../types';
 import { buildSessionMarkdown, safeExportFilename, type SessionExportInput } from './sessionExport';
+
+const zh: Record<string, string> = {
+  'sessionExport.title': 'EasyShell 会话导出',
+  'sessionExport.untitled': '未命名会话',
+  'sessionExport.sessionId': '会话 ID',
+  'sessionExport.agent': 'Agent',
+  'sessionExport.provider': '供应商',
+  'sessionExport.parentSession': '父会话',
+  'sessionExport.none': '无',
+  'sessionExport.created': '创建',
+  'sessionExport.updated': '更新',
+  'sessionExport.unknown': '未知',
+  'sessionExport.user': '用户',
+  'sessionExport.attachments': '附件',
+  'sessionExport.timeUnknown': '时间未知',
+  'sessionExport.noText': '（无文本）',
+  'sessionExport.noMessages': '（无消息）',
+  'sessionExport.exportedAt': '导出时间',
+  'sessionExport.rootSession': '根会话',
+  'sessionExport.includeChildren': '包含子会话',
+  'sessionExport.contextNote': '消息为当前活跃上下文；已回退内容仍保留在永久审计中，但不属于本次导出。',
+  'sessionExport.irreversibleNote': '外部操作不会因导出或回退而撤销。',
+  'common.yes': '是',
+  'common.no': '否',
+};
+const t = ((key: string) => zh[key] ?? key) as TFunction;
 
 const base = { provider: 'default', messageCount: 1, createdAt: '2026-11-17 10:00:00', updatedAt: '2026-11-17 10:05:00' };
 const root: AiChatSession = { ...base, id: 'root', title: 'Root task' };
@@ -28,7 +55,7 @@ function input(includeChildren: boolean): SessionExportInput {
 
 describe('session Markdown export', () => {
   it('exports only the current session by default and masks secrets', () => {
-    const markdown = buildSessionMarkdown(input(false));
+    const markdown = buildSessionMarkdown(input(false), t);
     expect(markdown).toContain('Root task');
     expect(markdown).toContain('包含子会话: 否');
     expect(markdown).not.toContain('Child security');
@@ -37,7 +64,7 @@ describe('session Markdown export', () => {
   });
 
   it('recursively includes persisted child sessions with source metadata', () => {
-    const markdown = buildSessionMarkdown(input(true));
+    const markdown = buildSessionMarkdown(input(true), t);
     expect(markdown).toContain('包含子会话: 是');
     expect(markdown).toContain('Child security');
     expect(markdown).toContain('Grandchild check');
@@ -56,7 +83,7 @@ describe('session Markdown export', () => {
       session: a, sessions: [a, b],
       messages: new Map([['a', [message('a', 1, 'user', 'A')]], ['b', [message('b', 2, 'user', 'B')]]]),
       includeChildren: true, exportedAt: '2026-11-17T10:06:00.000Z',
-    });
+    }, t);
     expect(markdown.match(/^## A$/gm)).toHaveLength(1);
     expect(markdown.match(/^### B$/gm)).toHaveLength(1);
   });

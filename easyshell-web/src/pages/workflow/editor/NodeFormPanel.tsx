@@ -253,9 +253,8 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
   showFooter = true,
   submitRef,
 }) => {
-  const { t, i18n } = useTranslation();
-  const sourceText = (key: string, en: string, zh: string) =>
-    t(`workflow.scriptSource.${key}`, { defaultValue: i18n.language.toLowerCase().startsWith('zh') ? zh : en });
+  const { t } = useTranslation();
+  const sourceText = (key: string) => t(`workflow.scriptSource.${key}`);
   const { token } = theme.useToken();
   const [form] = Form.useForm<FormValues>();
   const nodeType: WorkflowNodeType | undefined = node?.type;
@@ -743,32 +742,32 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
 
       {nodeType === 'script-exec' && (
         <>
-          <Form.Item label={sourceText('label', 'Script source', '脚本来源')}>
-            <Select aria-label={sourceText('label', 'Script source', '脚本来源')} value={sourceMode} onChange={(mode: 'manual' | 'library') => {
+          <Form.Item label={sourceText('label')}>
+            <Select aria-label={sourceText('label')} value={sourceMode} onChange={(mode: 'manual' | 'library') => {
               sourceRequest.current += 1;
               setSourceMode(mode);
               setScriptSource(null);
               setSourceLoading(false);
               setSourceError('');
             }} options={[
-              { value: 'manual', label: sourceText('manual', 'Manual', '手写') },
-              { value: 'library', label: sourceText('library', 'Script library', '脚本库') },
+              { value: 'manual', label: sourceText('manual') },
+              { value: 'library', label: sourceText('library') },
             ]} />
           </Form.Item>
           {sourceMode === 'library' && <>
-            <Form.Item label={sourceText('select', 'Library script', '选择脚本')}>
-              <Select key={renderEpoch} aria-label={sourceText('select', 'Library script', '选择脚本')} allowClear loading={sourceLoading || listLoading}
+            <Form.Item label={sourceText('select')}>
+              <Select key={renderEpoch} aria-label={sourceText('select')} allowClear loading={sourceLoading || listLoading}
                 value={scriptSource?.scriptId} options={(cacheEpoch === renderEpoch ? scripts : []).map((script) => ({ value: script.id, label: script.name }))}
                 onChange={(id: number | undefined) => {
                   if (id === undefined) { sourceRequest.current += 1; setScriptSource(null); setSourceLoading(false); setSourceError(''); }
                   else void selectLibraryScript(id);
                 }} />
             </Form.Item>
-            <Alert type="info" showIcon message={sourceText('snapshotHint', 'Preview is read-only; publication uses the verified server snapshot.', '预览只读；发布以服务端校验后的快照为准。')} />
+            <Alert type="info" showIcon message={sourceText('snapshotHint')} />
             {sourceError && <Alert type="error" showIcon message={sourceError === 'list'
-              ? sourceText('listError', 'Unable to load scripts. Check your access and try again.', '脚本列表加载失败，请检查权限后重试。')
-              : sourceText('selectionError', 'Unable to select the script. It may have changed or access was denied; try again.', '无法选择脚本，脚本可能已变更或无权限，请重试。')} />}
-            {sourceError === 'list' && <Button onClick={() => setListAttempt((value) => value + 1)}>{sourceText('retry', 'Retry', '重试')}</Button>}
+              ? sourceText('listError')
+              : sourceText('selectionError')} />}
+            {sourceError === 'list' && <Button onClick={() => setListAttempt((value) => value + 1)}>{sourceText('retry')}</Button>}
           </>}
           <Form.Item
             name="script"

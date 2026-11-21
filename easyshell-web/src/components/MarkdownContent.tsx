@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
+import { useTranslation } from 'react-i18next';
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
 import './MarkdownContent.css';
 
@@ -16,6 +17,7 @@ interface CodeBlockProps {
 }
 
 const CodeBlock = ({ children, className }: CodeBlockProps) => {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const codeRef = useRef<HTMLElement>(null);
   
@@ -35,7 +37,7 @@ const CodeBlock = ({ children, className }: CodeBlockProps) => {
     <div className="code-block-wrapper">
       <div className="code-block-header">
         <span className="code-block-lang">{language}</span>
-        <button className="code-block-copy" onClick={handleCopy} title="Copy code">
+        <button className="code-block-copy" onClick={handleCopy} title={t('markdown.copyCode')}>
           {copied ? <CheckOutlined /> : <CopyOutlined />}
         </button>
       </div>

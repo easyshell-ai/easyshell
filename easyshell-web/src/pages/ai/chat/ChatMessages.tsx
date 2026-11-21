@@ -195,9 +195,9 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
         {messages.length === 0 && !loading ? (
           <div className="workspace-reading-column workspace-empty">
             <div className="workspace-empty-eyebrow" style={{ color: token.colorTextSecondary }}>EasyShell</div>
-            <h2>{t('workspace.welcomeTitle', { defaultValue: '今天，想一起解决什么？' })}</h2>
+            <h2>{t('workspace.welcomeTitle')}</h2>
             <p className="workspace-empty-description" style={{ color: token.colorTextSecondary }}>
-              {t('workspace.welcomeDescription', { defaultValue: '从一个问题开始。梳理思路、检查主机，或把复杂的运维任务拆成清晰的下一步。' })}
+              {t('workspace.welcomeDescription')}
             </p>
             <div className="workspace-suggestions">
               {SUGGESTED_PROMPTS.map((item) => (
@@ -307,7 +307,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           </div>
         )}
       </div>
-      {userScrolledUp && <Button aria-label={t('workspace.jumpToLatest', { defaultValue: '回到最新消息' })} shape="circle" icon={<ArrowDownOutlined />} onClick={onForceScrollToBottom} style={{ position: 'absolute', bottom: 16, right: 24, zIndex: 10, boxShadow: 'none' }} />}
+      {userScrolledUp && <Button aria-label={t('workspace.jumpToLatest')} shape="circle" icon={<ArrowDownOutlined />} onClick={onForceScrollToBottom} style={{ position: 'absolute', bottom: 16, right: 24, zIndex: 10, boxShadow: 'none' }} />}
     </div>
   );
 };

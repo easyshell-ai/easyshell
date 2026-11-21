@@ -114,7 +114,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const showLess = (key: string) => setLimits(previous => ({ ...previous, [key]: DEFAULT_SESSION_LIMIT }));
   const exportSession = async (session: AiChatSession, includeChildren: boolean) => {
     try {
-      await exportSessionMarkdown(session.id, includeChildren);
+      await exportSessionMarkdown(session.id, includeChildren, t);
       message.success(t('workspace.exportDone'));
     } catch {
       message.error(t('workspace.exportFailed'));
@@ -175,7 +175,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     <div className={`workspace-session${depth > 0 ? ' is-child' : ''}`} style={{ background: currentSessionId === session.id ? token.colorFillSecondary : undefined, borderRadius: token.borderRadius, marginLeft: depth > 0 ? 12 : undefined }}>
       {childSessions.length > 0
         ? <button type="button" className="workspace-child-toggle" aria-expanded={expanded}
-            aria-label={t('workspace.toggleChildSessions', { defaultValue: '展开子会话' })}
+            aria-label={t('workspace.toggleChildSessions')}
             onClick={() => toggleChildren(session.id)}>
             <CaretRightOutlined rotate={expanded ? 90 : 0} />
           </button>
@@ -187,10 +187,10 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           {elapsed}
         </span>}
         {waiting && <span className="workspace-session-waiting" title={t('workspace.runStatus.WAITING_INPUT')}>
-          <ClockCircleOutlined /> {t('workspace.waitingForYou', { defaultValue: '等待你回复' })}
+          <ClockCircleOutlined /> {t('workspace.waitingForYou')}
         </span>}
         {hasUpdate && <span className="workspace-update-dot" role="img"
-          aria-label={t('workspace.recentUpdate', { defaultValue: '最近有更新' })} />}
+          aria-label={t('workspace.recentUpdate')} />}
         {depth > 0 && session.agentName && <span className="workspace-session-child-agent">{maskChatSecrets(session.agentName)}</span>}
       </button>
       <Dropdown trigger={['click']} menu={{ items: archived ? [
@@ -199,8 +199,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         { key: 'rename', label: t('workspace.rename'), onClick: () => { setRenameTarget(session); setRenameValue(session.title); } },
         { key: 'export', label: t('workspace.export'), onClick: () => { void exportSession(session, false); } },
         { key: 'exportTree', label: t('workspace.exportTree'), onClick: () => { void exportSession(session, true); } },
-        ...((work?.state === 'IN_WORK' || (work?.state !== 'DONE' && recentSet.has(session.id))) ? [{ key: 'done', label: t('workspace.markDone', { defaultValue: '标记完成' }), onClick: () => onWorkAction?.(session.id, 'DONE') }] : []),
-        ...(work?.state === 'DONE' ? [{ key: 'reopen', label: t('workspace.reopenWork', { defaultValue: '重新打开' }), onClick: () => onWorkAction?.(session.id, 'REOPEN') }] : []),
+        ...((work?.state === 'IN_WORK' || (work?.state !== 'DONE' && recentSet.has(session.id))) ? [{ key: 'done', label: t('workspace.markDone'), onClick: () => onWorkAction?.(session.id, 'DONE') }] : []),
+        ...(work?.state === 'DONE' ? [{ key: 'reopen', label: t('workspace.reopenWork'), onClick: () => onWorkAction?.(session.id, 'REOPEN') }] : []),
         { key: 'archive', label: t('workspace.archive'), onClick: () => onUpdateSession?.(session.id, { archived: true }) },
       ] }}>
         <Button type="text" size="small" aria-label={t('workspace.moreActions')} icon={<MoreOutlined />} className="workspace-session-more" style={{ color: token.colorTextTertiary }} />
@@ -230,8 +230,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
           <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
         </button>
-        {group.onNewChat && <Tooltip title={t('workspace.newChatInProject', { defaultValue: '在此项目新建会话' })}>
-          <Button type="text" size="small" icon={<PlusOutlined />} aria-label={t('workspace.newChatInProject', { defaultValue: '在此项目新建会话' })}
+        {group.onNewChat && <Tooltip title={t('workspace.newChatInProject')}>
+          <Button type="text" size="small" icon={<PlusOutlined />} aria-label={t('workspace.newChatInProject')}
             onClick={group.onNewChat} />
         </Tooltip>}
       </div>}
@@ -242,7 +242,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           {t('workspace.loadMore')}
         </Button>}
         {page.expanded && <Button type="link" size="small" onClick={() => showLess(group.key)}>
-          {t('workspace.showLess', { defaultValue: '收起' })}
+          {t('workspace.showLess')}
         </Button>}
       </div>
     </section>;
@@ -253,18 +253,18 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
       <div className="workspace-sidebar-header">
         <div className="workspace-sidebar-actions">
           <Button className="workspace-new-chat" icon={<PlusOutlined />} block onClick={onNewChat}>{t('ai.chat.new_chat')}</Button>
-          <Tooltip title={t('workspace.searchTitle', { defaultValue: '搜索会话' })}>
+          <Tooltip title={t('workspace.searchTitle')}>
             <Button className="workspace-search-button" type="text" icon={<SearchOutlined />}
-              aria-label={t('workspace.searchTitle', { defaultValue: '搜索会话' })}
+              aria-label={t('workspace.searchTitle')}
               onClick={() => { setSearch(''); setSearchOpen(true); }} />
           </Tooltip>
         </div>
       </div>
       <div className="ai-chat-sidebar-list">
-        {runningSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.runningSessions', { defaultValue: '进行中' })}>
+        {runningSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.runningSessions')}>
           <div className="workspace-sidebar-label workspace-running-label">
             <span className="workspace-running-dot" aria-hidden="true" />
-            <span>{t('workspace.runningSessions', { defaultValue: '进行中' })}</span>
+            <span>{t('workspace.runningSessions')}</span>
             <Tag>{runningSessions.length}</Tag>
           </div>
           <div className="workspace-sidebar-section-body">
@@ -284,15 +284,15 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
               {t('workspace.loadMore')}
             </Button>}
             {recentPage.expanded && <Button type="link" size="small" onClick={() => showLess('recent')}>
-              {t('workspace.showLess', { defaultValue: '收起' })}
+              {t('workspace.showLess')}
             </Button>}
           </div>}
         </section>}
-        {(projects.length > 0 || !!children) && <section className="workspace-sidebar-section" aria-label={t('workspace.projects', { defaultValue: '项目' })}>
+        {(projects.length > 0 || !!children) && <section className="workspace-sidebar-section" aria-label={t('workspace.projects')}>
           <button type="button" className="workspace-section-toggle" aria-expanded={sections.projects}
             onClick={() => toggleSection('projects')}>
             <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.projects ? 90 : 0} />
-            <span>{t('workspace.projects', { defaultValue: '项目' })}</span>
+            <span>{t('workspace.projects')}</span>
             <Tag>{projectCount}</Tag>
           </button>
           {sections.projects && <div className="workspace-sidebar-section-body">
@@ -303,11 +303,11 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
             ) : projects.map(group => renderGroup(group))}
           </div>}
         </section>}
-        {globalGroup && globalFiltered.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.globalSessions', { defaultValue: '全局会话' })}>
+        {globalGroup && globalFiltered.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.globalSessions')}>
           <button type="button" className="workspace-section-toggle" aria-expanded={sections.global}
             onClick={() => toggleSection('global')}>
             <CaretRightOutlined className="workspace-disclosure-caret" rotate={sections.global ? 90 : 0} />
-            <span>{t('workspace.globalSessions', { defaultValue: '全局会话' })}</span>
+            <span>{t('workspace.globalSessions')}</span>
             <Tag>{globalFiltered.length}</Tag>
           </button>
           {sections.global && <div className="workspace-sidebar-section-body">
@@ -319,7 +319,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
                 {t('workspace.loadMore')}
               </Button>}
               {globalPage.expanded && <Button type="link" size="small" onClick={() => showLess('global')}>
-                {t('workspace.showLess', { defaultValue: '收起' })}
+                {t('workspace.showLess')}
               </Button>}
               {globalFiltered.length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
                 {t('chat.noConversations')}
@@ -338,32 +338,32 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
                 {t('workspace.loadMore')}
               </Button>}
               {page.expanded && <Button type="link" size="small" onClick={() => showLess('archived')}>
-                {t('workspace.showLess', { defaultValue: '收起' })}
+                {t('workspace.showLess')}
               </Button>}
             </>;
           })()}
         </section>}
 
       </div>
-      <Modal open={searchOpen} title={t('workspace.searchTitle', { defaultValue: '搜索会话' })}
+      <Modal open={searchOpen} title={t('workspace.searchTitle')}
         footer={null} width={620} onCancel={closeSearch} destroyOnHidden>
         <Input autoFocus allowClear className="workspace-search-modal-input" prefix={<SearchOutlined />}
           value={search} onChange={event => setSearch(event.target.value)}
-          aria-label={t('workspace.searchTitle', { defaultValue: '搜索会话' })}
-          placeholder={t('workspace.searchHint', { defaultValue: '搜索会话标题或 AI 对话内容' })} />
-        <p className="workspace-search-hint">{t('workspace.searchHint', { defaultValue: '搜索会话标题或 AI 对话内容' })}</p>
+          aria-label={t('workspace.searchTitle')}
+          placeholder={t('workspace.searchHint')} />
+        <p className="workspace-search-hint">{t('workspace.searchHint')}</p>
         <div className="workspace-search-results">
           {searchLoading && <div className="workspace-search-loading"><Spin size="small" /></div>}
-          {!searchLoading && searchFailed && <Alert showIcon type="warning" title={t('workspace.searchFailed', { defaultValue: '搜索暂不可用' })} />}
+          {!searchLoading && searchFailed && <Alert showIcon type="warning" title={t('workspace.searchFailed')} />}
           {!searchLoading && !searchFailed && search.trim() && searchResults.length === 0 && <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={t('workspace.searchEmpty', { defaultValue: '没有找到匹配的会话' })} />}
-          {!search.trim() && <div className="workspace-search-empty">{t('workspace.searchPrompt', { defaultValue: '输入关键词，搜索标题和对话内容。' })}</div>}
+            description={t('workspace.searchEmpty')} />}
+          {!search.trim() && <div className="workspace-search-empty">{t('workspace.searchPrompt')}</div>}
           {searchResults.map(result => <button type="button" className="workspace-search-result" key={result.sessionId}
             onClick={() => { closeSearch(); onSelectSession(result.sessionId); }}>
             <div className="workspace-search-result-head">
               <span className="workspace-search-result-title">{maskChatSecrets(result.title)}</span>
-              {result.archived && <Tag>{t('workspace.archived', { defaultValue: '已归档' })}</Tag>}
+              {result.archived && <Tag>{t('workspace.archived')}</Tag>}
             </div>
             {result.snippet && <div className="workspace-search-result-snippet">{maskChatSecrets(result.snippet)}</div>}
           </button>)}

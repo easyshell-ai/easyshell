@@ -88,7 +88,7 @@ const toSpring6Field = (fiveField: string): string => {
 
 const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
   const { token } = theme.useToken();
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [mode, setMode] = useState<'visual' | 'raw'>('visual');
   const [cronError, setCronError] = useState<CronError>();
 
@@ -106,39 +106,39 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
     { label: t('scheduled.cron.presets.weekly3am'), value: '0 0 3 ? * 1' },
   ];
 
-  const cronLocale = useMemo(() => i18n.language === 'zh-CN' ? {
-    everyText: '每',
-    emptyMonths: '每月',
-    emptyMonthDays: '每天',
-    emptyMonthDaysShort: '每天',
-    emptyWeekDays: '每个工作日',
-    emptyWeekDaysShort: '每天',
-    emptyHours: '每小时',
-    emptyMinutes: '每分钟',
-    emptyMinutesForHourPeriod: '每分钟',
-    yearOption: '年',
-    monthOption: '月',
-    weekOption: '周',
-    dayOption: '天',
-    hourOption: '小时',
-    minuteOption: '分钟',
-    rebootOption: '重启时',
-    prefixPeriod: '每',
-    prefixMonths: '的',
-    prefixMonthDays: '的',
-    prefixWeekDays: '的',
-    prefixWeekDaysForMonthAndYearPeriod: '且',
-    prefixHours: '的',
-    prefixMinutes: ':',
-    prefixMinutesForHourPeriod: '的第',
-    suffixMinutesForHourPeriod: '分钟',
-    errorInvalidCron: '无效的 cron 表达式',
-    clearButtonText: '清除',
-    weekDays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
-    months: ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月'],
-    altWeekDays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
-    altMonths: ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月'],
-  } : undefined, [i18n.language]);
+  const cronLocale = useMemo(() => ({
+    everyText: t('cron.everyText'),
+    emptyMonths: t('cron.emptyMonths'),
+    emptyMonthDays: t('cron.emptyMonthDays'),
+    emptyMonthDaysShort: t('cron.emptyMonthDaysShort'),
+    emptyWeekDays: t('cron.emptyWeekDays'),
+    emptyWeekDaysShort: t('cron.emptyWeekDaysShort'),
+    emptyHours: t('cron.emptyHours'),
+    emptyMinutes: t('cron.emptyMinutes'),
+    emptyMinutesForHourPeriod: t('cron.emptyMinutesForHourPeriod'),
+    yearOption: t('cron.yearOption'),
+    monthOption: t('cron.monthOption'),
+    weekOption: t('cron.weekOption'),
+    dayOption: t('cron.dayOption'),
+    hourOption: t('cron.hourOption'),
+    minuteOption: t('cron.minuteOption'),
+    rebootOption: t('cron.rebootOption'),
+    prefixPeriod: t('cron.prefixPeriod'),
+    prefixMonths: t('cron.prefixMonths'),
+    prefixMonthDays: t('cron.prefixMonthDays'),
+    prefixWeekDays: t('cron.prefixWeekDays'),
+    prefixWeekDaysForMonthAndYearPeriod: t('cron.prefixWeekDaysForMonthAndYearPeriod'),
+    prefixHours: t('cron.prefixHours'),
+    prefixMinutes: t('cron.prefixMinutes'),
+    prefixMinutesForHourPeriod: t('cron.prefixMinutesForHourPeriod'),
+    suffixMinutesForHourPeriod: t('cron.suffixMinutesForHourPeriod'),
+    errorInvalidCron: t('cron.errorInvalidCron'),
+    clearButtonText: t('cron.clearButtonText'),
+    weekDays: t('cron.weekDays', { returnObjects: true }) as unknown as string[],
+    months: t('cron.months', { returnObjects: true }) as unknown as string[],
+    altWeekDays: t('cron.altWeekDays', { returnObjects: true }) as unknown as string[],
+    altMonths: t('cron.altMonths', { returnObjects: true }) as unknown as string[],
+  }), [t]);
 
   if (mode === 'raw') {
     return (
@@ -233,14 +233,14 @@ const AiScheduled: React.FC = () => {
   const notifyStrategy = Form.useWatch('notifyStrategy', form);
   const [enabledChannels, setEnabledChannels] = useState<{ key: string; label: string }[]>([]);
 
-  const CHANNEL_LABELS: Record<string, string> = {
-    telegram: 'Telegram',
-    discord: 'Discord',
-    dingtalk: 'DingTalk',
-    feishu: 'Feishu',
-    slack: 'Slack',
-    'wechat-work': 'WeCom',
-  };
+  const CHANNEL_LABELS: Record<string, string> = useMemo(() => ({
+    telegram: t('scheduled.channel.telegram'),
+    discord: t('scheduled.channel.discord'),
+    dingtalk: t('scheduled.channel.dingtalk'),
+    feishu: t('scheduled.channel.feishu'),
+    slack: t('scheduled.channel.slack'),
+    'wechat-work': t('scheduled.channel.wechatWork'),
+  }), [t]);
 
   const fetchTasks = useCallback(() => {
     setLoading(true);
@@ -328,7 +328,7 @@ const AiScheduled: React.FC = () => {
     setOccurrencesLoading(true);
     getScheduledOccurrences(task.id, 30)
       .then(response => { if (response.code === 200) setOccurrences(response.data || []); })
-      .catch(() => message.error(t('scheduled.occurrence.loadFailed', { defaultValue: '运行记录加载失败' })))
+      .catch(() => message.error(t('scheduled.occurrence.loadFailed')))
       .finally(() => setOccurrencesLoading(false));
   };
 
@@ -502,7 +502,7 @@ const AiScheduled: React.FC = () => {
       ),
     },
     {
-      title: t('scheduled.col.timeZone', { defaultValue: '时区' }),
+      title: t('scheduled.col.timeZone'),
       dataIndex: 'timeZone',
       key: 'timeZone',
       width: 130,
@@ -557,7 +557,7 @@ const AiScheduled: React.FC = () => {
             </Button>
           </Popconfirm>
           <Button type="link" size="small" icon={<HistoryOutlined />} onClick={() => openOccurrences(record)}>
-            {t('scheduled.occurrence.title', { defaultValue: '记录' })}
+            {t('scheduled.occurrence.title')}
           </Button>
           <Popconfirm title={t('scheduled.confirmDelete')} onConfirm={() => handleDelete(record.id)} okText={t('common.delete')} cancelText={t('common.cancel')}>
             <Button type="link" size="small" danger icon={<DeleteOutlined />}>
@@ -641,7 +641,7 @@ const AiScheduled: React.FC = () => {
             <CronBuilder />
           </Form.Item>
 
-          <Form.Item name="timeZone" label={t('scheduled.field.timeZone', { defaultValue: '时区' })}
+          <Form.Item name="timeZone" label={t('scheduled.field.timeZone')}
             rules={[{ required: true }]}>
             <Select showSearch options={[
               { value: 'Asia/Shanghai', label: 'Asia/Shanghai (UTC+8)' },
@@ -756,21 +756,21 @@ const AiScheduled: React.FC = () => {
         </Form>
       </Modal>
 
-      <Modal title={`${t('scheduled.occurrence.title', { defaultValue: '运行记录' })} · ${occurrenceTask?.name || ''}`}
+      <Modal title={`${t('scheduled.occurrence.title')} · ${occurrenceTask?.name || ''}`}
         open={!!occurrenceTask} onCancel={() => setOccurrenceTask(null)} footer={null} width={720} destroyOnClose>
         <Table size="small" rowKey="id" loading={occurrencesLoading} dataSource={occurrences} pagination={false}
           columns={[
-            { title: t('scheduled.occurrence.time', { defaultValue: '认领时间' }), dataIndex: 'createdAt', width: 170,
+            { title: t('scheduled.occurrence.time'), dataIndex: 'createdAt', width: 170,
               render: (value: string, record: AiScheduleOccurrence) => formatTime(record.createdAtEpochMs ? new Date(record.createdAtEpochMs).toISOString() : value) },
-            { title: t('scheduled.occurrence.state', { defaultValue: '状态' }), dataIndex: 'state', width: 110,
+            { title: t('scheduled.occurrence.state'), dataIndex: 'state', width: 110,
               render: (state: string) => <Tag color={state === 'SENT' || state === 'COMPLETED' ? 'green' : state === 'FAILED' ? 'red' : state === 'UNKNOWN' ? 'orange' : 'blue'}>{state}</Tag> },
             { title: 'Task', dataIndex: 'taskId', width: 180,
               render: (value: string | null) => value ? <Typography.Text copyable={{ text: value }} style={{ fontSize: 12 }}>{value.slice(0, 16)}</Typography.Text> : '-' },
             { title: 'Report', dataIndex: 'reportId', width: 90, render: (value: number | null) => value ?? '-' },
-            { title: t('scheduled.occurrence.error', { defaultValue: '说明' }), dataIndex: 'error', ellipsis: true },
+            { title: t('scheduled.occurrence.error'), dataIndex: 'error', ellipsis: true },
           ]} />
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
-          {t('scheduled.occurrence.hint', { defaultValue: 'SENT 只代表执行已提交，实际完成状态以任务/报告为准；UNKNOWN 不会被自动重派。' })}
+          {t('scheduled.occurrence.hint')}
         </Typography.Paragraph>
       </Modal>
     </div>

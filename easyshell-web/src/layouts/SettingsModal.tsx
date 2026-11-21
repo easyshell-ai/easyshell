@@ -72,15 +72,15 @@ export default function SettingsModal({ open, onClose }: {
   const [focusKey, setFocusKey] = useState<string>();
   const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
   const categories = useMemo(() => [
-    { key: 'general', label: t('settingsDialog.general', { defaultValue: '通用与外观' }), icon: <BulbOutlined /> },
-    { key: 'ai', label: t('settingsDialog.ai', { defaultValue: 'AI 供应商' }), icon: <RobotOutlined /> },
+    { key: 'general', label: t('settingsDialog.general'), icon: <BulbOutlined /> },
+    { key: 'ai', label: t('settingsDialog.ai'), icon: <RobotOutlined /> },
     { key: 'agents', label: t('settingsDialog.agents', { defaultValue: 'Agent' }), icon: <ApartmentOutlined /> },
-    { key: 'security', label: t('settingsDialog.risk', { defaultValue: '执行安全' }), icon: <SafetyCertificateOutlined /> },
-    { key: 'channels', label: t('settingsDialog.bot', { defaultValue: '消息渠道' }), icon: <ApiOutlined /> },
-    { key: 'advanced', label: t('settingsDialog.advanced', { defaultValue: '高级设置' }), icon: <ToolOutlined /> },
-    { key: 'memory', label: t('settingsDialog.memory', { defaultValue: '记忆与知识' }), icon: <DatabaseOutlined /> },
-    { key: 'usage', label: t('settingsDialog.usage', { defaultValue: '用量与观察' }), icon: <FileTextOutlined /> },
-    { key: 'system', label: t('settingsDialog.system', { defaultValue: '系统与账号' }), icon: <TeamOutlined /> },
+    { key: 'security', label: t('settingsDialog.risk'), icon: <SafetyCertificateOutlined /> },
+    { key: 'channels', label: t('settingsDialog.bot'), icon: <ApiOutlined /> },
+    { key: 'advanced', label: t('settingsDialog.advanced'), icon: <ToolOutlined /> },
+    { key: 'memory', label: t('settingsDialog.memory'), icon: <DatabaseOutlined /> },
+    { key: 'usage', label: t('settingsDialog.usage'), icon: <FileTextOutlined /> },
+    { key: 'system', label: t('settingsDialog.system'), icon: <TeamOutlined /> },
   ], [t]);
 
   useEffect(() => {
@@ -132,14 +132,14 @@ export default function SettingsModal({ open, onClose }: {
                   : <UsageSettings />;
 
   return <Modal open={open} onCancel={close} footer={null} centered width="min(1120px, calc(100vw - 24px))"
-    title={t('settingsDialog.title', { defaultValue: '设置' })} destroyOnHidden
+    title={t('settingsDialog.title')} destroyOnHidden
     styles={{ body: { padding: 0, height: 'min(800px, calc(100vh - 140px))', overflow: 'hidden' } }}>
     <div className="settings-dialog-body">
-      <nav className="settings-dialog-nav" aria-label={t('settingsDialog.categories', { defaultValue: '设置分类' })}>
+      <nav className="settings-dialog-nav" aria-label={t('settingsDialog.categories')}>
         <div className="settings-dialog-search">
           <Input allowClear size="small" prefix={<SearchOutlined />} value={query}
-            placeholder={t('settingsDialog.search', { defaultValue: '搜索设置' })}
-            aria-label={t('settingsDialog.search', { defaultValue: '搜索设置' })}
+            placeholder={t('settingsDialog.search')}
+            aria-label={t('settingsDialog.search')}
             onChange={event => setQuery(event.target.value)} />
           {!!results.length && <div className="settings-dialog-results" role="listbox">
             {results.map(definition => <button type="button" role="option" aria-selected={false} key={definition.key}
@@ -149,7 +149,7 @@ export default function SettingsModal({ open, onClose }: {
             </button>)}
           </div>}
           {!!query.trim() && !results.length && <Typography.Text type="secondary" className="settings-dialog-noresult">
-            {t('settingsDialog.noResults', { defaultValue: '没有匹配的设置' })}
+            {t('settingsDialog.noResults')}
           </Typography.Text>}
         </div>
         {categories.map(item => <button type="button" key={item.key} className="settings-dialog-nav-item"
@@ -171,15 +171,15 @@ export default function SettingsModal({ open, onClose }: {
 function SystemAndAccount() {
   const { t } = useTranslation();
   return <Tabs size="small" items={[
-    { key: 'system', label: t('settingsDialog.systemSettings', { defaultValue: '站点与主机' }), children: <SystemConfig ownerPage="system" /> },
-    { key: 'accounts', label: t('settingsDialog.accounts', { defaultValue: '账号管理' }), children: <Users /> },
+    { key: 'system', label: t('settingsDialog.systemSettings'), children: <SystemConfig ownerPage="system" /> },
+    { key: 'accounts', label: t('settingsDialog.accounts'), children: <Users /> },
   ]} />;
 }
 
 function KnowledgeSettings() {
   const { t } = useTranslation();
   return <Tabs size="small" items={[
-    { key: 'memory', label: t('settingsDialog.memoryEntries', { defaultValue: '记忆条目' }), children: <MemoryManagement /> },
+    { key: 'memory', label: t('settingsDialog.memoryEntries'), children: <MemoryManagement /> },
     { key: 'sop', label: t('settingsDialog.sop', { defaultValue: 'SOP' }), children: <SopManagement /> },
   ]} />;
 }

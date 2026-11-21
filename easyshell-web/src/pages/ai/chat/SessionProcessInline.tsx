@@ -62,17 +62,17 @@ export default function SessionProcessInline({ active, sessionId, isStreaming }:
         <div key={index}><InfoCircleOutlined /> <span>{maskChatSecrets(line)}</span></div>)}</div> }] : []),
   ] : [];
   return <aside className="workspace-info-panel workspace-process-column"
-    aria-label={t('workspace.viewSessionProcess', { defaultValue: '执行过程' })}>
+    aria-label={t('workspace.viewSessionProcess')}>
     <div className="workspace-info-heading">
-      <Typography.Text strong><EyeOutlined /> {t('workspace.viewSessionProcess', { defaultValue: '执行过程' })}</Typography.Text>
-      <Button type="text" size="small" icon={<ReloadOutlined />} aria-label={t('common.refresh', { defaultValue: '刷新' })}
+      <Typography.Text strong><EyeOutlined /> {t('workspace.viewSessionProcess')}</Typography.Text>
+      <Button type="text" size="small" icon={<ReloadOutlined />} aria-label={t('common.refresh')}
         onClick={() => void refresh()} />
     </div>
     <Spin spinning={loading}>
       {!sessionId ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description={t('workspace.processNoSession', { defaultValue: '选择会话后查看执行过程' })} />
+        description={t('workspace.processNoSession')} />
         : empty ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={t('process.noData', { defaultValue: '暂无过程数据' })} />
+          description={t('process.noData')} />
         : <Tabs size="small" className="workspace-process-tabs" items={tabs} />}
     </Spin>
   </aside>;

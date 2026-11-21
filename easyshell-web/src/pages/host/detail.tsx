@@ -49,7 +49,7 @@ const MetricCard: React.FC<{ title: string; value: number; color: string; histor
     <Typography.Text type="secondary" style={{ fontSize: 12 }}>{title}</Typography.Text>
     <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, margin: '6px 0 10px' }}><Typography.Title level={3} style={{ margin: 0 }}>{current.toFixed(1)}</Typography.Title><Typography.Text type="secondary">%</Typography.Text></div>
     <Progress percent={Number(current.toFixed(1))} showInfo={false} strokeColor={current > 80 ? token.colorError : current > 60 ? token.colorWarning : color} />
-    <Typography.Text type="secondary" style={{ fontSize: 11 }}>{t('hostDetail.peak', { defaultValue: '峰值' })}: {peak.toFixed(1)}%</Typography.Text>
+    <Typography.Text type="secondary" style={{ fontSize: 11 }}>{t('hostDetail.peak')}: {peak.toFixed(1)}%</Typography.Text>
   </Card>;
 };
 
@@ -430,7 +430,7 @@ const HostDetail: React.FC = () => {
         style={{ marginBottom: 16 }}
       >
         <Spin spinning={softwareLoading}>
-          <Input.Search allowClear value={softwareSearch} onChange={event => setSoftwareSearch(event.target.value)} placeholder={t('hostDetail.searchSoftware', { defaultValue: '搜索软件、版本或容器镜像' })} style={{ maxWidth: 360, marginBottom: 16 }} />
+          <Input.Search allowClear value={softwareSearch} onChange={event => setSoftwareSearch(event.target.value)} placeholder={t('hostDetail.searchSoftware')} style={{ maxWidth: 360, marginBottom: 16 }} />
           <Tabs
             defaultActiveKey="software"
             items={[
@@ -476,7 +476,7 @@ const HostDetail: React.FC = () => {
         size="small"
         title={<span style={{ color: token.colorText }}><HistoryOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('hostDetail.executionHistory')}</span>}
       >
-        <Input.Search allowClear value={jobSearch} onChange={event => setJobSearch(event.target.value)} placeholder={t('hostDetail.searchExecutions', { defaultValue: '搜索任务 ID 或执行输出' })} style={{ maxWidth: 360, marginBottom: 16 }} />
+        <Input.Search allowClear value={jobSearch} onChange={event => setJobSearch(event.target.value)} placeholder={t('hostDetail.searchExecutions')} style={{ maxWidth: 360, marginBottom: 16 }} />
         <Table<Job>
           columns={jobColumns}
           dataSource={jobs.filter(job => `${job.taskId} ${job.output || ''}`.toLowerCase().includes(jobSearch.toLowerCase()))}

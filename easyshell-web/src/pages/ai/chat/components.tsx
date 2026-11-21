@@ -110,7 +110,7 @@ export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolRe
   const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
   const isComplete = toolResult !== undefined;
-  const status = isComplete ? t('components.toolCall.received') : active ? t('workspace.toolRunning', { defaultValue: '执行中' }) : t('components.toolCall.noResult');
+  const status = isComplete ? t('components.toolCall.received') : active ? t('workspace.toolRunning') : t('components.toolCall.noResult');
   return <>
     {trustedWorkflowDraftResult !== undefined && <WorkflowDraftResultCard trustedWorkflowDraftResult={trustedWorkflowDraftResult} />}
     <div className="tool-call">
@@ -391,7 +391,7 @@ export const ApprovalCard: React.FC<{
           color: approval.status === 'approved' ? token.colorSuccess : token.colorError,
         }}>
           {approval.status === 'approved' ? `✅ ${t('components.approval.approved')}`
-            : approval.status === 'expired' ? `⌛ ${t('components.approval.expired', { defaultValue: '确认已过期，不会派发；请重新提交操作。' })}`
+            : approval.status === 'expired' ? `⌛ ${t('components.approval.expired')}`
               : `❌ ${t('components.approval.rejected')}`}
         </div>
       )}

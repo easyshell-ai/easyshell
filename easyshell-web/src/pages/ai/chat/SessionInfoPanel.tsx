@@ -107,58 +107,58 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
   const cacheRate = stats?.cachedTokens != null && stats?.inputTokens
     ? stats.cachedTokens * 100 / stats.inputTokens : null;
 
-  return <aside className="workspace-info-panel" aria-label={t('workspace.sessionInfo', { defaultValue: '会话信息' })}>
+  return <aside className="workspace-info-panel" aria-label={t('workspace.sessionInfo')}>
     <div className="workspace-info-heading">
-      <Typography.Text strong>{t('workspace.sessionInfo', { defaultValue: '会话信息' })}</Typography.Text>
+      <Typography.Text strong>{t('workspace.sessionInfo')}</Typography.Text>
       <Tag color={isStreaming ? 'processing' : 'default'}>{isStreaming ? t('workspace.childRunning', { defaultValue: 'Working' }) : t('workspace.idle', { defaultValue: 'Idle' })}</Tag>
     </div>
     <div className="workspace-info-block">
       <Typography.Text type="secondary">{t('workspace.currentAgent', { defaultValue: 'Agent' })}</Typography.Text>
-      <div>{maskChatSecrets(session?.agentName || t('workspace.defaultAgent', { defaultValue: '默认' }))}</div>
-      <Typography.Text type="secondary">{t('workspace.provider', { defaultValue: '供应商' })}</Typography.Text>
+      <div>{maskChatSecrets(session?.agentName || t('workspace.defaultAgent'))}</div>
+      <Typography.Text type="secondary">{t('workspace.provider')}</Typography.Text>
       <div>{maskChatSecrets(session?.provider || 'default')}</div>
     </div>
 
     <div className="workspace-info-block">
-      <Typography.Text strong>{t('workspace.turnStats.title', { defaultValue: '轮次统计' })}</Typography.Text>
-      {!sessionId ? <Typography.Text type="secondary">{t('workspace.turnStats.empty', { defaultValue: '还没有可统计的轮次' })}</Typography.Text>
+      <Typography.Text strong>{t('workspace.turnStats.title')}</Typography.Text>
+      {!sessionId ? <Typography.Text type="secondary">{t('workspace.turnStats.empty')}</Typography.Text>
         : stats ? <>
           <div className="workspace-info-grid workspace-turn-stats">
-            <div><span>{t('workspace.turnStats.answerSpeed', { defaultValue: '回答速度' })}</span><strong>{speed(answerSpeed)}</strong></div>
-            <div><span>{t('workspace.turnStats.requestSpeed', { defaultValue: '整个请求' })}</span><strong>{speed(requestSpeed)}</strong></div>
-            <div><span>{t('workspace.turnStats.elapsed', { defaultValue: '已用时间' })}</span><strong>{duration(stats.elapsedMs)}</strong></div>
-            <div><span>{t('workspace.turnStats.modelTime', { defaultValue: '模型耗时' })}</span><strong>{duration(stats.modelTimeMs)}</strong></div>
-            <div><span>{t('workspace.turnStats.toolTime', { defaultValue: '工具耗时' })}</span><strong>{duration(stats.toolTimeMs)}</strong></div>
-            <div><span>{t('workspace.turnStats.firstToken', { defaultValue: '平均首字延迟' })}</span><strong>{duration(stats.firstTokenMs)}</strong></div>
-            <div><span>{t('workspace.turnStats.steps', { defaultValue: '步骤' })}</span><strong>{stats.steps}</strong></div>
+            <div><span>{t('workspace.turnStats.answerSpeed')}</span><strong>{speed(answerSpeed)}</strong></div>
+            <div><span>{t('workspace.turnStats.requestSpeed')}</span><strong>{speed(requestSpeed)}</strong></div>
+            <div><span>{t('workspace.turnStats.elapsed')}</span><strong>{duration(stats.elapsedMs)}</strong></div>
+            <div><span>{t('workspace.turnStats.modelTime')}</span><strong>{duration(stats.modelTimeMs)}</strong></div>
+            <div><span>{t('workspace.turnStats.toolTime')}</span><strong>{duration(stats.toolTimeMs)}</strong></div>
+            <div><span>{t('workspace.turnStats.firstToken')}</span><strong>{duration(stats.firstTokenMs)}</strong></div>
+            <div><span>{t('workspace.turnStats.steps')}</span><strong>{stats.steps}</strong></div>
             <div><span>{t('workspace.turnStats.tokens', { defaultValue: 'Token' })}</span><strong>{tokens(stats.inputTokens)} ↑ · {tokens(stats.outputTokens)} ↓</strong></div>
-            <div><span>{t('workspace.turnStats.cache', { defaultValue: '缓存命中率' })}</span><strong>{cacheRate == null ? '—' : `${cacheRate.toFixed(0)}%`}</strong></div>
-            <div><span>{t('workspace.turnStats.cost', { defaultValue: '费用' })}</span><strong>{stats.costMicrousd == null ? '—' : `$${(stats.costMicrousd / 1_000_000).toFixed(4)}`}</strong></div>
+            <div><span>{t('workspace.turnStats.cache')}</span><strong>{cacheRate == null ? '—' : `${cacheRate.toFixed(0)}%`}</strong></div>
+            <div><span>{t('workspace.turnStats.cost')}</span><strong>{stats.costMicrousd == null ? '—' : `$${(stats.costMicrousd / 1_000_000).toFixed(4)}`}</strong></div>
           </div>
           <Typography.Text type="secondary" className="workspace-info-note">
-            {t('workspace.turnStats.hint', { defaultValue: '最近一轮对话；缓存与费用仅在供应商返回时显示。' })}
+            {t('workspace.turnStats.hint')}
           </Typography.Text>
         </>
         : statsLoading ? <Spin size="small" />
-        : statsError ? <Alert type="warning" showIcon title={t('workspace.turnStats.failed', { defaultValue: '统计暂不可用' })} />
-        : <Typography.Text type="secondary">{t('workspace.turnStats.empty', { defaultValue: '还没有可统计的轮次' })}</Typography.Text>}
+        : statsError ? <Alert type="warning" showIcon title={t('workspace.turnStats.failed')} />
+        : <Typography.Text type="secondary">{t('workspace.turnStats.empty')}</Typography.Text>}
     </div>
 
     <div className="workspace-info-block">
-      <Typography.Text strong>{t('workspace.usage', { defaultValue: '用量' })}</Typography.Text>
-      {!sessionId ? <Typography.Text type="secondary">{t('workspace.usageNoSession', { defaultValue: '发送消息后显示用量' })}</Typography.Text>
+      <Typography.Text strong>{t('workspace.usage')}</Typography.Text>
+      {!sessionId ? <Typography.Text type="secondary">{t('workspace.usageNoSession')}</Typography.Text>
         : report ? <>
           <div className="workspace-info-grid">
-            <div><span>{t('workspace.usageCalls', { defaultValue: '调用' })}</span><strong>{number(report.totals.calls)}</strong></div>
-            <div><span>{t('workspace.usageInput', { defaultValue: '输入' })}</span><strong>{number(known)}</strong></div>
-            <div><span>{t('workspace.usageOutput', { defaultValue: '输出' })}</span><strong>{number(knownOut)}</strong></div>
-            <div><span>{t('workspace.usageChildren', { defaultValue: '子会话' })}</span><strong>{number(report.descendantSessionCount)}</strong></div>
+            <div><span>{t('workspace.usageCalls')}</span><strong>{number(report.totals.calls)}</strong></div>
+            <div><span>{t('workspace.usageInput')}</span><strong>{number(known)}</strong></div>
+            <div><span>{t('workspace.usageOutput')}</span><strong>{number(knownOut)}</strong></div>
+            <div><span>{t('workspace.usageChildren')}</span><strong>{number(report.descendantSessionCount)}</strong></div>
           </div>
-          {!report.totals.complete && <Typography.Text type="secondary">{t('workspace.usageIncomplete', { defaultValue: '部分调用缺少用量，显示已知小计。' })}</Typography.Text>}
+          {!report.totals.complete && <Typography.Text type="secondary">{t('workspace.usageIncomplete')}</Typography.Text>}
         </>
         : usageLoading ? <Spin size="small" />
-        : usageError ? <Alert type="warning" showIcon title={t('workspace.usageUnavailable', { defaultValue: '用量暂不可用' })} />
-        : <Typography.Text type="secondary">{t('workspace.usageNoSession', { defaultValue: '发送消息后显示用量' })}</Typography.Text>}
+        : usageError ? <Alert type="warning" showIcon title={t('workspace.usageUnavailable')} />
+        : <Typography.Text type="secondary">{t('workspace.usageNoSession')}</Typography.Text>}
     </div>
   </aside>;
 }

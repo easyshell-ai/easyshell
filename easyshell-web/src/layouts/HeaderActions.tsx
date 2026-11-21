@@ -39,7 +39,7 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
   };
   const themeLabel = t(isDark ? 'header.theme_light' : 'header.theme_dark');
   const helpItems = [
-    { key: 'ai-capabilities', label: <Link to="/ai-capabilities">{t('header.ai_capabilities', { defaultValue: 'AI 能力清单' })}</Link> },
+    { key: 'ai-capabilities', label: <Link to="/ai-capabilities">{t('header.ai_capabilities')}</Link> },
     { key: 'docs', label: <a href="https://docs.easyshell.ai" target="_blank" rel="noopener noreferrer">{t('header.docs')} · {t('header.external_link')}</a> },
     { key: 'website', label: <a href="https://easyshell.ai" target="_blank" rel="noopener noreferrer">{t('header.website')} · {t('header.external_link')}</a> },
     { key: 'community', label: <a href="https://discord.gg/akQqRgNB6t" target="_blank" rel="noopener noreferrer">{t('header.discord')} · {t('header.external_link')}</a> },

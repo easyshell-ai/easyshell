@@ -195,12 +195,12 @@ const WorkflowApprovalsPage: React.FC = () => {
         <Space>
           <Select size="small" value={statusFilter} style={{ width: 130 }} onChange={setStatusFilter}
             options={[
-              { value: 'all', label: t('approval.filter.all', { defaultValue: '全部' }) },
-              { value: 'pending', label: t('approval.filter.pending', { defaultValue: '待审批' }) },
-              { value: 'approved', label: t('approval.filter.approved', { defaultValue: '已通过' }) },
-              { value: 'rejected', label: t('approval.filter.rejected', { defaultValue: '已拒绝' }) },
-              { value: 'timeout', label: t('approval.filter.timeout', { defaultValue: '已超时' }) },
-              { value: 'cancelled', label: t('approval.filter.cancelled', { defaultValue: '已取消' }) },
+              { value: 'all', label: t('approval.filter.all') },
+              { value: 'pending', label: t('approval.filter.pending') },
+              { value: 'approved', label: t('approval.filter.approved') },
+              { value: 'rejected', label: t('approval.filter.rejected') },
+              { value: 'timeout', label: t('approval.filter.timeout') },
+              { value: 'cancelled', label: t('approval.filter.cancelled') },
             ]} />
           <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchApprovals}>
             {t('common.refresh')}

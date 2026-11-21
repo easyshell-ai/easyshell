@@ -42,7 +42,7 @@ const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
       {targetsStatus === 'loading' ? <div className="workspace-clusters-status"><Spin size="small" /></div>
         : targetsStatus === 'error' ? <Alert type="warning" showIcon title={t('workspace.targetLoadFailed')} />
           : clusters.length === 0 ? <div className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>
-            {t('workspace.noClusterTargets', { defaultValue: '暂无可选集群' })}
+            {t('workspace.noClusterTargets')}
            </div> : null}
   </ChatSidebar>;
 };

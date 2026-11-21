@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import i18n from '../i18n';
 
 /**
  * Format bytes to human-readable GB string
@@ -19,11 +20,12 @@ export const formatBytesPrecise = (bytes: number): string => {
 };
 
 /**
- * Format ISO time string to locale string (zh-CN)
+ * Format ISO time string to a locale string that follows the interface language.
  */
 export const formatTime = (time: string | null): string => {
   if (!time) return '-';
-  return new Date(time).toLocaleString('zh-CN');
+  const locale = i18n.resolvedLanguage || i18n.language || 'en-US';
+  return new Date(time).toLocaleString(locale);
 };
 
 /**

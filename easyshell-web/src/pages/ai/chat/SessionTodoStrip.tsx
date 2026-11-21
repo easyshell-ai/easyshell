@@ -48,7 +48,7 @@ export default function SessionTodoStrip({ sessionId, isStreaming }: {
     <button type="button" className="workspace-todo-summary" aria-expanded={expanded}
       onClick={() => setExpanded(value => !value)}>
       <CheckSquareOutlined />
-      <span className="workspace-todo-label">{t('workspace.sessionTodos.title', { defaultValue: '待办' })}</span>
+      <span className="workspace-todo-label">{t('workspace.sessionTodos.title')}</span>
       <span className="workspace-todo-progress">{done}/{items.length}</span>
       {!expanded && active && <span className="workspace-todo-current">{active.text}</span>}
       <DownOutlined className="workspace-todo-chevron" rotate={expanded ? 180 : 0} />
@@ -59,11 +59,11 @@ export default function SessionTodoStrip({ sessionId, isStreaming }: {
         <span className="workspace-todo-icon" data-state={item.state}>{stateIcon(item.state)}</span>
         <Typography.Text delete={item.state === 'COMPLETED'}>{item.text}</Typography.Text>
         {item.state === 'IN_PROGRESS' && <span className="workspace-todo-state">
-          {t('workspace.sessionTodos.inProgress', { defaultValue: '进行中' })}
+          {t('workspace.sessionTodos.inProgress')}
         </span>}
       </div>)}
       <Button type="link" size="small" className="workspace-todo-refresh" onClick={() => void refresh()}>
-        {t('common.refresh', { defaultValue: '刷新' })}
+        {t('common.refresh')}
       </Button>
     </div>}
   </div>;

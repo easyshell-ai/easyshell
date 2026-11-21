@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -34,6 +35,7 @@ export default function WorkflowEdge(props: EdgeProps<WorkflowFlowEdge>) {
   } = props;
 
   const [hovered, setHovered] = useState(false);
+  const { t } = useTranslation();
   const sourceNodeType = useStore(
     (state) => (state.nodeLookup.get(source)?.data as WorkflowFlowNode['data'] | undefined)?.nodeType,
   );
@@ -73,8 +75,8 @@ export default function WorkflowEdge(props: EdgeProps<WorkflowFlowEdge>) {
                 {pill.text}
               </span>
             ) : (
-              <span className="wf-edge-cond-badge" title={conditionBadgeTitle(data?.condition)}>
-                条件
+              <span className="wf-edge-cond-badge" title={conditionBadgeTitle(data?.condition, t)}>
+                {t('workflow.edge.conditionBadge')}
               </span>
             )}
           </div>

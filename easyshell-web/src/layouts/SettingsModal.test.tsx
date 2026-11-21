@@ -2,9 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import SettingsModal from './SettingsModal';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }),
-}));
+vi.mock('react-i18next', async () => {
+  const bundle = (await import('../i18n/locales/zh-CN.json')).default as Record<string, unknown>;
+  const translate = (key: string) => {
+    let value: unknown = bundle;
+    for (const part of key.split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+    return typeof value === 'string' ? value : key;
+  };
+  return { useTranslation: () => ({ t: translate }) };
+});
 vi.mock('../api/system', () => ({ getSettingCatalog: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
 vi.mock('../pages/system/AppearanceSettings', () => ({ default: () => <div>appearance pane</div> }));
 vi.mock('../pages/system/UsageSettings', () => ({ default: () => <div>usage pane</div> }));
