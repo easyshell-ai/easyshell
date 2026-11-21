@@ -189,6 +189,24 @@ describe('process-local chat recovery', () => {
     expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!).key).toBe(key);
   });
 
+  it('clears a lost existing-session submission only after recovery proves no run answered it', async () => {
+    state.post.mockRejectedValue(new Error('lost response'));
+    state.get.mockImplementation((url: string) => Promise.resolve(
+      url === '/v1/auth/me' ? { code: 200, data: { id: 1 } }
+        : url === '/v1/ai/chat/sessions/existing/recovery' ? { code: 200, data: {
+          sessionId: 'existing', recoveryScope: 'PERSISTENT',
+          run: { ...snapshot({ sessionId: 'existing', status: 'FAILED', assistantMessageId: null }), finalized: true },
+          messages: [{ id: 50, sessionId: 'existing', role: 'user', content: 'retry me', createdAt: '' }],
+        } }
+          : { code: 404, data: null }));
+    const error = vi.fn();
+    sendChatRunStream({ sessionId: 'existing', message: 'retry me' }, vi.fn(), error, vi.fn());
+    await flush();
+    expect(error.mock.calls[0][0].message).toContain('SEND_NOT_STARTED');
+    expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
+    expect(state.post).toHaveBeenCalledOnce();
+  });
+
   it.each(['session', 'second-session'])('persists association before onRun and protects the next pending key from old acknowledgements (next=%s)', async nextSession => {
     const completed = snapshot({ status: 'COMPLETED' });
     state.post.mockResolvedValueOnce({ code: 200, data: {

@@ -93,6 +93,13 @@ public class AiChatQueueRepository {
                 + "WHERE id=? AND user_id=? AND state='PENDING'", id, userId) == 1;
     }
 
+    /** Make a pending row due now; the single server dispatcher still owns the send. */
+    public int dispatchNow(long id, long userId) {
+        return jdbc.update("UPDATE ai_chat_queued_message SET next_attempt_at=CURRENT_TIMESTAMP(6), "
+                + "last_error=NULL, updated_at=CURRENT_TIMESTAMP(6) "
+                + "WHERE id=? AND user_id=? AND state='PENDING'", id, userId);
+    }
+
     public int delete(long id, long userId) {
         return jdbc.update("DELETE FROM ai_chat_queued_message WHERE id=? AND user_id=?", id, userId);
     }

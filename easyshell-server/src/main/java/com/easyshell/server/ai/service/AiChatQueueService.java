@@ -108,6 +108,14 @@ public class AiChatQueueService {
         return request;
     }
 
+    /** Promote a pending item to the next dispatcher tick without taking it client-side. */
+    public void dispatchNow(long id, Long userId) {
+        users.requireActive(userId);
+        if (queue.dispatchNow(id, userId) == 0) {
+            throw new BusinessException(409, "该消息已被发送或正在发送");
+        }
+    }
+
     public void complete(long id, Long userId) {
         users.requireActive(userId);
         queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));

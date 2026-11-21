@@ -48,6 +48,12 @@ public class AiChatQueueController {
         return R.ok(queue.take(id, userId(auth)));
     }
 
+    @PostMapping("/{id}/dispatch")
+    public R<Void> dispatch(@PathVariable long id, Authentication auth) {
+        queue.dispatchNow(id, userId(auth));
+        return R.ok();
+    }
+
     @PostMapping("/{id}/complete")
     public R<Void> complete(@PathVariable long id, Authentication auth) {
         queue.complete(id, userId(auth));

@@ -55,6 +55,17 @@ class AiChatQueueServiceTest {
     }
 
     @Test
+    void dispatchNowOnlyPromotesPendingItemsOwnedByTheUser() {
+        when(queue.dispatchNow(12L, 9L)).thenReturn(1);
+        service.dispatchNow(12L, 9L);
+        verify(queue).dispatchNow(12L, 9L);
+
+        when(queue.dispatchNow(13L, 9L)).thenReturn(0);
+        assertThatThrownBy(() -> service.dispatchNow(13L, 9L))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("发送");
+    }
+
+    @Test
     void dispatcherCompletesAssociatedSubmission() {
         var row = row(7L, "chat_main", 9L);
         when(queue.due(any(), eq(20))).thenReturn(List.of(row));

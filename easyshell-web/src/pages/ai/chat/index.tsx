@@ -24,7 +24,7 @@ import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPa
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatTrace } from '../../../api/ai';
 import {
-  completeChatQueue, deleteChatQueue, editChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue, takeChatQueue,
+  completeChatQueue, deleteChatQueue, dispatchChatQueue, editChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue,
 } from '../../../api/ai';
 import type { AiChatQueueItem } from '../../../api/ai';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
@@ -197,8 +197,7 @@ const AiChat: React.FC = () => {
   const [editingQueue, setEditingQueue] = useState<AiChatQueueItem | null>(null);
   const [queueDraft, setQueueDraft] = useState('');
   const queueRequestInFlight = useRef(false);
-  const sendTextRef = useRef<((text: string) => void) | null>(chat.handleSendText ?? null);
-  useEffect(() => { sendTextRef.current = chat.handleSendText ?? null; }, [chat.handleSendText]);
+
   const [rightMode, setRightMode] = useState<'info' | 'shell' | 'knowledge' | 'process'>('info');
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [targetContext, setTargetContext] = useState<{
@@ -617,14 +616,20 @@ const AiChat: React.FC = () => {
     }
     queueRequestInFlight.current = true;
     try {
-      const response = await takeChatQueue(item.id);
-      if (response.code !== 200 || !response.data) {
+      // The server dispatcher sends with the stable queue idempotency key. Taking the
+      // item client-side and then deleting it before the run existed lost the message
+      // when admission returned UNKNOWN.
+      const response = await dispatchChatQueue(item.id);
+      if (response.code !== 200) {
         if (queueSessionId) await refreshQueue(queueSessionId);
         return;
       }
-      setQueuedMessages(previous => previous.filter(entry => entry.id !== item.id));
-      sendTextRef.current?.(response.data.message || item.message);
-      void completeChatQueue(item.id).catch(() => {});
+      setQueuedMessages(previous => previous.map(entry =>
+        entry.id === item.id ? { ...entry, state: 'SENDING' } : entry));
+      window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+        detail: { sessionId: item.sessionId },
+      }));
+      if (queueSessionId) void refreshQueue(queueSessionId);
     } catch {
       if (queueSessionId) await refreshQueue(queueSessionId);
       message.error(t('workspace.queue.sendFailed'));

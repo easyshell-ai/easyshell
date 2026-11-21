@@ -244,6 +244,10 @@ export function takeChatQueue(id: number): Promise<ApiResponse<AiChatRequest>> {
   return request.post(`/v1/ai/chat/queue/${id}/take`);
 }
 
+export function dispatchChatQueue(id: number): Promise<ApiResponse<void>> {
+  return request.post(`/v1/ai/chat/queue/${id}/dispatch`);
+}
+
 export function completeChatQueue(id: number): Promise<ApiResponse<void>> {
   return request.post(`/v1/ai/chat/queue/${id}/complete`);
 }
@@ -369,7 +373,13 @@ export interface ChatSubmissionResult {
 
 const SUBMISSION_KEY = 'easyshell-chat-submission';
 const SUBMISSION_GENERATION = 'easyshell-chat-submission-generation';
-interface PendingSubmission { key: string; accountId: string; generation: string; sessionId?: string }
+interface PendingSubmission {
+  key: string;
+  accountId: string;
+  generation: string;
+  sessionId?: string;
+  startedAt?: number;
+}
 subscribeSessionEpoch(() => {
   try {
     sessionStorage.removeItem(SUBMISSION_KEY);
@@ -402,6 +412,7 @@ function pendingSubmission(owner: { accountId: string; generation: string }): Pe
 }
 
 const submissionUnknown = () => new Error('UNKNOWN: submission outcome is unresolved. Reload to query the same submission; it will not be sent again.');
+const submissionNotStarted = () => new Error('SEND_NOT_STARTED: The previous submission did not start. You can send again.');
 
 async function lookupSubmission(pending: PendingSubmission, epoch: number, signal?: AbortSignal): Promise<ChatRunSnapshot> {
   // Bounded reads only. A 404 can race admission/association and is not permission to POST.
@@ -446,9 +457,13 @@ async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: 
   const owner = await submissionOwner(epoch);
   if (signal.aborted || epoch !== getSessionEpoch()) throw new Error('Submission reader detached');
   let pending = pendingSubmission(owner);
-  if (pending) return lookupSubmission(pending, epoch, signal);
+  if (pending) {
+    // The stored marker deliberately carries no session id until association. Use the
+    // current request's locator only for the read-side reconciliation below.
+    return lookupOrReconcile(data?.sessionId ? { ...pending, sessionId: data.sessionId } : pending, epoch, signal);
+  }
   if (!data) throw submissionUnknown();
-  pending = { ...owner, key: newIdempotencyKey() };
+  pending = { ...owner, key: newIdempotencyKey(), startedAt: Date.now() };
   // Save before POST. Storage failure fails closed before any execution request.
   sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify(pending));
   try {
@@ -464,7 +479,53 @@ async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: 
   } catch {
     if (epoch !== getSessionEpoch() || signal.aborted) throw new Error('Submission reader detached');
   }
-  return lookupSubmission(pending, epoch, signal);
+  return lookupOrReconcile(data.sessionId ? { ...pending, sessionId: data.sessionId } : pending, epoch, signal);
+}
+
+/**
+ * A 404 on the submission ledger is normally UNKNOWN, but for an existing session we can
+ * inspect the rehearsal facts. If the new user turn never became a run, or the only run for
+ * it failed before writing an assistant message, the pending marker was orphaned by a
+ * transient DB failure; clear it so the user can send again. If a run does exist, attach to it.
+ */
+async function lookupOrReconcile(pending: PendingSubmission, epoch: number, signal: AbortSignal): Promise<ChatRunSnapshot> {
+  try {
+    return await lookupSubmission(pending, epoch, signal);
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.startsWith('UNKNOWN:') || !pending.sessionId) throw error;
+    const reconciled = await reconcileLostSubmission(pending, epoch, signal);
+    if (reconciled) return reconciled;
+    throw error;
+  }
+}
+
+async function reconcileLostSubmission(pending: PendingSubmission, epoch: number, signal: AbortSignal): Promise<ChatRunSnapshot | null> {
+  const response = await getChatRecovery(pending.sessionId!);
+  if (epoch !== getSessionEpoch() || signal.aborted) throw new Error('Submission reader detached');
+  if (response.code !== 200 || !response.data?.sessionId || response.data.sessionId !== pending.sessionId) return null;
+  const run = response.data.run;
+  const messages = response.data.messages || [];
+  const lastUser = [...messages].reverse().find(message => message.role === 'user');
+  const lastAssistant = [...messages].reverse().find(message => message.role === 'assistant');
+  const unansweredTurn = !!lastUser && (!lastAssistant || lastUser.id > lastAssistant.id);
+  const persisted = run?.assistantMessageId != null && messages.some(message =>
+    message.id === run.assistantMessageId && message.role === 'assistant');
+  const answersLastUser = persisted && !!lastUser && run?.assistantMessageId != null
+    && run.assistantMessageId > lastUser.id;
+
+  if (run && unansweredTurn && ['RUNNING', 'STOPPING', 'WAITING_INPUT'].includes(run.status)) {
+    sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: run.sessionId }));
+    return run;
+  }
+  if (run && answersLastUser) {
+    sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: run.sessionId }));
+    return run;
+  }
+
+  // No ledger row and no run answer for the last user turn. The new send either never
+  // reached the conversation or failed before writing an answer; unstick the client.
+  sessionStorage.removeItem(SUBMISSION_KEY);
+  throw submissionNotStarted();
 }
 
 /** Starts once; every recovery request is a GET. Aborting only detaches the reader. */
