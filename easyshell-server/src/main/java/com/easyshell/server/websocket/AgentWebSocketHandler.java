@@ -106,6 +106,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 return null;
             });
         } catch (Exception failure) {
+            log.warn("Agent {} connection rejected: {}", agentId, failure.getClass().getSimpleName());
             closeRejected(session);
         }
     }
@@ -184,7 +185,10 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 if (validSessionLocked(session, agentId, identity)) processMessage(session, message, agentId);
                 return null;
             });
-        } catch (Exception failure) { closeRejected(session); }
+        } catch (Exception failure) {
+            log.warn("Agent {} message rejected: {}", agentId, failure.getClass().getSimpleName());
+            closeRejected(session);
+        }
     }
 
     private static boolean isDataPlaneType(String type) {
@@ -376,7 +380,11 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                     session.sendMessage(new TextMessage(jsonMessage));
                     return deadline.open();
                 }
-                catch (Exception failure) { closeRejected(session); return false; }
+                catch (Exception failure) {
+                    log.warn("Agent {} send rejected: {}", agentId, failure.getClass().getSimpleName());
+                    closeRejected(session);
+                    return false;
+                }
                 }));
             });
             return send.get(SEND_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);

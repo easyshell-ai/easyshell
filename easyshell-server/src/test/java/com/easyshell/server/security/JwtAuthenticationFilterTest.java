@@ -214,6 +214,23 @@ class JwtAuthenticationFilterTest {
         }
     }
 
+    @Test
+    void databaseFailure_returns503WithoutAuthentication() throws Exception {
+        String token = jwtUtils.generateAccessToken(7L, "alice", 3L);
+        when(userRepository.findById(7L))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("database unavailable"));
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+
+        filter.doFilter(request, response, chain);
+
+        assertThat(response.getStatus()).isEqualTo(503);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        verifyNoInteractions(chain);
+    }
+
     private User user(String username, String role, int status) {
         User user = new User();
         user.setUsername(username);

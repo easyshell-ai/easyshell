@@ -5,6 +5,8 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -22,6 +24,7 @@ import java.util.List;
  * <p>Refresh tokens are deliberately rejected here: they must only ever be used
  * against {@code /api/v1/auth/refresh}.
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
@@ -108,9 +111,20 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     }
                 }
                 // refresh tokens fall through unauthenticated
-            } catch (Exception e) {
-                // Malformed subject/claims: treat as anonymous rather than 500
+            } catch (DataAccessException databaseFailure) {
+                // An unavailable database is an infrastructure failure, not an invalid credential.
+                // Falling back to anonymous would turn an outage into a misleading 401/login loop.
                 SecurityContextHolder.clearContext();
+                log.warn("Authentication database unavailable: {}", databaseFailure.getClass().getSimpleName());
+                if (!response.isCommitted()) {
+                    response.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+                }
+                return;
+            } catch (Exception rejected) {
+                // Malformed subject/claims: treat as anonymous rather than 500. Log only the
+                // category so token material never reaches the logs.
+                SecurityContextHolder.clearContext();
+                log.debug("Authentication rejected: {}", rejected.getClass().getSimpleName());
             }
         }
 
