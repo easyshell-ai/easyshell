@@ -25,6 +25,10 @@ class AttachmentServiceTest {
     private final AiChatMessageRepository messages = mock(AiChatMessageRepository.class);
     private final UserRepository accounts = mock(UserRepository.class);
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
+    private final org.springframework.transaction.PlatformTransactionManager transactionManager =
+            mock(org.springframework.transaction.PlatformTransactionManager.class);
+    private final org.springframework.transaction.support.TransactionTemplate transactions =
+            new org.springframework.transaction.support.TransactionTemplate(transactionManager);
     private final Map<String, AiChatAttachment> stored = new HashMap<>();
     private LiteUserAccess users;
     private AttachmentParseProcess parser;
@@ -50,7 +54,7 @@ class AttachmentServiceTest {
 
     private AttachmentService serviceWith(AttachmentParseProcess process) {
         return new AttachmentService(attachments, messages, users, new AiSessionAccess(sessions, users),
-                new SensitiveDataFilter(), new AttachmentStorage(directory.toString()), process);
+                new SensitiveDataFilter(), new AttachmentStorage(directory.toString()), process, transactions);
     }
 
     private static AttachmentParseProcess parser(String main, Path jobRoot, long maxTextOutputBytes,
@@ -131,6 +135,10 @@ class AttachmentServiceTest {
             assertThat(view.parseStatus()).isEqualTo("TEXT_EXTRACTED");
             assertThat(view.text()).contains("disk full alert");
         }
+    }
+
+    @Test void transportCeilingDefaultsToTwentyMegabytes() {
+        assertThat(AttachmentService.MAX_BYTES).isEqualTo(20L * 1024 * 1024);
     }
 
     @Test void rejectsEmptySpoofedTypesAndUnsafeNamesBeforeWriting() throws Exception {
@@ -222,6 +230,8 @@ class AttachmentServiceTest {
     }
 
     @Test void oversizedPdfIsStoredWithoutParsingIt() throws Exception {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "maxAttachmentBytes",
+                40L * 1024 * 1024);
         Path pdf = directory.resolve("large.pdf");
         try (var file = new java.io.RandomAccessFile(pdf.toFile(), "rw")) {
             file.setLength(30L * 1024 * 1024);

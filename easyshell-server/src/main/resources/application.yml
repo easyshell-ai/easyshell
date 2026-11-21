@@ -148,7 +148,7 @@ easyshell:
   ai:
     attachments:
       # Chat attachment transport ceiling. File-manager uploads use spring.servlet.multipart instead.
-      max-bytes: ${EASYSHELL_AI_ATTACHMENT_MAX_BYTES:52428800}
+      max-bytes: ${EASYSHELL_AI_ATTACHMENT_MAX_BYTES:20971520}
       # Automatic parsing budgets; larger files are stored but their text is left unparsed.
       parse-max-bytes: ${EASYSHELL_AI_ATTACHMENT_PARSE_MAX_BYTES:20971520}
       text-max-bytes: ${EASYSHELL_AI_ATTACHMENT_TEXT_MAX_BYTES:2097152}

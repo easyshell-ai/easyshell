@@ -12,8 +12,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.util.MimeTypeUtils;
 
@@ -30,7 +29,7 @@ import java.util.regex.Pattern;
 @Service
 public class AttachmentService {
     /** Default transport ceiling when no deployment override exists. */
-    public static final long MAX_BYTES = 50L * 1024 * 1024;
+    public static final long MAX_BYTES = 20L * 1024 * 1024;
     public static final int MAX_ATTACHMENTS = 6;
     private static final int CONTEXT_CHARS = 64_000;
     private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown",
@@ -57,8 +56,9 @@ public class AttachmentService {
     private final SensitiveDataFilter filter;
     private final AttachmentStorage storage;
     private final AttachmentParseProcess parseProcess;
+    private final TransactionTemplate transactions;
 
-    @Value("${easyshell.ai.attachments.max-bytes:52428800}")
+    @Value("${easyshell.ai.attachments.max-bytes:20971520}")
     private long maxAttachmentBytes = MAX_BYTES;
     @Value("${easyshell.ai.attachments.parse-max-bytes:20971520}")
     private long parseMaxBytes = 20L * 1024 * 1024;
@@ -84,10 +84,11 @@ public class AttachmentService {
 
     public AttachmentService(AiChatAttachmentRepository attachments, AiChatMessageRepository messages,
             LiteUserAccess users, AiSessionAccess sessions, SensitiveDataFilter filter, AttachmentStorage storage,
-            AttachmentParseProcess parseProcess) {
+            AttachmentParseProcess parseProcess, TransactionTemplate transactions) {
         this.attachments = attachments; this.messages = messages; this.users = users;
         this.sessions = sessions; this.filter = filter; this.storage = storage;
         this.parseProcess = parseProcess;
+        this.transactions = transactions;
     }
 
     public record View(String id, String name, String mediaType, long sizeBytes, String sessionId,
@@ -226,7 +227,6 @@ public class AttachmentService {
         return stored;
     }
 
-    @Transactional
     public View upload(MultipartFile file, String sessionId, Long userId) {
         users.requireActive(userId);
         if (sessionId != null) sessions.requireReadable(sessionId, userId);
@@ -308,14 +308,8 @@ public class AttachmentService {
             attachment.setSizeBytes(size); attachment.setUploaderUserId(userId);
             attachment.setSessionId(sessionId); attachment.setExtractedText(filter.filter(text));
             attachment.setCreatedAt(LocalDateTime.now());
-            if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override public void afterCompletion(int status) {
-                        if (status != STATUS_COMMITTED) cleanup(attachment.getId());
-                    }
-                });
-            }
-            attachments.saveAndFlush(attachment);
+            // File IO and text extraction happen before this short persistence transaction.
+            transactions.executeWithoutResult(status -> attachments.saveAndFlush(attachment));
         } catch (BusinessException failure) {
             cleanup(id);
             throw failure;
