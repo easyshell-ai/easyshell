@@ -1,9 +1,8 @@
 package com.easyshell.server.ai.orchestrator;
 
 import com.easyshell.server.ai.agent.AgentDefinition;
-import com.easyshell.server.ai.agent.AgentDefinitionRepository;
 import com.easyshell.server.ai.config.AgenticConfigService;
-import com.easyshell.server.ai.service.ChatModelFactory;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Lazy;
@@ -26,8 +25,6 @@ public class DagExecutor {
     }
 
     private final OrchestratorEngine orchestratorEngine;
-    private final ChatModelFactory chatModelFactory;
-    private final AgentDefinitionRepository agentDefinitionRepository;
     private final ConditionEvaluator conditionEvaluator;
     private final PlanConfirmationManager planConfirmationManager;
     private final AgenticConfigService agenticConfigService;
@@ -36,15 +33,11 @@ public class DagExecutor {
 
     public DagExecutor(
             @Lazy OrchestratorEngine orchestratorEngine,
-            ChatModelFactory chatModelFactory,
-            AgentDefinitionRepository agentDefinitionRepository,
             ConditionEvaluator conditionEvaluator,
             PlanConfirmationManager planConfirmationManager,
             AgenticConfigService agenticConfigService,
             MessageSource messageSource) {
         this.orchestratorEngine = orchestratorEngine;
-        this.chatModelFactory = chatModelFactory;
-        this.agentDefinitionRepository = agentDefinitionRepository;
         this.conditionEvaluator = conditionEvaluator;
         this.planConfirmationManager = planConfirmationManager;
         this.agenticConfigService = agenticConfigService;
@@ -56,6 +49,11 @@ public class DagExecutor {
             t.setDaemon(true);
             return t;
         });
+    }
+
+    @PreDestroy
+    void shutdown() {
+        dagExecutor.shutdownNow();
     }
 
     public void executeDag(ExecutionPlan plan, OrchestratorRequest request,
@@ -71,6 +69,7 @@ public class DagExecutor {
         Map<Integer, ConditionEvaluator.StepState> stateMap = new ConcurrentHashMap<>();
         Map<String, String> variables = new ConcurrentHashMap<>();
         Map<Integer, String> stepStatusMap = new ConcurrentHashMap<>();
+        Map<Integer, Integer> gotoCounts = new ConcurrentHashMap<>();
         for (ExecutionPlan.PlanStep step : steps) {
             stepStatusMap.put(step.getIndex(), "pending");
         }
@@ -99,7 +98,7 @@ public class DagExecutor {
                 });
                 futures.add(request.getRun().submit(dagExecutor, () ->
                         executeDagStep(step, request, sink, cancelled, stateMap,
-                                variables, stepStatusMap, defaultTimeout)));
+                                variables, stepStatusMap, gotoCounts, defaultTimeout)));
             }
 
             try {
@@ -121,7 +120,7 @@ public class DagExecutor {
                                 FluxSink<AgentEvent> sink, AtomicBoolean cancelled,
                                 Map<Integer, ConditionEvaluator.StepState> stateMap,
                                 Map<String, String> variables, Map<Integer, String> stepStatusMap,
-                                 int defaultTimeout) {
+                                Map<Integer, Integer> gotoCounts, int defaultTimeout) {
         if (request.getRun().isCancelled()) return;
         if (step.getCondition() != null && !step.getCondition().isBlank()) {
             boolean condMet = conditionEvaluator.evaluate(step.getCondition(), stateMap);
@@ -207,8 +206,9 @@ public class DagExecutor {
             return null;
         });
         try {
-            String result = request.getRun().call(() -> orchestratorEngine.delegateSubAgent(
+            String delegated = request.getRun().call(() -> orchestratorEngine.delegateSubAgent(
                     agentDef, taskDescription, step.getDescription(), request));
+            String result = delegated == null ? "" : delegated;
             if (!finished.compareAndSet(false, true) || request.getRun().isCancelled()) return;
             deadline.complete(null);
 
@@ -230,7 +230,7 @@ public class DagExecutor {
             request.getRun().accept(() -> {
                 step.setStatus("failed");
                 step.setError(e.getMessage());
-                handleStepFailure(step, stepStatusMap, stateMap, sink);
+                handleStepFailure(step, stepStatusMap, stateMap, gotoCounts, sink);
             });
         } finally {
             finished.set(true);
@@ -250,6 +250,7 @@ public class DagExecutor {
     private void handleStepFailure(ExecutionPlan.PlanStep step,
                                    Map<Integer, String> stepStatusMap,
                                    Map<Integer, ConditionEvaluator.StepState> stateMap,
+                                   Map<Integer, Integer> gotoCounts,
                                    FluxSink<AgentEvent> sink) {
         String strategy = step.getOnFailure() != null ? step.getOnFailure() : "abort";
         stateMap.put(step.getIndex(), new ConditionEvaluator.StepState("failed", null, null));
@@ -262,6 +263,15 @@ public class DagExecutor {
             stepStatusMap.put(step.getIndex(), "failed");
             try {
                 int gotoIndex = Integer.parseInt(strategy.substring(5));
+                int attempts = gotoCounts.merge(gotoIndex, 1, Integer::sum);
+                if (attempts > 3) {
+                    log.warn("DAG goto limit reached: step={} target={} attempts={}",
+                            step.getIndex(), gotoIndex, attempts);
+                    step.setStatus("aborted");
+                    stepStatusMap.put(step.getIndex(), "aborted");
+                    sink.next(AgentEvent.thinking(i18n("ai.dag.abort"), "system"));
+                    return;
+                }
                 stepStatusMap.put(gotoIndex, "pending");
             } catch (NumberFormatException e) {
                 log.warn("Invalid goto target in onFailure: {}", strategy);
@@ -360,11 +370,6 @@ public class DagExecutor {
         }
 
         return result;
-    }
-
-    private String truncate(String text, int maxLen) {
-        if (text == null) return null;
-        return text.length() > maxLen ? text.substring(0, maxLen) + "..." : text;
     }
 
     private String i18n(String key, Object... args) {
