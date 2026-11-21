@@ -33,7 +33,7 @@ public class MemoryRetriever {
             return null;
         }
 
-        if (userMessage == null || userMessage.isBlank()) {
+        if (userId == null || userId <= 0 || userMessage == null || userMessage.isBlank()) {
             return null;
         }
 
@@ -43,8 +43,8 @@ public class MemoryRetriever {
         }
 
         try {
-            // similaritySearch embeds the query even when there are no memories to retrieve.
-            if (!summaryRepository.existsAny()) {
+            // similaritySearch embeds the query even when this account has no memories.
+            if (!summaryRepository.existsByUserId(userId)) {
                 return null;
             }
             int topK = configService.getInt("ai.memory.retrieval-top-k", 5);
@@ -54,6 +54,7 @@ public class MemoryRetriever {
                     .query(userMessage)
                     .topK(topK)
                     .similarityThreshold(threshold)
+                    .filterExpression("userId == '" + userId + "'")
                     .build();
 
             List<Document> results = vectorStore.similaritySearch(searchRequest);
@@ -63,26 +64,23 @@ public class MemoryRetriever {
                 return null;
             }
 
-            // Lite 版记忆在全部有效用户间共享，不按 userId 过滤；条目标题仍记录原会话。
             double tokenBudgetRatio = configService.getDouble("ai.memory.token-budget-ratio", 0.15);
             int maxChars = (int) (4000 * tokenBudgetRatio * 4);
 
             List<String> embeddingIds = results.stream().map(Document::getId).collect(Collectors.toList());
-            Map<String, AiSessionSummary> summaries = summaryRepository.findByEmbeddingIdIn(embeddingIds).stream()
+            Map<String, AiSessionSummary> summaries = summaryRepository
+                    .findByUserIdAndEmbeddingIdIn(userId, embeddingIds).stream()
                     .collect(Collectors.toMap(AiSessionSummary::getEmbeddingId, s -> s, (first, ignored) -> first));
 
             StringBuilder memoryContext = new StringBuilder();
             int charCount = 0;
+            int included = 0;
 
             for (Document doc : results) {
                 AiSessionSummary summary = summaries.get(doc.getId());
-
-                String entry;
-                if (summary != null) {
-                    entry = formatSummaryEntry(summary);
-                } else {
-                    entry = "- " + truncate(doc.getText(), 200) + "\n";
-                }
+                // A vector hit without a summary owned by this account is never exposed.
+                if (summary == null) continue;
+                String entry = formatSummaryEntry(summary);
 
                 if (charCount + entry.length() > maxChars) {
                     break;
@@ -90,6 +88,7 @@ public class MemoryRetriever {
 
                 memoryContext.append(entry);
                 charCount += entry.length();
+                included++;
             }
 
             if (memoryContext.isEmpty()) {
@@ -97,7 +96,7 @@ public class MemoryRetriever {
             }
 
             log.info("Retrieved {} memory entries for user {} ({} chars)",
-                    results.size(), userId, charCount);
+                    included, userId, charCount);
 
             return memoryContext.toString().trim();
 

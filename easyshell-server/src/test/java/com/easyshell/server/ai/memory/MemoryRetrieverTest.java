@@ -46,8 +46,9 @@ class MemoryRetrieverTest {
 
     private void enableMemory() {
         when(configService.getBoolean(eq("ai.memory.enabled"), anyBoolean())).thenReturn(true);
-        lenient().when(summaryRepository.existsAny()).thenReturn(true);
-        lenient().when(summaryRepository.findByEmbeddingIdIn(anyCollection())).thenReturn(List.of());
+        lenient().when(summaryRepository.existsByUserId(anyLong())).thenReturn(true);
+        lenient().when(summaryRepository.findByUserIdAndEmbeddingIdIn(anyLong(), anyCollection()))
+                .thenReturn(List.of());
         lenient().when(configService.getInt(eq("ai.memory.retrieval-top-k"), anyInt())).thenReturn(5);
         lenient().when(configService.getDouble(eq("ai.memory.similarity-threshold"), anyDouble())).thenReturn(0.7);
         lenient().when(configService.getDouble(eq("ai.memory.token-budget-ratio"), anyDouble())).thenReturn(0.15);
@@ -74,7 +75,7 @@ class MemoryRetrieverTest {
     @Test
     void emptyMemoryStore_doesNotRequestQueryEmbedding() {
         enableMemory();
-        when(summaryRepository.existsAny()).thenReturn(false);
+        when(summaryRepository.existsByUserId(1L)).thenReturn(false);
 
         assertThat(retriever.retrieveRelevantMemory(1L, "restart nginx")).isNull();
         verifyNoInteractions(vectorStore);
@@ -88,20 +89,42 @@ class MemoryRetrieverTest {
     }
 
     @Test
-    void globalMemoriesRetainCreatorMetadataWithoutFilteringOtherAccounts() {
+    void memoriesFromAnotherUserAreNotVisible() {
         enableMemory();
 
-        Document matchDoc = new Document("emb-1", "session about nginx", Map.of("userId", "1"));
-        Document otherUserDoc = new Document("emb-2", "session about mysql", Map.of("userId", "2"));
+        Document ownDoc = new Document("emb-1", "own session about nginx", Map.of("userId", "1"));
+        Document otherDoc = new Document("emb-2", "other account secret about mysql", Map.of("userId", "2"));
+        AiSessionSummary own = summary("emb-1", "own-session", "restarted nginx on host-a");
 
-        when(vectorStore.similaritySearch(any(SearchRequest.class)))
-                .thenReturn(List.of(matchDoc, otherUserDoc));
-        when(summaryRepository.findByEmbeddingIdIn(anyCollection())).thenReturn(List.of());
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(ownDoc, otherDoc));
+        when(summaryRepository.findByUserIdAndEmbeddingIdIn(eq(1L), anyCollection()))
+                .thenReturn(List.of(own));
 
         String result = retriever.retrieveRelevantMemory(1L, "nginx issue");
-        assertThat(result).isNotNull();
-        assertThat(result).contains("nginx");
-        assertThat(result).contains("mysql");
+
+        assertThat(result).contains("own-session").contains("restarted nginx")
+                .doesNotContain("other-session", "other account secret");
+        verify(summaryRepository).findByUserIdAndEmbeddingIdIn(eq(1L), anyCollection());
+    }
+
+    @Test
+    void vectorSearchIsFilteredToTheRequestingUser() {
+        enableMemory();
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+
+        assertThat(retriever.retrieveRelevantMemory(7L, "restart nginx")).isNull();
+
+        org.mockito.ArgumentCaptor<SearchRequest> request = org.mockito.ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(request.capture());
+        assertThat(request.getValue().getFilterExpression().toString()).contains("userId", "7");
+    }
+
+    private static AiSessionSummary summary(String embeddingId, String sessionId, String text) {
+        AiSessionSummary summary = new AiSessionSummary();
+        summary.setEmbeddingId(embeddingId);
+        summary.setSessionId(sessionId);
+        summary.setSummary(text);
+        return summary;
     }
 
     @Test
@@ -114,16 +137,14 @@ class MemoryRetrieverTest {
                 new Document("emb-3", "three", Map.of()),
                 new Document("emb-4", "four", Map.of()),
                 new Document("emb-5", "five", Map.of()));
-        AiSessionSummary summary = new AiSessionSummary();
-        summary.setEmbeddingId("emb-3");
-        summary.setSessionId("session-3");
-        summary.setSummary("restarted nginx on host-a");
+        AiSessionSummary summary = summary("emb-3", "session-3", "restarted nginx on host-a");
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(docs);
-        when(summaryRepository.findByEmbeddingIdIn(anyCollection())).thenReturn(List.of(summary));
+        when(summaryRepository.findByUserIdAndEmbeddingIdIn(anyLong(), anyCollection()))
+                .thenReturn(List.of(summary));
 
         String result = retriever.retrieveRelevantMemory(1L, "nginx issue");
 
-        verify(summaryRepository, times(1)).findByEmbeddingIdIn(anyCollection());
-        assertThat(result).contains("session-3").contains("restarted nginx on host-a").contains("one");
+        verify(summaryRepository, times(1)).findByUserIdAndEmbeddingIdIn(anyLong(), anyCollection());
+        assertThat(result).contains("session-3").contains("restarted nginx on host-a").doesNotContain("one");
     }
 }
