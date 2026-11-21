@@ -52,6 +52,11 @@ class MemoryControllerTest {
                 e -> assertThat(e.getCode()).isEqualTo(403));
     }
 
+    private static void unauthorized(Runnable action) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getCode()).isEqualTo(401));
+    }
+
     @BeforeEach void setUp() {
         controller = new MemoryController(summaries, sessions, chatService);
         org.springframework.test.util.ReflectionTestUtils.setField(controller,"users",users);
@@ -110,10 +115,17 @@ class MemoryControllerTest {
 
     @Test void missingOrUnauthenticatedIdentityIsRejectedBeforeAccess() {
         Authentication unauthenticated = new UsernamePasswordAuthenticationToken(1L, null);
-        forbidden(() -> controller.list(0, 20, null));
-        forbidden(() -> controller.getById(1L, unauthenticated));
-        forbidden(() -> controller.delete(1L, null));
-        forbidden(() -> controller.clearAll(null));
+        unauthorized(() -> controller.list(0, 20, null));
+        unauthorized(() -> controller.getById(1L, unauthenticated));
+        unauthorized(() -> controller.delete(1L, null));
+        unauthorized(() -> controller.clearAll(null));
+        verifyNoInteractions(summaries, sessions);
+    }
+
+    @Test void disabledOrMissingAccountIsForbidden() {
+        doThrow(new BusinessException(403, "Active user account required"))
+                .when(users).requireActive(1L);
+        forbidden(() -> controller.list(0, 20, owner));
         verifyNoInteractions(summaries, sessions);
     }
 
@@ -133,11 +145,11 @@ class MemoryControllerTest {
     }
 
     @Test void triggerSummarizationRejectsInvalidIdentity() {
-        forbidden(() -> controller.triggerSummarization(null));
-        forbidden(() -> controller.triggerSummarization(new UsernamePasswordAuthenticationToken(1L, null)));
-        forbidden(() -> controller.triggerSummarization(new UsernamePasswordAuthenticationToken("1", null, List.of())));
-        forbidden(() -> controller.triggerSummarization(auth(0L, "ROLE_USER")));
-        forbidden(() -> controller.triggerSummarization(auth(-1L, "ROLE_USER")));
+        unauthorized(() -> controller.triggerSummarization(null));
+        unauthorized(() -> controller.triggerSummarization(new UsernamePasswordAuthenticationToken(1L, null)));
+        unauthorized(() -> controller.triggerSummarization(new UsernamePasswordAuthenticationToken("1", null, List.of())));
+        unauthorized(() -> controller.triggerSummarization(auth(0L, "ROLE_USER")));
+        unauthorized(() -> controller.triggerSummarization(auth(-1L, "ROLE_USER")));
         verifyNoInteractions(chatService, summaries, sessions);
     }
 }

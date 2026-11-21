@@ -243,9 +243,10 @@ public class AiScheduledTaskController {
 
     private Long requireUserId(Authentication auth) {
         Long userId = AuditUsers.id(auth);
-        if (userId == null || !auth.isAuthenticated()) {
-            throw new BusinessException(403, "Access denied");
+        if (auth == null || !auth.isAuthenticated() || userId == null || userId <= 0) {
+            throw new BusinessException(401, "Authentication required");
         }
+        // Disabled or missing accounts are an authorization failure (403), not a login failure.
         users.requireActive(userId);
         return userId;
     }

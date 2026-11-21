@@ -87,17 +87,15 @@ public class MemoryController {
     @PostMapping("/trigger-summarization")
     public R<String> triggerSummarization(Authentication auth) {
         Long userId = principalId(auth);
-        if (userId <= 0) {
-            throw new BusinessException(403, "MEMORY_FORBIDDEN");
-        }
         int count = aiChatService.triggerAllSessionSummarization(userId);
         return R.ok("Triggered summarization for " + count + " sessions");
     }
 
     private Long principalId(Authentication auth) {
         if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof Long userId) || userId <= 0) {
-            throw new BusinessException(403, "MEMORY_FORBIDDEN");
+            throw new BusinessException(401, "Authentication required");
         }
+        // Disabled or missing accounts are an authorization failure (403), not a login failure.
         users.requireActive(userId);
         return userId;
     }

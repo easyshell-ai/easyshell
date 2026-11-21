@@ -109,6 +109,15 @@ class AiScheduledTaskControllerTest {
         verifyNoInteractions(scheduler);
     }
 
+    @Test void missingAuthenticationIsUnauthorizedAndDisabledAccountIsForbidden() {
+        assertThatThrownBy(() -> controller.list(null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(401));
+        doThrow(new BusinessException(403, "Active user account required"))
+                .when(users).requireActive(2L);
+        assertThatThrownBy(() -> controller.list(auth(2L, "USER")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(403));
+    }
+
     @Test void disabledActorCannotTriggerAnySchedule() {
         doThrow(new BusinessException(401,"Active user required")).when(users).requireActive(2L);
         assertThatThrownBy(()->controller.runNow(7L,auth(2L,"USER"),request)).isInstanceOf(BusinessException.class);
