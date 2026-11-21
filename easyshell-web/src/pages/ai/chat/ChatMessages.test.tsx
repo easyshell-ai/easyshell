@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import ChatMessages from './ChatMessages';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('../../../components/MarkdownContent', () => ({ default: ({ content }: { content: string }) => <span>{content}</span> }));
+vi.mock('../../../components/MarkdownContent', () => ({ default: ({ content }: { content: string }) => <span data-testid="markdown">{content}</span> }));
 vi.mock('./components', () => ({ ExecutionPlanView: () => null, ToolCallView: ({ toolName }: { toolName: string }) => <div data-testid="tool-call">{toolName}</div>, AgentStatusHeader: () => null, ApprovalCard: () => null }));
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -136,6 +136,22 @@ it('renders completed turn segments in order and keeps the child line below dele
   expect(execute.compareDocumentPosition(childLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(childLine.compareDocumentPosition(nextRequest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(childLine.compareDocumentPosition(screen.getByText('after')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('renders plain, segmented and streaming assistant text through MarkdownContent', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'question', createdAt: '' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'plain **answer**', createdAt: '' },
+    { id: 3, sessionId: 'source', role: 'assistant', content: 'segmented', createdAt: '', segments: [
+      { kind: 'text', text: 'segment **token=segment-secret**' },
+      { kind: 'tool', toolCallId: 't1', toolName: 'listHosts', toolArgs: '{}', toolResult: 'ok' },
+    ] },
+  ];
+  render(<ChatMessages {...callbacks} loading streamingContent="stream **tail**" />);
+  const markdown = screen.getAllByTestId('markdown').map(node => node.textContent);
+  expect(markdown).toEqual(expect.arrayContaining(['plain **answer**', 'segment **token=***', 'stream **tail**']));
+  expect(document.body.textContent).not.toContain('segment-secret');
 });
 
 it('anchors legacy child sessions at their creation turn instead of the transcript bottom', () => {

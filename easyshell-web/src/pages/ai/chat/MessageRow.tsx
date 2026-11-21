@@ -91,7 +91,7 @@ export const StreamingSegments: React.FC<{
   const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
   return <>
     {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
-      {group.kind === 'text' ? <div style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(group.text)}</div>
+      {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} />
         : group.kind === 'tools' ? (group.calls.length === 1
           ? <ToolCallView active={group.calls[0].toolResult === undefined}
               toolName={group.calls[0].toolName} toolArgs={maskChatSecrets(group.calls[0].toolArgs)}

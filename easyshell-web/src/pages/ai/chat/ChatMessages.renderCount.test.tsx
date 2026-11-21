@@ -101,6 +101,12 @@ function history(): ChatContextMessage[] {
   ];
 }
 
+const HISTORY_MARKDOWN = ['answer one', 'tool answer', 'answer three', 'answer four'] as const;
+/** Only historical rows matter here; the live tail is expected to follow every token. */
+const historyMarkdown = () => Object.fromEntries(
+  HISTORY_MARKDOWN.map(content => [content, counters.markdownByContent.get(content) ?? 0]),
+);
+
 function props(): React.ComponentProps<typeof ChatMessages> {
   return {
     messages: history(), loading: true, processDataMap: {}, streamingContent: 'token-0 ', streamingPlan: null,
@@ -128,9 +134,9 @@ it('keeps 8 historical rows at 1 render each through a 2000-token stream (before
   const input = props();
   const view = render(<ChatMessages {...input} />);
 
-  const markdownBefore = new Map(counters.markdownByContent);
-  expect(Object.fromEntries(markdownBefore)).toEqual({
-    'answer one': 1, 'answer three': 1, 'answer four': 1,
+  const markdownBefore = historyMarkdown();
+  expect(markdownBefore).toEqual({
+    'answer one': 1, 'tool answer': 1, 'answer three': 1, 'answer four': 1,
   });
   expect(counters.attachments).toBe(4);
   expect(counters.targetRefs).toBe(4);
@@ -147,13 +153,14 @@ it('keeps 8 historical rows at 1 render each through a 2000-token stream (before
   }
 
   // Historical rows must not re-render once per token; all counters stay at their first-render values.
-  expect(Object.fromEntries(counters.markdownByContent)).toEqual(Object.fromEntries(markdownBefore));
+  expect(historyMarkdown()).toEqual(markdownBefore);
   expect(counters.attachments).toBe(4);
   expect(counters.targetRefs).toBe(4);
   expect(counters.draftCards).toBe(1);
   expect(counters.toolCalls).toBe(1);
-  // The streaming tail still receives the newest content.
+  // The streaming tail still receives the newest content and renders it as Markdown.
   expect(view.container.textContent).toContain('token-1999');
+  expect(counters.markdownByContent.get(content)).toBe(1);
 });
 
 it('keeps rows stable when only callback identity changes and re-renders only the copied row', async () => {
@@ -162,13 +169,13 @@ it('keeps rows stable when only callback identity changes and re-renders only th
   const latestCopy = vi.fn();
   input.onCopyMessage = firstCopy;
   const view = render(<ChatMessages {...input} />);
-  const markdownBefore = Object.fromEntries(counters.markdownByContent);
+  const markdownBefore = historyMarkdown();
   const attachmentsBefore = counters.attachments;
   const targetRefsBefore = counters.targetRefs;
 
   // A new parent callback must not invalidate memoized rows; the ref keeps the action current.
   view.rerender(<ChatMessages {...input} onCopyMessage={latestCopy} />);
-  expect(Object.fromEntries(counters.markdownByContent)).toEqual(markdownBefore);
+  expect(historyMarkdown()).toEqual(markdownBefore);
   expect(counters.attachments).toBe(attachmentsBefore);
   expect(counters.targetRefs).toBe(targetRefsBefore);
 
@@ -179,5 +186,5 @@ it('keeps rows stable when only callback identity changes and re-renders only th
   // Only the copied user row re-renders for its "copied" label; the other rows stay put.
   expect(counters.attachments).toBe(attachmentsBefore + 1);
   expect(counters.targetRefs).toBe(targetRefsBefore + 1);
-  expect(Object.fromEntries(counters.markdownByContent)).toEqual(markdownBefore);
+  expect(historyMarkdown()).toEqual(markdownBefore);
 });

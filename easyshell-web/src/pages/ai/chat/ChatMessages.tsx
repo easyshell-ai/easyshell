@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import MarkdownContent from '../../../components/MarkdownContent';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { ExecutionPlanView, AgentStatusHeader } from './components';
 import PlanCard from './PlanCard';
@@ -291,7 +292,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   ? <StreamingSegments segments={streamingSegments} results={streamingResults} childSessions={childSessions} />
                   : <>
                     <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} />
-                    {streamingContent ? <div style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(streamingContent)}</div> : (
+                    {streamingContent ? <MarkdownContent content={maskChatSecrets(streamingContent)} /> : (
                       !streamingPlan && streamingThinkingLog.length === 0 && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: token.colorTextSecondary }}>
                           <span>{t('ai.chat.thinking')}</span>
