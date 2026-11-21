@@ -530,7 +530,8 @@
     "close": "Close",
     "copy": "Copy",
     "copied": "Copied!",
-    "copyFailed": "Copy failed"
+    "copyFailed": "Copy failed",
+    "pasteUnavailable": "Cannot read the clipboard. Use Ctrl+Shift+V to paste."
   },
   "nav": {
     "taskCenter": {

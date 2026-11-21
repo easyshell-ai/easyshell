@@ -439,7 +439,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
         event.preventDefault();
         void readClipboard().then((payload) => {
           if (payload) onPasteNodes(payload);
-        });
+        }).catch(() => message.error(t('common.pasteUnavailable')));
         return;
       }
       if (mod && key === 'd') {

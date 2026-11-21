@@ -426,7 +426,7 @@ const AiChat: React.FC = () => {
     }
     void chatSnapshot.approve(taskId).then(approved => {
       if (approved) chat.handleContinueAfterApproval();
-    });
+    }).catch(() => message.error(t('common.error')));
   };
   const handleRejectTask = (taskId: string) => {
     if (!canUseLegacyActions()) return;
@@ -644,7 +644,8 @@ const AiChat: React.FC = () => {
       return;
     }
     if (followUpMode === 'steer') {
-      void chat.handleSteer(text).then(sent => { if (!sent) void enqueueMessage(text); });
+      void chat.handleSteer(text).then(sent => { if (!sent) void enqueueMessage(text); })
+        .catch(() => message.error(t('common.error')));
       return;
     }
     void enqueueMessage(text);
@@ -940,7 +941,8 @@ const AiChat: React.FC = () => {
                 <span className="workspace-queued-text">{maskChatSecrets(item.message)}</span>
                 {item.state === 'FAILED' && <span className="workspace-queued-state">{t('workspace.queue.failedState', { defaultValue: '发送失败' })}</span>}
                 {item.state === 'FAILED' && <Button type="text" size="small"
-                  onClick={() => { void retryChatQueue(item.id).then(() => { if (queueSessionId) void refreshQueue(queueSessionId); }); }}>
+                  onClick={() => { void retryChatQueue(item.id).then(() => { if (queueSessionId) void refreshQueue(queueSessionId); })
+                    .catch(() => message.error(t('common.error'))); }}>
                   {t('common.retry', { defaultValue: '重试' })}
                 </Button>}
                 <Button type="text" size="small" onClick={() => openQueueEdit(item)} disabled={item.state !== 'PENDING'}>
@@ -1008,7 +1010,8 @@ const AiChat: React.FC = () => {
               event.preventDefault();
               const text = (chat.inputValue || '').trim();
               if (!text) return;
-              if (chat.isStreaming) void chat.handleSteer(text).then(sent => { if (!sent) void enqueueMessage(text); });
+              if (chat.isStreaming) void chat.handleSteer(text).then(sent => { if (!sent) void enqueueMessage(text); })
+                .catch(() => message.error(t('common.error')));
               else if (canSend()) chat.handleSend();
               return;
             }

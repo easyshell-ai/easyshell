@@ -4,8 +4,9 @@ import HostDetail from './detail';
 import * as host from '../../api/host';
 
 const route = vi.hoisted(() => ({ id: 'a', navigate: vi.fn() }));
+const translate = vi.hoisted(() => ({ t: (key: string) => key }));
 vi.mock('react-router-dom', () => ({ useParams: () => ({ agentId: route.id }), useNavigate: () => route.navigate }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => translate }));
 vi.mock('@ant-design/charts', () => ({ Line: () => null }));
 vi.mock('../../api/host', () => ({
   getHostDetail: vi.fn(), getAgentTags: vi.fn(), getAgentJobs: vi.fn(), getAgentMetrics: vi.fn(),

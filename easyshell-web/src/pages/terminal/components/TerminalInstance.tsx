@@ -1,5 +1,6 @@
 import { useEffect, useRef, useImperativeHandle, forwardRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { message } from 'antd';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -37,16 +38,16 @@ const TerminalInstance = forwardRef<TerminalInstanceRef, TerminalInstanceProps>(
       if (termRef.current) {
         const selection = termRef.current.getSelection();
         if (selection) {
-          navigator.clipboard.writeText(selection);
+          navigator.clipboard.writeText(selection).catch(() => message.error(t('common.copyFailed')));
         }
       }
-    }, []);
+    }, [t]);
 
     const pasteFromClipboard = useCallback(() => {
       navigator.clipboard.readText().then((text) => {
         sendRef.current(JSON.stringify({ type: 'input', data: text }));
-      });
-    }, []);
+      }).catch(() => message.error(t('common.pasteUnavailable')));
+    }, [t]);
 
     const focus = useCallback(() => {
       termRef.current?.focus();

@@ -101,12 +101,13 @@ const HostDetail: React.FC = () => {
         if (tagsRes.code === 200) setTags(tagsRes.data || []);
         if (jobsRes.code === 200) setJobs(jobsRes.data || []);
       })
+      .catch(() => { if (requestId === hostRequestRef.current) message.error(t('common.error')); })
       .finally(() => {
         if (requestId !== hostRequestRef.current) return;
         setLoading(false);
         if (manual) setRefreshing(false);
       });
-  }, [agentId]);
+  }, [agentId, t]);
 
   const fetchMetrics = useCallback((range: string) => {
     if (!agentId) return;
@@ -115,8 +116,9 @@ const HostDetail: React.FC = () => {
       .then((res) => {
         if (res.code === 200) setMetrics(res.data || []);
       })
+      .catch(() => message.error(t('common.error')))
       .finally(() => setMetricsLoading(false));
-  }, [agentId]);
+  }, [agentId, t]);
 
   const fetchSoftwareInventory = useCallback(() => {
     if (!agentId) return;
@@ -129,8 +131,9 @@ const HostDetail: React.FC = () => {
         if (swRes.code === 200) setSoftware(swRes.data || []);
         if (dockerRes.code === 200) setContainers(dockerRes.data || []);
       })
+      .catch(() => message.error(t('common.error')))
       .finally(() => setSoftwareLoading(false));
-  }, [agentId]);
+  }, [agentId, t]);
 
   const handleDetect = useCallback(async () => {
     if (!agentId) return;

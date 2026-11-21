@@ -31,7 +31,7 @@ export function useVersion() {
     if (cachedVersion) return;
     fetchVersion().then((v) => {
       if (v) setVersion(v);
-    });
+    }).catch(() => { /* version stays unknown; the header hides the badge */ });
   }, []);
 
   return version;

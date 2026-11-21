@@ -46,6 +46,9 @@ const ScriptPage: React.FC = () => {
             setUserScripts(all.filter((s) => !s.isTemplate));
             setTemplates(all.filter((s) => s.isTemplate));
           }
+        }).catch(() => {
+          // Both the dedicated lists and the combined fallback failed; the empty
+          // state plus the stopped spinner is the truthful result.
         });
       })
       .finally(() => setLoading(false));
@@ -71,7 +74,7 @@ const ScriptPage: React.FC = () => {
       } else {
         message.error(res.message || t('common.deleteFailed'));
       }
-    });
+    }).catch(() => message.error(t('common.deleteFailed')));
   };
 
   const getColumns = (isTemplate: boolean): ColumnsType<Script> => [
