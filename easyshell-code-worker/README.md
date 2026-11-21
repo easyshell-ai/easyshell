@@ -6,7 +6,7 @@ Lite 使用 [lite/Dockerfile](lite/Dockerfile) 构建独立 Sandbox 容器：Pyt
 
 默认并发 2、可配置 1..16、等待队列 8 和 2 秒排队期限；容器总预算 2GiB/2CPU/PID256，每 JVM heap 256MiB。heap 不等于 RSS，容器总量不是逐任务硬内存限额；提高并发须一起评估资源，不能声称默认预算保证 16 路任意负载。Graal 禁 host/IO/environment/process/thread/native，超时使用 `context.close(true)` 并由监督进程兜底，取消须确认回收，UNKNOWN 不重派。共享 UID/内核也不保证抵御 JVM/Graal 逃逸后影响同容器监督服务。
 
-当前说明以 [Lite架构](../docs/lite-code-sandbox-architecture.md)、[部署](../docs/lite-code-sandbox-deployment.md)、[独立验收](../docs/lite-code-sandbox-verification.md)为准。后续测试环境已接入 Lite，保留原数据和演示工作流 16/17/18，见[测试环境更新](../docs/lite-sandbox-test-environment.md)。独立运行与测试环境回执不证明从零联网多阶段构建、整个产品 Compose fresh/upgrade 或物理宿主冷启动。
+当前说明以本 README 中的 Lite 约束为准。后续测试环境已接入 Lite，保留原数据和演示工作流 16/17/18。独立运行与测试环境回执不证明从零联网多阶段构建、整个产品 Compose fresh/upgrade 或物理宿主冷启动。
 
 ## 构建与测试
 

@@ -2,7 +2,7 @@ import type { ThemeConfig } from 'antd';
 import { theme } from 'antd';
 import { accentAlpha, DEFAULT_ACCENT, normalizeAccent, readableAccent } from './appearance';
 
-/** 全站 AntD / --es-* 单一来源。来源、推导和差异：docs/ai-native-theme-tokens.md。 */
+/** 全站 AntD / --es-* 单一来源。 */
 const FONT_SANS = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif";
 const FONT_MONO = "'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans Mono CJK SC', monospace";
 

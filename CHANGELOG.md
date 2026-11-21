@@ -29,7 +29,6 @@ web UI and is served by `GET /api/v1/system/version`.
   subtotal as a documented lower bound and adds token/call trend charts.
 - The sidebar shows every category expanded; categories remain grouped, while settings pages stay
   in the settings dialog.
-- Full handover notes live in `docs/ui-polish-handover-20261119.md`.
 
 ### Settings and operations usability polish (r20)
 

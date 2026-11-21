@@ -190,7 +190,7 @@ failure() {
   if ((rc != 0)); then
     if (( ${maintenance_started:-0} )); then
       quiet dc stop easyshell-web easyshell-server easyshell-code-sandbox || true
-      printf 'FAILED during maintenance. Application remains stopped; no automatic rollback. See docs/docker-upgrade-runbook.md.\n' >&2
+      printf 'FAILED during maintenance. Application remains stopped; no automatic rollback.\n' >&2
     else printf 'FAILED before maintenance; no application stop requested.\n' >&2; fi
   fi
   exit "$rc"
