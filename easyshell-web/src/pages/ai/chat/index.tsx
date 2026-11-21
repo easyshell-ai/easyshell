@@ -671,15 +671,8 @@ const AiChat: React.FC = () => {
   const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming
     || sessionExecutionActive || targetBlocked || resourceBlocked || !activeContext || activeContextError === 'unavailable'
     || (!!routeSessionId && routeSessionId !== chat.currentSessionId);
-  const prepareContextAction = (kind: ContextAction['kind'], messageId?: number, boundary?: ChatBranchBoundary) => {
-    if (!canChangeContext() || !activeContext) return;
-    setContextError(null);
-    setContextAction({ sessionId: activeContext.sessionId, epoch: renderEpoch, revision: activeContext.revision,
-      kind, messageId, boundary, key: kind === 'fork' ? newIdempotencyKey() : undefined });
-  };
-  const confirmContextAction = async () => {
-    const action = activeContextAction;
-    if (!action || !canChangeContext() || contextMutation.current) return;
+  const runContextAction = async (action: ContextAction) => {
+    if (!canChangeContext() || contextMutation.current) return;
     contextMutation.current = true;
     contextReadVersion.current++;
     setContextBusy(true);
@@ -722,6 +715,21 @@ const AiChat: React.FC = () => {
       contextMutation.current = false;
       setContextBusy(false);
     }
+  };
+  const prepareContextAction = (kind: ContextAction['kind'], messageId?: number, boundary?: ChatBranchBoundary) => {
+    if (!canChangeContext() || !activeContext) return;
+    setContextError(null);
+    const action: ContextAction = { sessionId: activeContext.sessionId, epoch: renderEpoch, revision: activeContext.revision,
+      kind, messageId, boundary, key: kind === 'fork' ? newIdempotencyKey() : undefined };
+    // Revert is an inline, reversible edit: run it directly instead of interrupting with a dialog.
+    if (kind === 'revert') {
+      void runContextAction(action);
+      return;
+    }
+    setContextAction(action);
+  };
+  const confirmContextAction = () => {
+    if (activeContextAction) void runContextAction(activeContextAction);
   };
 
   return (
@@ -853,19 +861,6 @@ const AiChat: React.FC = () => {
             </> : undefined}
           />
         )}
-        {(activeContextError || activeContext?.canRestore || activeContext?.branchSourceSessionId) && <Alert
-          type={activeContextError ? 'warning' : 'info'} showIcon style={{ margin: '12px 16px 0' }}
-          title={t(activeContextError ? `workspace.context.${activeContextError}` : activeContext?.canRestore ? 'workspace.context.reverted' : 'workspace.context.branched')}
-          description={<div style={{ overflowWrap: 'anywhere' }}>{t('workspace.context.externalNotice')}
-            {activeContext?.canRestore && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              <Button disabled={contextActionsDisabled} onClick={() => prepareContextAction('restore')}>
-                {t('workspace.context.restore')}
-              </Button>
-              <Button disabled={contextActionsDisabled} onClick={() => prepareContextAction('commit')}>
-                {t('workspace.context.commit')}
-              </Button>
-            </div>}
-          </div>} />}
         <ChatMessages
           contextActionsDisabled={contextActionsDisabled}
           onRevertMessage={messageId => prepareContextAction('revert', messageId)}
@@ -931,6 +926,18 @@ const AiChat: React.FC = () => {
           </Button>
         </div> : <>
           <SessionTodoStrip sessionId={chat.currentSessionId} isStreaming={chat.isStreaming} />
+          {(activeContextError || activeContext?.canRestore) && <div
+            className={`workspace-context-inline${activeContextError ? ' is-error' : ''}`} role="status">
+            <span>{t(activeContextError ? `workspace.context.${activeContextError}` : 'workspace.context.reverted')}</span>
+            {activeContext?.canRestore && <span className="workspace-context-inline-actions">
+              <Button type="link" size="small" disabled={contextActionsDisabled} onClick={() => prepareContextAction('restore')}>
+                {t('workspace.context.restore')}
+              </Button>
+              <Button type="link" size="small" disabled={contextActionsDisabled} onClick={() => prepareContextAction('commit')}>
+                {t('workspace.context.commit')}
+              </Button>
+            </span>}
+          </div>}
           {!!currentQueuedMessages.length && (
             <div className="workspace-queued-strip" aria-label={t('workspace.queuedTitle')}>
               <div className="workspace-queued-head">

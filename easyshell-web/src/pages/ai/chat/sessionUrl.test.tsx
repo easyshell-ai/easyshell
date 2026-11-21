@@ -139,7 +139,7 @@ function changeEpoch() {
   state.epoch++;
   state.listeners.forEach(listener => listener());
 }
-it('confirms a server revert, shows restore and never confirms an external task', async () => {
+it('reverts immediately without a dialog or top alert, then restores inline', async () => {
   state.contextRevert.mockResolvedValue({ code: 200, data: {
     sessionId: 'alpha', revision: 8, canRestore: true, activeMessages: [], revertedMessages: [], externalOperationsReverted: false,
   } });
@@ -149,11 +149,15 @@ it('confirms a server revert, shows restore and never confirms an external task'
   mount('/ai/chat?session=alpha');
   await waitFor(() => expect((screen.getByRole('button', { name: 'Revert message' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Revert message' }));
-  expect(screen.getByRole('dialog').textContent).toContain('workspace.context.externalNotice');
-  expect(state.contextRevert).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.confirm' }));
   await waitFor(() => expect(state.contextRevert).toHaveBeenCalledWith('alpha', 21, 7));
-  await waitFor(() => expect(screen.getByRole('button', { name: 'workspace.context.restore' })).toBeTruthy());
+  expect(screen.queryByRole('dialog')).toBeNull();
+  const status = await waitFor(() => {
+    const node = document.querySelector<HTMLElement>('.workspace-context-inline');
+    expect(node).toBeTruthy();
+    return node!;
+  });
+  expect(status.textContent).toContain('workspace.context.reverted');
+  expect(status.closest('.ant-alert')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'workspace.context.restore' }));
   await waitFor(() => expect((screen.getByRole('button', { name: /workspace.context.confirm/ }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: /workspace.context.confirm/ }));
@@ -199,8 +203,8 @@ it('refreshes a stale revision conflict without applying a local mutation', asyn
   mount('/ai/chat?session=alpha');
   await waitFor(() => expect((screen.getByRole('button', { name: 'Revert message' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Revert message' }));
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.confirm' }));
   await waitFor(() => expect(screen.getByText('workspace.context.conflict')).toBeTruthy());
+  expect(screen.getByText('workspace.context.conflict').closest('.ant-alert')).toBeNull();
   expect(state.contextRead.mock.calls.length).toBeGreaterThan(1);
   expect(screen.getByTestId('session').textContent).toBe('alpha');
 });
@@ -212,7 +216,6 @@ it('shows context unavailable when the committed mutation cannot refresh hook hi
   mount('/ai/chat?session=alpha');
   await waitFor(() => expect((screen.getByRole('button', { name: 'Revert message' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Revert message' }));
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.confirm' }));
   await waitFor(() => expect(state.reloadContext).toHaveBeenCalledOnce());
   expect(await screen.findByText('workspace.context.unavailable')).toBeTruthy();
   expect((screen.getByRole('button', { name: 'Revert message' }) as HTMLButtonElement).disabled).toBe(true);
