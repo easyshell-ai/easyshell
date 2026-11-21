@@ -2,6 +2,7 @@ import { createBrowserRouter, Navigate } from 'react-router-dom';
 import MainLayout from '../layouts/MainLayout';
 import LazyLoad from './LazyLoad';
 import SetupGate from './SetupGate';
+import RouteErrorPage from './RouteErrorPage';
 import Setup from '../pages/setup';
 import {
   Login,
@@ -49,125 +50,132 @@ const router = createBrowserRouter([
     path: '/',
     element: <MainLayout />,
     children: [
-      { path: 'approvals', element: <LazyLoad><ApprovalCenter /></LazyLoad> },
       {
-        index: true,
-        element: <Navigate to="/ai/chat" replace />,
-      },
-      { path: 'overview', element: <LazyLoad><Dashboard /></LazyLoad> },
-      { path: 'system/appearance', element: <LazyLoad><AppearanceSettings /></LazyLoad> },
-      { path: 'system/usage', element: <LazyLoad><UsageSettings /></LazyLoad> },
-      {
-        path: 'host',
-        element: <LazyLoad><Host /></LazyLoad>,
-      },
-      {
-        path: 'host/:agentId',
-        element: <LazyLoad><HostDetail /></LazyLoad>,
-      },
-      {
-        path: 'terminal/:agentId',
-        element: <LazyLoad><TerminalPage /></LazyLoad>,
-      },
-      {
-        path: 'script',
-        element: <LazyLoad><Script /></LazyLoad>,
-      },
-      {
-        path: 'script/new',
-        element: <LazyLoad><ScriptWorkbench /></LazyLoad>,
-      },
-      {
-        path: 'script/edit/:id',
-        element: <LazyLoad><ScriptWorkbench /></LazyLoad>,
-      },
-      {
-        path: 'task',
-        element: <LazyLoad><Task /></LazyLoad>,
-      },
-      {
-        path: 'workflow',
-        element: <LazyLoad><WorkflowList /></LazyLoad>,
-      },
-      {
-        path: 'workflow/editor/:id',
-        element: <LazyLoad><WorkflowEditor /></LazyLoad>,
-      },
-      {
-        path: 'workflow/view/:id/versions/:versionId',
-        element: <LazyLoad><WorkflowVersionViewer /></LazyLoad>,
-      },
-      {
-        path: 'workflow/run',
-        element: <LazyLoad><WorkflowRunList /></LazyLoad>,
-      },
-      {
-        path: 'workflow/run/:runId',
-        element: <LazyLoad><WorkflowRunMonitor /></LazyLoad>,
-      },
-      {
-        path: 'workflow/approvals',
-        element: <LazyLoad><WorkflowApprovals /></LazyLoad>,
-      },
-      {
-        path: 'cluster',
-        element: <LazyLoad><Cluster /></LazyLoad>,
-      },
-      {
-        path: 'ai/chat',
-        element: <LazyLoad><AiChat /></LazyLoad>,
-      },
-      {
-        path: 'ai-capabilities',
-        element: <LazyLoad><AiCapabilities /></LazyLoad>,
-      },
-      {
-        path: 'ai/scheduled',
-        element: <LazyLoad><AiScheduled /></LazyLoad>,
-      },
-      {
-        path: 'ai/reports',
-        element: <LazyLoad><AiReports /></LazyLoad>,
-      },
-      {
-        path: 'ai/approval',
-        element: <LazyLoad><AiApproval /></LazyLoad>,
-      },
-      {
-        path: 'audit',
-        element: <LazyLoad><Audit /></LazyLoad>,
-      },
-      {
-        path: 'system/users',
-        element: <LazyLoad><Users /></LazyLoad>,
-      },
-      {
-        path: 'system/config',
-        element: <LazyLoad><SystemConfig /></LazyLoad>,
-      },
-      {
-        path: 'system/ai',
-        element: <LazyLoad><AiConfig /></LazyLoad>,
-      },
-      {
-        path: 'system/bot',
-        element: <LazyLoad><BotConfig /></LazyLoad>,
-      },
-      {
-        path: 'system/risk',
-        element: <LazyLoad><RiskConfig /></LazyLoad>,
-      },
-      {
-        path: 'system/agents',
-        element: <LazyLoad><AgentConfig /></LazyLoad>,
-      },
-      {
-        path: 'system/memory',
-        element: <LazyLoad><MemoryManagement /></LazyLoad>,
-      },
-      {
-        path: 'system/sop',
-        element: <LazyLoad><SopManagement /></LazyLoad>,
+        // A pathless layout boundary: a page crash replaces the content area only,
+        // so the navigation and account menu from MainLayout remain available.
+        errorElement: <RouteErrorPage />,
+        children: [
+          { path: 'approvals', element: <LazyLoad><ApprovalCenter /></LazyLoad> },
+          {
+            index: true,
+            element: <Navigate to="/ai/chat" replace />,
+          },
+          { path: 'overview', element: <LazyLoad><Dashboard /></LazyLoad> },
+          { path: 'system/appearance', element: <LazyLoad><AppearanceSettings /></LazyLoad> },
+          { path: 'system/usage', element: <LazyLoad><UsageSettings /></LazyLoad> },
+          {
+            path: 'host',
+            element: <LazyLoad><Host /></LazyLoad>,
+          },
+          {
+            path: 'host/:agentId',
+            element: <LazyLoad><HostDetail /></LazyLoad>,
+          },
+          {
+            path: 'terminal/:agentId',
+            element: <LazyLoad><TerminalPage /></LazyLoad>,
+          },
+          {
+            path: 'script',
+            element: <LazyLoad><Script /></LazyLoad>,
+          },
+          {
+            path: 'script/new',
+            element: <LazyLoad><ScriptWorkbench /></LazyLoad>,
+          },
+          {
+            path: 'script/edit/:id',
+            element: <LazyLoad><ScriptWorkbench /></LazyLoad>,
+          },
+          {
+            path: 'task',
+            element: <LazyLoad><Task /></LazyLoad>,
+          },
+          {
+            path: 'workflow',
+            element: <LazyLoad><WorkflowList /></LazyLoad>,
+          },
+          {
+            path: 'workflow/editor/:id',
+            element: <LazyLoad><WorkflowEditor /></LazyLoad>,
+          },
+          {
+            path: 'workflow/view/:id/versions/:versionId',
+            element: <LazyLoad><WorkflowVersionViewer /></LazyLoad>,
+          },
+          {
+            path: 'workflow/run',
+            element: <LazyLoad><WorkflowRunList /></LazyLoad>,
+          },
+          {
+            path: 'workflow/run/:runId',
+            element: <LazyLoad><WorkflowRunMonitor /></LazyLoad>,
+          },
+          {
+            path: 'workflow/approvals',
+            element: <LazyLoad><WorkflowApprovals /></LazyLoad>,
+          },
+          {
+            path: 'cluster',
+            element: <LazyLoad><Cluster /></LazyLoad>,
+          },
+          {
+            path: 'ai/chat',
+            element: <LazyLoad><AiChat /></LazyLoad>,
+          },
+          {
+            path: 'ai-capabilities',
+            element: <LazyLoad><AiCapabilities /></LazyLoad>,
+          },
+          {
+            path: 'ai/scheduled',
+            element: <LazyLoad><AiScheduled /></LazyLoad>,
+          },
+          {
+            path: 'ai/reports',
+            element: <LazyLoad><AiReports /></LazyLoad>,
+          },
+          {
+            path: 'ai/approval',
+            element: <LazyLoad><AiApproval /></LazyLoad>,
+          },
+          {
+            path: 'audit',
+            element: <LazyLoad><Audit /></LazyLoad>,
+          },
+          {
+            path: 'system/users',
+            element: <LazyLoad><Users /></LazyLoad>,
+          },
+          {
+            path: 'system/config',
+            element: <LazyLoad><SystemConfig /></LazyLoad>,
+          },
+          {
+            path: 'system/ai',
+            element: <LazyLoad><AiConfig /></LazyLoad>,
+          },
+          {
+            path: 'system/bot',
+            element: <LazyLoad><BotConfig /></LazyLoad>,
+          },
+          {
+            path: 'system/risk',
+            element: <LazyLoad><RiskConfig /></LazyLoad>,
+          },
+          {
+            path: 'system/agents',
+            element: <LazyLoad><AgentConfig /></LazyLoad>,
+          },
+          {
+            path: 'system/memory',
+            element: <LazyLoad><MemoryManagement /></LazyLoad>,
+          },
+          {
+            path: 'system/sop',
+            element: <LazyLoad><SopManagement /></LazyLoad>,
+          },
+        ],
       },
     ],
   },
