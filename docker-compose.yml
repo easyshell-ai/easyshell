@@ -57,6 +57,7 @@ services:
     depends_on:
       easyshell-secrets:
         condition: service_completed_successfully
+    networks: [data_internal]
     restart: unless-stopped
 
   easyshell-redis:
@@ -70,10 +71,11 @@ services:
       - redis_conf:/usr/local/etc/redis:ro
     command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /usr/local/etc/redis/password)\" redis-cli ping | grep PONG"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /usr/local/etc/redis/password)\" redis-cli --user easyshell ping | grep PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
+    networks: [data_internal]
     restart: unless-stopped
 
   # One-shot: existing data directories were created before the business account existed.
@@ -88,6 +90,7 @@ services:
     volumes:
       - db_root_secret:/db-root-secrets:ro
       - ./scripts/upgrade-db-app-user.sh:/scripts/upgrade-db-app-user.sh:ro
+    networks: [data_internal]
     depends_on:
       easyshell-mysql:
         condition: service_healthy
@@ -146,6 +149,7 @@ services:
       # by the entrypoint from the generated secrets volume when not set explicitly here.
       REDIS_HOST: easyshell-redis
       REDIS_PORT: 6379
+      REDIS_USERNAME: easyshell
       # Empty values are filled from private /secrets/server.env by the entrypoint.
       EASYSHELL_SETUP_TOKEN: ${EASYSHELL_SETUP_TOKEN:-}
       EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
@@ -171,9 +175,15 @@ services:
       - easyshell_secrets:/secrets:ro
       - sandbox_secrets:/run/secrets:ro
       - chat_attachments:/var/lib/easyshell/chat-attachments
+      - agent_binaries:/opt/easyshell/agent-binaries
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+      - /run/easyshell:rw,noexec,nosuid,nodev,size=16m
     networks:
       - default
       - code_internal
+      - data_internal
     depends_on:
       easyshell-mysql:
         condition: service_healthy
@@ -186,6 +196,9 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
+    mem_limit: ${EASYSHELL_SERVER_MEMORY:-2g}
+    cpus: ${EASYSHELL_SERVER_CPUS:-2.0}
+    pids_limit: ${EASYSHELL_SERVER_PIDS:-512}
     restart: unless-stopped
 
   easyshell-web:
@@ -196,6 +209,14 @@ services:
     depends_on:
       easyshell-server:
         condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx:rw,noexec,nosuid,nodev,size=64m
+      - /var/run:rw,noexec,nosuid,nodev,size=8m
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    mem_limit: ${EASYSHELL_WEB_MEMORY:-256m}
+    cpus: ${EASYSHELL_WEB_CPUS:-0.5}
+    pids_limit: ${EASYSHELL_WEB_PIDS:-128}
     restart: unless-stopped
 
 volumes:
@@ -207,7 +228,10 @@ volumes:
   mysql_data:
   redis_data:
   chat_attachments:
+  agent_binaries:
 
 networks:
   code_internal:
+    internal: true
+  data_internal:
     internal: true

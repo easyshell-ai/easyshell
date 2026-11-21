@@ -95,7 +95,8 @@ chmod 400 "$sandbox_key"
 # mounted only into Redis (and this one-shot container).
 redis_password="$(cat "$SECRETS_DIR/redis_password")"
 {
-  printf 'requirepass %s\n' "$redis_password"
+  printf 'user default off\n'
+  printf 'user easyshell on >%s ~* +@all\n' "$redis_password"
   printf 'appendonly yes\n'
 } > "$REDIS_CONF_DIR/redis.conf"
 printf '%s' "$redis_password" > "$REDIS_CONF_DIR/password"
@@ -106,6 +107,7 @@ chmod 755 "$REDIS_CONF_DIR"
 # entrypoint sources it and only fills variables that are not already set.
 {
   printf 'MYSQL_PASSWORD=%s\n'          "$(cat "$DB_SECRETS_DIR/db_app_password")"
+  printf 'REDIS_USERNAME=easyshell\n'
   printf 'REDIS_PASSWORD=%s\n'          "$redis_password"
   printf 'JWT_SECRET=%s\n'              "$(cat "$SECRETS_DIR/jwt_secret")"
   printf 'ENCRYPTION_KEY=%s\n'          "$(cat "$SECRETS_DIR/encryption_key")"
