@@ -34,6 +34,10 @@ async function stubApi(page: Page): Promise<void> {
       await route.fulfill({ json: { code: 200, message: 'ok', data: { initialized: true } } });
       return;
     }
+    if (url.pathname === '/api/v1/ws/ticket') {
+      await route.fulfill({ json: { code: 200, message: 'ok', data: { ticket: 'visual-proof-ticket' } } });
+      return;
+    }
     const file = `${path.join(fixturesRoot, url.pathname.replace('/api/v1', ''))}.json`;
     try {
       const body = JSON.parse(await readFile(file, 'utf8'));
