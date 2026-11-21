@@ -1418,7 +1418,10 @@ public class OrchestratorEngine {
 
     private String i18n(String key, Object... args) {
         try {
-            return messageSource.getMessage(key, args, LocaleContextHolder.getLocale());
+            String message = messageSource.getMessage(key, args, LocaleContextHolder.getLocale());
+            // Spring AI 2 rejects null/blank SYSTEM or USER message content. A missing bundle
+            // entry must fall back to the key instead of poisoning the next model request.
+            return message == null || message.isBlank() ? key : message;
         } catch (Exception e) {
             return key;
         }

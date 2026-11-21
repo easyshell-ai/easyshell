@@ -8,6 +8,7 @@ import com.easyshell.server.workflow.service.WorkflowDraftApplicationService;
 import com.easyshell.server.workflow.service.WorkflowDraftApplicationService.Result;
 import com.easyshell.server.workflow.service.WorkflowDraftApplicationService.Status;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.chat.model.ToolContext;
@@ -19,6 +20,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -28,6 +30,11 @@ import java.util.stream.Collectors;
 public final class WorkflowDraftTool {
     private static final Set<String> NAMES = Set.of("createWorkflowDraft", "readWorkflow",
             "validateWorkflowDefinition", "saveWorkflowDraft");
+    /**
+     * Spring AI 2 parses tool arguments with Jackson 3, which cannot construct a Jackson 2
+     * {@link JsonNode}. Tool-facing methods therefore accept generic maps and convert here.
+     */
+    private static final ObjectMapper JSON = new ObjectMapper();
     private final WorkflowDraftApplicationService application;
 
     public WorkflowDraftTool(WorkflowDraftApplicationService application) {
@@ -94,10 +101,15 @@ public final class WorkflowDraftTool {
             this.context = context;
         }
 
-        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+        @Tool(name = "createWorkflowDraft", resultConverter = Jackson2ToolResultConverter.class,
                 description = "Create a persistent workflow draft only; never publish or execute. Not idempotent: never automatically retry this callback, even after a timeout. / 创建持久草稿，不发布、不执行；禁止自动重试。")
-        public Result createWorkflowDraft(WorkflowCreateRequest metadata, JsonNode definition,
+        public Result createWorkflowDraftTool(WorkflowCreateRequest metadata, Map<String, Object> definition,
                 @ToolParam(required = false) String changelog) {
+            return createWorkflowDraft(metadata, tree(definition), changelog);
+        }
+
+        public Result createWorkflowDraft(WorkflowCreateRequest metadata, JsonNode definition,
+                String changelog) {
             return call(() -> application.create(context, metadata, definition, changelog));
         }
 
@@ -107,20 +119,35 @@ public final class WorkflowDraftTool {
             return call(() -> application.read(context, workflowId, versionId));
         }
 
-        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+        @Tool(name = "validateWorkflowDefinition", resultConverter = Jackson2ToolResultConverter.class,
                 description = "Validate a workflow definition without executing nodes; valid=false is a validation result. / 校验定义，不执行节点。")
+        public Result validateWorkflowDefinitionTool(Map<String, Object> definition) {
+            return validateWorkflowDefinition(tree(definition));
+        }
+
         public Result validateWorkflowDefinition(JsonNode definition) {
             return call(() -> application.validate(context, definition));
         }
 
-        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+        @Tool(name = "saveWorkflowDraft", resultConverter = Jackson2ToolResultConverter.class,
                 description = "Save draft with exact server revision tokens. Conflict requires reread and user review; never overwrite, copy or automatically retry. / 使用服务端令牌保存草稿；冲突后重读并由用户核对，禁止覆盖或自动重试。")
-        public Result saveWorkflowDraft(Long workflowId, JsonNode definition,
+        public Result saveWorkflowDraftTool(Long workflowId, Map<String, Object> definition,
                 @ToolParam(required = false) String changelog, Boolean expectedAbsent,
                 @ToolParam(required = false) Long draftId, Integer baseVersion,
                 @ToolParam(required = false) String definitionSha256) {
+            return saveWorkflowDraft(workflowId, tree(definition), changelog,
+                    expectedAbsent, draftId, baseVersion, definitionSha256);
+        }
+
+        public Result saveWorkflowDraft(Long workflowId, JsonNode definition,
+                String changelog, Boolean expectedAbsent,
+                Long draftId, Integer baseVersion, String definitionSha256) {
             return call(() -> application.save(context, workflowId, definition, changelog,
                     expectedAbsent, draftId, baseVersion, definitionSha256));
+        }
+
+        private static JsonNode tree(Map<String, Object> value) {
+            return value == null ? null : JSON.valueToTree(value);
         }
 
         private Result call(Supplier<Result> action) {

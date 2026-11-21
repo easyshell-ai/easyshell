@@ -112,7 +112,9 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-data-jpa-test")
     testImplementation("org.springframework.boot:spring-boot-jdbc-test")
     testImplementation("org.springframework.security:spring-security-test")
-    testRuntimeOnly("com.h2database:h2")
+    // Boot 4.1 manages H2 2.4.x, which removed the MySQL-compatible DATETIME alias and
+    // rejects the existing CHECK constraints at insert time. Keep the 2.3 line for tests.
+    testRuntimeOnly("com.h2database:h2:2.3.232")
 }
 
 tasks.withType<Test> {

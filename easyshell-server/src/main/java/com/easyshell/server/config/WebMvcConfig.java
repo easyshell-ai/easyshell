@@ -1,8 +1,14 @@
 package com.easyshell.server.config;
 
 import com.easyshell.server.security.CurrentUserArgumentResolver;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
@@ -16,5 +22,21 @@ public class WebMvcConfig implements WebMvcConfigurer {
     @Override
     public void addArgumentResolvers(List<HandlerMethodArgumentResolver> resolvers) {
         resolvers.add(currentUserArgumentResolver);
+    }
+
+    /**
+     * Boot 4/Spring Framework 7 registers a Jackson 3 converter first. Application DTOs and
+     * workflow payloads are still Jackson 2 types (com.fasterxml.jackson.databind.JsonNode),
+     * which Jackson 3 cannot serialize. Put the Jackson 2 converter in front so both the
+     * workflow API and the existing Jackson 2-based controllers keep working.
+     */
+    @Override
+    public void extendMessageConverters(List<HttpMessageConverter<?>> converters) {
+        ObjectMapper objectMapper = Jackson2ObjectMapperBuilder.json()
+                .modules(new JavaTimeModule())
+                .findModulesViaServiceLoader(true)
+                .featuresToDisable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+                .build();
+        converters.add(0, new MappingJackson2HttpMessageConverter(objectMapper));
     }
 }
