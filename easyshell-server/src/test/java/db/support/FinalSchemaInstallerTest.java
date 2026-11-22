@@ -32,7 +32,8 @@ class FinalSchemaInstallerTest {
                     "ai_chat_context_entry", "ai_chat_context_fork_key",
                     "host_security_scan", "host_security_scan_target", "host_security_finding",
                     "host_security_notification", "host_security_observation", "host_security_state_event",
-                    "host_security_script_version", "host_security_script_attempt")));
+                    "host_security_script_version", "host_security_script_attempt",
+                    "host_security_report")));
             assertEquals(expected,actual);
             assertEquals(inventory(a),inventory(b));
             for(String item:inventory(a))assertFalse(item.contains("ai_team_")||item.contains("budget")||item.contains("max_iterations"),item);

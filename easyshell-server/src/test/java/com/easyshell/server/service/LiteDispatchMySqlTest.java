@@ -141,8 +141,8 @@ class LiteDispatchMySqlTest {
             // official fresh-install migrations run, without recreating business tables.
             var flyway = Flyway.configure().dataSource(source).locations("classpath:db/migration")
                     .baselineOnMigrate(true).baselineVersion("0").cleanDisabled(true).load();
-            assertEquals(67, flyway.migrate().migrationsExecuted);
-            assertEquals("1.2.55", flyway.info().current().getVersion().getVersion());
+            assertEquals(68, flyway.migrate().migrationsExecuted);
+            assertEquals("1.2.56", flyway.info().current().getVersion().getVersion());
             assertEquals(0, flyway.migrate().migrationsExecuted);
             flyway.validate();
             var jdbc = new JdbcTemplate(source); fixture(jdbc);

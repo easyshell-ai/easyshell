@@ -54,6 +54,10 @@ class SecurityDispatchArchTest {
                 .contains("@postmapping(\"/findings/{id}/script-versions/{versionid}/execute\")")
                 .contains("@getmapping(\"/findings/{id}/attempts\")")
                 .contains("@getmapping(\"/findings/{id}/attempts/{attemptid}\")")
+                .contains("@postmapping(\"/scans/{id}/reports\")")
+                .contains("@getmapping(\"/scans/{id}/reports\")")
+                .contains("@getmapping(\"/reports/{id}\")")
+                .contains("@getmapping(\"/reports/{id}/download\")")
                 .contains("@getmapping(\"/overview\")");
     }
 }

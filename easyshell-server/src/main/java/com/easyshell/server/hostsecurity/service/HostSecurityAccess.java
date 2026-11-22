@@ -2,10 +2,12 @@ package com.easyshell.server.hostsecurity.service;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
+import com.easyshell.server.hostsecurity.entity.HostSecurityReport;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScriptAttempt;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScriptVersion;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityReportRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScriptAttemptRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScriptVersionRepository;
@@ -22,14 +24,17 @@ public class HostSecurityAccess {
     private final HostSecurityFindingRepository findings;
     private final HostSecurityScriptVersionRepository scriptVersions;
     private final HostSecurityScriptAttemptRepository attempts;
+    private final HostSecurityReportRepository reports;
 
     public HostSecurityAccess(HostSecurityScanRepository scans, HostSecurityFindingRepository findings,
                               HostSecurityScriptVersionRepository scriptVersions,
-                              HostSecurityScriptAttemptRepository attempts) {
+                              HostSecurityScriptAttemptRepository attempts,
+                              HostSecurityReportRepository reports) {
         this.scans = scans;
         this.findings = findings;
         this.scriptVersions = scriptVersions;
         this.attempts = attempts;
+        this.reports = reports;
     }
 
     public Long requireUser(ActiveUser user) {
@@ -49,6 +54,12 @@ public class HostSecurityAccess {
         requireUser(user);
         if (id == null || id <= 0) throw new BusinessException(404, "FINDING_NOT_FOUND");
         return findings.findById(id).orElseThrow(() -> new BusinessException(404, "FINDING_NOT_FOUND"));
+    }
+
+    public HostSecurityReport requireReport(Long id, ActiveUser user) {
+        requireUser(user);
+        if (id == null || id <= 0) throw new BusinessException(404, "REPORT_NOT_FOUND");
+        return reports.findById(id).orElseThrow(() -> new BusinessException(404, "REPORT_NOT_FOUND"));
     }
 
     public HostSecurityScriptVersion requireScriptVersion(Long findingId, Long versionId, ActiveUser user) {

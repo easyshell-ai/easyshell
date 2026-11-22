@@ -12,17 +12,30 @@ RUN go mod download
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${VERSION}" -o easyshell-agent-linux-amd64 ./cmd/agent && \
     CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=${VERSION}" -o easyshell-agent-linux-arm64 ./cmd/agent
 
-# ---- Stage 2: Build Java Server jar ----
+# ---- Stage 2: CJK font source for the renderer tests ----
+# PDFBox 2.0 embeds TrueType outlines only, so the test fixture must be WenQuanYi rather
+# than the CFF-flavoured Noto collection. Reuse the runtime base digest; no new pull.
+FROM eclipse-temurin:17-jre-jammy@sha256:3f74baa2b963bc81b87c9d394a25566b62b621e1b9855f70702352b8a44b344b AS cjk-fonts
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei && \
+    rm -rf /var/lib/apt/lists/*
+
+# ---- Stage 3: Build Java Server jar ----
 FROM --platform=$BUILDPLATFORM gradle:8-jdk17@sha256:a9ead09d1462d8c4ae77554f63200a0088c687e2edb628071537bb84ceaf71fe AS server-builder
 
+COPY --from=cjk-fonts /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc \
+    /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
 WORKDIR /build
 COPY easyshell-server/ .
 RUN ./gradlew --no-daemon --max-workers=1 test bootJar
 
-# ---- Stage 3: Production runtime ----
+# ---- Stage 4: Production runtime ----
 FROM eclipse-temurin:17-jre-jammy@sha256:3f74baa2b963bc81b87c9d394a25566b62b621e1b9855f70702352b8a44b344b
 
-RUN apt-get update && apt-get install -y --no-install-recommends curl tzdata util-linux passwd && \
+# fonts-noto-cjk is the documented CJK baseline. PDFBox 2.0 cannot embed its CFF/OpenType
+# collection, so fonts-wqy-zenhei (TrueType outlines) is installed for report rendering and
+# selected through EASYSHELL_SECURITY_REPORT_FONT below.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl tzdata util-linux passwd fonts-noto-cjk fonts-wqy-zenhei && \
     rm -rf /var/lib/apt/lists/* && \
     ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
     echo "Asia/Shanghai" > /etc/timezone && \
@@ -33,14 +46,14 @@ WORKDIR /opt/easyshell
 
 COPY --from=server-builder /build/build/libs/easyshell-server-0.1.0-SNAPSHOT.jar app.jar
 
-RUN mkdir -p agent-binaries scripts
+RUN mkdir -p agent-binaries scripts /var/lib/easyshell/security-reports
 COPY --from=agent-builder /build/easyshell-agent-linux-amd64 agent-binaries/
 COPY --from=agent-builder /build/easyshell-agent-linux-arm64 agent-binaries/
 COPY easyshell-agent/configs/agent.yaml agent-binaries/agent.yaml
 # One-shot secret generation + the entrypoint that consumes them (zero-config deployment)
 COPY scripts/init-secrets.sh scripts/server-entrypoint.sh scripts/
 RUN chmod 700 scripts/init-secrets.sh scripts/server-entrypoint.sh && \
-    chown -R 10001:10001 /opt/easyshell
+    chown -R 10001:10001 /opt/easyshell /var/lib/easyshell
 
 ARG VERSION
 ENV EASYSHELL_VERSION=${VERSION:-1.2.1-lite-rc.2} \
@@ -52,6 +65,8 @@ ENV EASYSHELL_VERSION=${VERSION:-1.2.1-lite-rc.2} \
     REDIS_PORT=6379 \
     AGENT_BINARY_DIR=/opt/easyshell/agent-binaries \
     PROVISION_SERVER_URL=http://127.0.0.1:18880 \
+    EASYSHELL_SECURITY_REPORT_FONT=/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc \
+    EASYSHELL_SECURITY_REPORT_DIR=/var/lib/easyshell/security-reports \
     JAVA_OPTS=""
 
 EXPOSE 18080

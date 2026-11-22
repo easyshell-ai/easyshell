@@ -164,6 +164,10 @@ services:
       CODE_WORKER_ENABLED: "true"
       CODE_WORKER_BACKEND: lite
       EASYSHELL_AI_ATTACHMENTS_DIRECTORY: /var/lib/easyshell/chat-attachments
+      # PDFBox 2.0 embeds TrueType outlines only; Noto Sans CJK TTC is CFF and cannot be
+      # used for generation. The image installs both and selects the TrueType CJK font.
+      EASYSHELL_SECURITY_REPORT_FONT: ${EASYSHELL_SECURITY_REPORT_FONT:-/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc}
+      EASYSHELL_SECURITY_REPORT_DIR: /var/lib/easyshell/security-reports
       # Host provisioning needs a private runtime directory owned by the non-root app user.
       EASYSHELL_PROVISION_RUNTIME_DIR: /var/lib/easyshell/provision-runtime
       CODE_WORKER_ENDPOINT: http://easyshell-code-sandbox:8080
@@ -177,6 +181,7 @@ services:
       - easyshell_secrets:/secrets:ro
       - sandbox_secrets:/run/secrets:ro
       - chat_attachments:/var/lib/easyshell/chat-attachments
+      - security_reports:/var/lib/easyshell/security-reports
       - agent_binaries:/opt/easyshell/agent-binaries
     read_only: true
     tmpfs:
@@ -230,6 +235,7 @@ volumes:
   mysql84_data:
   redis_data:
   chat_attachments:
+  security_reports:
   agent_binaries:
 
 networks:

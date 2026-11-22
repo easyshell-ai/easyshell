@@ -53,6 +53,7 @@ host_registration_detection
 host_security_finding
 host_security_notification
 host_security_observation
+host_security_report
 host_security_scan
 host_security_scan_target
 host_security_script_attempt

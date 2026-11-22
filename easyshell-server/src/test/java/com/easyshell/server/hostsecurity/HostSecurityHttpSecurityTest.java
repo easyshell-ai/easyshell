@@ -4,6 +4,7 @@ import com.easyshell.server.config.HostAclStartupBarrier;
 import com.easyshell.server.config.HostAclStartupFilter;
 import com.easyshell.server.config.SecurityConfig;
 import com.easyshell.server.hostsecurity.controller.HostSecurityController;
+import com.easyshell.server.hostsecurity.report.HostSecurityReportService;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
 import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
@@ -27,6 +28,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** HTTP layer: SecurityConfig returns 403 before the controller resolver for missing/agent identity. */
@@ -42,6 +44,7 @@ class HostSecurityHttpSecurityTest {
     @MockitoBean HostSecurityQueryService queryService;
     @MockitoBean HostSecurityAccess access;
     @MockitoBean HostSecurityScriptService scriptService;
+    @MockitoBean HostSecurityReportService reportService;
     @MockitoBean CurrentUserArgumentResolver currentUserArgumentResolver;
 
     @MockitoBean HostAclStartupBarrier barrier;
@@ -67,5 +70,17 @@ class HostSecurityHttpSecurityTest {
     void userAccountPassesTheLoginGate() throws Exception {
         mvc.perform(get("/api/v1/security/overview").with(user("alice").roles("USER")))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void reportGenerationAndDownloadRejectAnonymousAndAgentIdentities() throws Exception {
+        mvc.perform(post("/api/v1/security/scans/1/reports"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/security/scans/1/reports").with(user("agent-host").roles("AGENT")))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/security/reports/1/download"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/security/reports/1/download").with(user("agent-host").roles("AGENT")))
+                .andExpect(status().isForbidden());
     }
 }

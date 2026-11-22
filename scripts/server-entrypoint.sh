@@ -24,7 +24,8 @@ fi
 if [ "$(id -u)" = "0" ]; then
   # Named volumes may have been created by an older root-run image; fix ownership before
   # dropping privileges. Only the application's own directories are touched.
-  mkdir -p /var/lib/easyshell/chat-attachments /opt/easyshell/agent-binaries
+  mkdir -p /var/lib/easyshell/chat-attachments /var/lib/easyshell/security-reports \
+    /opt/easyshell/agent-binaries
   chown -R 10001:10001 /var/lib/easyshell /opt/easyshell/agent-binaries
 
   # The Sandbox key is owned by 65532 and mode 400. Copy it to a server-private file so the

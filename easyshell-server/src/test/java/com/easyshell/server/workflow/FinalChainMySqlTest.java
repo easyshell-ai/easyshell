@@ -22,9 +22,9 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(27);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(28);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.25");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.26");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
@@ -94,6 +94,22 @@ class FinalChainMySqlTest {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
                     + "AND table_name='host_security_notification' AND index_name='uk_hs_notification_dedupe' "
                     + "AND non_unique=0")).isEqualTo(2);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_report'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_report' AND column_name IN "
+                    + "('scan_id','report_version','snapshot_json','snapshot_sha256','status','file_key',"
+                    + "'pdf_sha256','mime','size_bytes','renderer_version','created_at','generated_at',"
+                    + "'last_error')")).isEqualTo(13);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_report' AND index_name='uk_hs_report_version' "
+                    + "AND non_unique=0")).isEqualTo(2);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_report' AND column_name='snapshot_json' "
+                    + "AND data_type='mediumtext' AND is_nullable='NO'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_report' AND column_name='file_key' "
+                    + "AND data_type='varchar' AND character_maximum_length=191")).isEqualTo(1);
         }
     }
 

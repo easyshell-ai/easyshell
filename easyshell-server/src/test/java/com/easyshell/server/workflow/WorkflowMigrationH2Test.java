@@ -201,11 +201,11 @@ class WorkflowMigrationH2Test {
     @DisplayName("flyway_schema_history 每个 version 可追溯 SQL 资源或 Java migration 类（F3-③）")
     void schemaHistory_versionsResolveToScriptFiles() throws Exception {
         assertThat(java.util.Arrays.stream(flyway.info().applied())
-                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(37);
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(38);
         assertThat(java.util.Arrays.stream(flyway.info().applied())
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
                 .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38", "1.2.39", "1.2.40", "1.2.41", "1.2.42", "1.2.43");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.55");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.56");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;
@@ -267,6 +267,14 @@ class WorkflowMigrationH2Test {
                         .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
                         .as("V1_2_55 exact approved H-3B notification outbox and waiting-expiry states")
                         .isEqualTo("f5e1b2e6b69c94e671477ac00fbd24ea7cfa0fafaddbbcc2c4cccc55b47be4ce");
+                continue;
+            }
+            if ("V1_2_56__host_security_report.sql".equals(script.getFilename())) {
+                String reviewed = stripComments(readScript(script));
+                assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
+                        .as("V1_2_56 exact approved H-4 report snapshot/PDF metadata")
+                        .isEqualTo("bddcce69c71b9873d757ee050c215076a28a3bfb9f70a6cd3c62c1d1dcb7cf75");
                 continue;
             }
             Map<String, String> reviewedAdditions = Map.of(

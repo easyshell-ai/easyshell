@@ -3,10 +3,12 @@ package com.easyshell.server.hostsecurity.controller;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
+import com.easyshell.server.hostsecurity.entity.HostSecurityReport;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingDispositionRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityReportCreateRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanFinishRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptExecuteRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptFetchRequest;
@@ -14,6 +16,8 @@ import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptVersionCrea
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingDetailVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityOverviewVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityReportDetailVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityReportVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptAttemptPageVO;
@@ -22,6 +26,7 @@ import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptExecutionVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptFetchVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptPreviewVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptVersionVO;
+import com.easyshell.server.hostsecurity.report.HostSecurityReportService;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
 import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
@@ -31,9 +36,16 @@ import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUser;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -50,17 +62,20 @@ public class HostSecurityController {
     private final HostSecurityQueryService queryService;
     private final HostSecurityAccess access;
     private final HostSecurityScriptService scriptService;
+    private final HostSecurityReportService reportService;
 
     public HostSecurityController(HostSecurityScanService scanService,
                                   HostSecurityFindingService findingService,
                                   HostSecurityQueryService queryService,
                                   HostSecurityAccess access,
-                                  HostSecurityScriptService scriptService) {
+                                  HostSecurityScriptService scriptService,
+                                  HostSecurityReportService reportService) {
         this.scanService = scanService;
         this.findingService = findingService;
         this.queryService = queryService;
         this.access = access;
         this.scriptService = scriptService;
+        this.reportService = reportService;
     }
 
     @PostMapping("/scans")
@@ -200,6 +215,50 @@ public class HostSecurityController {
         access.requireFinding(id, actor);
         access.requireAttempt(id, attemptId, actor);
         return R.ok(scriptService.attempt(id, attemptId));
+    }
+
+    @PostMapping("/scans/{id}/reports")
+    public R<HostSecurityReportVO> generateReport(
+            @PathVariable Long id,
+            @RequestBody(required = false) HostSecurityReportCreateRequest request,
+            @CurrentUser ActiveUser actor,
+            HttpServletRequest httpRequest) {
+        HostSecurityScan scan = access.requireScan(id, actor);
+        HostSecurityReport report = reportService.generate(scan, actor,
+                httpRequest == null ? null : httpRequest.getRemoteAddr(),
+                request != null && request.supplementRequested());
+        return R.ok(HostSecurityReportVO.from(report));
+    }
+
+    @GetMapping("/scans/{id}/reports")
+    public R<List<HostSecurityReportVO>> reports(@PathVariable Long id,
+                                                 @CurrentUser ActiveUser actor) {
+        access.requireScan(id, actor);
+        return R.ok(reportService.list(id));
+    }
+
+    @GetMapping("/reports/{id}")
+    public R<HostSecurityReportDetailVO> report(@PathVariable Long id,
+                                                @CurrentUser ActiveUser actor) {
+        HostSecurityReport report = access.requireReport(id, actor);
+        return R.ok(reportService.detail(report));
+    }
+
+    @GetMapping("/reports/{id}/download")
+    public ResponseEntity<Resource> downloadReport(@PathVariable Long id,
+                                                   @CurrentUser ActiveUser actor,
+                                                   HttpServletRequest httpRequest) {
+        HostSecurityReport report = access.requireReport(id, actor);
+        HostSecurityReportService.Download download = reportService.download(report, actor,
+                httpRequest == null ? null : httpRequest.getRemoteAddr());
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .contentLength(download.bytes().length)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(download.fileName(), StandardCharsets.UTF_8).build().toString())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(new ByteArrayResource(download.bytes()));
     }
 
     @GetMapping("/overview")

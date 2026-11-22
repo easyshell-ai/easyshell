@@ -29,6 +29,10 @@ public interface HostSecurityObservationRepository extends Repository<HostSecuri
 
     long countByScanId(Long scanId);
 
+    /** Findings that belong to a scan, without copying observations into the report row. */
+    @Query("select distinct o.findingId from HostSecurityObservation o where o.scanId = :scanId")
+    List<Long> findFindingIdsByScanId(@Param("scanId") Long scanId);
+
     @Query("select count(distinct o.findingId) from HostSecurityObservation o where o.scanId = :scanId")
     long countDistinctFindingIdsByScanId(@Param("scanId") Long scanId);
 

@@ -15,6 +15,7 @@ import com.easyshell.server.hostsecurity.model.vo.HostSecurityOverviewVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanSummaryVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
+import com.easyshell.server.hostsecurity.report.HostSecurityReportService;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
 import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
@@ -53,6 +54,7 @@ class HostSecurityControllerTest {
     private final HostSecurityQueryService queryService = mock(HostSecurityQueryService.class);
     private final HostSecurityAccess access = mock(HostSecurityAccess.class);
     private final HostSecurityScriptService scriptService = mock(HostSecurityScriptService.class);
+    private final HostSecurityReportService reportService = mock(HostSecurityReportService.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
 
     private MockMvc mvc;
@@ -73,7 +75,8 @@ class HostSecurityControllerTest {
         bob.setStatus(1);
         when(users.requireActive(8L)).thenReturn(bob);
 
-        var controller = new HostSecurityController(scanService, findingService, queryService, access, scriptService);
+        var controller = new HostSecurityController(scanService, findingService, queryService,
+                access, scriptService, reportService);
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setCustomArgumentResolvers(new CurrentUserArgumentResolver(users))
                 .setControllerAdvice(new GlobalExceptionHandler())

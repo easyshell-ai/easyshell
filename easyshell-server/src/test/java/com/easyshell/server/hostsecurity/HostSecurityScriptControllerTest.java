@@ -17,6 +17,7 @@ import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptExecutionVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptFetchVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptPreviewVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptVersionVO;
+import com.easyshell.server.hostsecurity.report.HostSecurityReportService;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
 import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
@@ -55,6 +56,7 @@ class HostSecurityScriptControllerTest {
     private final HostSecurityQueryService queryService = mock(HostSecurityQueryService.class);
     private final HostSecurityAccess access = mock(HostSecurityAccess.class);
     private final HostSecurityScriptService scriptService = mock(HostSecurityScriptService.class);
+    private final HostSecurityReportService reportService = mock(HostSecurityReportService.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private MockMvc mvc;
 
@@ -73,7 +75,8 @@ class HostSecurityScriptControllerTest {
         when(users.requireActive(8L)).thenReturn(bob);
         HostSecurityFinding finding = finding(100L);
         when(access.requireFinding(eq(100L), any(ActiveUser.class))).thenReturn(finding);
-        var controller = new HostSecurityController(scanService, findingService, queryService, access, scriptService);
+        var controller = new HostSecurityController(scanService, findingService, queryService,
+                access, scriptService, reportService);
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setCustomArgumentResolvers(new CurrentUserArgumentResolver(users))
                 .setControllerAdvice(new GlobalExceptionHandler())
