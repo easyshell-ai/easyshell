@@ -18,6 +18,7 @@ import com.easyshell.server.security.ScriptAccess;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -201,7 +202,14 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     private Task confirmInTransaction(String pendingTaskId, Long actor, String username) {
         var c = pending(pendingTaskId, actor);
         c.setStatus("approved"); c.setDecidedBy(actor); c.setDecidedAt(LocalDateTime.now());
-        confirmations.saveAndFlush(c);
+        try {
+            confirmations.saveAndFlush(c);
+        } catch (ObjectOptimisticLockingFailureException conflict) {
+            // The pessimistic read blocked on the winner, but this transaction's older
+            // REPEATABLE READ snapshot can surface here as a stale @Version. Reject the
+            // concurrent decision before any task/job is created; confirm() audits the 409.
+            throw new BusinessException(409, "Confirmation already decided");
+        }
         TaskCreateRequest request = new TaskCreateRequest();
         var pending = tasks.findById(pendingTaskId).orElseThrow(() -> invalid("Pending task missing"));
         request.setName(pending.getName()); request.setScriptContent(c.getFinalScript());
@@ -247,9 +255,15 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     private void rejectInTransaction(String pendingTaskId, Long actor, String username) {
         var c = pending(pendingTaskId, actor);
         c.setStatus("rejected"); c.setDecidedBy(actor); c.setDecidedAt(LocalDateTime.now());
+        try {
+            confirmations.saveAndFlush(c);
+        } catch (ObjectOptimisticLockingFailureException conflict) {
+            // Same concurrent-decision boundary as confirm(); reject() audits the 409.
+            throw new BusinessException(409, "Confirmation already decided");
+        }
         var task = tasks.findById(pendingTaskId).orElseThrow(() -> invalid("Pending task missing"));
         task.setApprovalStatus("rejected"); task.setStatus(5); task.setFinishedAt(LocalDateTime.now());
-        tasks.save(task); confirmations.save(c);
+        tasks.save(task);
         audit.logSync(actor, username, "DISPATCH_CONFIRMATION_REJECT", "task", pendingTaskId,
                 "confirmation=" + c.getId(), null, "success");
         resumeRiskAfterCommit(pendingTaskId, "{\"status\":\"REJECTED\",\"confirmationTaskId\":\""

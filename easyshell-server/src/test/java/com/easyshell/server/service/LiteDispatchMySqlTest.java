@@ -156,7 +156,10 @@ class LiteDispatchMySqlTest {
                         + "AND user_id=102 AND username='bob' AND result='failure'", Integer.class));
                 var results = race(() -> confirm(tasks, pending.getId(), 101L), () -> confirm(tasks, pending.getId(), 101L));
                 assertEquals(1, Collections.frequency(results, 200)); assertEquals(1, Collections.frequency(results, 409));
-                assertEquals(1, sends.get());
+                awaitSends(sends, 1);
+                assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE resource_id=? "
+                        + "AND action='DISPATCH_CONFIRMATION_APPROVE' AND user_id=101 AND username='alice' AND result='failure'",
+                        Integer.class, pending.getId()));
                 String actual = jdbc.queryForObject("SELECT dispatched_task_id FROM dispatch_confirmation WHERE pending_task_id=?", String.class, pending.getId());
                 assertNotNull(actual);
                 assertEquals("bash", jdbc.queryForObject("SELECT script_type FROM task WHERE id=?", String.class, actual));
@@ -188,7 +191,7 @@ class LiteDispatchMySqlTest {
                 assertEquals("pending", jdbc.queryForObject("SELECT approval_status FROM task WHERE id=?", String.class, rollback.getId()));
                 assertEquals(1, sends.get(), "Rolled-back dispatch must not reach sender");
                 jdbc.update("UPDATE lite_dispatch_fault SET reject_approval=0");
-                assertEquals(200, confirm(tasks, rollback.getId(), 101L)); assertEquals(2, sends.get());
+                assertEquals(200, confirm(tasks, rollback.getId(), 101L)); awaitSends(sends, 2);
                 assertEquals(409, confirm(tasks, rollback.getId(), 101L)); assertEquals(2, sends.get());
             }
         }
@@ -210,6 +213,12 @@ class LiteDispatchMySqlTest {
             assertTrue(ready.await(5, TimeUnit.SECONDS)); start.countDown();
             return List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS));
         } finally { pool.shutdownNow(); }
+    }
+    /** Dispatch runs on the after-commit executor, so a committed confirmation is not visible immediately. */
+    private static void awaitSends(AtomicInteger sends, int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (sends.get() < expected && System.nanoTime() < deadline) Thread.sleep(10);
+        assertEquals(expected, sends.get(), "post-commit dispatch count");
     }
     private static long count(JdbcTemplate jdbc, String table) { return jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Long.class); }
 
