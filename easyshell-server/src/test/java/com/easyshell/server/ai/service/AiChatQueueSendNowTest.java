@@ -2,6 +2,7 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -78,6 +80,51 @@ class AiChatQueueSendNowTest {
         verify(queue).claimQueue(13L);
         verify(queue).complete(13L);
         verify(queue, never()).dispatchNow(anyLong(), anyLong());
+        verify(queue, never()).delete(anyLong(), anyLong());
+    }
+
+    @Test
+    void waitingAnswerSubmissionFailureReportsThatTheQuestionMayBeCancelled() {
+        var pending = row(18L, "chat", "PENDING", false);
+        var failed = row(18L, "chat", "FAILED", false);
+        when(queue.find(18L, 9L)).thenReturn(Optional.of(pending), Optional.of(failed));
+        when(queue.hasUnfinishedRun("chat")).thenReturn(false);
+        when(queue.hasActiveContinuation("chat")).thenReturn(true);
+        when(queue.claimQueue(18L)).thenReturn(true);
+        when(submissions.submit(any(), eq(9L), anyString(), anyString()))
+                .thenThrow(new BusinessException(500, "provider unavailable"));
+
+        var result = service.sendNow(18L, 9L);
+
+        assertThat(result.action()).isEqualTo("REJECTED").isNotEqualTo("DISPATCHED");
+        assertThat(result.reason())
+                .contains("立即发送失败", "已标记失败", "提问可能已取消")
+                .doesNotContain("稍后重试");
+        verify(queue).claimQueue(18L);
+        verify(queue).fail(eq(18L), contains("provider unavailable"));
+        verify(queue, never()).complete(anyLong());
+        verify(queue, never()).delete(anyLong(), anyLong());
+    }
+
+    @Test
+    void waitingAnswerRetryableFailureReportsTheReleasedRowAndCancelledQuestionRisk() {
+        var pending = row(19L, "chat", "PENDING", false);
+        when(queue.find(19L, 9L)).thenReturn(Optional.of(pending), Optional.of(pending));
+        when(queue.hasUnfinishedRun("chat")).thenReturn(false);
+        when(queue.hasActiveContinuation("chat")).thenReturn(true);
+        when(queue.claimQueue(19L)).thenReturn(true);
+        when(submissions.submit(any(), eq(9L), anyString(), anyString()))
+                .thenThrow(new BusinessException(409, "session busy"));
+
+        var result = service.sendNow(19L, 9L);
+
+        assertThat(result.action()).isEqualTo("REJECTED").isNotEqualTo("DISPATCHED");
+        assertThat(result.reason())
+                .contains("立即发送失败", "已回到队列", "提问可能已取消")
+                .doesNotContain("稍后重试");
+        verify(queue).claimQueue(19L);
+        verify(queue).release(eq(19L), any(Instant.class), contains("session busy"));
+        verify(queue, never()).complete(anyLong());
         verify(queue, never()).delete(anyLong(), anyLong());
     }
 

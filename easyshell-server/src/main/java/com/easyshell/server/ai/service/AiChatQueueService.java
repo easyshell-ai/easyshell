@@ -147,12 +147,28 @@ public class AiChatQueueService {
             if (dispatched != null && "ASSOCIATED".equals(dispatched.status())) {
                 return AiChatQueueSendNowResult.dispatched(id, dispatched.runId(), sessionId);
             }
-            return AiChatQueueSendNowResult.rejected(id, "当前不能立即发送，请稍后重试");
+            return AiChatQueueSendNowResult.rejected(id, waitingDispatchFailureReason(id, userId));
         }
         if (queue.dispatchNow(id, userId) == 0) {
             return AiChatQueueSendNowResult.rejected(id, "该消息已被发送或正在发送");
         }
         return AiChatQueueSendNowResult.dispatched(id, null, sessionId);
+    }
+
+    /**
+     * The waiting-question start path may already have cancelled the question before a
+     * later failure. Never promise a plain "retry later" without saying that; use the
+     * row's final state to distinguish a released row from a failed one.
+     */
+    private String waitingDispatchFailureReason(long id, Long userId) {
+        String state = queue.find(id, userId).map(AiChatQueueRepository.Row::state).orElse(null);
+        if ("PENDING".equals(state)) {
+            return "立即发送失败，消息已回到队列；等待中的提问可能已取消，请查看队列状态";
+        }
+        if ("FAILED".equals(state)) {
+            return "立即发送失败，消息已标记失败；等待中的提问可能已取消，请查看队列状态";
+        }
+        return "立即发送失败，请查看队列状态；等待中的提问可能已取消";
     }
 
     public void complete(long id, Long userId) {
