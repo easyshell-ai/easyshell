@@ -54,6 +54,8 @@ host_security_finding
 host_security_observation
 host_security_scan
 host_security_scan_target
+host_security_script_attempt
+host_security_script_version
 host_security_state_event
 host_software_inventory
 job

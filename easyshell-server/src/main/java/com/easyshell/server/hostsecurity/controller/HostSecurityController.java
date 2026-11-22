@@ -8,15 +8,23 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingDispositionRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanFinishRequest;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptExecuteRequest;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptVersionCreateRequest;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingDetailVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityOverviewVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptAttemptPageVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptAttemptVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptExecutionVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptPreviewVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptVersionVO;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
 import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
+import com.easyshell.server.hostsecurity.service.HostSecurityScriptService;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUser;
 import jakarta.servlet.http.HttpServletRequest;
@@ -24,8 +32,10 @@ import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+
 /**
- * Minimal H-1 host-security API. Every path-variable endpoint resolves the resource through
+ * H-1/H-2 host-security API. Every path-variable endpoint resolves the resource through
  * {@link HostSecurityAccess}; all active accounts have the same business capabilities.
  */
 @RestController
@@ -37,15 +47,18 @@ public class HostSecurityController {
     private final HostSecurityFindingService findingService;
     private final HostSecurityQueryService queryService;
     private final HostSecurityAccess access;
+    private final HostSecurityScriptService scriptService;
 
     public HostSecurityController(HostSecurityScanService scanService,
                                   HostSecurityFindingService findingService,
                                   HostSecurityQueryService queryService,
-                                  HostSecurityAccess access) {
+                                  HostSecurityAccess access,
+                                  HostSecurityScriptService scriptService) {
         this.scanService = scanService;
         this.findingService = findingService;
         this.queryService = queryService;
         this.access = access;
+        this.scriptService = scriptService;
     }
 
     @PostMapping("/scans")
@@ -118,6 +131,64 @@ public class HostSecurityController {
         HostSecurityFinding finding = findingService.dispose(id, request, actor,
                 httpRequest == null ? null : httpRequest.getRemoteAddr());
         return R.ok(queryService.findingDetail(finding));
+    }
+
+    @PostMapping("/findings/{id}/script-versions")
+    public R<HostSecurityScriptVersionVO> createScriptVersion(
+            @PathVariable Long id,
+            @Valid @RequestBody HostSecurityScriptVersionCreateRequest request,
+            @CurrentUser ActiveUser actor,
+            HttpServletRequest httpRequest) {
+        access.requireFinding(id, actor);
+        return R.ok(scriptService.createVersion(id, request, actor,
+                httpRequest == null ? null : httpRequest.getRemoteAddr()));
+    }
+
+    @GetMapping("/findings/{id}/script-versions")
+    public R<List<HostSecurityScriptVersionVO>> scriptVersions(
+            @PathVariable Long id, @CurrentUser ActiveUser actor) {
+        access.requireFinding(id, actor);
+        return R.ok(scriptService.versions(id));
+    }
+
+    @GetMapping("/findings/{id}/script-versions/{versionId}/preview")
+    public R<HostSecurityScriptPreviewVO> previewScriptVersion(
+            @PathVariable Long id, @PathVariable Long versionId, @CurrentUser ActiveUser actor) {
+        access.requireFinding(id, actor);
+        access.requireScriptVersion(id, versionId, actor);
+        return R.ok(scriptService.preview(id, versionId));
+    }
+
+    @PostMapping("/findings/{id}/script-versions/{versionId}/execute")
+    public R<HostSecurityScriptExecutionVO> executeScriptVersion(
+            @PathVariable Long id,
+            @PathVariable Long versionId,
+            @Valid @RequestBody(required = false) HostSecurityScriptExecuteRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @CurrentUser ActiveUser actor,
+            HttpServletRequest httpRequest) {
+        access.requireFinding(id, actor);
+        access.requireScriptVersion(id, versionId, actor);
+        return R.ok(scriptService.execute(id, versionId, request, idempotencyKey, actor,
+                httpRequest == null ? null : httpRequest.getRemoteAddr()));
+    }
+
+    @GetMapping("/findings/{id}/attempts")
+    public R<HostSecurityScriptAttemptPageVO> scriptAttempts(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @CurrentUser ActiveUser actor) {
+        access.requireFinding(id, actor);
+        return R.ok(scriptService.attempts(id, page, size));
+    }
+
+    @GetMapping("/findings/{id}/attempts/{attemptId}")
+    public R<HostSecurityScriptAttemptVO> scriptAttempt(
+            @PathVariable Long id, @PathVariable Long attemptId, @CurrentUser ActiveUser actor) {
+        access.requireFinding(id, actor);
+        access.requireAttempt(id, attemptId, actor);
+        return R.ok(scriptService.attempt(id, attemptId));
     }
 
     @GetMapping("/overview")

@@ -12,7 +12,7 @@ import java.util.Locale;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Static lock: the security package cannot grow a second dispatch gate or write task rows directly. */
-@DisplayName("H-1 security dispatch architecture lock")
+@DisplayName("H-1/H-2 security dispatch architecture lock")
 class SecurityDispatchArchTest {
 
     private static final Path ROOT = Path.of("src/main/java/com/easyshell/server/hostsecurity");
@@ -48,6 +48,12 @@ class SecurityDispatchArchTest {
                 .contains("@getmapping(\"/findings\")")
                 .contains("@getmapping(\"/findings/{id}\")")
                 .contains("@postmapping(\"/findings/{id}/disposition\")")
+                .contains("@postmapping(\"/findings/{id}/script-versions\")")
+                .contains("@getmapping(\"/findings/{id}/script-versions\")")
+                .contains("@getmapping(\"/findings/{id}/script-versions/{versionid}/preview\")")
+                .contains("@postmapping(\"/findings/{id}/script-versions/{versionid}/execute\")")
+                .contains("@getmapping(\"/findings/{id}/attempts\")")
+                .contains("@getmapping(\"/findings/{id}/attempts/{attemptid}\")")
                 .contains("@getmapping(\"/overview\")");
     }
 }

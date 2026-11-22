@@ -22,9 +22,9 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(24);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(25);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.22");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.23");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
@@ -60,6 +60,18 @@ class FinalChainMySqlTest {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
                     + "AND table_name='host_security_finding' AND index_name='uk_hs_finding_generation_fingerprint' "
                     + "AND non_unique=0")).isEqualTo(3);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                    + "AND table_name IN ('host_security_script_version','host_security_script_attempt')")).isEqualTo(2);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_script_attempt' AND column_name IN "
+                    + "('finding_revision','script_sha256','confirmation_id','execution_state','result_code',"
+                    + "'apply_state','idempotency_key')")).isEqualTo(7);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_script_version' AND index_name='uk_hs_script_version_number' "
+                    + "AND non_unique=0")).isEqualTo(3);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_script_attempt' AND index_name='uk_hs_script_attempt_idempotency' "
+                    + "AND non_unique=0")).isEqualTo(2);
         }
     }
 

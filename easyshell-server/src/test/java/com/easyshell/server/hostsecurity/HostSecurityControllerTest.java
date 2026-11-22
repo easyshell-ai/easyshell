@@ -19,6 +19,7 @@ import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
 import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
+import com.easyshell.server.hostsecurity.service.HostSecurityScriptService;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUserArgumentResolver;
@@ -51,6 +52,7 @@ class HostSecurityControllerTest {
     private final HostSecurityFindingService findingService = mock(HostSecurityFindingService.class);
     private final HostSecurityQueryService queryService = mock(HostSecurityQueryService.class);
     private final HostSecurityAccess access = mock(HostSecurityAccess.class);
+    private final HostSecurityScriptService scriptService = mock(HostSecurityScriptService.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
 
     private MockMvc mvc;
@@ -71,7 +73,7 @@ class HostSecurityControllerTest {
         bob.setStatus(1);
         when(users.requireActive(8L)).thenReturn(bob);
 
-        var controller = new HostSecurityController(scanService, findingService, queryService, access);
+        var controller = new HostSecurityController(scanService, findingService, queryService, access, scriptService);
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setCustomArgumentResolvers(new CurrentUserArgumentResolver(users))
                 .setControllerAdvice(new GlobalExceptionHandler())

@@ -5,7 +5,9 @@ import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
 import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -18,6 +20,11 @@ public interface HostSecurityFindingRepository extends JpaRepository<HostSecurit
 
     Optional<HostSecurityFinding> findByAgentIdAndGenerationAndFingerprint(
             String agentId, Long generation, String fingerprint);
+
+    /** Serializes script version numbering and result application for one finding. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select f from HostSecurityFinding f where f.id = :id")
+    Optional<HostSecurityFinding> lockById(@Param("id") Long id);
 
     @Query("""
             select f from HostSecurityFinding f

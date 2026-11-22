@@ -28,7 +28,8 @@ class WorkflowSchemaFilterProviderTest {
                     "ai_team_work_item", "AI_TEAM_RUN", "ai_team_call", "AI_TEAM_MODEL_INPUT", "AI_TEAM_CREDENTIAL_METADATA",
                     "ai_team_routing_plan", "AI_TEAM_ROUTING_TARGET", "ai_team_tool_policy", "ai_team_tool_call", "ai_team_tool_budget",
                     "ai_team_tool_work_usage", "AI_TEAM_TOOL_MODEL_USAGE", "ai_team_model_budget", "AI_TEAM_DELEGATION", "ai_team_model_slot", "ai_team_model_charge", "ai_team_tool_provision_ref", "ai_team_tool_reconciliation", "job_send_attempt", "agent_identity_rate_limit",
-                    "host_security_scan", "HOST_SECURITY_SCAN_TARGET", "host_security_finding", "HOST_SECURITY_OBSERVATION", "host_security_state_event"}) {
+                    "host_security_scan", "HOST_SECURITY_SCAN_TARGET", "host_security_finding", "HOST_SECURITY_OBSERVATION", "host_security_state_event",
+                    "host_security_script_version", "HOST_SECURITY_SCRIPT_ATTEMPT"}) {
                 assertThat(filter.includeTable(table(name))).as(name).isFalse();
             }
             assertThat(filter.includeTable(table("task"))).isTrue();

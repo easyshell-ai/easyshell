@@ -31,7 +31,7 @@ class JobResultPayloadMigrationH2Test {
         }
 
         var after = Flyway.configure().dataSource(url, "sa", "")
-                .locations("classpath:db/migration")
+                .locations("classpath:db/migration").target("1.2.52")
                 .baselineOnMigrate(true).baselineVersion("0")
                 .cleanDisabled(true).validateOnMigrate(true).load();
         assertThat(after.migrate().migrationsExecuted).isEqualTo(1);
@@ -48,7 +48,7 @@ class JobResultPayloadMigrationH2Test {
     void finalChainAddsPayloadColumns() throws Exception {
         String url = url("final");
         var flyway = Flyway.configure().dataSource(url, "sa", "")
-                .locations("classpath:db/finalmigration")
+                .locations("classpath:db/finalmigration").target("1.2.22")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
         assertThat(flyway.migrate().migrationsExecuted).isEqualTo(24);

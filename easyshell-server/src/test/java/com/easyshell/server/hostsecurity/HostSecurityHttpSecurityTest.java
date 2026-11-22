@@ -8,6 +8,7 @@ import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
 import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
+import com.easyshell.server.hostsecurity.service.HostSecurityScriptService;
 import com.easyshell.server.security.AgentCredentialGenerationValidator;
 import com.easyshell.server.security.CurrentUserArgumentResolver;
 import com.easyshell.server.security.JwtAuthenticationFilter;
@@ -40,6 +41,7 @@ class HostSecurityHttpSecurityTest {
     @MockitoBean HostSecurityFindingService findingService;
     @MockitoBean HostSecurityQueryService queryService;
     @MockitoBean HostSecurityAccess access;
+    @MockitoBean HostSecurityScriptService scriptService;
     @MockitoBean CurrentUserArgumentResolver currentUserArgumentResolver;
 
     @MockitoBean HostAclStartupBarrier barrier;

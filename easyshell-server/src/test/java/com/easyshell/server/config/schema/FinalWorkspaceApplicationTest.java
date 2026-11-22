@@ -51,7 +51,8 @@ class FinalWorkspaceApplicationTest {
         assertThat(emf.getMetamodel().entity(AgentDefinition.class).getAttributes()).noneMatch(a->a.getName().equals("maxIterations"));
         assertThat(emf.getMetamodel().getEntities()).extracting(e -> e.getName())
                 .contains("HostSecurityScan", "HostSecurityScanTarget", "HostSecurityFinding",
-                        "HostSecurityObservation", "HostSecurityStateEvent");
+                        "HostSecurityObservation", "HostSecurityStateEvent",
+                        "HostSecurityScriptVersion", "HostSecurityScriptAttempt");
         for(String bean:new String[]{"teamService","teamExecutionQueries","teamToolCallQueries","teamWorkerLifecycle","teamToolRecovery","aiTeamCallRepository","aiTeamCredentialRepository","workflowSchemaConsistencyChecker"})
             assertThat(context.containsBean(bean)).as(bean).isFalse();
         assertThat(context.getBean(com.easyshell.server.service.DispatchProvenanceService.class)).isNotNull();
