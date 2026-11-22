@@ -16,6 +16,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -68,6 +70,13 @@ public class HostSecurityNotificationService {
         this.jdbc = jdbc;
     }
 
+    /**
+     * Always runs in its own transaction. The AFTER_COMMIT listener has no usable business
+     * transaction (the original is already committed), so joining it would fail with
+     * InvalidDataAccessApiUsageException. REQUIRES_NEW also guarantees a notification failure
+     * can never roll back the committed finding/scan.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void deliver(HostSecurityNotificationEvent event) {
         if (event == null || event.severity() == null) return;
         String eventType = event.eventType() == null ? ""
@@ -113,20 +122,26 @@ public class HostSecurityNotificationService {
 
     private HostSecurityNotification insert(HostSecurityNotificationEvent event, String eventType,
                                             String channel) {
+        String normalizedChannel = bound(channel.toLowerCase(Locale.ROOT), 32);
+        String dedupeKey = bound(event.dedupeKey(), 191);
+        if (notifications.findByDedupeKeyAndChannel(dedupeKey, normalizedChannel).isPresent()) {
+            // Replay before the unique-key race: leave the existing fact untouched.
+            return null;
+        }
         HostSecurityNotification row = new HostSecurityNotification();
         row.setEventId(bound(event.eventId(), 128));
         row.setScanId(event.scanId());
         row.setFindingId(event.findingId());
         row.setSeverity(event.severity());
         row.setEventType(bound(eventType, 32));
-        row.setChannel(bound(channel.toLowerCase(Locale.ROOT), 32));
-        row.setDedupeKey(bound(event.dedupeKey(), 191));
+        row.setChannel(normalizedChannel);
+        row.setDedupeKey(dedupeKey);
         row.setStatus(HostSecurityNotificationStatus.PENDING);
         row.setAttempt(0);
         try {
             return notifications.saveAndFlush(row);
         } catch (DataIntegrityViolationException duplicate) {
-            // The same event/channel was already recorded; the existing fact is authoritative.
+            // Concurrent replay: the existing fact is authoritative.
             return null;
         }
     }
