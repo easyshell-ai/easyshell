@@ -6,6 +6,7 @@ import ScanLaunchDialog from './ScanLaunchDialog';
 import {
   createSecurityScan,
   disposeSecurityFinding,
+  finishSecurityScan,
   getSecurityFinding,
   getSecurityFindings,
   getSecurityOverview,
@@ -31,6 +32,7 @@ vi.mock('../../api/security', async (importOriginal) => {
     disposeSecurityFinding: vi.fn(),
     createSecurityScan: vi.fn(),
     getSecurityScan: vi.fn(),
+    finishSecurityScan: vi.fn(),
   };
 });
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
@@ -270,6 +272,13 @@ function submitButton() {
   return screen.getByRole('button', { name: 'security.scan.submit' });
 }
 
+async function launchScan(props: Parameters<typeof mountDialog>[0] = {}) {
+  mountDialog(props);
+  await chooseTargets();
+  fireEvent.click(submitButton());
+  await screen.findByText('security.scan.success');
+}
+
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -294,6 +303,7 @@ beforeEach(() => {
   vi.mocked(getSecurityFinding).mockResolvedValue(response(detail));
   vi.mocked(disposeSecurityFinding).mockResolvedValue(response(detail));
   vi.mocked(createSecurityScan).mockResolvedValue(response(scan));
+  vi.mocked(finishSecurityScan).mockResolvedValue(response({ ...scan, status: 'COMPLETED' }));
   vi.mocked(getHostList).mockResolvedValue(response([hostOne, hostTwo]));
   vi.mocked(getChatSessions).mockResolvedValue(response([session]));
 });
@@ -569,5 +579,54 @@ describe('security scan launch', () => {
     fireEvent.click(screen.getByRole('button', { name: 'security.scan.createSession' }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('location').textContent).toBe('/ai/chat');
+  });
+
+  it('finishes once with an explicit COMPLETED status and keeps chat available', async () => {
+    const onOpenChat = vi.fn();
+    let resolveFinish: (value: ApiResponse<SecurityScan>) => void = () => undefined;
+    vi.mocked(finishSecurityScan).mockImplementation(
+      () => new Promise<ApiResponse<SecurityScan>>((resolve) => {
+        resolveFinish = resolve;
+      }),
+    );
+
+    await launchScan({ onOpenChat });
+    const finishButton = screen.getByRole('button', { name: 'security.scan.finish' });
+    fireEvent.click(finishButton);
+    fireEvent.click(finishButton);
+
+    expect(finishSecurityScan).toHaveBeenCalledTimes(1);
+    expect(finishSecurityScan).toHaveBeenCalledWith(42, 'COMPLETED');
+    expect((screen.getByRole('button', { name: 'security.scan.finish' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'security.scan.cancelScan' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      resolveFinish(response({ ...scan, status: 'COMPLETED', finishedAt: '2026-11-22T02:00:00' }));
+    });
+
+    expect(await screen.findByText('security.scan.finished')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'security.scan.finish' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'security.scan.cancelScan' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'security.scan.openChat' }));
+    expect(onOpenChat).toHaveBeenCalledWith(expect.objectContaining({ id: 42, status: 'COMPLETED' }));
+  });
+
+  it('cancels only on explicit click and reports backend 404/403/409 without faking a state', async () => {
+    const cases = [
+      [404, 'SCAN_NOT_FOUND'],
+      [403, 'SCAN_ACTOR_MISMATCH'],
+      [409, 'SCAN_ALREADY_FINISHED'],
+    ] as const;
+    for (const [code, message] of cases) {
+      vi.mocked(finishSecurityScan).mockResolvedValueOnce({ code, message, data: null } as never);
+      await launchScan();
+      fireEvent.click(screen.getByRole('button', { name: 'security.scan.cancelScan' }));
+
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(finishSecurityScan).toHaveBeenLastCalledWith(42, 'CANCELLED');
+      expect(screen.queryByText('security.scan.finished')).toBeNull();
+      expect(screen.getByText('security.scanStatus.PENDING')).toBeTruthy();
+      cleanup();
+    }
   });
 });

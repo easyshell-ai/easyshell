@@ -30,6 +30,9 @@ export type SecurityObservationSource = 'AI' | 'VERIFY' | 'USER' | 'SYSTEM';
 
 export type SecurityScanType = 'MANUAL' | 'SCHEDULED';
 
+/** User-driven end of a scan; the server rejects every other terminal value. */
+export type SecurityScanFinishStatus = 'COMPLETED' | 'CANCELLED';
+
 export type SecurityScanStatus =
   | 'PENDING'
   | 'RUNNING'
@@ -231,6 +234,14 @@ export function createSecurityScan(
 
 export function getSecurityScan(id: number): Promise<ApiResponse<SecurityScan>> {
   return request.get(`/v1/security/scans/${id}`);
+}
+
+/** Explicit investigation end; only the admitted scan actor may call it. */
+export function finishSecurityScan(
+  id: number,
+  status: SecurityScanFinishStatus,
+): Promise<ApiResponse<SecurityScan>> {
+  return request.post(`/v1/security/scans/${id}/finish`, { status });
 }
 
 /** Best-effort message from a rejected axios call; never includes response bodies. */

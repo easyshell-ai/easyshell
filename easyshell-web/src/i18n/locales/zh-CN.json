@@ -687,6 +687,11 @@
       "frozenTargets": "冻结的目标与代次",
       "generation": "代次 {{generation}}",
       "openChat": "进入对话调查",
+  "finish": "结束调查",
+  "cancelScan": "取消扫描",
+  "finished": "已结束",
+  "finishedHint": "调查已结束；仍可进入对话查看记录或继续追问。",
+  "finishFailed": "结束调查失败，请重试。",
       "errors": {
         "required": "请选择目标主机、填写调查目标并选择 AI 会话。",
         "sessionAlreadyScanning": "该 AI 会话已有活动扫描，请等待结束或选择其他会话。",

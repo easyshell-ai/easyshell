@@ -687,6 +687,11 @@
       "frozenTargets": "Frozen targets and generations",
       "generation": "Generation {{generation}}",
       "openChat": "Open investigation chat",
+  "finish": "Finish investigation",
+  "cancelScan": "Cancel scan",
+  "finished": "Finished",
+  "finishedHint": "The investigation is finished; you can still open the chat to review or ask follow-ups.",
+  "finishFailed": "Could not finish the investigation. Retry.",
       "errors": {
         "required": "Select target hosts, enter an objective and choose an AI session.",
         "sessionAlreadyScanning": "This AI session already has an active scan. Wait for it to finish or choose another session.",

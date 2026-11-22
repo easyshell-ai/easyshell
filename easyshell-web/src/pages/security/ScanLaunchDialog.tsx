@@ -17,8 +17,11 @@ import { getHostList } from '../../api/host';
 import { getChatSessions } from '../../api/ai';
 import {
   createSecurityScan,
+  finishSecurityScan,
   securityRequestError,
   type SecurityScan,
+  type SecurityScanFinishStatus,
+  type SecurityScanStatus,
 } from '../../api/security';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
 import type { Agent, AiChatSession } from '../../types';
@@ -40,6 +43,10 @@ export interface ScanLaunchDialogProps {
 function hostLabel(host: Agent, offlineText: string): string {
   const name = host.hostname ? `${host.hostname} (${host.id})` : host.id;
   return host.status === 1 ? name : `${name} · ${offlineText}`;
+}
+
+function isFinishedScan(status: SecurityScanStatus): boolean {
+  return status === 'COMPLETED' || status === 'PARTIAL' || status === 'FAILED' || status === 'CANCELLED';
 }
 
 export default function ScanLaunchDialog({
@@ -66,7 +73,11 @@ export default function ScanLaunchDialog({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [launched, setLaunched] = useState<SecurityScan | null>(null);
+  const [finishing, setFinishing] = useState(false);
+  const [finishStatus, setFinishStatus] = useState<SecurityScanFinishStatus | null>(null);
+  const [finishError, setFinishError] = useState<string | null>(null);
   const inFlightRef = useRef(false);
+  const finishInFlightRef = useRef(false);
   const idempotencyKeyRef = useRef<string | null>(null);
   const chatOpenedRef = useRef(false);
 
@@ -107,7 +118,11 @@ export default function ScanLaunchDialog({
     setSubmitError(null);
     setLaunched(null);
     setSubmitting(false);
+    setFinishing(false);
+    setFinishStatus(null);
+    setFinishError(null);
     inFlightRef.current = false;
+    finishInFlightRef.current = false;
     idempotencyKeyRef.current = null;
     chatOpenedRef.current = false;
   }, [open, defaultAiSessionId]);
@@ -140,7 +155,7 @@ export default function ScanLaunchDialog({
   };
 
   const handleClose = () => {
-    if (submitting) return;
+    if (submitting || finishing) return;
     onClose();
   };
 
@@ -194,8 +209,30 @@ export default function ScanLaunchDialog({
     }
   };
 
+  const finish = async (status: SecurityScanFinishStatus) => {
+    if (!launched || finishInFlightRef.current) return;
+    finishInFlightRef.current = true;
+    setFinishing(true);
+    setFinishStatus(status);
+    setFinishError(null);
+    try {
+      const response = await finishSecurityScan(launched.id, status);
+      if (response.code === 200 && response.data) {
+        setLaunched(response.data);
+        return;
+      }
+      setFinishError(response.message || t('security.scan.finishFailed'));
+    } catch (error) {
+      setFinishError(securityRequestError(error, t('security.scan.finishFailed')));
+    } finally {
+      finishInFlightRef.current = false;
+      setFinishing(false);
+      setFinishStatus(null);
+    }
+  };
+
   const openChat = () => {
-    if (!launched || chatOpenedRef.current) return;
+    if (!launched || chatOpenedRef.current || finishing) return;
     chatOpenedRef.current = true;
     if (onOpenChat) onOpenChat(launched);
     else navigate(`/ai/chat?session=${encodeURIComponent(launched.aiSessionId)}`);
@@ -206,24 +243,49 @@ export default function ScanLaunchDialog({
     navigate('/ai/chat');
   };
 
+  const launchedFinished = launched !== null && isFinishedScan(launched.status);
+
   return (
     <Modal
       open={open}
       title={t('security.scan.title')}
       width={720}
       onCancel={handleClose}
-      closable={!submitting}
-      mask={{ closable: !submitting }}
+      closable={!submitting && !finishing}
+      mask={{ closable: !submitting && !finishing }}
       footer={
         launched ? (
-          <Space>
-            <Button onClick={handleClose} aria-label={t('security.scan.close')}>
+          <Space wrap>
+            <Button onClick={handleClose} disabled={finishing} aria-label={t('security.scan.close')}>
               {t('security.scan.close')}
             </Button>
+            {!launchedFinished && (
+              <Button
+                danger
+                aria-label={t('security.scan.cancelScan')}
+                loading={finishing && finishStatus === 'CANCELLED'}
+                disabled={finishing}
+                onClick={() => void finish('CANCELLED')}
+              >
+                {t('security.scan.cancelScan')}
+              </Button>
+            )}
+            {!launchedFinished && (
+              <Button
+                type="primary"
+                aria-label={t('security.scan.finish')}
+                loading={finishing && finishStatus === 'COMPLETED'}
+                disabled={finishing}
+                onClick={() => void finish('COMPLETED')}
+              >
+                {t('security.scan.finish')}
+              </Button>
+            )}
             <Button
               key="open-chat"
-              type="primary"
+              type={launchedFinished ? 'primary' : 'default'}
               aria-label={t('security.scan.openChat')}
+              disabled={finishing}
               onClick={openChat}
             >
               {t('security.scan.openChat')}
@@ -256,6 +318,15 @@ export default function ScanLaunchDialog({
             title={t('security.scan.success')}
             description={t('security.scan.successHint')}
           />
+          {launchedFinished && (
+            <Alert
+              type={launched.status === 'CANCELLED' ? 'warning' : 'success'}
+              showIcon
+              title={t('security.scan.finished')}
+              description={t('security.scan.finishedHint')}
+            />
+          )}
+          {finishError && <Alert type="error" showIcon title={finishError} />}
           <Descriptions size="small" column={1} bordered>
             <Descriptions.Item label={t('security.scan.scanId')}>
               <Typography.Text strong data-testid="security-scan-id">
