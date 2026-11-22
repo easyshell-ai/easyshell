@@ -9,6 +9,7 @@ import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingDispositio
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanFinishRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptExecuteRequest;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptFetchRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptVersionCreateRequest;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingDetailVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
@@ -18,6 +19,7 @@ import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptAttemptPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptAttemptVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptExecutionVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptFetchVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptPreviewVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptVersionVO;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
@@ -131,6 +133,15 @@ public class HostSecurityController {
         HostSecurityFinding finding = findingService.dispose(id, request, actor,
                 httpRequest == null ? null : httpRequest.getRemoteAddr());
         return R.ok(queryService.findingDetail(finding));
+    }
+
+    @PostMapping("/findings/{id}/script-versions/fetch")
+    public R<HostSecurityScriptFetchVO> fetchScriptContent(
+            @PathVariable Long id,
+            @Valid @RequestBody HostSecurityScriptFetchRequest request,
+            @CurrentUser ActiveUser actor) {
+        access.requireFinding(id, actor);
+        return R.ok(scriptService.fetchContent(id, request));
     }
 
     @PostMapping("/findings/{id}/script-versions")

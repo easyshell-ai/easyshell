@@ -5,17 +5,29 @@ import SecurityPage from './SecurityPage';
 import ScanLaunchDialog from './ScanLaunchDialog';
 import {
   createSecurityScan,
+  createSecurityScriptVersion,
   disposeSecurityFinding,
+  executeSecurityScriptVersion,
+  fetchSecurityScriptContent,
   finishSecurityScan,
   getSecurityFinding,
   getSecurityFindings,
   getSecurityOverview,
+  getSecurityScriptAttempt,
+  getSecurityScriptAttempts,
+  getSecurityScriptVersions,
+  previewSecurityScriptVersion,
   type SecurityFindingDetail,
   type SecurityFindingPage,
   type SecurityFindingSummary,
   type SecurityObservation,
   type SecurityOverview,
   type SecurityScan,
+  type SecurityScriptAttempt,
+  type SecurityScriptAttemptPage,
+  type SecurityScriptExecution,
+  type SecurityScriptPreview,
+  type SecurityScriptVersion,
   type SecurityStateEvent,
 } from '../../api/security';
 import { getHostList } from '../../api/host';
@@ -33,6 +45,13 @@ vi.mock('../../api/security', async (importOriginal) => {
     createSecurityScan: vi.fn(),
     getSecurityScan: vi.fn(),
     finishSecurityScan: vi.fn(),
+    createSecurityScriptVersion: vi.fn(),
+    fetchSecurityScriptContent: vi.fn(),
+    getSecurityScriptVersions: vi.fn(),
+    previewSecurityScriptVersion: vi.fn(),
+    executeSecurityScriptVersion: vi.fn(),
+    getSecurityScriptAttempts: vi.fn(),
+    getSecurityScriptAttempt: vi.fn(),
   };
 });
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
@@ -210,6 +229,77 @@ const scan: SecurityScan = {
   version: 0,
 };
 
+const verifyHash = 'a'.repeat(64);
+const remediateHash = 'b'.repeat(64);
+
+const verifyVersion: SecurityScriptVersion = {
+  id: 31,
+  findingId: 2,
+  kind: 'VERIFY',
+  version: 1,
+  sha256: verifyHash,
+  purpose: 'Check the listening process',
+  preconditions: 'Read-only shell access',
+  impact: 'No changes',
+  coverage: 'FINDING',
+  resultContract: { '0': 'present', '1': 'absent', '2': 'unknown' },
+  active: true,
+  createdBy: 1,
+  createdAt: '2026-11-22T02:00:00',
+};
+
+const remediateVersion: SecurityScriptVersion = {
+  ...verifyVersion,
+  id: 32,
+  kind: 'REMEDIATE',
+  version: 1,
+  sha256: remediateHash,
+  purpose: 'Stop the service',
+  coverage: 'SYMPTOM',
+};
+
+const verifyPreview: SecurityScriptPreview = {
+  versionId: verifyVersion.id,
+  findingId: verifyVersion.findingId,
+  kind: verifyVersion.kind,
+  version: verifyVersion.version,
+  sha256: verifyVersion.sha256,
+  coverage: verifyVersion.coverage,
+  purpose: verifyVersion.purpose,
+  preconditions: verifyVersion.preconditions,
+  impact: verifyVersion.impact,
+  content: 'ss -lntp | grep 8080',
+  resultContract: verifyVersion.resultContract,
+  active: true,
+};
+
+function scriptAttempt(overrides: Partial<SecurityScriptAttempt> = {}): SecurityScriptAttempt {
+  return {
+    id: 51,
+    findingId: 2,
+    findingRevision: 3,
+    scriptVersionId: verifyVersion.id,
+    scriptSha256: verifyHash,
+    agentId: 'h2',
+    generation: 5,
+    taskId: 'task-9',
+    jobId: 'job-9',
+    confirmationId: null,
+    executionState: 'COMPLETED',
+    resultCode: 1,
+    resultSummary: 'Verification did not find the issue',
+    receivedAt: '2026-11-22T03:00:00',
+    appliedAt: '2026-11-22T03:00:00',
+    applyState: 'APPLIED',
+    createdAt: '2026-11-22T02:00:00',
+    ...overrides,
+  };
+}
+
+function attemptPage(items: SecurityScriptAttempt[]): SecurityScriptAttemptPage {
+  return { items, page: 0, size: 20, total: items.length, totalPages: 1 };
+}
+
 function Location() {
   const location = useLocation();
   return <output data-testid="location">{location.pathname}{location.search}</output>;
@@ -249,7 +339,7 @@ function mountDialog(props: {
 
 async function openDetail(title = lowFinding.title) {
   fireEvent.click(await screen.findByText(title));
-  await screen.findByText('security.detail.noVerification');
+  await screen.findByText('security.detail.description');
 }
 
 async function chooseTargets() {
@@ -302,6 +392,24 @@ beforeEach(() => {
   vi.mocked(getSecurityFindings).mockResolvedValue(response(firstPage));
   vi.mocked(getSecurityFinding).mockResolvedValue(response(detail));
   vi.mocked(disposeSecurityFinding).mockResolvedValue(response(detail));
+  vi.mocked(getSecurityScriptVersions).mockResolvedValue(response([]));
+  vi.mocked(getSecurityScriptAttempts).mockResolvedValue(response(attemptPage([])));
+  vi.mocked(getSecurityScriptAttempt).mockResolvedValue(response(scriptAttempt()));
+  vi.mocked(createSecurityScriptVersion).mockResolvedValue(response(verifyVersion));
+  vi.mocked(fetchSecurityScriptContent).mockResolvedValue(
+    response({
+      content: 'echo fixed',
+      sourceUrl: 'https://example.test/fix.sh',
+      truncated: false,
+    }),
+  );
+  vi.mocked(previewSecurityScriptVersion).mockResolvedValue(response(verifyPreview));
+  vi.mocked(executeSecurityScriptVersion).mockResolvedValue(
+    response<SecurityScriptExecution>({
+      attempt: scriptAttempt({ executionState: 'DISPATCHED', resultCode: null, applyState: 'PENDING' }),
+      confirmation: null,
+    }),
+  );
   vi.mocked(createSecurityScan).mockResolvedValue(response(scan));
   vi.mocked(finishSecurityScan).mockResolvedValue(response({ ...scan, status: 'COMPLETED' }));
   vi.mocked(getHostList).mockResolvedValue(response([hostOne, hostTwo]));
@@ -496,6 +604,292 @@ describe('security risk dashboard', () => {
     expect(screen.getByText('security.detail.addedToChat')).toBeTruthy();
     expect(createSecurityScan).not.toHaveBeenCalled();
     expect(getChatSessions).not.toHaveBeenCalled();
+  });
+});
+
+describe('security scripts', () => {
+  async function openScripts(versions: SecurityScriptVersion[] = [verifyVersion]) {
+    vi.mocked(getSecurityScriptVersions).mockResolvedValue(response(versions));
+    mountPage();
+    await openDetail();
+    await screen.findByTestId('security-script-versions');
+  }
+
+  async function previewCurrentVersion() {
+    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.preview' }));
+    await screen.findByTestId('security-script-preview');
+    expect(screen.getByTestId('security-script-preview').textContent).toContain(
+      'ss -lntp | grep 8080',
+    );
+    expect(screen.getAllByText(verifyHash).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'common.close' }));
+  }
+
+  it('fetches material without creating or executing, then creates the reviewed version', async () => {
+    vi.mocked(fetchSecurityScriptContent).mockResolvedValue(
+      response({
+        content: 'echo fixed',
+        sourceUrl: 'https://example.test/fix.sh',
+        truncated: true,
+      }),
+    );
+
+    mountPage();
+    await openDetail();
+
+    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.newVersion' }));
+    fireEvent.change(await screen.findByLabelText('security.detail.scripts.sourceUrl'), {
+      target: { value: 'https://example.test/fix.sh' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.fetch' }));
+
+    const fetchInfo = await screen.findByTestId('security-script-fetch-info');
+    expect(fetchInfo.textContent).toContain('security.detail.scripts.fetchedFrom');
+    expect(fetchInfo.textContent).toContain('https://example.test/fix.sh');
+    expect(fetchInfo.textContent).toContain('security.detail.scripts.fetchedTruncated');
+    expect(fetchSecurityScriptContent).toHaveBeenCalledWith(2, 'https://example.test/fix.sh');
+    expect(
+      (screen.getByLabelText('security.detail.scripts.content') as HTMLTextAreaElement).value,
+    ).toBe('echo fixed');
+    expect(createSecurityScriptVersion).not.toHaveBeenCalled();
+    expect(executeSecurityScriptVersion).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('security.detail.scripts.purpose'), {
+      target: { value: 'Apply the reviewed fix' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.createSubmit' }));
+
+    await waitFor(() => expect(createSecurityScriptVersion).toHaveBeenCalledTimes(1));
+    expect(createSecurityScriptVersion).toHaveBeenCalledWith(2, {
+      kind: 'VERIFY',
+      coverage: 'FINDING',
+      content: 'echo fixed',
+      purpose: 'Apply the reviewed fix',
+      preconditions: undefined,
+      impact: undefined,
+      resultContract: undefined,
+    });
+    expect(executeSecurityScriptVersion).not.toHaveBeenCalled();
+  });
+
+  it('shows backend fetch/create/preview errors and never fakes a version', async () => {
+    vi.mocked(fetchSecurityScriptContent).mockResolvedValue({
+      code: 400,
+      message: '安全限制：禁止访问内网地址 127.0.0.1',
+      data: null,
+    } as never);
+    vi.mocked(createSecurityScriptVersion).mockResolvedValue({
+      code: 400,
+      message: 'content is too long',
+      data: null,
+    } as never);
+    vi.mocked(previewSecurityScriptVersion).mockResolvedValue({
+      code: 404,
+      message: 'SCRIPT_VERSION_NOT_FOUND',
+      data: null,
+    } as never);
+
+    await openScripts();
+
+    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.newVersion' }));
+    fireEvent.change(await screen.findByLabelText('security.detail.scripts.sourceUrl'), {
+      target: { value: 'http://127.0.0.1/secret' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.fetch' }));
+    expect(await screen.findByText('安全限制：禁止访问内网地址 127.0.0.1')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('security.detail.scripts.content'), {
+      target: { value: 'echo too long' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.createSubmit' }));
+    expect(await screen.findByText('content is too long')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.preview' }));
+    expect(await screen.findByText('SCRIPT_VERSION_NOT_FOUND')).toBeTruthy();
+    expect(screen.queryByTestId('security-script-preview')).toBeNull();
+  });
+
+  it('requires a preview of the exact version and sends one execute request on double click', async () => {
+    let resolveExecute: (value: ApiResponse<SecurityScriptExecution>) => void = () => undefined;
+    vi.mocked(executeSecurityScriptVersion).mockImplementation(
+      () =>
+        new Promise<ApiResponse<SecurityScriptExecution>>((resolve) => {
+          resolveExecute = resolve;
+        }),
+    );
+
+    await openScripts();
+
+    expect(screen.queryByText('security.detail.noVerification')).toBeNull();
+    expect(screen.getByText('security.detail.scripts.fixedVerificationAvailable')).toBeTruthy();
+    const beforePreview = screen.getByRole('button', {
+      name: 'security.detail.scripts.runVerification',
+    }) as HTMLButtonElement;
+    expect(beforePreview.disabled).toBe(true);
+
+    await previewCurrentVersion();
+    expect(previewSecurityScriptVersion).toHaveBeenCalledWith(2, 31);
+
+    const executeButton = screen.getByRole('button', {
+      name: 'security.detail.scripts.runVerification',
+    }) as HTMLButtonElement;
+    expect(executeButton.disabled).toBe(false);
+    fireEvent.click(executeButton);
+    fireEvent.click(executeButton);
+    expect(executeSecurityScriptVersion).toHaveBeenCalledTimes(1);
+
+    const [findingId, versionId, body, key] = vi.mocked(executeSecurityScriptVersion).mock.calls[0];
+    expect(findingId).toBe(2);
+    expect(versionId).toBe(31);
+    expect(body).toEqual({ expectedSha256: verifyHash });
+    expect(key).toMatch(/^[A-Za-z0-9._:-]{16,128}$/);
+
+    await act(async () => {
+      resolveExecute(
+        response<SecurityScriptExecution>({
+          attempt: scriptAttempt({
+            executionState: 'DISPATCHED',
+            resultCode: null,
+            applyState: 'PENDING',
+            resultSummary: null,
+          }),
+          confirmation: null,
+        }),
+      );
+    });
+
+    const result = await screen.findByTestId('security-script-execution');
+    expect(result.textContent).toContain('security.detail.scripts.executionState.DISPATCHED');
+    expect(result.textContent).toContain('task-9');
+    expect(executeSecurityScriptVersion).toHaveBeenCalledTimes(1);
+    expect(
+      (screen.getByRole('button', {
+        name: /security\.detail\.scripts\.runVerification/,
+      }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it('shows the existing personal confirmation for MEDIUM/HIGH without an approval bypass', async () => {
+    vi.mocked(executeSecurityScriptVersion).mockResolvedValue(
+      response<SecurityScriptExecution>({
+        attempt: scriptAttempt({
+          executionState: 'PREPARED',
+          confirmationId: 'conf-1',
+          taskId: 'task-pending',
+          jobId: null,
+          resultCode: null,
+          applyState: 'PENDING',
+          resultSummary: null,
+        }),
+        confirmation: {
+          id: 'conf-1',
+          status: 'pending',
+          dispatchedTaskId: null,
+          expiresAt: '2026-11-22T04:00:00',
+          confirmable: true,
+        },
+      }),
+    );
+
+    await openScripts();
+    await previewCurrentVersion();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'security.detail.scripts.runVerification' }),
+    );
+
+    const result = await screen.findByTestId('security-script-execution');
+    expect(result.textContent).toContain('security.detail.scripts.confirmationRequired');
+    expect(result.textContent).toContain('security.detail.scripts.confirmationStatus');
+    expect(result.textContent).toContain('conf-1');
+    expect(result.textContent).toContain('security.detail.scripts.confirmationHint');
+    expect(screen.queryByRole('button', { name: /approve|批准|确认执行/i })).toBeNull();
+  });
+
+  it('surfaces 403/404/409 backend messages and clears the hash gate on a content change', async () => {
+    const cases = [
+      [403, 'Access denied'],
+      [404, 'SCRIPT_VERSION_NOT_FOUND'],
+      [409, '内容已变化，请重新预览'],
+    ] as const;
+
+    for (const [code, message] of cases) {
+      cleanup();
+      vi.mocked(getSecurityScriptVersions).mockResolvedValue(response([verifyVersion]));
+      vi.mocked(previewSecurityScriptVersion).mockResolvedValue(response(verifyPreview));
+      vi.mocked(executeSecurityScriptVersion).mockResolvedValue({
+        code,
+        message,
+        data: null,
+      } as never);
+
+      mountPage();
+      await openDetail();
+      await screen.findByTestId('security-script-versions');
+      await previewCurrentVersion();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'security.detail.scripts.runVerification' }),
+      );
+
+      expect(await screen.findByText(message)).toBeTruthy();
+      if (code === 409) {
+        expect(
+          (screen.getByRole('button', {
+            name: /security\.detail\.scripts\.runVerification/,
+          }) as HTMLButtonElement).disabled,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('lists attempts with script-recheck source, remediation caveat and no false fixed claim', async () => {
+    const remediationAttempt = scriptAttempt({
+      id: 51,
+      scriptVersionId: remediateVersion.id,
+      scriptSha256: remediateHash,
+      resultSummary: 'REMEDIATE completed; verification required',
+    });
+    const inconclusiveAttempt = scriptAttempt({
+      id: 52,
+      scriptVersionId: verifyVersion.id,
+      resultCode: null,
+      resultSummary: 'INCONCLUSIVE: missing or invalid security result payload',
+    });
+    vi.mocked(getSecurityScriptAttempts).mockResolvedValue(
+      response(attemptPage([remediationAttempt, inconclusiveAttempt])),
+    );
+    vi.mocked(getSecurityScriptAttempt).mockResolvedValue(response(remediationAttempt));
+
+    await openScripts([verifyVersion, remediateVersion]);
+    await screen.findByTestId('security-script-attempts');
+
+    expect(screen.getAllByText('security.detail.scripts.source').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('security.detail.scripts.remediateCompleted')).toBeTruthy();
+    expect(screen.getByText('security.detail.scripts.inconclusive')).toBeTruthy();
+    expect(screen.queryByText('security.detail.scripts.fixed')).toBeNull();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'security.detail.scripts.attemptDetail' })[0]);
+    await waitFor(() => expect(getSecurityScriptAttempt).toHaveBeenCalledWith(2, 51));
+    expect(await screen.findByText('security.detail.scripts.attemptDetailTitle')).toBeTruthy();
+    expect(screen.getByText('security.detail.scripts.findingRevision')).toBeTruthy();
+    expect(screen.getAllByText('task-9').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('job-9').length).toBeGreaterThan(0);
+  });
+
+  it('keeps the H-1 manual hint and hides execution when no version is fixed', async () => {
+    mountPage();
+    await openDetail();
+
+    expect(screen.getByText('security.detail.noVerification')).toBeTruthy();
+    expect(screen.getByText('security.detail.noVerificationHint')).toBeTruthy();
+    expect(await screen.findByText('security.detail.scripts.noFixedVersion')).toBeTruthy();
+    expect(screen.queryByTestId('security-script-versions')).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'security.detail.scripts.runVerification' }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'security.detail.scripts.runRemediation' }),
+    ).toBeNull();
   });
 });
 

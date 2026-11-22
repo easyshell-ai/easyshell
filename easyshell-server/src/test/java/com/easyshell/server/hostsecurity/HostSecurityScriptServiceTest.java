@@ -4,6 +4,8 @@ import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.WebFetchTool;
+import com.easyshell.server.ai.tool.WebToolOutcome;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScriptAttempt;
@@ -14,6 +16,7 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScriptCoverage;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptExecutionState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptKind;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptExecuteRequest;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptFetchRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptVersionCreateRequest;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptExecutionVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptPreviewVO;
@@ -65,8 +68,9 @@ class HostSecurityScriptServiceTest {
     private final SensitiveDataFilter sensitive = mock(SensitiveDataFilter.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final ObjectMapper json = new ObjectMapper();
+    private final WebFetchTool webFetch = mock(WebFetchTool.class);
     private final HostSecurityScriptService service = new HostSecurityScriptService(findings, versions, attempts,
-            identities, users, riskEngine, tasks, jobs, sensitive, audit, json);
+            identities, users, riskEngine, tasks, jobs, sensitive, audit, json, webFetch);
 
     private final ActiveUser actor = new ActiveUser(7L, "alice");
     private HostSecurityFinding finding;
@@ -302,6 +306,88 @@ class HostSecurityScriptServiceTest {
         verifyNoInteractions(tasks);
     }
 
+    @Test
+    @DisplayName("fetching source material never creates a version, attempt or task")
+    void fetchContentIsPreparationOnly() {
+        when(findings.findById(100L)).thenReturn(Optional.of(finding));
+        when(webFetch.fetch("https://example.test/fix.sh")).thenReturn(new WebToolOutcome(true,
+                "【网页标题】Fix\n【来源 URL】https://example.test/fix.sh\n【正文内容】\necho fixed\n"));
+
+        var fetched = service.fetchContent(100L, fetchRequest(" https://example.test/fix.sh "));
+
+        assertThat(fetched.content()).isEqualTo("echo fixed\n");
+        assertThat(fetched.sourceUrl()).isEqualTo("https://example.test/fix.sh");
+        assertThat(fetched.truncated()).isFalse();
+        verify(webFetch).fetch("https://example.test/fix.sh");
+        verify(findings, never()).lockById(anyLong());
+        verify(findings, never()).save(any());
+        verifyNoInteractions(versions, attempts, tasks, identities);
+    }
+
+    @Test
+    @DisplayName("a private/invalid URL failure is returned as the backend message without a write")
+    void fetchPrivateAddressIsRejected() {
+        when(findings.findById(100L)).thenReturn(Optional.of(finding));
+        when(webFetch.fetch("http://127.0.0.1/secret")).thenReturn(new WebToolOutcome(false,
+                "安全限制：禁止访问内网地址 127.0.0.1"));
+        when(webFetch.fetch("file:///etc/passwd")).thenReturn(new WebToolOutcome(false,
+                "URL 格式无效，必须以 http:// 或 https:// 开头"));
+
+        assertThatThrownBy(() -> service.fetchContent(100L, fetchRequest("http://127.0.0.1/secret")))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(400);
+        assertThatThrownBy(() -> service.fetchContent(100L, fetchRequest("http://127.0.0.1/secret")))
+                .hasMessageContaining("禁止访问内网地址");
+        assertThatThrownBy(() -> service.fetchContent(100L, fetchRequest("file:///etc/passwd")))
+                .hasMessageContaining("URL 格式无效");
+        verifyNoInteractions(versions, attempts, tasks);
+    }
+
+    @Test
+    @DisplayName("a disabled network configuration rejects the fetch with its message")
+    void fetchDisabledNetworkIsRejected() {
+        when(findings.findById(100L)).thenReturn(Optional.of(finding));
+        when(webFetch.fetch(anyString())).thenReturn(new WebToolOutcome(false,
+                "网络访问功能已关闭，请联系管理员启用 ai.web.enabled 配置"));
+
+        assertThatThrownBy(() -> service.fetchContent(100L, fetchRequest("https://example.test/fix.sh")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("网络访问功能已关闭");
+        verifyNoInteractions(versions, attempts, tasks);
+    }
+
+    @Test
+    @DisplayName("a truncated source is flagged and a fetch failure never becomes a version")
+    void fetchTruncatedAndFailed() {
+        when(findings.findById(100L)).thenReturn(Optional.of(finding));
+        when(webFetch.fetch("https://example.test/long.sh")).thenReturn(new WebToolOutcome(true,
+                "【正文内容】\necho start\n... [内容已截断，共 9000 字符]"));
+        when(webFetch.fetch("https://example.test/down.sh")).thenReturn(new WebToolOutcome(false,
+                "网页请求失败：HTTP 500"));
+
+        var fetched = service.fetchContent(100L, fetchRequest("https://example.test/long.sh"));
+
+        assertThat(fetched.truncated()).isTrue();
+        assertThat(fetched.content()).contains("内容已截断");
+        assertThatThrownBy(() -> service.fetchContent(100L, fetchRequest("https://example.test/down.sh")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("HTTP 500");
+        verifyNoInteractions(versions, attempts, tasks);
+    }
+
+    @Test
+    @DisplayName("a missing finding is 404 and no outbound request is made")
+    void fetchMissingFinding() {
+        when(findings.findById(100L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.fetchContent(100L, fetchRequest("https://example.test/fix.sh")))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(404);
+        verifyNoInteractions(webFetch, versions, attempts, tasks);
+    }
+
     private HostSecurityScriptVersionCreateRequest request(String content) {
         HostSecurityScriptVersionCreateRequest request = new HostSecurityScriptVersionCreateRequest();
         request.setKind(HostSecurityScriptKind.VERIFY);
@@ -312,6 +398,12 @@ class HostSecurityScriptServiceTest {
         request.setImpact("read-only");
         request.setResultContract(java.util.Map.of(
                 "0", "issue present", "1", "issue absent", "2", "unknown"));
+        return request;
+    }
+
+    private HostSecurityScriptFetchRequest fetchRequest(String url) {
+        HostSecurityScriptFetchRequest request = new HostSecurityScriptFetchRequest();
+        request.setUrl(url);
         return request;
     }
 

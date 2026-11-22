@@ -14,6 +14,7 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScriptKind;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptAttemptPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptAttemptVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptExecutionVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptFetchVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptPreviewVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptVersionVO;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
@@ -82,6 +83,40 @@ class HostSecurityScriptControllerTest {
     @AfterEach
     void clear() {
         SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    @DisplayName("fetch material resolves the finding and never returns a version or attempt")
+    void fetchMaterial() throws Exception {
+        when(scriptService.fetchContent(eq(100L), any())).thenReturn(new HostSecurityScriptFetchVO(
+                "echo fixed", "https://example.test/fix.sh", true));
+
+        mvc.perform(post("/api/v1/security/findings/100/script-versions/fetch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"url\":\"https://example.test/fix.sh\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content").value("echo fixed"))
+                .andExpect(jsonPath("$.data.sourceUrl").value("https://example.test/fix.sh"))
+                .andExpect(jsonPath("$.data.truncated").value(true))
+                .andExpect(jsonPath("$.data.id").doesNotExist());
+        verify(access).requireFinding(eq(100L), any(ActiveUser.class));
+        verify(scriptService).fetchContent(eq(100L), any());
+    }
+
+    @Test
+    @DisplayName("fetch rejects a blank URL and surfaces the backend outbound message")
+    void fetchRejections() throws Exception {
+        when(scriptService.fetchContent(eq(100L), any()))
+                .thenThrow(new BusinessException(400, "安全限制：禁止访问内网地址 127.0.0.1"));
+
+        mvc.perform(post("/api/v1/security/findings/100/script-versions/fetch")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"url\":\"\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/security/findings/100/script-versions/fetch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"url\":\"http://127.0.0.1/secret\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("安全限制：禁止访问内网地址 127.0.0.1"));
     }
 
     @Test
@@ -197,16 +232,27 @@ class HostSecurityScriptControllerTest {
         SecurityContextHolder.clearContext();
         mvc.perform(get("/api/v1/security/findings/100/script-versions"))
                 .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/v1/security/findings/100/script-versions/fetch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"url\":\"https://example.test/fix.sh\"}"))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
-    @DisplayName("another active account has the same script read access")
+    @DisplayName("another active account has the same script read/fetch access")
     void anotherAccountCanRead() throws Exception {
         authenticate(8L);
         when(scriptService.versions(100L)).thenReturn(List.of(versionVO()));
+        when(scriptService.fetchContent(eq(100L), any())).thenReturn(new HostSecurityScriptFetchVO(
+                "echo fixed", "https://example.test/fix.sh", false));
         mvc.perform(get("/api/v1/security/findings/100/script-versions"))
                 .andExpect(status().isOk());
-        verify(access).requireFinding(eq(100L), argThat(user -> user != null && user.id().equals(8L)));
+        mvc.perform(post("/api/v1/security/findings/100/script-versions/fetch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"url\":\"https://example.test/fix.sh\"}"))
+                .andExpect(status().isOk());
+        verify(access, atLeastOnce()).requireFinding(eq(100L),
+                argThat(user -> user != null && user.id().equals(8L)));
     }
 
     private static void authenticate(Long userId) {

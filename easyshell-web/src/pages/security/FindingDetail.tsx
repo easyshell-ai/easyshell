@@ -16,6 +16,7 @@ import {
 } from 'antd';
 import { useTranslation } from 'react-i18next';
 import dayjs, { type Dayjs } from 'dayjs';
+import FindingScripts from './FindingScripts';
 import {
   disposeSecurityFinding,
   getSecurityFinding,
@@ -232,6 +233,7 @@ export default function FindingDetail({
   const [stale, setStale] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [addedToChat, setAddedToChat] = useState(false);
+  const [hasScriptVersions, setHasScriptVersions] = useState(false);
   const addedRef = useRef(false);
 
   useEffect(() => {
@@ -240,6 +242,7 @@ export default function FindingDetail({
     setLoading(true);
     setLoadError(null);
     setDetail(null);
+    setHasScriptVersions(false);
     getSecurityFinding(findingId)
       .then((response) => {
         if (disposed) return;
@@ -489,13 +492,17 @@ export default function FindingDetail({
 
           <section>
             <Typography.Title level={5}>{t('security.detail.verification')}</Typography.Title>
-            {detail.verification == null ? (
+            {detail.verification == null && !hasScriptVersions ? (
               <Alert
                 type="info"
                 showIcon
                 title={t('security.detail.noVerification')}
                 description={t('security.detail.noVerificationHint')}
               />
+            ) : detail.verification == null ? (
+              <Typography.Text type="secondary">
+                {t('security.detail.scripts.fixedVerificationAvailable')}
+              </Typography.Text>
             ) : (
               <JsonBlock value={detail.verification} />
             )}
@@ -509,6 +516,12 @@ export default function FindingDetail({
               <JsonBlock value={detail.remediation} />
             )}
           </section>
+
+          <FindingScripts
+            findingId={detail.id}
+            hasVerification={detail.verification != null}
+            onVersionsChange={setHasScriptVersions}
+          />
 
           <section>
             <Typography.Title level={5}>{t('security.detail.references')}</Typography.Title>

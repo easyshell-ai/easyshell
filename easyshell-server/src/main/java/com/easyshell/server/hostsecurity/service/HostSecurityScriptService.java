@@ -3,6 +3,8 @@ package com.easyshell.server.hostsecurity.service;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.WebFetchTool;
+import com.easyshell.server.ai.tool.WebToolOutcome;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScriptAttempt;
@@ -12,10 +14,12 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScriptCoverage;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptExecutionState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptKind;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptExecuteRequest;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptFetchRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptVersionCreateRequest;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptAttemptPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptAttemptVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptExecutionVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptFetchVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptPreviewVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptVersionVO;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
@@ -65,6 +69,7 @@ public class HostSecurityScriptService {
     private final SensitiveDataFilter sensitive;
     private final AuditLogService audit;
     private final ObjectMapper json;
+    private final WebFetchTool webFetch;
 
     public HostSecurityScriptService(HostSecurityFindingRepository findings,
                                      HostSecurityScriptVersionRepository versions,
@@ -76,7 +81,8 @@ public class HostSecurityScriptService {
                                      JobRepository jobs,
                                      SensitiveDataFilter sensitive,
                                      AuditLogService audit,
-                                     ObjectMapper json) {
+                                     ObjectMapper json,
+                                     WebFetchTool webFetch) {
         this.findings = findings;
         this.versions = versions;
         this.attempts = attempts;
@@ -88,6 +94,28 @@ public class HostSecurityScriptService {
         this.sensitive = sensitive;
         this.audit = audit;
         this.json = json;
+        this.webFetch = webFetch;
+    }
+
+    /**
+     * Material preparation only. The existing {@link WebFetchTool} supplies the outbound
+     * policy, private-address blocking, redirect, timeout and size limits; this method adds no
+     * HTTP client, never creates a version, never dispatches a task and never stores content.
+     */
+    @Transactional(readOnly = true)
+    public HostSecurityScriptFetchVO fetchContent(Long findingId, HostSecurityScriptFetchRequest request) {
+        if (request == null || request.getUrl() == null || request.getUrl().isBlank()) {
+            throw new BusinessException(400, "url is required");
+        }
+        findings.findById(findingId).orElseThrow(() -> new BusinessException(404, "FINDING_NOT_FOUND"));
+        String sourceUrl = request.getUrl().trim();
+        WebToolOutcome outcome = webFetch.fetch(sourceUrl);
+        if (!outcome.succeeded()) {
+            throw new BusinessException(400, outcome.text());
+        }
+        String fetched = outcome.text() == null ? "" : outcome.text();
+        return new HostSecurityScriptFetchVO(bodyOnly(fetched), sourceUrl,
+                fetched.contains("[内容已截断"));
     }
 
     @Transactional
@@ -346,6 +374,13 @@ public class HostSecurityScriptService {
 
     private static long revision(HostSecurityFinding finding) {
         return finding.getVersion() == null ? 0L : finding.getVersion();
+    }
+
+    /** Drop the tool's title/source header; the source URL is returned as its own field. */
+    private static String bodyOnly(String fetched) {
+        String marker = "【正文内容】";
+        int index = fetched.indexOf(marker);
+        return index >= 0 ? fetched.substring(index + marker.length()).stripLeading() : fetched;
     }
 
     private static String clean(String value, int max) {

@@ -142,6 +142,119 @@ export interface SecurityFindingPage {
   totalPages: number;
 }
 
+export type SecurityScriptKind = 'VERIFY' | 'REMEDIATE';
+
+export type SecurityScriptCoverage = 'FINDING' | 'SYMPTOM';
+
+export type SecurityScriptExecutionState =
+  | 'PREPARED'
+  | 'DISPATCHED'
+  | 'UNKNOWN'
+  | 'COMPLETED'
+  | 'FAILED';
+
+export type SecurityScriptApplyState =
+  | 'PENDING'
+  | 'APPLIED'
+  | 'LATE'
+  | 'CONFLICT'
+  | 'REJECTED';
+
+/** Metadata for one immutable version; the body is only returned by preview. */
+export interface SecurityScriptVersion {
+  id: number;
+  findingId: number;
+  kind: SecurityScriptKind;
+  version: number;
+  sha256: string;
+  purpose: string | null;
+  preconditions: string | null;
+  impact: string | null;
+  coverage: SecurityScriptCoverage;
+  resultContract: unknown;
+  active: boolean;
+  createdBy: number | null;
+  createdAt: string | null;
+}
+
+export interface SecurityScriptPreview {
+  versionId: number;
+  findingId: number;
+  kind: SecurityScriptKind;
+  version: number;
+  sha256: string;
+  coverage: SecurityScriptCoverage;
+  purpose: string | null;
+  preconditions: string | null;
+  impact: string | null;
+  content: string;
+  resultContract: unknown;
+  active: boolean;
+}
+
+export interface SecurityScriptAttempt {
+  id: number;
+  findingId: number;
+  findingRevision: number | null;
+  scriptVersionId: number;
+  scriptSha256: string;
+  agentId: string;
+  generation: number | null;
+  taskId: string | null;
+  jobId: string | null;
+  confirmationId: string | null;
+  executionState: SecurityScriptExecutionState;
+  resultCode: number | null;
+  resultSummary: string | null;
+  receivedAt: string | null;
+  appliedAt: string | null;
+  applyState: SecurityScriptApplyState;
+  createdAt: string | null;
+}
+
+export interface SecurityScriptAttemptPage {
+  items: SecurityScriptAttempt[];
+  page: number;
+  size: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface SecurityScriptConfirmation {
+  id: string;
+  status: string;
+  dispatchedTaskId: string | null;
+  expiresAt: string | null;
+  confirmable: boolean;
+}
+
+export interface SecurityScriptExecution {
+  attempt: SecurityScriptAttempt;
+  confirmation: SecurityScriptConfirmation | null;
+}
+
+export interface SecurityScriptCreateRequest {
+  kind: SecurityScriptKind;
+  coverage: SecurityScriptCoverage;
+  content: string;
+  purpose?: string;
+  preconditions?: string;
+  impact?: string;
+  resultContract?: Record<string, unknown>;
+}
+
+export interface SecurityScriptFetchResult {
+  content: string;
+  sourceUrl: string;
+  truncated: boolean;
+}
+
+export interface SecurityScriptExecuteRequest {
+  /** Hash from the preview the user actually approved. */
+  expectedSha256: string;
+  note?: string;
+}
+
 export interface SecurityScanTarget {
   agentId: string;
   generation: number | null;
@@ -242,6 +355,65 @@ export function finishSecurityScan(
   status: SecurityScanFinishStatus,
 ): Promise<ApiResponse<SecurityScan>> {
   return request.post(`/v1/security/scans/${id}/finish`, { status });
+}
+
+export function getSecurityScriptVersions(
+  id: number,
+): Promise<ApiResponse<SecurityScriptVersion[]>> {
+  return request.get(`/v1/security/findings/${id}/script-versions`);
+}
+
+/** Creates one immutable version; the server computes sha256 from the exact content. */
+export function createSecurityScriptVersion(
+  id: number,
+  data: SecurityScriptCreateRequest,
+): Promise<ApiResponse<SecurityScriptVersion>> {
+  return request.post(`/v1/security/findings/${id}/script-versions`, data);
+}
+
+/** Preparation only: fetches editable material and never creates or executes a version. */
+export function fetchSecurityScriptContent(
+  id: number,
+  url: string,
+): Promise<ApiResponse<SecurityScriptFetchResult>> {
+  return request.post(`/v1/security/findings/${id}/script-versions/fetch`, { url });
+}
+
+export function previewSecurityScriptVersion(
+  id: number,
+  versionId: number,
+): Promise<ApiResponse<SecurityScriptPreview>> {
+  return request.get(`/v1/security/findings/${id}/script-versions/${versionId}/preview`);
+}
+
+/**
+ * Executes exactly the previewed, stored version. The caller must use one key per intent and
+ * keep it for network retries; a changed hash is rejected by the server.
+ */
+export function executeSecurityScriptVersion(
+  id: number,
+  versionId: number,
+  data: SecurityScriptExecuteRequest,
+  idempotencyKey: string,
+): Promise<ApiResponse<SecurityScriptExecution>> {
+  return request.post(`/v1/security/findings/${id}/script-versions/${versionId}/execute`, data, {
+    headers: { 'Idempotency-Key': idempotencyKey },
+  });
+}
+
+export function getSecurityScriptAttempts(
+  id: number,
+  page = 0,
+  size = 20,
+): Promise<ApiResponse<SecurityScriptAttemptPage>> {
+  return request.get(`/v1/security/findings/${id}/attempts`, { params: { page, size } });
+}
+
+export function getSecurityScriptAttempt(
+  id: number,
+  attemptId: number,
+): Promise<ApiResponse<SecurityScriptAttempt>> {
+  return request.get(`/v1/security/findings/${id}/attempts/${attemptId}`);
 }
 
 /** Best-effort message from a rejected axios call; never includes response bodies. */
