@@ -1,5 +1,7 @@
 package com.easyshell.server.hostsecurity;
 
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
@@ -36,8 +38,9 @@ class HostSecurityScanServiceTest {
     private final HostSecurityScanAdmissionWriter writer = mock(HostSecurityScanAdmissionWriter.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final AuditLogService audit = mock(AuditLogService.class);
-    private final HostSecurityScanService service =
-            new HostSecurityScanService(scans, identities, writer, new ObjectMapper(), users, audit);
+    private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
+    private final HostSecurityScanService service = new HostSecurityScanService(
+            scans, identities, writer, new ObjectMapper(), users, audit, sessions);
 
     private final ActiveUser actor = new ActiveUser(7L, "alice");
     private static final String KEY = "scan-submission-key-0001";
@@ -49,6 +52,7 @@ class HostSecurityScanServiceTest {
         user.setUsername("alice");
         user.setStatus(1);
         when(users.requireActive(7L)).thenReturn(user);
+        when(sessions.findById("session-1")).thenReturn(Optional.of(session("session-1", 7L)));
         when(identities.activeGeneration(anyString())).thenReturn(OptionalLong.of(3L));
         when(writer.admit(any(HostSecurityScan.class), anyList(), eq("alice"), any()))
                 .thenAnswer(invocation -> {
@@ -82,6 +86,49 @@ class HostSecurityScanServiceTest {
                 .containsExactly("host-1", "host-2");
         assertThat(targets.getValue()).extracting(HostSecurityScanAdmissionWriter.TargetGeneration::generation)
                 .containsExactly(3L, 3L);
+    }
+
+    @Test
+    @DisplayName("actor can bind a scan to their own session")
+    void ownSessionAccepted() {
+        HostSecurityScan scan = service.create(request("host-1"), KEY, actor, null);
+
+        assertThat(scan.getId()).isEqualTo(42L);
+        verify(writer).admit(any(HostSecurityScan.class), anyList(), eq("alice"), any());
+    }
+
+    @Test
+    @DisplayName("another account's session is rejected before any scan, target or audit write")
+    void foreignSessionRejectedWithoutSideEffects() {
+        when(sessions.findById("session-1")).thenReturn(Optional.of(session("session-1", 8L)));
+        HostSecurityScan otherScan = scan(77L, HostSecurityScanStatus.RUNNING);
+        otherScan.setActiveSessionId("session-1");
+        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(otherScan));
+
+        assertThatThrownBy(() -> service.create(request("host-1"), KEY, actor, "127.0.0.1"))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(404);
+
+        assertThat(otherScan.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
+        assertThat(otherScan.getActiveSessionId()).isEqualTo("session-1");
+        verifyNoInteractions(writer, audit);
+        verify(scans, never()).findByActiveSessionId(anyString());
+        verify(scans, never()).saveAndFlush(any());
+    }
+
+    @Test
+    @DisplayName("a missing session is rejected before any scan, target or audit write")
+    void missingSessionRejectedWithoutSideEffects() {
+        when(sessions.findById("session-1")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.create(request("host-1"), KEY, actor, "127.0.0.1"))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(404);
+
+        verifyNoInteractions(writer, audit);
+        verify(scans, never()).saveAndFlush(any());
     }
 
     @Test
@@ -261,6 +308,14 @@ class HostSecurityScanServiceTest {
                 .isEqualTo(409);
         verify(scans, never()).saveAndFlush(any());
         verifyNoInteractions(audit);
+    }
+
+    private static AiChatSession session(String id, Long userId) {
+        AiChatSession session = new AiChatSession();
+        session.setId(id);
+        session.setUserId(userId);
+        session.setTitle("session");
+        return session;
     }
 
     private static HostSecurityScan scan(Long id, HostSecurityScanStatus status) {

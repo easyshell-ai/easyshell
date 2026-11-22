@@ -1,5 +1,6 @@
 package com.easyshell.server.hostsecurity;
 
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
@@ -64,7 +65,8 @@ class HostSecurityFindingServiceTest {
     private final SensitiveDataFilter sensitive = mock(SensitiveDataFilter.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final HostSecurityScanService scanLifecycle = new HostSecurityScanService(scans, identities,
-            mock(HostSecurityScanAdmissionWriter.class), new ObjectMapper(), users, audit);
+            mock(HostSecurityScanAdmissionWriter.class), new ObjectMapper(), users, audit,
+            mock(AiChatSessionRepository.class));
 
     private final HostSecurityFindingService service = new HostSecurityFindingService(scans, scanLifecycle, targets,
             findings, observations, stateEvents, taskSnapshots, jobs, identities, users, sensitive, audit,

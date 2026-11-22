@@ -1,5 +1,6 @@
 package com.easyshell.server.hostsecurity.service;
 
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
@@ -46,19 +47,22 @@ public class HostSecurityScanService {
     private final ObjectMapper json;
     private final LiteUserAccess users;
     private final AuditLogService audit;
+    private final AiChatSessionRepository sessions;
 
     public HostSecurityScanService(HostSecurityScanRepository scans,
                                    HostIdentityService identities,
                                    HostSecurityScanAdmissionWriter writer,
                                    ObjectMapper json,
                                    LiteUserAccess users,
-                                   AuditLogService audit) {
+                                   AuditLogService audit,
+                                   AiChatSessionRepository sessions) {
         this.scans = scans;
         this.identities = identities;
         this.writer = writer;
         this.json = json;
         this.users = users;
         this.audit = audit;
+        this.sessions = sessions;
     }
 
     public HostSecurityScan create(HostSecurityScanCreateRequest request, String idempotencyKey,
@@ -68,6 +72,7 @@ public class HostSecurityScanService {
         }
         if (request == null) throw new BusinessException(400, "Scan request is required");
         String sessionId = required(request.getAiSessionId(), "aiSessionId", 64);
+        requireOwnedSession(sessionId, actor.id());
         String objective = required(request.getObjective(), "objective", MAX_OBJECTIVE);
         String scope = optional(request.getScope(), "scope", MAX_SCOPE);
         List<String> agentIds = normalizeTargets(request.getTargetAgentIds());
@@ -204,6 +209,16 @@ public class HostSecurityScanService {
                 "host_security_scan", String.valueOf(scan.getId()),
                 "from=" + before + ";to=" + status, clientIp, "success");
         return scan;
+    }
+
+    /**
+     * A scan is bound to one chat session. Missing and foreign sessions share the same 404 so
+     * callers cannot probe whether another account's session exists.
+     */
+    private void requireOwnedSession(String sessionId, Long actorUserId) {
+        sessions.findById(sessionId)
+                .filter(candidate -> Objects.equals(candidate.getUserId(), actorUserId))
+                .orElseThrow(() -> new BusinessException(404, "SESSION_NOT_FOUND"));
     }
 
     private static HostSecurityScan replay(HostSecurityScan scan, String requestDigest) {
