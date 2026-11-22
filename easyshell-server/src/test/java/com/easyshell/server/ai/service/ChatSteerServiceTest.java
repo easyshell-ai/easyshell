@@ -117,21 +117,79 @@ class ChatSteerServiceTest {
     }
 
     @Test
-    void attachmentOrClosingRunFallsBackToQueue() {
+    void attachmentOrClosingRunFallsBackToQueueWithTheRunExecutionMode() {
         when(gate.evaluateLocked(SESSION)).thenReturn(
                 new SessionDeliveryGate.Decision(session, true, false, true, false, false));
+        when(runs.deliverySettings(SESSION)).thenReturn(planSettings());
         AiChatRequest withAttachment = request("look at this");
         withAttachment.setAttachmentIds(List.of("attachment-1"));
 
         var attachment = service.offer(SESSION, withAttachment, USER, "127.0.0.1");
         assertThat(attachment.delivery()).isEqualTo("queue");
+        assertThat(queue.find(attachment.id(), USER).orElseThrow().requestJson())
+                .contains("\"executionMode\":\"PLAN\"");
 
         when(gate.evaluateLocked(SESSION)).thenReturn(
                 new SessionDeliveryGate.Decision(session, false, false, true, false, false));
         var closing = service.offer(SESSION, request("too late"), USER, "127.0.0.1");
         assertThat(closing.delivery()).isEqualTo("queue");
-        assertThat(queue.find(closing.id(), USER).orElseThrow().delivery()).isEqualTo("queue");
+        var closingRow = queue.find(closing.id(), USER).orElseThrow();
+        assertThat(closingRow.delivery()).isEqualTo("queue");
+        assertThat(closingRow.requestJson()).contains("\"executionMode\":\"PLAN\"");
         verifyNoInteractions(writer);
+    }
+
+    @Test
+    void waitingInputFallbackKeepsRecentPlanSettings() {
+        useFinishedRun(planSettings(), true);
+        when(gate.evaluateLocked(SESSION)).thenReturn(
+                new SessionDeliveryGate.Decision(session, false, false, false, true, false));
+
+        var offered = service.offer(SESSION, request("old body while waiting"), USER, "127.0.0.1");
+
+        assertThat(offered.delivery()).isEqualTo("queue");
+        assertThat(queue.find(offered.id(), USER).orElseThrow().requestJson())
+                .contains("\"executionMode\":\"PLAN\"");
+    }
+
+    @Test
+    void finishedRunFallbackKeepsRecentPlanSettings() {
+        useFinishedRun(planSettings(), false);
+        when(gate.evaluateLocked(SESSION)).thenReturn(
+                new SessionDeliveryGate.Decision(session, false, true, false, false, false));
+
+        var offered = service.offer(SESSION, request("old body after run"), USER, "127.0.0.1");
+
+        assertThat(offered.delivery()).isEqualTo("queue");
+        assertThat(queue.find(offered.id(), USER).orElseThrow().requestJson())
+                .contains("\"executionMode\":\"PLAN\"");
+    }
+
+    @Test
+    void sessionWithoutAnyRunKeepsTheRequestsOwnDefaultMode() {
+        when(gate.evaluateLocked(SESSION)).thenReturn(
+                new SessionDeliveryGate.Decision(session, false, true, false, false, false));
+        when(runs.deliverySettings(SESSION)).thenReturn(null);
+        AiChatRequest request = request("new session");
+
+        var offered = service.offer(SESSION, request, USER, "127.0.0.1");
+
+        assertThat(offered.delivery()).isEqualTo("queue");
+        assertThat(queue.find(offered.id(), USER).orElseThrow().requestJson())
+                .contains("\"executionMode\":\"BUILD\"");
+    }
+
+    @Test
+    void oversizedSteerRequestIsRejectedBeforeInsert() {
+        when(gate.evaluateLocked(SESSION)).thenReturn(
+                new SessionDeliveryGate.Decision(session, true, false, true, false, false));
+        AiChatRequest request = request("hello");
+        request.setModel("x".repeat(300_000));
+
+        assertThatThrownBy(() -> service.offer(SESSION, request, USER, "127.0.0.1"))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(error -> assertThat(((BusinessException) error).getCode()).isEqualTo(400));
+        assertThat(queue.list(USER, SESSION)).isEmpty();
     }
 
     @Test
@@ -240,6 +298,22 @@ class ChatSteerServiceTest {
         assertThat(sendingRow.state()).isEqualTo("FAILED");
         assertThat(sendingRow.lastError()).isEqualTo(ChatSteerService.RESTART_SENDING_ERROR);
         verify(writer, never()).saveUserMessage(anyString(), anyString(), any(), anyLong(), any());
+    }
+
+    private AiChatRuns.DeliverySettings planSettings() {
+        return new AiChatRuns.DeliverySettings("run-provider", "run-model", List.of("host-1"),
+                "PLAN", "expert", true);
+    }
+
+    private void useFinishedRun(AiChatRuns.DeliverySettings settings, boolean waitingInput) {
+        AiChatRuns durable = new AiChatRuns();
+        var lifetime = new com.easyshell.server.ai.orchestrator.OrchestrationRun();
+        if (waitingInput) lifetime.markWaitingInput();
+        var finalized = new java.util.concurrent.CompletableFuture<Void>();
+        durable.start(SESSION, reactor.core.publisher.Flux.never(), finalized, () -> lifetime,
+                ignored -> { }, settings);
+        finalized.complete(null);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "runs", durable);
     }
 
     private AiChatRequest request(String message) {

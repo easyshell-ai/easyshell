@@ -229,4 +229,56 @@ class AiChatRunsTest {
         assertThat(latest.contentTruncated()).isTrue();
         assertThatThrownBy(() -> runs.events(snapshot.runId(), 0)).hasMessageContaining("gap");
     }
+
+    @Test void recentDeliverySettingsSurviveCompletedRuns() {
+        var runs = new AiChatRuns();
+        var settings = new AiChatRuns.DeliverySettings("p", "m", java.util.List.of("host-1"),
+                "PLAN", "expert", true);
+        var finalized = new CompletableFuture<Void>();
+        runs.start("session", Flux.never(), finalized, () -> null, ignored -> { }, settings);
+
+        finalized.complete(null);
+
+        assertThat(runs.deliverySettings("session")).isEqualTo(settings);
+    }
+
+    @Test void recentDeliverySettingsSurviveWaitingInput() {
+        var runs = new AiChatRuns();
+        var settings = new AiChatRuns.DeliverySettings("p", "m", java.util.List.of("host-1"),
+                "PLAN", "expert", true);
+        var lifetime = new OrchestrationRun();
+        lifetime.markWaitingInput();
+        var finalized = new CompletableFuture<Void>();
+        runs.start("session", Flux.never(), finalized, () -> lifetime, ignored -> { }, settings);
+
+        finalized.complete(null);
+
+        assertThat(runs.deliverySettings("session")).isEqualTo(settings);
+    }
+
+    @Test void activeRunSettingsRemainAuthoritativeOverRecentSettings() {
+        var runs = new AiChatRuns();
+        var first = new AiChatRuns.DeliverySettings("p1", "m1", null, "PLAN", null, true);
+        var second = new AiChatRuns.DeliverySettings("p2", "m2", null, "BUILD", null, true);
+        var firstFinalized = new CompletableFuture<Void>();
+        runs.start("session", Flux.never(), firstFinalized, () -> null, ignored -> { }, first);
+        var secondFinalized = new CompletableFuture<Void>();
+        runs.start("session", Flux.never(), secondFinalized, () -> null, ignored -> { }, second);
+
+        assertThat(runs.deliverySettings("session")).isEqualTo(second);
+        firstFinalized.complete(null);
+        secondFinalized.complete(null);
+        assertThat(runs.deliverySettings("session")).isEqualTo(second);
+    }
+
+    @Test void recentDeliverySettingsExpire() {
+        var runs = new AiChatRuns();
+        org.springframework.test.util.ReflectionTestUtils.setField(runs, "recentDeliverySettingsTtlMs", 0L);
+        var settings = new AiChatRuns.DeliverySettings("p", "m", null, "PLAN", null, true);
+        var finalized = new CompletableFuture<Void>();
+        runs.start("session", Flux.never(), finalized, () -> null, ignored -> { }, settings);
+        finalized.complete(null);
+
+        assertThat(runs.deliverySettings("session")).isNull();
+    }
 }

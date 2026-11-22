@@ -99,6 +99,10 @@ public class ChatSteerService {
         boolean steer = decision.canSteer() && !attachments;
         String delivery = steer ? AiChatQueueRepository.DELIVERY_STEER : AiChatQueueRepository.DELIVERY_QUEUE;
         String requestJson = writeRequest(request);
+        if (requestJson.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                > AiChatQueueService.MAX_REQUEST_BYTES) {
+            throw new BusinessException(400, "插话消息过大");
+        }
         // A queue fallback was explicitly sent while a run is active or waiting; wake it as
         // soon as the current run ends instead of waiting for the enqueue grace.
         Instant nextAttempt = Instant.now();

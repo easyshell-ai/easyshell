@@ -28,13 +28,25 @@ public class AiChatRuns {
     private static final int MAX_EVENTS = 512;
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final int MAX_CONTENT = 1024 * 1024;
+    private static final int MAX_RECENT_DELIVERY_SETTINGS = 1_000;
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final LinkedHashMap<String, Run> runs = new LinkedHashMap<>();
+    /** Most recent top-level run settings per session; bounded LRU and aged out after the TTL. */
+    private final LinkedHashMap<String, RecentDeliverySettings> recentDeliverySettings =
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, RecentDeliverySettings> eldest) {
+                    return size() > MAX_RECENT_DELIVERY_SETTINGS;
+                }
+            };
     private final ChatRunStore store;
     private final com.easyshell.server.ai.security.SensitiveDataFilter filter = new com.easyshell.server.ai.security.SensitiveDataFilter();
     private ChatNotificationService notifications;
     private ChatRunStatsService stats;
     private MeterRegistry metrics;
+
+    @org.springframework.beans.factory.annotation.Value("${easyshell.chat.run-settings-ttl-ms:600000}")
+    private long recentDeliverySettingsTtlMs = 600_000;
     private org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -85,6 +97,8 @@ public class AiChatRuns {
             targetAgentIds = targetAgentIds == null ? null : java.util.List.copyOf(targetAgentIds);
         }
     }
+
+    private record RecentDeliverySettings(DeliverySettings settings, long recordedAtNanos) { }
 
     public record Snapshot(String runId, String sessionId, String status, long oldestSequence,
                            long latestSequence, String content, boolean contentTruncated,
@@ -149,6 +163,10 @@ public class AiChatRuns {
             run = new Run(sessionId, lifetime, deliverySettings);
             run.persist(); // Commit admission before subscribing to anything executable.
             runs.put(run.id, run);
+            if (deliverySettings != null) {
+                recentDeliverySettings.put(sessionId,
+                        new RecentDeliverySettings(deliverySettings, System.nanoTime()));
+            }
         }
         try { registered.accept(run.id); }
         catch (RuntimeException error) { run.end("FAILED"); throw error; }
@@ -216,8 +234,22 @@ public class AiChatRuns {
 
     public DeliverySettings deliverySettings(String sessionId) {
         Run run = activeRun(sessionId);
-        if (run == null) return null;
-        synchronized (run) { return run.finished ? null : run.deliverySettings; }
+        if (run != null) {
+            synchronized (run) {
+                // The live top-level run is authoritative while it can still accept steers.
+                if (!run.finished) return run.deliverySettings;
+            }
+        }
+        synchronized (this) {
+            RecentDeliverySettings recent = recentDeliverySettings.get(sessionId);
+            if (recent == null) return null;
+            long ttlNanos = Math.max(0L, recentDeliverySettingsTtlMs) * 1_000_000L;
+            if (System.nanoTime() - recent.recordedAtNanos() > ttlNanos) {
+                recentDeliverySettings.remove(sessionId);
+                return null;
+            }
+            return recent.settings();
+        }
     }
 
     public String activeRunId(String sessionId) {
