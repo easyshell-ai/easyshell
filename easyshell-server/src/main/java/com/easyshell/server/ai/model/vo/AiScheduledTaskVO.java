@@ -29,4 +29,6 @@ public class AiScheduledTaskVO {
     private String notifyStrategy;
     private String notifyChannels;
     private String notifyAiPrompt;
+    private String securityPolicyJson;
+    private Integer definitionVersion;
 }

@@ -34,9 +34,11 @@ import java.util.OptionalLong;
 import java.util.TreeSet;
 
 /**
- * Scan admission. Idempotency is actor-scoped: the same Idempotency-Key and canonical request
- * returns the same scan; a different request under the same key is a conflict. Target
- * generations are resolved once here and frozen into host_security_scan_target.
+ * Scan admission. Manual idempotency is actor-scoped: the same Idempotency-Key and canonical
+ * request returns the same scan; a different request under the same key is a conflict. Manual
+ * target generations are resolved once here and frozen into host_security_scan_target. Scheduled
+ * admission (H-3) uses a stable occurrence key, freezes the occurrence's target snapshot and
+ * reserves one active scan per plan.
  */
 @Service
 public class HostSecurityScanService {
@@ -145,6 +147,172 @@ public class HostSecurityScanService {
         }
     }
 
+    public record ScheduledAdmission(HostSecurityScan scan, boolean created) { }
+
+    /**
+     * Scheduled admission uses the occurrence key as the idempotency key, freezes the target
+     * generations resolved for that occurrence and reserves the schedule until a terminal event.
+     * A concurrent occurrence of the same plan hits the unique active schedule key instead of
+     * starting a second AI run.
+     */
+    public ScheduledAdmission admitScheduled(Long actorUserId, String actorName, String sessionId,
+                                             Long scheduledTaskId, String occurrenceId,
+                                             String occurrenceKey, String requestSnapshotJson,
+                                             String definitionSnapshotJson,
+                                             List<HostSecurityScanAdmissionWriter.TargetGeneration> frozenTargets,
+                                             String clientIp) {
+        if (actorUserId == null || actorUserId <= 0) {
+            throw new BusinessException(401, "User authentication required");
+        }
+        if (scheduledTaskId == null || scheduledTaskId <= 0) {
+            throw new BusinessException(400, "scheduledTaskId is required");
+        }
+        String stableKey = required(occurrenceKey, "occurrenceKey", 96);
+        String session = required(sessionId, "aiSessionId", 64);
+        String occurrence = required(occurrenceId, "occurrenceId", 64);
+        if (requestSnapshotJson == null || definitionSnapshotJson == null) {
+            throw new BusinessException(400, "Scan snapshots are required");
+        }
+        requireOwnedSession(session, actorUserId);
+        String keyDigest = submissionDigest(stableKey);
+        String requestDigest = HostSecurityJson.sha256(requestSnapshotJson);
+
+        var idempotent = scans.findByActorUserIdAndSubmissionKeyDigest(actorUserId, keyDigest);
+        if (idempotent.isPresent()) {
+            return new ScheduledAdmission(replay(idempotent.get(), requestDigest), false);
+        }
+        if (scans.findByActiveSessionId(session).isPresent()) {
+            throw new BusinessException(409, "SCAN_OVERLAP");
+        }
+        if (frozenTargets == null || frozenTargets.isEmpty()) {
+            throw new BusinessException(400, "Scheduled scan requires at least one frozen target");
+        }
+        if (frozenTargets.size() > MAX_TARGETS) {
+            throw new BusinessException(400, "At most 50 targets are allowed");
+        }
+
+        HostSecurityScan scan = new HostSecurityScan();
+        scan.setScanType(HostSecurityScanType.SCHEDULED);
+        scan.setActorUserId(actorUserId);
+        scan.setAiSessionId(session);
+        scan.setActiveSessionId(session);
+        scan.setSubmissionKeyDigest(keyDigest);
+        scan.setRequestDigest(requestDigest);
+        scan.setStatus(HostSecurityScanStatus.PENDING);
+        scan.setCoverage("NOT_STARTED");
+        scan.setRequestSnapshotJson(requestSnapshotJson);
+        scan.setDefinitionSnapshotJson(definitionSnapshotJson);
+        scan.setScheduledTaskId(scheduledTaskId);
+        scan.setOccurrenceId(occurrence);
+        scan.setActiveScheduleKey(scheduleKey(scheduledTaskId));
+
+        try {
+            return new ScheduledAdmission(
+                    writer.admit(scan, frozenTargets == null ? List.of() : frozenTargets,
+                            actorName, clientIp), true);
+        } catch (DataIntegrityViolationException race) {
+            var existing = scans.findByActorUserIdAndSubmissionKeyDigest(actorUserId, keyDigest);
+            if (existing.isPresent()) {
+                return new ScheduledAdmission(replay(existing.get(), requestDigest), false);
+            }
+            if (scans.findByActiveSessionId(session).isPresent()) {
+                throw new BusinessException(409, "SCAN_OVERLAP");
+            }
+            throw new BusinessException(409, "SCAN_OVERLAP");
+        }
+    }
+
+    /** Scheduler starts the existing chat run after admission; this only moves scan/target state. */
+    @Transactional
+    public HostSecurityScan markScheduledRunning(Long scanId, Long actorUserId, String clientIp) {
+        if (scanId == null || scanId <= 0) throw new BusinessException(404, "SCAN_NOT_FOUND");
+        HostSecurityScan scan = scans.findById(scanId)
+                .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+        if (!Objects.equals(scan.getActorUserId(), actorUserId)) {
+            throw new BusinessException(403, "SCAN_ACTOR_MISMATCH");
+        }
+        if (scan.getStatus() != null && scan.getStatus().terminal()) return scan;
+        if (scan.getStatus() == HostSecurityScanStatus.WAITING) return scan;
+        markRunning(scan, actorUserId, clientIp);
+        setTargetState(scan.getId(), HostSecurityScanTargetState.RUNNING);
+        return scan;
+    }
+
+    /** A run that ended in WAITING_INPUT keeps the schedule occupied and the session bound. */
+    @Transactional
+    public HostSecurityScan markWaiting(Long scanId, String clientIp) {
+        if (scanId == null || scanId <= 0) throw new BusinessException(404, "SCAN_NOT_FOUND");
+        HostSecurityScan scan = scans.findById(scanId)
+                .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+        if (scan.getStatus() != null && scan.getStatus().terminal()) return scan;
+        if (scan.getStatus() == HostSecurityScanStatus.WAITING) return scan;
+        HostSecurityScanStatus before = scan.getStatus();
+        scan.setStatus(HostSecurityScanStatus.WAITING);
+        if (scan.getStartedAt() == null) scan.setStartedAt(LocalDateTime.now());
+        scans.saveAndFlush(scan);
+        setTargetState(scan.getId(), HostSecurityScanTargetState.WAITING);
+        audit.log(scan.getActorUserId(), actorName(scan.getActorUserId()),
+                "SECURITY_SCAN_WAITING", "host_security_scan", String.valueOf(scan.getId()),
+                "from=" + before, clientIp, "success");
+        return scan;
+    }
+
+    /**
+     * Terminal scheduler projection. WAITING is not terminal; terminal events alone clear the
+     * active session/schedule keys and record finished_at.
+     */
+    @Transactional
+    public HostSecurityScan closeScheduled(Long scanId, HostSecurityScanStatus status,
+                                           String reason, String clientIp) {
+        if (status == null || !status.terminal()) {
+            throw new BusinessException(400, "Only a terminal status may close a scan");
+        }
+        if (scanId == null || scanId <= 0) throw new BusinessException(404, "SCAN_NOT_FOUND");
+        HostSecurityScan scan = scans.findById(scanId)
+                .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+        if (scan.getStatus() != null && scan.getStatus().terminal()) return scan;
+
+        HostSecurityScanStatus before = scan.getStatus();
+        scan.setStatus(status);
+        scan.setActiveSessionId(null);
+        scan.setActiveScheduleKey(null);
+        scan.setFinishedAt(LocalDateTime.now());
+        scans.saveAndFlush(scan);
+        HostSecurityScanTargetState targetState = switch (status) {
+            case COMPLETED -> HostSecurityScanTargetState.COMPLETED;
+            case CANCELLED -> HostSecurityScanTargetState.CANCELLED;
+            default -> HostSecurityScanTargetState.FAILED;
+        };
+        setTargetState(scan.getId(), targetState);
+        audit.log(scan.getActorUserId(), actorName(scan.getActorUserId()),
+                "SECURITY_SCAN_FINISH", "host_security_scan", String.valueOf(scan.getId()),
+                "from=" + before + ";to=" + status + ";targets=" + targetState
+                        + (reason == null || reason.isBlank() ? "" : ";reason=" + bounded(reason)),
+                clientIp, "success");
+        return scan;
+    }
+
+    private void setTargetState(Long scanId, HostSecurityScanTargetState state) {
+        List<HostSecurityScanTarget> scanTargets = targets.findByScanId(scanId);
+        if (scanTargets == null) scanTargets = List.of();
+        scanTargets.forEach(target -> target.setState(state));
+        targets.saveAll(scanTargets);
+        targets.flush();
+    }
+
+    private String actorName(Long actorUserId) {
+        try { return users.requireActive(actorUserId).getUsername(); }
+        catch (RuntimeException unavailable) { return "account:" + actorUserId; }
+    }
+
+    private static String scheduleKey(Long scheduledTaskId) {
+        return "scheduled_task:" + scheduledTaskId;
+    }
+
+    private static String bounded(String value) {
+        return value.substring(0, Math.min(500, value.length()));
+    }
+
     /**
      * First finding write starts the investigation. Repeated writes are idempotent and do not
      * duplicate the start audit. A terminal scan cannot be reopened implicitly.
@@ -209,6 +377,7 @@ public class HostSecurityScanService {
         HostSecurityScanStatus before = scan.getStatus();
         scan.setStatus(status);
         scan.setActiveSessionId(null);
+        scan.setActiveScheduleKey(null);
         scan.setFinishedAt(LocalDateTime.now());
         // H-1 has no script-coverage measurement; coverage stays NOT_STARTED rather than
         // claiming a full or partial script pass. Target states close the business run only.

@@ -17,6 +17,7 @@ import java.util.UUID;
 public class AiScheduleOccurrenceService {
     private static final Logger log = LoggerFactory.getLogger(AiScheduleOccurrenceService.class);
     private static final int SLOT_SECONDS = 5;
+    private static final int MAX_SLOT_LENGTH = 96;
 
     private final JdbcTemplate jdbc;
     private io.micrometer.core.instrument.MeterRegistry metrics;
@@ -28,7 +29,9 @@ public class AiScheduleOccurrenceService {
 
     public record Occurrence(String id, long scheduledTaskId, String slotKey, String state,
                              Long reportId, String taskId, String error, String createdAt,
-                             Long createdAtEpochMs) {}
+                             Long createdAtEpochMs, String scheduledFor, Integer definitionVersion,
+                             String definitionSnapshotJson, String targetSnapshotJson,
+                             Long scanId, String runId, String skipReason) {}
 
     /** Null means another instance already owns this slot. */
     public String claim(long scheduledTaskId, String timeZone, boolean manual) {
@@ -39,6 +42,34 @@ public class AiScheduleOccurrenceService {
             jdbc.update("INSERT INTO ai_schedule_occurrence(id,scheduled_task_id,slot_key,state,created_at,updated_at) "
                     + "VALUES(?,?,?,'CLAIMED',?,?)", id, scheduledTaskId, slot,
                     LocalDateTime.now(ZoneOffset.UTC), LocalDateTime.now(ZoneOffset.UTC));
+            return id;
+        } catch (DuplicateKeyException claimed) {
+            return null;
+        }
+    }
+
+    /**
+     * Stable security occurrence claim. The caller owns the key shape:
+     * scheduled_task_id + plan time + definition_version. Two instances or a double click that
+     * resolve the same plan time race on the same unique (scheduled_task_id, slot_key) row.
+     */
+    public String claimSecurity(long scheduledTaskId, String slotKey, Instant scheduledFor,
+                                int definitionVersion, String definitionSnapshotJson,
+                                String targetSnapshotJson) {
+        if (slotKey == null || slotKey.isBlank() || slotKey.length() > MAX_SLOT_LENGTH) {
+            throw new IllegalArgumentException("Invalid security occurrence key");
+        }
+        if (definitionVersion < 1) throw new IllegalArgumentException("definitionVersion must be positive");
+        String id = UUID.randomUUID().toString();
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        try {
+            jdbc.update("INSERT INTO ai_schedule_occurrence(id,scheduled_task_id,slot_key,state,"
+                            + "scheduled_for,definition_version,definition_snapshot_json,"
+                            + "target_snapshot_json,created_at,updated_at) "
+                            + "VALUES(?,?,?,'CLAIMED',?,?,?,?,?,?)",
+                    id, scheduledTaskId, slotKey,
+                    scheduledFor == null ? null : LocalDateTime.ofInstant(scheduledFor, ZoneOffset.UTC),
+                    definitionVersion, definitionSnapshotJson, targetSnapshotJson, now, now);
             return id;
         } catch (DuplicateKeyException claimed) {
             return null;
@@ -57,6 +88,58 @@ public class AiScheduleOccurrenceService {
         update(id, "UNKNOWN", reportId, taskId, error);
     }
 
+    /** Security scan was admitted and its AI run started. */
+    public void sentScan(String id, Long scanId, String runId) {
+        updateSecurity(id, "SENT", scanId, runId, null, null,
+                "CLAIMED");
+    }
+
+    /** The run id is known only after chat admission; it may arrive after a fast WAITING event. */
+    public void attachRun(String id, String runId) {
+        if (id == null || runId == null) return;
+        try {
+            jdbc.update("UPDATE ai_schedule_occurrence SET run_id=?,updated_at=? WHERE id=?",
+                    runId, LocalDateTime.now(ZoneOffset.UTC), id);
+        } catch (RuntimeException failure) { reportFailure("attachRun", id, failure); }
+    }
+
+    /** AI run is waiting for a user answer or a risk confirmation. */
+    public void waitingScan(String id, String runId) {
+        updateSecurity(id, "WAITING", null, runId, null, null,
+                "CLAIMED", "SENT", "WAITING");
+    }
+
+    /** Terminal scan status, including a stopped/unknown run (never retried). */
+    public void finishScan(String id, String state, String runId, String error) {
+        if (!"COMPLETED".equals(state) && !"FAILED".equals(state) && !"CANCELLED".equals(state)) {
+            throw new IllegalArgumentException("Unsupported security occurrence state: " + state);
+        }
+        updateSecurity(id, state, null, runId, error, null, "CLAIMED", "SENT", "WAITING");
+    }
+
+    /** Target/actor/policy precondition was not met. No AI run starts and no retry is scheduled. */
+    public void skipped(String id, String reason) {
+        updateSecurity(id, "SKIPPED", null, null, reason, reason, "CLAIMED");
+    }
+
+    /** Another occurrence of the same plan is PENDING/RUNNING/WAITING; link it when known. */
+    public void skippedOverlap(String id, String reason, Long originalScanId) {
+        String originalRunId = originalScanId == null ? null : runIdForScan(originalScanId);
+        updateSecurity(id, "SKIPPED_OVERLAP", originalScanId, originalRunId, reason, reason, "CLAIMED");
+    }
+
+    private String runIdForScan(Long scanId) {
+        try {
+            List<String> values = jdbc.queryForList(
+                    "SELECT run_id FROM ai_schedule_occurrence WHERE scan_id=? AND run_id IS NOT NULL "
+                            + "ORDER BY created_at DESC LIMIT 1", String.class, scanId);
+            return values.isEmpty() ? null : values.get(0);
+        } catch (RuntimeException failure) {
+            reportFailure("overlapRun", String.valueOf(scanId), failure);
+            return null;
+        }
+    }
+
     public void complete(String id, String terminal) {
         if (id == null) return;
         String state = "SUCCESS".equals(terminal) || "COMPLETED".equals(terminal) ? "COMPLETED"
@@ -68,13 +151,23 @@ public class AiScheduleOccurrenceService {
 
     public List<Occurrence> list(long scheduledTaskId, int limit) {
         int bounded = Math.max(1, Math.min(100, limit));
-        return jdbc.query("SELECT id,scheduled_task_id,slot_key,state,report_id,task_id,error,created_at "
+        return jdbc.query("SELECT id,scheduled_task_id,slot_key,state,report_id,task_id,error,created_at,"
+                        + "scheduled_for,definition_version,definition_snapshot_json,target_snapshot_json,"
+                        + "scan_id,run_id,skip_reason "
                         + "FROM ai_schedule_occurrence WHERE scheduled_task_id=? "
                         + "ORDER BY created_at DESC LIMIT ?",
-                (rs, n) -> new Occurrence(rs.getString(1), rs.getLong(2), rs.getString(3),
-                        rs.getString(4), (Long) rs.getObject(5), rs.getString(6), rs.getString(7),
-                        rs.getTimestamp(8).toLocalDateTime().toString(),
-                        rs.getTimestamp(8).toLocalDateTime().toInstant(ZoneOffset.UTC).toEpochMilli()),
+                (rs, n) -> {
+                    var created = rs.getTimestamp(8);
+                    var scheduled = rs.getTimestamp(9);
+                    return new Occurrence(rs.getString(1), rs.getLong(2), rs.getString(3),
+                            rs.getString(4), (Long) rs.getObject(5), rs.getString(6), rs.getString(7),
+                            created == null ? null : created.toLocalDateTime().toString(),
+                            created == null ? null
+                                    : created.toLocalDateTime().toInstant(ZoneOffset.UTC).toEpochMilli(),
+                            scheduled == null ? null : scheduled.toLocalDateTime().toString(),
+                            (Integer) rs.getObject(10), rs.getString(11), rs.getString(12),
+                            (Long) rs.getObject(13), rs.getString(14), rs.getString(15));
+                },
                 scheduledTaskId, bounded);
     }
 
@@ -86,6 +179,33 @@ public class AiScheduleOccurrenceService {
                     state, reportId, taskId, error == null ? null : error.substring(0, Math.min(500, error.length())),
                     LocalDateTime.now(ZoneOffset.UTC), id);
         } catch (RuntimeException failure) { reportFailure("update", id, failure); }
+    }
+
+    private void updateSecurity(String id, String state, Long scanId, String runId,
+                                String error, String skipReason, String... allowedFrom) {
+        if (id == null) return;
+        String placeholders = String.join(",", java.util.Collections.nCopies(allowedFrom.length, "?"));
+        StringBuilder sql = new StringBuilder("UPDATE ai_schedule_occurrence SET state=?,"
+                + "error=?,skip_reason=?,updated_at=?");
+        java.util.ArrayList<Object> args = new java.util.ArrayList<>();
+        args.add(state);
+        args.add(error == null ? null : error.substring(0, Math.min(500, error.length())));
+        args.add(skipReason == null ? null : skipReason.substring(0, Math.min(500, skipReason.length())));
+        args.add(LocalDateTime.now(ZoneOffset.UTC));
+        if (scanId != null) {
+            sql.append(",scan_id=?");
+            args.add(scanId);
+        }
+        if (runId != null) {
+            sql.append(",run_id=?");
+            args.add(runId);
+        }
+        sql.append(" WHERE id=? AND state IN (").append(placeholders).append(")");
+        args.add(id);
+        args.addAll(java.util.Arrays.asList(allowedFrom));
+        try {
+            jdbc.update(sql.toString(), args.toArray());
+        } catch (RuntimeException failure) { reportFailure("updateSecurity", id, failure); }
     }
 
     private void reportFailure(String stage, String occurrenceId, RuntimeException failure) {

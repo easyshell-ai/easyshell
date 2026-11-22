@@ -23,12 +23,14 @@ import java.time.LocalDateTime;
         uniqueConstraints = {
                 @UniqueConstraint(name = "uk_hs_scan_submission",
                         columnNames = {"actor_user_id", "submission_key_digest"}),
-                @UniqueConstraint(name = "uk_hs_scan_active_session", columnNames = "active_session_id")
+                @UniqueConstraint(name = "uk_hs_scan_active_session", columnNames = "active_session_id"),
+                @UniqueConstraint(name = "uk_hs_scan_active_schedule", columnNames = "active_schedule_key")
         },
         indexes = {
                 @Index(name = "idx_hs_scan_status_created", columnList = "status,created_at"),
                 @Index(name = "idx_hs_scan_actor_created", columnList = "actor_user_id,created_at"),
-                @Index(name = "idx_hs_scan_session", columnList = "ai_session_id")
+                @Index(name = "idx_hs_scan_session", columnList = "ai_session_id"),
+                @Index(name = "idx_hs_scan_scheduled", columnList = "scheduled_task_id,status")
         })
 public class HostSecurityScan extends BaseEntity {
 
@@ -75,8 +77,13 @@ public class HostSecurityScan extends BaseEntity {
     @Column(name = "scheduled_task_id")
     private Long scheduledTaskId;
 
-    @Column(name = "occurrence_id")
-    private Long occurrenceId;
+    /** Stable ai_schedule_occurrence id (text) for scheduled scans; null for manual scans. */
+    @Column(name = "occurrence_id", length = 64)
+    private String occurrenceId;
+
+    /** Non-null only while this scheduled plan has a PENDING/RUNNING/WAITING scan. */
+    @Column(name = "active_schedule_key", length = 64)
+    private String activeScheduleKey;
 
     @Column(name = "report_state", length = 24)
     private String reportState;

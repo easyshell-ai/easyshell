@@ -121,6 +121,23 @@ class AiScheduledTaskControllerTest {
         assertThat(controller.create(body, auth(5L), request).getData().getCreatedBy()).isEqualTo(5L);
     }
 
+    @Test
+    void updateBumpsDefinitionVersionForStableOccurrenceKeys() {
+        AiScheduledTask task = task(1L);
+        task.setDefinitionVersion(3);
+        when(repository.findById(7L)).thenReturn(Optional.of(task));
+        when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+        AiScheduledTaskRequest body = new AiScheduledTaskRequest();
+        body.setName("updated");
+        body.setCronExpression("0 0 4 * * *");
+        body.setTargetType("agent");
+        body.setTargetIds("host-1");
+
+        controller.update(7L, body, auth(2L), request);
+
+        assertThat(task.getDefinitionVersion()).isEqualTo(4);
+    }
+
     @Test void rebindChangesExecutionAccountWithoutRewritingCreatorAndAuditsActualActor() {
         var task=task(1L);when(repository.findById(7L)).thenReturn(Optional.of(task));
         var result=controller.rebindExecutionAccount(7L,new AiScheduledTaskController.ExecutionAccountRequest(3L),auth(2L),request);

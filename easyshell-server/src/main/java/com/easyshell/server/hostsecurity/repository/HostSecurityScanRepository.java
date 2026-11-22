@@ -19,6 +19,14 @@ public interface HostSecurityScanRepository extends JpaRepository<HostSecuritySc
 
     Optional<HostSecurityScan> findByActiveSessionId(String activeSessionId);
 
+    boolean existsByScheduledTaskIdAndStatusIn(Long scheduledTaskId,
+                                               Collection<HostSecurityScanStatus> statuses);
+
+    Optional<HostSecurityScan> findFirstByScheduledTaskIdAndStatusInOrderByIdDesc(
+            Long scheduledTaskId, Collection<HostSecurityScanStatus> statuses);
+
+    Optional<HostSecurityScan> findTopByScheduledTaskIdOrderByIdDesc(Long scheduledTaskId);
+
     @Query("select s from HostSecurityScan s where (:status is null or s.status = :status)")
     Page<HostSecurityScan> search(@Param("status") HostSecurityScanStatus status, Pageable pageable);
 

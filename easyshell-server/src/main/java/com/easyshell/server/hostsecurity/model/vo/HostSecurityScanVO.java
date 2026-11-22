@@ -23,7 +23,7 @@ public record HostSecurityScanVO(
         long findingCount,
         long observationCount,
         Long scheduledTaskId,
-        Long occurrenceId,
+        String occurrenceId,
         String reportState,
         String notificationState,
         LocalDateTime createdAt,

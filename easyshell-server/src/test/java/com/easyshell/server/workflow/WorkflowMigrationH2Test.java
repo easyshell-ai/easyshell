@@ -201,11 +201,11 @@ class WorkflowMigrationH2Test {
     @DisplayName("flyway_schema_history 每个 version 可追溯 SQL 资源或 Java migration 类（F3-③）")
     void schemaHistory_versionsResolveToScriptFiles() throws Exception {
         assertThat(java.util.Arrays.stream(flyway.info().applied())
-                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(35);
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(36);
         assertThat(java.util.Arrays.stream(flyway.info().applied())
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
                 .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38", "1.2.39", "1.2.40", "1.2.41", "1.2.42", "1.2.43");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.53");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.54");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;
@@ -251,6 +251,14 @@ class WorkflowMigrationH2Test {
             if ("V1_2_26__chat_session_workspace.sql".equals(script.getFilename())) {
                 assertThat(stripComments(readScript(script)).replaceAll("\\s+", " ").trim())
                         .isEqualTo("ALTER TABLE ai_chat_session ADD COLUMN workspace_cluster_id BIGINT NULL; CREATE INDEX idx_chat_session_workspace ON ai_chat_session (workspace_cluster_id, updated_at);");
+                continue;
+            }
+            if ("V1_2_54__host_security_schedule.sql".equals(script.getFilename())) {
+                String reviewed = stripComments(readScript(script));
+                assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
+                        .as("V1_2_54 exact approved H-3 schedule columns, occurrence states and active-scan reservation")
+                        .isEqualTo("26f00d7dd1d9b7514016e821b5fba894a54330166800bca7ddf0ac6c00013fa0");
                 continue;
             }
             Map<String, String> reviewedAdditions = Map.of(

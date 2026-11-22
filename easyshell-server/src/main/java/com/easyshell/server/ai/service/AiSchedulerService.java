@@ -6,11 +6,7 @@ import com.easyshell.server.ai.repository.AiInspectReportRepository;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.dto.TaskCreateRequest;
-import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Task;
-import com.easyshell.server.repository.AgentRepository;
-import com.easyshell.server.repository.AgentTagRepository;
-import com.easyshell.server.repository.ClusterAgentRepository;
 import com.easyshell.server.service.AuditLogService;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
@@ -22,7 +18,6 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -31,14 +26,13 @@ public class AiSchedulerService {
 
     private final AiScheduledTaskRepository scheduledTaskRepository;
     private final AiInspectReportRepository reportRepository;
-    private final AgentRepository agentRepository;
-    private final ClusterAgentRepository clusterAgentRepository;
-    private final AgentTagRepository agentTagRepository;
     private final AuditLogService auditLogService;
     private final TaskScheduler taskScheduler;
     private final SensitiveDataFilter sensitiveDataFilter;
     private final ScheduledTaskNotifier scheduledTaskNotifier;
     private final InspectExecutionService inspectExecutionService;
+    private final ScheduledTargetResolver targetResolver;
+    private final AiSecurityScanScheduleService securitySchedules;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess users;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -110,6 +104,10 @@ public class AiSchedulerService {
             log.warn("Scheduled task {} disabled, skipping", scheduledTaskId);
             return;
         }
+        if (scheduledTask.isSecurityScan()) {
+            securitySchedules.execute(scheduledTask, manualRun, triggerActor);
+            return;
+        }
         String occurrenceId = null;
         if (occurrences != null) {
             occurrenceId = occurrences.claim(scheduledTaskId, scheduledTask.getTimeZone(), manualRun);
@@ -130,7 +128,7 @@ public class AiSchedulerService {
 
         AiInspectReport runningReport = null;
         try {
-        List<String> agentIds = resolveTargetAgents(scheduledTask);
+        List<String> agentIds = targetResolver.resolve(scheduledTask);
         if (agentIds.isEmpty()) {
             log.warn("No agents resolved for scheduled task [{}]", scheduledTask.getName());
             if (occurrenceId != null) occurrences.failed(occurrenceId, "No target hosts");
@@ -227,51 +225,6 @@ public class AiSchedulerService {
         auditLogService.log(actor,actorName(actor),"SCHEDULED_TASK_EXECUTE","ai_scheduled_task",
                 String.valueOf(scheduled.getId()),"executionAccount="+scheduled.executionActor()+", source="
                         +(manualRun ? "manual" : "scheduler")+", "+reason,manualRun ? null : "scheduler","failure");
-    }
-
-    private List<String> resolveTargetAgents(AiScheduledTask task) {
-        String[] ids = task.getTargetIds().split(",");
-
-        return switch (task.getTargetType()) {
-            case "agent" -> Arrays.stream(ids)
-                    .map(String::trim)
-                    .filter(id -> !id.isEmpty())
-                    .collect(Collectors.toList());
-
-            case "cluster" -> Arrays.stream(ids)
-                    .map(String::trim)
-                    .filter(id -> !id.isEmpty())
-                    .flatMap(id -> {
-                        try {
-                            return clusterAgentRepository.findByClusterId(Long.parseLong(id)).stream()
-                                    .map(ca -> ca.getAgentId())
-                                    .filter(agentId -> agentRepository.findById(agentId)
-                                            .map(a -> a.getStatus() == 1).orElse(false));
-                        } catch (NumberFormatException e) {
-                            return java.util.stream.Stream.empty();
-                        }
-                    })
-                    .distinct()
-                    .collect(Collectors.toList());
-
-            case "tag" -> Arrays.stream(ids)
-                    .map(String::trim)
-                    .filter(id -> !id.isEmpty())
-                    .flatMap(id -> {
-                        try {
-                            return agentTagRepository.findByTagId(Long.parseLong(id)).stream()
-                                    .map(at -> at.getAgentId());
-                        } catch (NumberFormatException e) {
-                            return java.util.stream.Stream.empty();
-                        }
-                    })
-                    .distinct()
-                    .filter(agentId -> agentRepository.findById(agentId)
-                            .map(a -> a.getStatus() == 1).orElse(false))
-                    .collect(Collectors.toList());
-
-            default -> List.of();
-        };
     }
 
     private String resolveScript(AiScheduledTask task) {

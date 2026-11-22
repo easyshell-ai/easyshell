@@ -84,6 +84,8 @@ public class AiScheduledTaskController {
         task.setNotifyChannels(request.getNotifyChannels());
         task.setNotifyAiPrompt(request.getNotifyAiPrompt());
         task.setTimeZone(normalizeZone(request.getTimeZone()));
+        task.setSecurityPolicyJson(request.getSecurityPolicyJson());
+        task.setDefinitionVersion(1);
         task.setCreatedBy(userId);
         Long executionActor=request.getExecutionUserId()!=null ? request.getExecutionUserId() : userId;
         users.requireActive(executionActor);
@@ -128,6 +130,13 @@ public class AiScheduledTaskController {
         task.setNotifyChannels(request.getNotifyChannels());
         task.setNotifyAiPrompt(request.getNotifyAiPrompt());
         task.setTimeZone(normalizeZone(request.getTimeZone()));
+        if (request.getSecurityPolicyJson() != null) {
+            task.setSecurityPolicyJson(request.getSecurityPolicyJson());
+        }
+        // Occurrence keys include the definition version, so an update must never reuse the
+        // previous plan-time key with a different objective, scope or target definition.
+        int nextDefinitionVersion = task.getDefinitionVersion() == null ? 2 : task.getDefinitionVersion() + 1;
+        task.setDefinitionVersion(nextDefinitionVersion);
         if (request.getEnabled() != null) {
             task.setEnabled(request.getEnabled());
         }
@@ -296,6 +305,8 @@ public class AiScheduledTaskController {
                 .notifyStrategy(task.getNotifyStrategy())
                 .notifyChannels(task.getNotifyChannels())
                 .notifyAiPrompt(task.getNotifyAiPrompt())
+                .securityPolicyJson(task.getSecurityPolicyJson())
+                .definitionVersion(task.getDefinitionVersion())
                 .updatedAt(task.getUpdatedAt())
                 .build();
     }

@@ -22,9 +22,9 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(25);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(26);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.23");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.24");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
@@ -72,6 +72,19 @@ class FinalChainMySqlTest {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
                     + "AND table_name='host_security_script_attempt' AND index_name='uk_hs_script_attempt_idempotency' "
                     + "AND non_unique=0")).isEqualTo(2);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='ai_scheduled_task' AND column_name IN "
+                    + "('security_policy_json','definition_version')")).isEqualTo(2);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='ai_schedule_occurrence' AND column_name IN "
+                    + "('scheduled_for','definition_version','definition_snapshot_json','target_snapshot_json',"
+                    + "'scan_id','run_id','skip_reason')")).isEqualTo(7);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_scan' AND column_name='occurrence_id' "
+                    + "AND data_type='varchar' AND character_maximum_length=64")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_scan' AND index_name='uk_hs_scan_active_schedule' "
+                    + "AND non_unique=0")).isGreaterThanOrEqualTo(1);
         }
     }
 
