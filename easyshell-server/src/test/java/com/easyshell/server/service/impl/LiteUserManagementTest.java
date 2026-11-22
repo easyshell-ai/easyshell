@@ -5,6 +5,7 @@ import com.easyshell.server.model.dto.PasswordResetRequest;
 import com.easyshell.server.model.dto.UserCreateRequest;
 import com.easyshell.server.model.dto.UserUpdateRequest;
 import com.easyshell.server.model.entity.User;
+import com.easyshell.server.model.vo.UserVO;
 import com.easyshell.server.repository.*;
 import com.easyshell.server.security.RefreshTokenStore;
 import com.easyshell.server.service.AuditLogService;
@@ -63,6 +64,49 @@ class LiteUserManagementTest {
         order.verify(users).save(target); order.verify(tokens).revokeAllForUser(1L);
         order.verify(audit).logSync(9L, "actor", "ACCOUNT_ADMIN_DELETE", "user", "1",
                 "actor=9, target=1, ip=unknown, result=success", null, "success");
+    }
+
+    @Test void legacyRoleInputIsRejectedWithoutMutation() {
+        UserCreateRequest create = new UserCreateRequest();
+        create.setUsername("new-user"); create.setPassword("synthetic-password"); create.setRole("super_admin");
+        BusinessException createFailure = assertThrows(BusinessException.class, () -> service.create(create));
+        assertEquals(400, createFailure.getCode());
+        assertEquals("role is not supported in the lite edition", createFailure.getMessage());
+
+        UserUpdateRequest update = new UserUpdateRequest(); update.setRole("admin");
+        BusinessException updateFailure = assertThrows(BusinessException.class, () -> service.update(1L, update));
+        assertEquals(400, updateFailure.getCode());
+
+        verify(users, never()).saveAndFlush(any());
+        verifyNoInteractions(generations, audit);
+    }
+
+    @Test void blankLegacyRoleIsIgnoredAndNewIdentityGetsGeneration() {
+        var saved = new java.util.concurrent.atomic.AtomicReference<User>();
+        when(users.saveAndFlush(any())).thenAnswer(call -> {
+            User user = call.getArgument(0); user.setId(3L); saved.set(user); return user;
+        });
+        UserCreateRequest request = new UserCreateRequest();
+        request.setUsername("new-user"); request.setPassword("synthetic-password"); request.setRole("   ");
+        UserVO created = service.create(request);
+        assertEquals("user", created.getRole());
+        assertEquals("viewer", saved.get().getRole());
+        verify(generations).initialize(3L);
+        verify(audit).logSync(9L, "actor", "ACCOUNT_ADMIN_CREATE", "user", "3",
+                "actor=9, target=3, ip=unknown, result=success", null, "success");
+    }
+
+    @Test void getCurrentUserAndListExposeSameRoleSemantics() {
+        User actor = new User(); actor.setId(9L); actor.setUsername("actor"); actor.setRole("super_admin"); actor.setStatus(1);
+        target.setRole("operator");
+        when(users.findAll()).thenReturn(List.of(target, actor));
+        when(access.requireActive(9L)).thenReturn(actor);
+        AuthServiceImpl auth = new AuthServiceImpl(users, passwords, mock(com.easyshell.server.security.JwtUtils.class),
+                tokens, generations, access, audit, mock(com.easyshell.server.service.LoginFailureAudit.class),
+                new com.easyshell.server.security.LoginThrottle(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+
+        assertEquals("user", auth.getCurrentUser(9L).getRole());
+        assertTrue(service.findAll().stream().allMatch(user -> "user".equals(user.getRole())));
     }
 
     @Test void directoryListsOnlyActiveAccountsWithoutAdministrationFields() {

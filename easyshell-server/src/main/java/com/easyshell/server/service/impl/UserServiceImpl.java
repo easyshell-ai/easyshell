@@ -70,6 +70,7 @@ public class UserServiceImpl implements UserService {
     @Transactional
     public UserVO create(UserCreateRequest request) {
         requireActor();
+        rejectLegacyRole(request.getRole());
         if (!setupState.lock()) throw new BusinessException(409, "请先完成系统初始化");
         userAccess.requireActive(requireActor());
         if (userRepository.existsByUsername(request.getUsername())) {
@@ -93,6 +94,7 @@ public class UserServiceImpl implements UserService {
     @Transactional
     public UserVO update(Long id, UserUpdateRequest request) {
         requireActor();
+        rejectLegacyRole(request.getRole());
         setupState.lock();
         userAccess.requireActive(requireActor());
         User user = userRepository.findByIdForUpdate(id)
@@ -166,6 +168,13 @@ public class UserServiceImpl implements UserService {
         return id;
     }
 
+    /** The lite edition has no settable roles; reject instead of silently ignoring input. */
+    private void rejectLegacyRole(String role) {
+        if (role != null && !role.isBlank()) {
+            throw new BusinessException(400, "role is not supported in the lite edition");
+        }
+    }
+
     private void audit(String action, Long target) {
         var auth = SecurityContextHolder.getContext().getAuthentication();
         Long actor = requireActor();
@@ -183,7 +192,7 @@ public class UserServiceImpl implements UserService {
                 .id(user.getId())
                 .username(user.getUsername())
                 .email(user.getEmail())
-                .role(user.getRole())
+                .role(UserVO.LITE_ROLE)
                 .status(user.getStatus())
                 .lastLoginAt(user.getLastLoginAt())
                 .createdAt(user.getCreatedAt())

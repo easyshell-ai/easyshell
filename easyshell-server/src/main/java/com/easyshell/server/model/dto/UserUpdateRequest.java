@@ -11,7 +11,7 @@ public class UserUpdateRequest {
     @Size(max = 128, message = "邮箱长度不超过128个字符")
     private String email;
 
-    /** Compatibility input only; ignored by the lite edition. */
+    /** Legacy input only; non-blank values are rejected by the lite edition. */
     private String role;
 
     @Min(0) @Max(1)
