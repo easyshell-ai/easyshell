@@ -30,6 +30,22 @@ export type SecurityObservationSource = 'AI' | 'VERIFY' | 'USER' | 'SYSTEM';
 
 export type SecurityScanType = 'MANUAL' | 'SCHEDULED';
 
+/** Render lifecycle of one immutable PDF report version. */
+export type SecurityReportStatus = 'PENDING' | 'RENDERING' | 'READY' | 'FAILED' | 'UNKNOWN';
+
+export interface SecurityReport {
+  id: number;
+  scanId: number;
+  reportVersion: number;
+  status: SecurityReportStatus;
+  snapshotSha256: string | null;
+  pdfSha256: string | null;
+  sizeBytes: number | null;
+  createdAt: string | null;
+  generatedAt: string | null;
+  lastError: string | null;
+}
+
 /** User-driven end of a scan; the server rejects every other terminal value. */
 export type SecurityScanFinishStatus = 'COMPLETED' | 'CANCELLED';
 
@@ -390,6 +406,57 @@ export function finishSecurityScan(
   status: SecurityScanFinishStatus,
 ): Promise<ApiResponse<SecurityScan>> {
   return request.post(`/v1/security/scans/${id}/finish`, { status });
+}
+
+/** All immutable report versions for one scan, oldest and newest alike. */
+export function getSecurityScanReports(
+  scanId: number,
+): Promise<ApiResponse<SecurityReport[]>> {
+  return request.get(`/v1/security/scans/${scanId}/reports`);
+}
+
+/**
+ * Requests one new report version. Rendering is asynchronous; a retry after a
+ * failure creates a new version and never overwrites an already downloaded PDF.
+ */
+export function createSecurityScanReport(
+  scanId: number,
+): Promise<ApiResponse<SecurityReport>> {
+  return request.post(`/v1/security/scans/${scanId}/reports`);
+}
+
+export function getSecurityReport(id: number): Promise<ApiResponse<SecurityReport>> {
+  return request.get(`/v1/security/reports/${id}`);
+}
+
+async function blobErrorMessage(error: unknown): Promise<string | null> {
+  const data = (error as { response?: { data?: unknown } })?.response?.data;
+  if (!(data instanceof Blob)) return null;
+  try {
+    const body = JSON.parse(await data.text()) as { message?: unknown };
+    return typeof body.message === 'string' && body.message.trim() ? body.message : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Downloads the exact PDF bytes of a READY report through the authenticated request
+ * instance. Tokens stay in the Authorization header and never enter the URL.
+ */
+export async function downloadSecurityReport(id: number): Promise<Blob> {
+  try {
+    const blob = await request.get(`/v1/security/reports/${id}/download`, {
+      responseType: 'blob',
+    });
+    if (!(blob instanceof Blob)) throw new Error('Security report download returned no PDF');
+    return blob;
+  } catch (error) {
+    // A 4xx with an envelope can arrive as a Blob because responseType is blob.
+    const message = await blobErrorMessage(error);
+    if (message) throw new Error(message, { cause: error });
+    throw error;
+  }
 }
 
 export function getSecurityScriptVersions(

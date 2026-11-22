@@ -1,10 +1,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { InternalAxiosRequestConfig } from 'axios';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import SecurityPage from './SecurityPage';
 import ScanLaunchDialog from './ScanLaunchDialog';
+import request, { clearSession, setToken } from '../../api/request';
 import {
   createSecurityScan,
+  createSecurityScanReport,
   createSecurityScriptVersion,
   disposeSecurityFinding,
   executeSecurityScriptVersion,
@@ -14,6 +17,7 @@ import {
   getSecurityFindings,
   getSecurityOverview,
   getSecurityScan,
+  getSecurityScanReports,
   getSecurityScans,
   getSecurityScriptAttempt,
   getSecurityScriptAttempts,
@@ -24,6 +28,7 @@ import {
   type SecurityFindingSummary,
   type SecurityObservation,
   type SecurityOverview,
+  type SecurityReport,
   type SecurityScan,
   type SecurityScanPage,
   type SecurityScanSummary,
@@ -50,6 +55,9 @@ vi.mock('../../api/security', async (importOriginal) => {
     getSecurityScan: vi.fn(),
     getSecurityScans: vi.fn(),
     finishSecurityScan: vi.fn(),
+    getSecurityScanReports: vi.fn(),
+    createSecurityScanReport: vi.fn(),
+    getSecurityReport: vi.fn(),
     createSecurityScriptVersion: vi.fn(),
     fetchSecurityScriptContent: vi.fn(),
     getSecurityScriptVersions: vi.fn(),
@@ -288,6 +296,31 @@ const scanDetail: SecurityScan = {
     { agentId: 'h2', generation: 5, state: 'FAILED', lastTaskId: 'task-2', lastSeenAt: '2026-11-22T01:04:00' },
   ],
 };
+
+const reportPdfHash = 'b'.repeat(64);
+const reportSnapshotHash = 'c'.repeat(64);
+const olderReportPdfHash = 'd'.repeat(64);
+const olderReportSnapshotHash = 'e'.repeat(64);
+
+function report(overrides: Partial<SecurityReport> = {}): SecurityReport {
+  return {
+    id: 1,
+    scanId: 42,
+    reportVersion: 1,
+    status: 'READY',
+    snapshotSha256: reportSnapshotHash,
+    pdfSha256: reportPdfHash,
+    sizeBytes: 2048,
+    createdAt: '2026-11-22T05:00:00',
+    generatedAt: '2026-11-22T05:01:00',
+    lastError: null,
+    ...overrides,
+  };
+}
+
+const originalRequestAdapter = request.defaults.adapter;
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
 
 const securityPolicyJson = JSON.stringify({
   objective: 'Check SSH exposure',
@@ -567,6 +600,20 @@ beforeEach(() => {
   vi.mocked(finishSecurityScan).mockResolvedValue(response({ ...scan, status: 'COMPLETED' }));
   vi.mocked(getSecurityScans).mockResolvedValue(response(scanPage));
   vi.mocked(getSecurityScan).mockResolvedValue(response(scanDetail));
+  vi.mocked(getSecurityScanReports).mockResolvedValue(response<SecurityReport[]>([]));
+  vi.mocked(createSecurityScanReport).mockResolvedValue(
+    response(
+      report({
+        id: 2,
+        reportVersion: 2,
+        status: 'PENDING',
+        pdfSha256: null,
+        sizeBytes: null,
+        generatedAt: null,
+        lastError: null,
+      }),
+    ),
+  );
   vi.mocked(getScheduledTasks).mockResolvedValue(
     response([securitySchedule, securityScheduleWaiting, legacySchedule]),
   );
@@ -581,6 +628,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  request.defaults.adapter = originalRequestAdapter;
+  URL.createObjectURL = originalCreateObjectURL;
+  URL.revokeObjectURL = originalRevokeObjectURL;
+  clearSession();
+  vi.restoreAllMocks();
   vi.resetAllMocks();
 });
 
@@ -877,6 +929,259 @@ describe('security risk dashboard', () => {
     expect(screen.getByText('security.detail.addedToChat')).toBeTruthy();
     expect(createSecurityScan).not.toHaveBeenCalled();
     expect(getChatSessions).not.toHaveBeenCalled();
+  });
+});
+
+describe('security scan reports', () => {
+  async function openScanReports() {
+    mountPage();
+    await screen.findByText('Exposed SSH root login');
+    fireEvent.click(screen.getByText('security.tabs.scans'));
+    fireEvent.click(await screen.findByText('#42'));
+    await screen.findByTestId('security-scan-reports');
+    await waitFor(() => expect(getSecurityScanReports).toHaveBeenCalledWith(42));
+  }
+
+  it('shows the empty state and sends exactly one generation request on double click', async () => {
+    let resolveCreate: (value: ApiResponse<SecurityReport>) => void = () => undefined;
+    vi.mocked(createSecurityScanReport).mockImplementation(
+      () =>
+        new Promise<ApiResponse<SecurityReport>>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+
+    await openScanReports();
+    expect(await screen.findByTestId('security-reports-empty')).toBeTruthy();
+    expect(screen.getByText('security.reports.empty')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
+
+    const generate = screen.getByTestId('security-report-generate');
+    fireEvent.click(generate);
+    fireEvent.click(generate);
+    expect(createSecurityScanReport).toHaveBeenCalledTimes(1);
+    expect(createSecurityScanReport).toHaveBeenCalledWith(42);
+
+    await act(async () => {
+      resolveCreate(
+        response(
+          report({
+            id: 2,
+            reportVersion: 2,
+            status: 'PENDING',
+            pdfSha256: null,
+            snapshotSha256: null,
+            sizeBytes: null,
+            generatedAt: null,
+          }),
+        ),
+      );
+    });
+
+    expect(await screen.findByText('security.reports.status.PENDING')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
+    const detail = screen.getByTestId('security-scan-detail');
+    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    expect(getSecurityScan).toHaveBeenCalledTimes(1);
+    expect(createSecurityScan).not.toHaveBeenCalled();
+  });
+
+  it('keeps old report hashes distinct and adds a supplementary version', async () => {
+    vi.mocked(getSecurityScanReports).mockResolvedValue(
+      response([
+        report({
+          id: 1,
+          reportVersion: 1,
+          pdfSha256: olderReportPdfHash,
+          snapshotSha256: olderReportSnapshotHash,
+          generatedAt: '2026-11-22T04:00:00',
+        }),
+        report({ id: 2, reportVersion: 2 }),
+      ]),
+    );
+    vi.mocked(createSecurityScanReport).mockResolvedValue(
+      response(
+        report({
+          id: 3,
+          reportVersion: 3,
+          status: 'PENDING',
+          pdfSha256: null,
+          snapshotSha256: null,
+          sizeBytes: null,
+          generatedAt: null,
+        }),
+      ),
+    );
+
+    await openScanReports();
+
+    expect(
+      await screen.findByText('security.reports.versionLabel {"version":2}'),
+    ).toBeTruthy();
+    expect(screen.getByText('security.reports.versionLabel {"version":1}')).toBeTruthy();
+    expect(screen.getByText('security.reports.latest')).toBeTruthy();
+    expect(screen.getByText('security.reports.historical')).toBeTruthy();
+    expect(screen.getByText(reportPdfHash)).toBeTruthy();
+    expect(screen.getByText(olderReportPdfHash)).toBeTruthy();
+    expect(screen.getByText(reportSnapshotHash)).toBeTruthy();
+    expect(screen.getByText(olderReportSnapshotHash)).toBeTruthy();
+    expect(screen.getAllByText('2 KB').length).toBe(2);
+    expect(screen.getAllByRole('button', { name: /security\.reports\.download/ }).length).toBe(2);
+    expect(screen.getByTestId('security-report-generate').textContent).toContain(
+      'security.reports.generateSupplement',
+    );
+
+    fireEvent.click(screen.getByTestId('security-report-generate'));
+
+    await waitFor(() => expect(createSecurityScanReport).toHaveBeenCalledWith(42));
+    expect(
+      await screen.findByText('security.reports.versionLabel {"version":3}'),
+    ).toBeTruthy();
+    expect(screen.getByText('security.reports.status.PENDING')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /security\.reports\.download/ }).length).toBe(2);
+    const detail = screen.getByTestId('security-scan-detail');
+    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    expect(getSecurityScan).toHaveBeenCalledTimes(1);
+    expect(createSecurityScan).not.toHaveBeenCalled();
+  });
+
+  it('downloads a READY PDF with Authorization and releases the object URL', async () => {
+    vi.mocked(getSecurityScanReports).mockResolvedValue(
+      response([report({ id: 9, reportVersion: 3 })]),
+    );
+    setToken('report-access-token');
+
+    const pdfBlob = new Blob(['%PDF-1.4 test'], { type: 'application/pdf' });
+    let captured: InternalAxiosRequestConfig | undefined;
+    request.defaults.adapter = (config: InternalAxiosRequestConfig) => {
+      captured = config;
+      return Promise.resolve({
+        data: pdfBlob,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      });
+    };
+    const createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      void blob;
+      return 'blob:security-report-9';
+    });
+    const revokeObjectURL = vi.fn();
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+    let downloadedName = '';
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloadedName = this.download;
+    });
+
+    await openScanReports();
+    fireEvent.click(await screen.findByRole('button', { name: /security\.reports\.download/ }));
+
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:security-report-9'));
+    expect(createObjectURL).toHaveBeenCalledWith(pdfBlob);
+    expect(downloadedName).toBe('security-report-42-v3.pdf');
+    expect(captured?.url).toBe('/v1/security/reports/9/download');
+    expect(captured?.responseType).toBe('blob');
+    expect(captured?.headers.Authorization).toBe('Bearer report-access-token');
+    expect(captured?.url).not.toContain('token');
+  });
+
+  it('shows FAILED reasons and UNKNOWN honestly, without download or scan mutation', async () => {
+    vi.mocked(getSecurityScanReports).mockResolvedValue(
+      response([
+        report({
+          id: 2,
+          reportVersion: 2,
+          status: 'FAILED',
+          pdfSha256: null,
+          snapshotSha256: null,
+          sizeBytes: null,
+          generatedAt: null,
+          lastError: 'RENDERER_FAILED: CJK font missing',
+        }),
+        report({
+          id: 3,
+          reportVersion: 3,
+          status: 'UNKNOWN',
+          pdfSha256: null,
+          snapshotSha256: null,
+          sizeBytes: null,
+          generatedAt: null,
+        }),
+      ]),
+    );
+
+    await openScanReports();
+
+    expect(await screen.findByText('RENDERER_FAILED: CJK font missing')).toBeTruthy();
+    expect(screen.getByText('security.reports.status.FAILED')).toBeTruthy();
+    expect(screen.getByText('security.reports.status.UNKNOWN')).toBeTruthy();
+    expect(screen.queryByText('security.reports.status.READY')).toBeNull();
+    expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'security.reports.retry' })).toBeTruthy();
+    const detail = screen.getByTestId('security-scan-detail');
+    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    expect(getSecurityScan).toHaveBeenCalledTimes(1);
+    expect(createSecurityScan).not.toHaveBeenCalled();
+    expect(finishSecurityScan).not.toHaveBeenCalled();
+  });
+
+  it('surfaces backend generation errors, offers retry and never changes the scan status', async () => {
+    vi.mocked(createSecurityScanReport).mockResolvedValueOnce({
+      code: 403,
+      message: 'REPORT_ACCESS_DENIED',
+      data: null,
+    } as never);
+
+    await openScanReports();
+    fireEvent.click(screen.getByTestId('security-report-generate'));
+
+    expect(await screen.findByText('REPORT_ACCESS_DENIED')).toBeTruthy();
+    expect(screen.getByTestId('security-report-generate').textContent).toContain(
+      'security.reports.retry',
+    );
+    const detail = screen.getByTestId('security-scan-detail');
+    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
+    expect(getSecurityScan).toHaveBeenCalledTimes(1);
+    expect(createSecurityScan).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('security-report-generate'));
+    await waitFor(() => expect(createSecurityScanReport).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('security.reports.status.PENDING')).toBeTruthy();
+    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+  });
+
+  it('optionally shows real latest-report status and version in the scan list', async () => {
+    vi.mocked(getSecurityScanReports).mockImplementation(async (scanId: number) =>
+      response(scanId === 42 ? [report({ id: 9, reportVersion: 3 })] : []),
+    );
+
+    mountPage();
+    await screen.findByText('Exposed SSH root login');
+    fireEvent.click(screen.getByText('security.tabs.scans'));
+    fireEvent.click(
+      await screen.findByRole('button', { name: /security\.scans\.showReportStatus/ }),
+    );
+
+    await waitFor(() => expect(getSecurityScanReports).toHaveBeenCalledWith(42));
+    expect(getSecurityScanReports).toHaveBeenCalledWith(41);
+
+    const withReport = (await screen.findByText('#42')).closest('tr');
+    expect(withReport).not.toBeNull();
+    expect(within(withReport as HTMLElement).getByText('v3')).toBeTruthy();
+    expect(
+      within(withReport as HTMLElement).getByText('security.reports.status.READY'),
+    ).toBeTruthy();
+
+    const withoutReport = screen.getByText('#41').closest('tr');
+    expect(withoutReport).not.toBeNull();
+    expect(within(withoutReport as HTMLElement).getByText('security.scans.never')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /security\.scans\.hideReportStatus/ })).toBeTruthy();
   });
 });
 

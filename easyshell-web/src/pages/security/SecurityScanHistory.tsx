@@ -13,16 +13,18 @@ import {
   theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { ReloadOutlined } from '@ant-design/icons';
+import { FilePdfOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import {
   getSecurityFindings,
   getSecurityScan,
+  getSecurityScanReports,
   getSecurityScans,
   securityRequestError,
   type SecurityDisposition,
   type SecurityFindingSummary,
+  type SecurityReport,
   type SecurityScan,
   type SecurityScanStatus,
   type SecurityScanSummary,
@@ -31,6 +33,8 @@ import {
   type SecurityScanType,
   type SecuritySeverity,
 } from '../../api/security';
+import SecurityScanReports from './SecurityScanReports';
+import { securityReportStatusColor } from './securityReportStatus';
 
 const SCAN_STATUSES: SecurityScanStatus[] = [
   'PENDING',
@@ -373,6 +377,8 @@ function SecurityScanDetailDrawer({
               </Descriptions.Item>
             </Descriptions>
 
+            <SecurityScanReports scanId={scan.id} />
+
             <section>
               <Typography.Title level={5} style={{ marginTop: 0 }}>
                 {t('security.scans.targets')}
@@ -465,7 +471,11 @@ export default function SecurityScanHistory({
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
   const [selectedScanId, setSelectedScanId] = useState<number | null>(null);
+  const [showReportStatus, setShowReportStatus] = useState(false);
+  const [reportSummaries, setReportSummaries] = useState<Record<number, SecurityReport | null>>({});
+  const [reportSummariesLoading, setReportSummariesLoading] = useState(false);
   const requestRef = useRef(0);
+  const reportSummariesRef = useRef(0);
 
   const loadScans = useCallback(() => {
     const request = ++requestRef.current;
@@ -497,6 +507,51 @@ export default function SecurityScanHistory({
       ++scansRef.current;
     };
   }, [loadScans, refreshToken]);
+
+  const loadReportSummaries = useCallback(async () => {
+    if (items.length === 0) {
+      setReportSummaries({});
+      return;
+    }
+    const request = ++reportSummariesRef.current;
+    setReportSummariesLoading(true);
+    try {
+      const entries = await Promise.all(
+        items.map(async (scan) => {
+          try {
+            const response = await getSecurityScanReports(scan.id);
+            const values = response.code === 200 ? (response.data ?? []) : [];
+            const latest = values.reduce<SecurityReport | null>(
+              (current, candidate) =>
+                current == null
+                || candidate.reportVersion > current.reportVersion
+                || (candidate.reportVersion === current.reportVersion && candidate.id > current.id)
+                  ? candidate
+                  : current,
+              null,
+            );
+            return [scan.id, latest] as const;
+          } catch {
+            // A single unreadable report list never hides the other rows' real state.
+            return [scan.id, null] as const;
+          }
+        }),
+      );
+      if (request !== reportSummariesRef.current) return;
+      setReportSummaries(Object.fromEntries(entries));
+    } finally {
+      if (request === reportSummariesRef.current) setReportSummariesLoading(false);
+    }
+  }, [items]);
+
+  useEffect(() => {
+    if (!showReportStatus) return;
+    const reportsRef = reportSummariesRef;
+    void loadReportSummaries();
+    return () => {
+      ++reportsRef.current;
+    };
+  }, [showReportStatus, loadReportSummaries]);
 
   useEffect(() => {
     if (requestedScanId == null) return;
@@ -551,6 +606,29 @@ export default function SecurityScanHistory({
         <Tag color={scanTypeColor[value]}>{t(`security.scanType.${value}`)}</Tag>
       ),
     },
+    ...(showReportStatus
+      ? [
+          {
+            title: t('security.scans.latestReport'),
+            key: 'latestReport',
+            width: 160,
+            render: (_: unknown, record: SecurityScanSummary) => {
+              const latest = reportSummaries[record.id];
+              if (!latest) {
+                return reportSummariesLoading ? <Spin size="small" /> : t('security.scans.never');
+              }
+              return (
+                <Space size={4} wrap>
+                  <Tag color={securityReportStatusColor[latest.status] ?? 'default'}>
+                    {t(`security.reports.status.${latest.status}`)}
+                  </Tag>
+                  <Typography.Text>v{latest.reportVersion}</Typography.Text>
+                </Space>
+              );
+            },
+          },
+        ]
+      : []),
     {
       title: t('security.scans.createdAt'),
       dataIndex: 'createdAt',
@@ -612,6 +690,16 @@ export default function SecurityScanHistory({
           />
           <Button icon={<ReloadOutlined />} onClick={loadScans} loading={loading}>
             {t('security.scans.refresh')}
+          </Button>
+          <Button
+            icon={<FilePdfOutlined />}
+            onClick={() => setShowReportStatus((value) => !value)}
+            loading={showReportStatus && reportSummariesLoading}
+            type={showReportStatus ? 'default' : 'dashed'}
+          >
+            {showReportStatus
+              ? t('security.scans.hideReportStatus')
+              : t('security.scans.showReportStatus')}
           </Button>
         </Space>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
