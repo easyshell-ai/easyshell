@@ -22,6 +22,7 @@ public final class OrchestrationRun {
     private boolean sealed;
     private boolean failed;
     private boolean waitingInput;
+    private boolean stoppedByUser;
     private boolean quiescent;
     private String response = "";
     private long modelTimeMs;
@@ -85,6 +86,9 @@ public final class OrchestrationRun {
     public synchronized void fail() { failed = true; }
     public synchronized boolean isWaitingInput() { return waitingInput; }
     public synchronized void markWaitingInput() { waitingInput = true; }
+    public synchronized boolean isStoppedByUser() { return stoppedByUser; }
+    /** Explicit chat stop only; parent cancellation is an internal interruption. */
+    public synchronized void markStoppedByUser() { stoppedByUser = true; }
     public CompletableFuture<Void> quiescence() { return quiescence; }
     public synchronized String response() { return response; }
     public synchronized void response(String value) { if (!cancelled) response = value == null ? "" : value; }

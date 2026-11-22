@@ -51,6 +51,8 @@ public class AgentEvent {
         PLATFORM_OPERATION_CONFIRMATION,
         /** The run stopped to wait for a durable user answer and will resume in a new run. */
         AWAITING_INPUT,
+        /** A durable steer was written to history and acknowledged by the model this turn. */
+        STEER_APPLIED,
         /** Complete response */
         DONE,
         /** Error occurred */
@@ -125,6 +127,9 @@ public class AgentEvent {
     /** Server-generated identifier for the pending plan confirmation. */
     private String planId;
 
+    /** Chat message id for STEER_APPLIED; frontends deduplicate timeline inserts by it. */
+    private Long messageId;
+
     /** Suspension facts: QUESTION, RISK_CONFIRMATION, REPEATED_CALL or PLAN_CONFIRMATION. */
     private String waitKind;
     private String waitRef;
@@ -197,6 +202,11 @@ public class AgentEvent {
     public static AgentEvent awaitingInput(String waitKind, String waitRef, String callId) {
         return AgentEvent.builder().type(Type.AWAITING_INPUT).waitKind(waitKind).waitRef(waitRef)
                 .callId(callId).content("Waiting for user input").build();
+    }
+
+    public static AgentEvent steerApplied(Long messageId, String originalText) {
+        return AgentEvent.builder().type(Type.STEER_APPLIED).messageId(messageId)
+                .content(originalText).build();
     }
 
     public static AgentEvent done(String sessionId) {

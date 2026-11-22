@@ -45,11 +45,15 @@ public class AiChatQueueController {
         return R.ok();
     }
 
+    /** @deprecated clients use {@code /send-now}; retained for a rolling deploy. */
+    @Deprecated
     @PostMapping("/{id}/take")
     public R<AiChatRequest> take(@PathVariable long id, Authentication auth) {
         return R.ok(queue.take(id, userId(auth)));
     }
 
+    /** @deprecated clients use {@code /send-now}; retained for a rolling deploy. */
+    @Deprecated
     @PostMapping("/{id}/dispatch")
     public R<Void> dispatch(@PathVariable long id, Authentication auth) {
         queue.dispatchNow(id, userId(auth));
@@ -57,15 +61,15 @@ public class AiChatQueueController {
     }
 
     /**
-     * MD-1 send-now: one request, no client-side steer/complete. 202 means the row
-     * stays queued until the current answer ends; 409 means nothing was changed.
+     * One server-side send-now request. 200 means a steer was accepted or a run was
+     * started; 202 means the row stays queued until the current answer ends.
      */
     @PostMapping("/{id}/send-now")
     public ResponseEntity<R<AiChatQueueSendNowResult>> sendNow(@PathVariable long id, Authentication auth) {
         AiChatQueueSendNowResult result = queue.sendNow(id, userId(auth));
         int status = switch (result.action()) {
-            case AiChatQueueSendNowResult.DISPATCHED -> 200;
-            case AiChatQueueSendNowResult.QUEUED_AFTER_RUN -> 202;
+            case AiChatQueueSendNowResult.STEER, AiChatQueueSendNowResult.DISPATCHED -> 200;
+            case AiChatQueueSendNowResult.QUEUED, AiChatQueueSendNowResult.QUEUED_AFTER_RUN -> 202;
             default -> 409;
         };
         String message = result.reason() == null ? "success" : result.reason();
@@ -74,12 +78,16 @@ public class AiChatQueueController {
         return ResponseEntity.status(status).body(body);
     }
 
+    /** @deprecated clients use {@code /send-now}; retained for a rolling deploy. */
+    @Deprecated
     @PostMapping("/{id}/complete")
     public R<Void> complete(@PathVariable long id, Authentication auth) {
         queue.complete(id, userId(auth));
         return R.ok();
     }
 
+    /** @deprecated clients use {@code /send-now}; retained for a rolling deploy. */
+    @Deprecated
     @PostMapping("/{id}/release")
     public R<Void> release(@PathVariable long id, Authentication auth) {
         queue.release(id, userId(auth));

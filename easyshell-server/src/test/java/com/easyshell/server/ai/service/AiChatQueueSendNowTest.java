@@ -2,6 +2,7 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,49 +23,82 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/** MD-1: one server-side send-now request, with no queue→steer conversion. */
+/** MD-4 send-now: one server-side call with the full action matrix. */
 @ExtendWith(MockitoExtension.class)
-@DisplayName("AiChatQueueService send-now (MD-1)")
+@DisplayName("AiChatQueueService send-now (MD-3/MD-4)")
 class AiChatQueueSendNowTest {
     @Mock private AiChatQueueRepository queue;
     @Mock private AiChatSessionRepository sessions;
     @Mock private LiteUserAccess users;
     @Mock private AiChatSubmissionService submissions;
+    @Mock private AiChatRuns runs;
 
     private final ObjectMapper json = new ObjectMapper();
+    private SessionDeliveryGate gate;
     private AiChatQueueService service;
 
     @BeforeEach
     void setUp() {
-        service = new AiChatQueueService(queue, sessions, users, json, submissions);
+        gate = new SessionDeliveryGate(runs, queue, sessions);
+        service = new AiChatQueueService(queue, sessions, users, json, submissions, gate);
+        lenient().when(sessions.findByIdForUpdate("chat")).thenReturn(Optional.of(session()));
     }
 
     @Test
-    void runningSessionKeepsTheRowPendingAndNeverSteersOrCompletesIt() {
-        when(queue.find(12L, 9L)).thenReturn(Optional.of(row(12L, "chat", "PENDING", false)));
+    void openRunPromotesTheQueueRowToSteer() {
+        when(queue.find(12L, 9L)).thenReturn(Optional.of(row(12L, "PENDING", false)));
         when(queue.hasUnfinishedRun("chat")).thenReturn(true);
+        when(runs.acceptsSteer("chat")).thenReturn(true);
+        when(queue.promoteToSteer(12L, 9L)).thenReturn(1);
 
         var result = service.sendNow(12L, 9L);
 
-        assertThat(result.action()).isEqualTo("QUEUED_AFTER_RUN");
-        assertThat(result.delivery()).isEqualTo("queue");
+        assertThat(result.action()).isEqualTo("STEER");
+        assertThat(result.delivery()).isEqualTo("steer");
         assertThat(result.id()).isEqualTo(12L);
-        assertThat(result.reason()).contains("当前回答结束后发送");
-        verify(queue, never()).claimQueue(anyLong());
+        verify(queue).promoteToSteer(12L, 9L);
         verify(queue, never()).complete(anyLong());
-        verify(queue, never()).delete(anyLong(), anyLong());
-        verify(queue, never()).dispatchNow(anyLong(), anyLong());
         verifyNoInteractions(submissions);
     }
 
     @Test
+    void attachmentRowStaysQueuedWhileRunningEvenWhenTheRunIsOpen() {
+        var row = row(17L, "PENDING", true);
+        when(queue.find(17L, 9L)).thenReturn(Optional.of(row));
+        when(queue.hasUnfinishedRun("chat")).thenReturn(true);
+        when(runs.acceptsSteer("chat")).thenReturn(true);
+
+        var result = service.sendNow(17L, 9L);
+
+        assertThat(result.action()).isEqualTo("QUEUED_AFTER_RUN");
+        assertThat(result.delivery()).isEqualTo("queue");
+        assertThat(row.requestJson()).contains("attachment-1");
+        verify(queue, never()).promoteToSteer(anyLong(), anyLong());
+        verify(queue, never()).claimQueue(anyLong());
+        verifyNoInteractions(submissions);
+    }
+
+    @Test
+    void closingRunKeepsTheRowQueued() {
+        when(queue.find(18L, 9L)).thenReturn(Optional.of(row(18L, "PENDING", false)));
+        when(queue.hasUnfinishedRun("chat")).thenReturn(true);
+        when(runs.acceptsSteer("chat")).thenReturn(false);
+
+        var result = service.sendNow(18L, 9L);
+
+        assertThat(result.action()).isEqualTo("QUEUED_AFTER_RUN");
+        verify(queue, never()).promoteToSteer(anyLong(), anyLong());
+    }
+
+    @Test
     void waitingAnswerClaimsQueueOnlyAndDispatchesSynchronously() {
-        var row = row(13L, "chat", "PENDING", false);
+        var row = row(13L, "PENDING", false);
         when(queue.find(13L, 9L)).thenReturn(Optional.of(row));
         when(queue.hasUnfinishedRun("chat")).thenReturn(false);
         when(queue.hasActiveContinuation("chat")).thenReturn(true);
@@ -80,14 +114,14 @@ class AiChatQueueSendNowTest {
         verify(queue).claimQueue(13L);
         verify(queue).complete(13L);
         verify(queue, never()).dispatchNow(anyLong(), anyLong());
-        verify(queue, never()).delete(anyLong(), anyLong());
+        verify(queue, never()).promoteToSteer(anyLong(), anyLong());
     }
 
     @Test
     void waitingAnswerSubmissionFailureReportsThatTheQuestionMayBeCancelled() {
-        var pending = row(18L, "chat", "PENDING", false);
-        var failed = row(18L, "chat", "FAILED", false);
-        when(queue.find(18L, 9L)).thenReturn(Optional.of(pending), Optional.of(failed));
+        var pending = row(18L, "PENDING", false);
+        var failed = row(18L, "FAILED", false);
+        when(queue.find(18L, 9L)).thenReturn(Optional.of(pending), Optional.of(pending), Optional.of(failed));
         when(queue.hasUnfinishedRun("chat")).thenReturn(false);
         when(queue.hasActiveContinuation("chat")).thenReturn(true);
         when(queue.claimQueue(18L)).thenReturn(true);
@@ -103,13 +137,12 @@ class AiChatQueueSendNowTest {
         verify(queue).claimQueue(18L);
         verify(queue).fail(eq(18L), contains("provider unavailable"));
         verify(queue, never()).complete(anyLong());
-        verify(queue, never()).delete(anyLong(), anyLong());
     }
 
     @Test
     void waitingAnswerRetryableFailureReportsTheReleasedRowAndCancelledQuestionRisk() {
-        var pending = row(19L, "chat", "PENDING", false);
-        when(queue.find(19L, 9L)).thenReturn(Optional.of(pending), Optional.of(pending));
+        var pending = row(19L, "PENDING", false);
+        when(queue.find(19L, 9L)).thenReturn(Optional.of(pending), Optional.of(pending), Optional.of(pending));
         when(queue.hasUnfinishedRun("chat")).thenReturn(false);
         when(queue.hasActiveContinuation("chat")).thenReturn(true);
         when(queue.claimQueue(19L)).thenReturn(true);
@@ -125,12 +158,11 @@ class AiChatQueueSendNowTest {
         verify(queue).claimQueue(19L);
         verify(queue).release(eq(19L), any(Instant.class), contains("session busy"));
         verify(queue, never()).complete(anyLong());
-        verify(queue, never()).delete(anyLong(), anyLong());
     }
 
     @Test
-    void idleSessionPromotesTheRowForTheServerDispatcher() {
-        when(queue.find(14L, 9L)).thenReturn(Optional.of(row(14L, "chat", "PENDING", false)));
+    void idleSessionPromotesTheRowAndWakesTheDispatcher() {
+        when(queue.find(14L, 9L)).thenReturn(Optional.of(row(14L, "PENDING", false)));
         when(queue.hasUnfinishedRun("chat")).thenReturn(false);
         when(queue.hasActiveContinuation("chat")).thenReturn(false);
         when(queue.dispatchNow(14L, 9L)).thenReturn(1);
@@ -145,8 +177,22 @@ class AiChatQueueSendNowTest {
     }
 
     @Test
+    void steerRowsAreRejectedWithAlreadySteer() {
+        when(queue.find(15L, 9L)).thenReturn(Optional.of(row(15L, "PENDING", false, "steer")));
+
+        var result = service.sendNow(15L, 9L);
+
+        assertThat(result.action()).isEqualTo("REJECTED");
+        assertThat(result.delivery()).isEqualTo("steer");
+        assertThat(result.reason()).contains("ALREADY_STEER");
+        verify(queue, never()).promoteToSteer(anyLong(), anyLong());
+        verify(queue, never()).claimQueue(anyLong());
+        verifyNoInteractions(submissions);
+    }
+
+    @Test
     void nonPendingRowsAreRejectedWithoutDeletingThem() {
-        when(queue.find(15L, 9L)).thenReturn(Optional.of(row(15L, "chat", "SENDING", false)));
+        when(queue.find(15L, 9L)).thenReturn(Optional.of(row(15L, "SENDING", false)));
 
         var result = service.sendNow(15L, 9L);
 
@@ -169,30 +215,28 @@ class AiChatQueueSendNowTest {
         verify(queue, never()).delete(anyLong(), anyLong());
     }
 
-    @Test
-    void busyAttachmentRowKeepsItsAttachmentPayload() {
-        var row = row(17L, "chat", "PENDING", true);
-        when(queue.find(17L, 9L)).thenReturn(Optional.of(row));
-        when(queue.hasUnfinishedRun("chat")).thenReturn(true);
-
-        var result = service.sendNow(17L, 9L);
-
-        assertThat(result.action()).isEqualTo("QUEUED_AFTER_RUN");
-        assertThat(row.requestJson()).contains("attachment-1");
-        verify(queue, never()).edit(anyLong(), anyLong(), anyString());
-        verify(queue, never()).delete(anyLong(), anyLong());
-        verifyNoInteractions(submissions);
+    private AiChatSession session() {
+        AiChatSession session = new AiChatSession();
+        session.setId("chat");
+        session.setUserId(9L);
+        session.setProvider("default");
+        session.setTitle("test");
+        return session;
     }
 
-    private AiChatQueueRepository.Row row(long id, String sessionId, String state, boolean attachment) {
+    private AiChatQueueRepository.Row row(long id, String state, boolean attachment) {
+        return row(id, state, attachment, "queue");
+    }
+
+    private AiChatQueueRepository.Row row(long id, String state, boolean attachment, String delivery) {
         AiChatRequest request = new AiChatRequest();
-        request.setSessionId(sessionId);
+        request.setSessionId("chat");
         request.setMessage("queued hello");
         if (attachment) request.setAttachmentIds(List.of("attachment-1"));
         try {
-            return new AiChatQueueRepository.Row(id, sessionId, 9L, "127.0.0.1",
+            return new AiChatQueueRepository.Row(id, "chat", 9L, "127.0.0.1",
                     json.writeValueAsString(request), state, 0, Instant.now(), null,
-                    Instant.now(), Instant.now());
+                    Instant.now(), Instant.now(), delivery);
         } catch (Exception impossible) {
             throw new IllegalStateException(impossible);
         }

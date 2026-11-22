@@ -1,10 +1,12 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
+import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import db.support.ChatContinuationSchema;
+import db.support.ChatQueueDeliverySchema;
 import db.support.ChatQueueSchema;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -41,6 +43,7 @@ class AiChatQueueDeliveryMd0Test {
     private AiChatQueueRepository repository;
     private AiChatQueueService service;
     private AiChatSubmissionService submissions;
+    private AiChatSessionRepository sessions;
     private final ObjectMapper json = new ObjectMapper();
 
     @BeforeEach
@@ -49,6 +52,7 @@ class AiChatQueueDeliveryMd0Test {
                 "jdbc:h2:mem:queue_md0_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         try (var connection = dataSource.getConnection()) {
             ChatQueueSchema.install(connection);
+            ChatQueueDeliverySchema.install(connection);
             ChatContinuationSchema.install(connection);
             try (var statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE ai_chat_run_snapshot (run_id VARCHAR(64) NOT NULL, session_id VARCHAR(64) NOT NULL, "
@@ -60,7 +64,9 @@ class AiChatQueueDeliveryMd0Test {
         jdbc = new JdbcTemplate(dataSource);
         repository = new AiChatQueueRepository(jdbc);
         submissions = mock(AiChatSubmissionService.class);
-        service = new AiChatQueueService(repository, mock(AiChatSessionRepository.class),
+        sessions = mock(AiChatSessionRepository.class);
+        when(sessions.findByIdForUpdate("chat_1")).thenReturn(java.util.Optional.of(session("chat_1")));
+        service = new AiChatQueueService(repository, sessions,
                 mock(LiteUserAccess.class), json, submissions);
     }
 
@@ -156,30 +162,34 @@ class AiChatQueueDeliveryMd0Test {
     }
 
     /*
-     * MD-0 §1.3 item 3 (more than 20 steers silently drop the oldest) is not directly
-     * reproducible through the HTTP API in MD-0: POST /sessions/{id}/steer returns 409
-     * when no run is active and the in-memory gate has no 429 branch.
-     *
-     * Manual reproduction once a run is active:
-     *   1. Start a long-running answer with a tool call.
-     *   2. POST 21 steer messages for the same session.
-     *   3. Observe HTTP 200 for all 21 and only the last 20 reach the model.
-     * Expected after MD-3: the 21st returns HTTP 429 and the first 20 stay queued.
+     * MD-3 replaced the old in-memory cap (which silently dropped the oldest) with the
+     * shared durable count. The HTTP 429 path is covered in ChatSteerServiceTest.
      */
     @Test
-    @Disabled("MD-0: steer cap is in-memory and silently drops the oldest; HTTP 429 belongs to the persistent steer phase (MD-3)")
-    void steerOverLimitReturns429AndKeepsTheFirstTwenty() {
-        SessionSteerService steer = new SessionSteerService();
-        steer.open("chat_1");
-        for (int i = 1; i <= 20; i++) assertThat(steer.accept("chat_1", "steer-" + i)).isNotNull();
+    void pendingCountCountsQueueAndSteerRowsWithoutDroppingEither() {
+        for (int i = 1; i <= 10; i++) {
+            repository.insert("chat_1", 9L, "127.0.0.1", requestJson("queue-" + i),
+                    Instant.now(), AiChatQueueRepository.DELIVERY_QUEUE);
+            repository.insert("chat_1", 9L, "127.0.0.1", requestJson("steer-" + i),
+                    Instant.now(), AiChatQueueRepository.DELIVERY_STEER);
+        }
 
-        // Desired: the 21st is rejected instead of evicting steer-1.
-        assertThat(steer.accept("chat_1", "steer-21")).isNull();
-        assertThat(steer.drain("chat_1")).hasSize(20).first().isEqualTo("steer-1");
+        assertThat(repository.pendingCount("chat_1", 9L)).isEqualTo(20);
+        assertThat(repository.list(9L, "chat_1")).hasSize(20)
+                .extracting(AiChatQueueRepository.Row::delivery)
+                .contains("queue", "steer");
     }
 
-    private void waitingContinuation(String sessionId) {
-        jdbc.update("INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,wait_kind,"
+    private AiChatSession session(String id) {
+        AiChatSession session = new AiChatSession();
+        session.setId(id);
+        session.setUserId(9L);
+        session.setProvider("default");
+        session.setTitle("test");
+        return session;
+    }
+
+    private void waitingContinuation(String sessionId) {        jdbc.update("INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,wait_kind,"
                         + "wait_ref,pending_tool_call_id,pending_tool_name,state,version,payload_version,"
                         + "context_fingerprint,created_at,expires_at) "
                         + "VALUES(?,?,9,'run-0','MAIN','QUESTION',?, 'call-1','askUser','WAITING',1,1,"

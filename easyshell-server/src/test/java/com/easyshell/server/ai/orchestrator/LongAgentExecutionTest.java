@@ -173,8 +173,96 @@ class LongAgentExecutionTest {
         verify(sink).next(argThat(event -> event != null && ((AgentEvent) event).getType() == AgentEvent.Type.ERROR));
     }
 
-    @Test void finalPlannerWithoutLegacyRowsUsesExpertSlotAndRecordsNativeUsage() throws Exception {
+    @Test void durableSteerReachesTheNextPromptAndPhaseBRuns() throws Exception {
         var engine = engine();
+        var item = new com.easyshell.server.ai.service.ChatSteerService.SteerItem(
+                7L, 70L, "steer with api_key=sk-abcdefghijklmnopqrstuvwxyz012345");
+        var steers = new FakeSteers(item);
+        ReflectionTestUtils.setField(engine, "chatSteers", steers);
+        var model = mock(ChatModel.class);
+        when(model.stream(any(Prompt.class))).thenAnswer(call -> {
+            Prompt prompt = call.getArgument(0);
+            assertThat(prompt.getInstructions()).anySatisfy(message ->
+                    assertThat(message.getText()).contains("steer with api_key=***")
+                            .doesNotContain("sk-abcdefghijklmnopqrstuvwxyz012345"));
+            return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("done")))));
+        });
+        var request = new OrchestratorRequest();
+        request.setSessionId("steer-session");
+        request.setRun(new OrchestrationRun());
+        var sink = mock(FluxSink.class);
+
+        request.getRun().call(() -> {
+            ReflectionTestUtils.invokeMethod(engine, "executeAgenticLoop", model, new ToolCallback[0], Map.of(),
+                    new ArrayList<>(List.of(new UserMessage("start"))), request, sink, new AtomicBoolean());
+            return null;
+        });
+
+        assertThat(steers.claims).isEqualTo(1);
+        assertThat(steers.applied).containsExactly(item);
+        verify(sink).next(argThat(event -> event != null
+                && ((AgentEvent) event).getType() == AgentEvent.Type.STEER_APPLIED
+                && Long.valueOf(70L).equals(((AgentEvent) event).getMessageId())));
+    }
+
+    @Test void phaseAFailureDoesNotFailTheModelTurn() throws Exception {
+        var engine = engine();
+        var item = new com.easyshell.server.ai.service.ChatSteerService.SteerItem(7L, 70L, "steer");
+        var steers = new FakeSteers(item, new IllegalStateException("phase-a unavailable"));
+        ReflectionTestUtils.setField(engine, "chatSteers", steers);
+        var model = mock(ChatModel.class);
+        when(model.stream(any(Prompt.class))).thenReturn(Flux.just(
+                new ChatResponse(List.of(new Generation(new AssistantMessage("done"))))));
+        var request = new OrchestratorRequest();
+        request.setSessionId("steer-session");
+        request.setRun(new OrchestrationRun());
+        var sink = mock(FluxSink.class);
+
+        request.getRun().call(() -> {
+            ReflectionTestUtils.invokeMethod(engine, "executeAgenticLoop", model, new ToolCallback[0], Map.of(),
+                    new ArrayList<>(List.of(new UserMessage("start"))), request, sink, new AtomicBoolean());
+            return null;
+        });
+
+        assertThat(request.getRun().isFailed()).isFalse();
+        assertThat(request.getResponseContent()).isEqualTo("done");
+        assertThat(steers.claims).isEqualTo(1);
+        verify(model).stream(any(Prompt.class));
+    }
+
+    @Test void delegatedChildNeverConsumesSessionSteers() throws Exception {
+        var engine = engine();
+        var steers = mock(com.easyshell.server.ai.service.ChatSteerService.class);
+        ReflectionTestUtils.setField(engine, "chatSteers", steers);
+        var definition = new AgentDefinition();
+        definition.setName("expert");
+        definition.setSystemPrompt("complete the delegated task");
+        definition.setPermissions("[{\"tool\":\"*\",\"action\":\"allow\"}]");
+        var model = progressingModel(0, "child done");
+        var models = (com.easyshell.server.ai.service.ChatModelFactory)
+                ReflectionTestUtils.getField(engine, "chatModelFactory");
+        when(models.resolveModel(null, null)).thenReturn(
+                new com.easyshell.server.ai.service.ChatModelFactory.ResolvedModel(model, "openai", "test-model"));
+        var scope = new com.easyshell.server.ai.resource.ResourceScope("resource",
+                com.easyshell.server.ai.resource.ResourceType.HOST, "host", 1, 7L, "ip",
+                List.of(new com.easyshell.server.ai.resource.ResourceScope.HostTarget("host", 1)));
+        var context = new com.easyshell.server.ai.tool.scope.AiToolContext(7L, "ip", "child",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Resource(scope));
+        var factory = mock(com.easyshell.server.ai.tool.scope.ScopedReadToolFactory.class);
+        var access = mock(com.easyshell.server.ai.tool.scope.ScopedToolAccess.class);
+        var childCallback = callback();
+        when(factory.createBound(context)).thenReturn(new ToolCallback[]{childCallback});
+        engine.setScopedReadTools(factory);
+        engine.setScopedToolAccess(access);
+
+        String result = engine.executeAsSubAgent(definition, "task", models, context, ignored -> {});
+
+        assertThat(result).isEqualTo("child done");
+        verifyNoInteractions(steers);
+        verify(model).stream(any(Prompt.class));
+    }
+
+    @Test void finalPlannerWithoutLegacyRowsUsesExpertSlotAndRecordsNativeUsage() throws Exception {        var engine = engine();
         var settings = mock(com.easyshell.server.ai.agent.AgentDefinitionSettingsService.class);
         when(settings.resolve("expert")).thenReturn(new com.easyshell.server.ai.agent.AgentDefinitionCatalog.Slot(
                 "expert", "Expert", "configured planner identity", "planner-provider", "planner-model", true, true));
@@ -220,5 +308,37 @@ class LongAgentExecutionTest {
         assertThat(recorded.outputTokens()).isEqualTo(7L);
         verifyNoInteractions((AgentDefinitionRepository) ReflectionTestUtils.getField(engine, "agentDefinitionRepository"));
         verify(settings).resolve("expert");
+    }
+
+    private static final class FakeSteers extends com.easyshell.server.ai.service.ChatSteerService {
+        private final SteerItem item;
+        private final RuntimeException claimFailure;
+        private int claims;
+        private List<SteerItem> applied = List.of();
+
+        private FakeSteers(SteerItem item) {
+            this(item, null);
+        }
+
+        private FakeSteers(SteerItem item, RuntimeException claimFailure) {
+            super(null, null, null, null, null, null, new com.fasterxml.jackson.databind.ObjectMapper());
+            this.item = item;
+            this.claimFailure = claimFailure;
+        }
+
+        @Override public List<SteerItem> claimPending(String sessionId) {
+            claims++;
+            if (claimFailure != null) throw claimFailure;
+            return List.of(item);
+        }
+
+        @Override public List<SteerItem> confirmDelivered(List<SteerItem> items) {
+            applied = List.copyOf(items);
+            return List.copyOf(items);
+        }
+
+        @Override public List<SteerItem> closeAndClaim(String sessionId) {
+            return List.of();
+        }
     }
 }

@@ -24,6 +24,7 @@ class ChatQueueMigrationH2Test {
                 "jdbc:h2:mem:queue_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         try (var connection = dataSource.getConnection()) {
             ChatQueueSchema.install(connection);
+            ChatQueueDeliverySchema.install(connection);
             try (var statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE ai_chat_run_snapshot (run_id VARCHAR(64) NOT NULL, session_id VARCHAR(64) NOT NULL, "
                         + "status VARCHAR(32) NOT NULL, oldest_sequence BIGINT NOT NULL, latest_sequence BIGINT NOT NULL, "

@@ -12,6 +12,7 @@ import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.vo.AiChatMessageVO;
+import com.easyshell.server.ai.model.vo.AiChatQueueItemVO;
 import com.easyshell.server.ai.model.vo.AiChatResponseVO;
 import com.easyshell.server.ai.model.vo.AiChatSessionVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
@@ -82,7 +83,7 @@ public class AiChatService {
     private final com.easyshell.server.ai.resourcechat.BoundResourceChatRunner boundChatRunner;
     private final com.easyshell.server.ai.security.AiLegacySessionWriter legacyWriter;
     private final AiChatRuns chatRuns;
-    private final SessionSteerService steerQueue;
+    private final ChatSteerService chatSteers;
     private final com.easyshell.server.ai.attachment.AttachmentService attachments;
     private final AiSessionWorkspaceService sessionWorkspaces;
     private final WorkspaceTargetResolver workspaceTargets;
@@ -204,7 +205,8 @@ public class AiChatService {
     }
 
     private record PreparedRun(String sessionId, Flux<AgentEvent> source, OrchestratorRequest lifetime,
-                               java.util.concurrent.CompletableFuture<Void> finalized) {}
+                               java.util.concurrent.CompletableFuture<Void> finalized,
+                               AiChatRuns.DeliverySettings deliverySettings) {}
 
     public AiChatRuns.Snapshot startRun(AiChatRequest request, Long userId, String sourceIp) {
         return startPrepared(prepareChatRun(request, userId, sourceIp));
@@ -222,7 +224,8 @@ public class AiChatService {
         });
         try {
             return chatRuns.start(prepared.sessionId(), source, prepared.finalized(),
-                    () -> prepared.lifetime().getRun(), runId -> recoveryRunIds.put(prepared.finalized(), runId));
+                    () -> prepared.lifetime().getRun(), runId -> recoveryRunIds.put(prepared.finalized(), runId),
+                    prepared.deliverySettings());
         } catch (RuntimeException | Error failure) {
             if (prepared.lifetime().getRun() == null) prepared.finalized().completeExceptionally(failure);
             throw failure;
@@ -300,7 +303,8 @@ public class AiChatService {
             sessionMutationLease.reserveUntilFinalized(bound.session().getId(), finalized);
             String message = sensitiveDataFilter.filter(request.getMessage());
             return new PreparedRun(bound.session().getId(),
-                    boundChatFlux(request, bound, userId, sourceIp, message, lifetime, finalized), lifetime, finalized);
+                    boundChatFlux(request, bound, userId, sourceIp, message, lifetime, finalized),
+                    lifetime, finalized, deliverySettings(request, bound.session()));
         }
         AiChatSession existingSession = admission.session();
         requireTargetAccess(request.getTargetAgentIds(), userId);
@@ -383,7 +387,23 @@ public class AiChatService {
                 });
         }, finalized);
                 });
-        return new PreparedRun(sid, source, lifetime, finalized);
+        return new PreparedRun(sid, source, lifetime, finalized,
+                deliverySettings(request, session));
+    }
+
+    private static AiChatRuns.DeliverySettings deliverySettings(AiChatRequest request,
+            AiChatSession session) {
+        String provider = request.getProvider() != null && !request.getProvider().isBlank()
+                ? request.getProvider() : session.getProvider();
+        return new AiChatRuns.DeliverySettings(provider, request.getModel(),
+                request.getTargetAgentIds(),
+                executionMode(request).name(), request.getAgentKey(), request.getEnableTools());
+    }
+
+    private static AiChatRuns.DeliverySettings deliverySettingsForResume(OrchestratorRequest request) {
+        return new AiChatRuns.DeliverySettings(request.getProvider(), request.getModel(),
+                null, request.getExecutionMode() == null ? null : request.getExecutionMode().name(),
+                request.getAgentKey(), request.isEnableTools());
     }
 
     private void cancelWaitingForNewMessage(String sessionId) {
@@ -464,7 +484,7 @@ public class AiChatService {
                 () -> orchestratorEngine.process(request, request.getRun()), finalized);
         try {
             return chatRuns.start(row.sessionId(), source, finalized,
-                    () -> request.getRun(), ignored -> { }).runId();
+                    () -> request.getRun(), ignored -> { }, deliverySettingsForResume(request)).runId();
         } catch (RuntimeException | Error failure) {
             if (request.getRun() == null) finalized.completeExceptionally(failure);
             throw failure;
@@ -673,21 +693,15 @@ public class AiChatService {
         return toSessionVO(sessionRepository.saveAndFlush(session));
     }
 
-    /** Attach a follow-up user message to the active turn; it is delivered at the next model iteration. */
-    public void steer(String sessionId, Long userId, String message) {
+    /** Attach a follow-up user message to the active turn or queue it when steering is not possible. */
+    public AiChatQueueItemVO steer(String sessionId, Long userId, AiChatRequest request, String sourceIp) {
         requireSessionRunnable(sessionId, userId);
-        if (message == null || message.isBlank()) throw new BusinessException(400, "Message is required");
-        if (message.length() > 20_000) throw new BusinessException(400, "Message is too long");
-        var latest = chatRuns.latest(sessionId);
-        if (latest == null || latest.finalized()) throw new BusinessException(409, "No active response to steer");
-        String steerId = steerQueue.accept(sessionId, message);
-        if (steerId == null) throw new BusinessException(409, "No active response to steer");
-        try {
-            legacyWriter.saveUserMessage(sessionId, message.trim(), List.of(), userId, null);
-        } catch (RuntimeException failure) {
-            steerQueue.remove(sessionId, steerId);
-            throw failure;
+        if (request == null) throw new BusinessException(400, "Message is required");
+        if (request.getMessage() == null || request.getMessage().isBlank()) {
+            throw new BusinessException(400, "Message is required");
         }
+        request.setSessionId(sessionId);
+        return chatSteers.offer(sessionId, request, userId, sourceIp);
     }
 
     public List<AiChatMessageVO> getSessionMessages(String sessionId, Long userId) {

@@ -42,6 +42,16 @@ class AiChatQueueControllerTest {
     }
 
     @Test
+    void acceptedSteerReturns200WithActualDelivery() throws Exception {
+        when(queue.sendNow(15L, 9L)).thenReturn(AiChatQueueSendNowResult.steer(15L, "chat"));
+
+        mvc.perform(post("/api/v1/ai/chat/queue/15/send-now").principal(auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.action").value("STEER"))
+                .andExpect(jsonPath("$.data.delivery").value("steer"));
+    }
+
+    @Test
     void rejectedSendNowReturns409WithReason() throws Exception {
         when(queue.sendNow(14L, 9L)).thenReturn(AiChatQueueSendNowResult.rejected(14L, "只有待发送的消息可以立即发送"));
 

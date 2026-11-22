@@ -7,11 +7,11 @@ import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -21,13 +21,15 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Durable follow-up queue. The server owns ordering and dispatch; clients may display, edit and
- * take items, but only one dispatcher may claim an item. A stable idempotency key per row keeps
- * crash recovery at-most-once through the existing submission ledger.
+ * Durable follow-up queue. The server owns ordering and dispatch; clients may display,
+ * edit and take items, but only one dispatcher may claim an item. A stable idempotency key
+ * per row keeps crash recovery at-most-once through the existing submission ledger.
+ *
+ * <p>Steer rows are never dispatched here. The queue sends exactly one queue row per
+ * session and run.</p>
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class AiChatQueueService {
     static final int MAX_PER_SESSION = 20;
     static final int MAX_REQUEST_BYTES = 256 * 1024;
@@ -39,16 +41,37 @@ public class AiChatQueueService {
     private final LiteUserAccess users;
     private final ObjectMapper json;
     private final AiChatSubmissionService submissions;
+    private final SessionDeliveryGate gate;
     private final AtomicBoolean dispatching = new AtomicBoolean(false);
+    private final Set<String> inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile boolean schemaWarningLogged;
 
+    public AiChatQueueService(AiChatQueueRepository queue, AiChatSessionRepository sessions,
+                              LiteUserAccess users, ObjectMapper json, AiChatSubmissionService submissions) {
+        this(queue, sessions, users, json, submissions, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AiChatQueueService(AiChatQueueRepository queue, AiChatSessionRepository sessions,
+                              LiteUserAccess users, ObjectMapper json, AiChatSubmissionService submissions,
+                              SessionDeliveryGate gate) {
+        this.queue = queue;
+        this.sessions = sessions;
+        this.users = users;
+        this.json = json;
+        this.submissions = submissions;
+        this.gate = gate != null ? gate : new SessionDeliveryGate(null, queue, sessions);
+    }
+
+    @Transactional
     public AiChatQueueItemVO enqueue(AiChatRequest request, Long userId, String sourceIp) {
         users.requireActive(userId);
         if (request == null || request.getSessionId() == null || request.getSessionId().isBlank()) {
             throw new BusinessException(400, "Queue requires an existing chat session");
         }
         String sessionId = request.getSessionId();
-        var session = sessions.findById(sessionId).orElseThrow(() -> new BusinessException(404, "会话不存在"));
+        var session = sessions.findByIdForUpdate(sessionId)
+                .orElseThrow(() -> new BusinessException(404, "会话不存在"));
         if (!Objects.equals(session.getUserId(), userId)) throw new BusinessException(403, "无权操作该会话");
         if (session.getParentSessionId() != null) throw new BusinessException(400, "子 Agent 会话只读，不能排队发送");
         String message = request.getMessage();
@@ -76,15 +99,25 @@ public class AiChatQueueService {
         return queue.list(userId, sessionId).stream().map(this::toVO).toList();
     }
 
+    @Transactional
     public void remove(long id, Long userId) {
         users.requireActive(userId);
-        if (queue.delete(id, userId) == 0) throw new BusinessException(404, "排队消息不存在");
+        var row = queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
+        lockSession(row.sessionId());
+        if (queue.delete(id, userId) == 0) {
+            throw new BusinessException(404, "消息已被消费，请刷新队列");
+        }
     }
 
+    @Transactional
     public AiChatQueueItemVO edit(long id, Long userId, String message) {
         users.requireActive(userId);
         if (message == null || message.isBlank()) throw new BusinessException(400, "消息不能为空");
         var row = queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
+        if (!AiChatQueueRepository.DELIVERY_QUEUE.equals(row.delivery())) {
+            throw new BusinessException(409, "插话不能编辑");
+        }
+        lockSession(row.sessionId());
         AiChatRequest request = readRequest(row);
         request.setMessage(message.trim());
         try {
@@ -99,47 +132,75 @@ public class AiChatQueueService {
         return toVO(queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在")));
     }
 
-    /** Atomically hand an item to the visible client so it can stream the run itself. */
+    /** Atomically hand a queue item to the visible client so it can stream the run itself. */
+    @Transactional
     public AiChatRequest take(long id, Long userId) {
         users.requireActive(userId);
         var row = queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
+        if (!AiChatQueueRepository.DELIVERY_QUEUE.equals(row.delivery())) {
+            throw new BusinessException(409, "插话不能由客户端领取");
+        }
+        lockSession(row.sessionId());
         if (!queue.take(id, userId)) throw new BusinessException(409, "该消息已被发送或正在发送");
         AiChatRequest request = readRequest(row);
         request.setSessionId(row.sessionId());
         return request;
     }
 
-    /** Promote a pending item to the next dispatcher tick without taking it client-side. */
+    /** Promote a pending queue item to the next dispatcher tick without taking it client-side. */
+    @Transactional
     public void dispatchNow(long id, Long userId) {
         users.requireActive(userId);
+        var row = queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
+        if (!AiChatQueueRepository.DELIVERY_QUEUE.equals(row.delivery())) {
+            throw new BusinessException(409, "插话不能立即派发");
+        }
+        lockSession(row.sessionId());
         if (queue.dispatchNow(id, userId) == 0) {
             throw new BusinessException(409, "该消息已被发送或正在发送");
         }
     }
 
     /**
-     * MD-1 send-now. One request, no queue→steer conversion, no history write and no
-     * row deletion while the conversation is busy:
+     * MD-3/MD-4 send-now:
      * <ul>
-     *   <li>an unfinished run keeps the row PENDING and returns {@code QUEUED_AFTER_RUN};</li>
-     *   <li>a WAITING/READY/RESUMING continuation claims the row synchronously and
-     *       starts the new run (the existing start path cancels the question);</li>
-     *   <li>an idle session hands the row to the server dispatcher.</li>
+     *   <li>steer rows are rejected with {@code ALREADY_STEER};</li>
+     *   <li>an OPEN run promotes a queue row to steer (attachments stay queued);</li>
+     *   <li>a waiting question claims the queue row synchronously and starts a new run
+     *       (the existing start path cancels the question);</li>
+     *   <li>an idle session promotes the row and wakes the server dispatcher;</li>
+     *   <li>everything else is a 409 rejection and leaves the row untouched.</li>
      * </ul>
-     * Every row is a queue row in MD-1 because the delivery column does not exist yet.
      */
+    @Transactional
     public AiChatQueueSendNowResult sendNow(long id, Long userId) {
         users.requireActive(userId);
+        var initial = queue.find(id, userId).orElse(null);
+        if (initial == null) return AiChatQueueSendNowResult.rejected(id, "排队消息不存在");
+        SessionDeliveryGate.Decision decision = gate.evaluateLocked(initial.sessionId());
         var row = queue.find(id, userId).orElse(null);
         if (row == null) return AiChatQueueSendNowResult.rejected(id, "排队消息不存在");
+        if (!AiChatQueueRepository.DELIVERY_QUEUE.equals(row.delivery())) {
+            return AiChatQueueSendNowResult.rejected(id, "steer", "ALREADY_STEER: 该消息已经是插话");
+        }
         if (!"PENDING".equals(row.state())) {
             return AiChatQueueSendNowResult.rejected(id, "只有待发送的消息可以立即发送");
         }
         String sessionId = row.sessionId();
-        if (queue.hasUnfinishedRun(sessionId)) {
-            return AiChatQueueSendNowResult.queuedAfterRun(id, sessionId, "当前回答结束后发送");
+
+        if (decision.unfinishedRun()) {
+            boolean attachments = hasAttachments(row);
+            if (decision.canSteer() && !attachments) {
+                if (queue.promoteToSteer(id, userId) == 0) {
+                    return AiChatQueueSendNowResult.rejected(id, "该消息已被发送或正在发送");
+                }
+                return AiChatQueueSendNowResult.steer(id, sessionId);
+            }
+            return AiChatQueueSendNowResult.queuedAfterRun(id, sessionId,
+                    attachments ? "含附件的消息将在当前回答结束后发送" : "当前回答结束后发送");
         }
-        if (queue.hasActiveContinuation(sessionId)) {
+
+        if (decision.waitingAnswer()) {
             if (!queue.claimQueue(id)) {
                 return AiChatQueueSendNowResult.rejected(id, "该消息已被发送或正在发送");
             }
@@ -148,6 +209,10 @@ public class AiChatQueueService {
                 return AiChatQueueSendNowResult.dispatched(id, dispatched.runId(), sessionId);
             }
             return AiChatQueueSendNowResult.rejected(id, waitingDispatchFailureReason(id, userId));
+        }
+
+        if (!decision.canDispatch()) {
+            return AiChatQueueSendNowResult.rejected(id, decision.reason());
         }
         if (queue.dispatchNow(id, userId) == 0) {
             return AiChatQueueSendNowResult.rejected(id, "该消息已被发送或正在发送");
@@ -171,26 +236,47 @@ public class AiChatQueueService {
         return "立即发送失败，请查看队列状态；等待中的提问可能已取消";
     }
 
+    @Transactional
     public void complete(long id, Long userId) {
         users.requireActive(userId);
-        queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
+        var row = queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
+        if (!AiChatQueueRepository.DELIVERY_QUEUE.equals(row.delivery())) {
+            throw new BusinessException(409, "插话不能由客户端完成");
+        }
+        lockSession(row.sessionId());
         queue.complete(id);
     }
 
+    @Transactional
     public void release(long id, Long userId) {
         users.requireActive(userId);
-        queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
+        var row = queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
+        if (!AiChatQueueRepository.DELIVERY_QUEUE.equals(row.delivery())) {
+            throw new BusinessException(409, "插话不能由客户端释放");
+        }
+        lockSession(row.sessionId());
         queue.release(id, Instant.now().plusSeconds(2), "客户端发送未完成，已回到队列");
     }
 
+    @Transactional
     public void retry(long id, Long userId) {
         users.requireActive(userId);
+        var row = queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
+        if (AiChatQueueRepository.DELIVERY_STEER.equals(row.delivery())
+                && ChatSteerService.isUnretryableSendingFailure(row.lastError())) {
+            throw new BusinessException(409, "插话已写入历史，不能再次发送；请重新发送一条消息");
+        }
+        lockSession(row.sessionId());
         if (queue.retry(id, userId) == 0) throw new BusinessException(409, "只有失败的消息可以重试");
     }
 
+    private void lockSession(String sessionId) {
+        sessions.findByIdForUpdate(sessionId).orElseThrow(() -> new BusinessException(404, "会话不存在"));
+    }
+
     /**
-     * Dispatches due items for sessions with no live run. One item per session per tick preserves
-     * order; the stable submission key makes stale-SENDING recovery safe.
+     * Fallback polling only. The normal path is a run-end wake; this catches lost
+     * wakeups and restart windows. One queue row per session per tick, never a steer.
      */
     @Scheduled(fixedDelayString = "${easyshell.chat.queue-dispatch-interval-ms:2000}", initialDelay = 5000)
     public void dispatchDue() {
@@ -201,16 +287,17 @@ public class AiChatQueueService {
             for (var row : queue.due(Instant.now(), 20)) {
                 if (!visited.add(row.sessionId())) continue;
                 try {
-                    if (queue.hasActiveRun(row.sessionId())) continue;
+                    dispatchSession(row.sessionId());
                 } catch (DataAccessException unavailable) {
                     if (!schemaWarningLogged) {
                         schemaWarningLogged = true;
                         log.warn("Chat queue dispatch skipped: run snapshot or continuation table unavailable");
                     }
                     return;
+                } catch (RuntimeException failure) {
+                    log.warn("Chat queue session dispatch skipped: {}",
+                            failure.getClass().getSimpleName());
                 }
-                if (!queue.claimQueue(row.id())) continue;
-                dispatchOne(row);
             }
         } catch (DataAccessException unavailable) {
             if (!schemaWarningLogged) {
@@ -221,6 +308,17 @@ public class AiChatQueueService {
             log.warn("Chat queue dispatch tick failed: {}", failure.getMessage());
         } finally {
             dispatching.set(false);
+        }
+    }
+
+    /** Send at most one queue row for a session. Concurrent ticks are coalesced. */
+    public void dispatchSession(String sessionId) {
+        if (sessionId == null || !inFlight.add(sessionId)) return;
+        try {
+            var row = gate.claimNextQueue(sessionId, Instant.now());
+            if (row != null) dispatchOne(row);
+        } finally {
+            inFlight.remove(sessionId);
         }
     }
 
@@ -267,6 +365,15 @@ public class AiChatQueueService {
         }
     }
 
+    private boolean hasAttachments(AiChatQueueRepository.Row row) {
+        try {
+            var node = json.readTree(row.requestJson()).path("attachmentIds");
+            return node.isArray() && node.size() > 0;
+        } catch (Exception invalid) {
+            return false;
+        }
+    }
+
     private AiChatQueueItemVO toVO(AiChatQueueRepository.Row row) {
         String message = "";
         try {
@@ -275,7 +382,7 @@ public class AiChatQueueService {
         } catch (Exception ignored) {
             // Keep the row visible so the owner can delete it.
         }
-        return new AiChatQueueItemVO(row.id(), row.sessionId(), message, row.state(), row.attempts(),
-                row.lastError(), row.createdAt() == null ? null : row.createdAt().toString());
+        return new AiChatQueueItemVO(row.id(), row.sessionId(), message, row.state(), row.delivery(),
+                row.attempts(), row.lastError(), row.createdAt() == null ? null : row.createdAt().toString());
     }
 }

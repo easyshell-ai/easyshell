@@ -184,12 +184,12 @@ public class AiChatController {
         return R.ok(aiChatService.listSessions(userId));
     }
 
-    public record SteerRequest(String message) {}
-
     @PostMapping("/sessions/{sessionId}/steer")
-    public R<Void> steer(@PathVariable String sessionId, @RequestBody SteerRequest body, Authentication auth) {
-        aiChatService.steer(sessionId, (Long) auth.getPrincipal(), body == null ? null : body.message());
-        return R.ok();
+    public R<com.easyshell.server.ai.model.vo.AiChatQueueItemVO> steer(
+            @PathVariable String sessionId, @RequestBody AiChatRequest body,
+            Authentication auth, HttpServletRequest httpRequest) {
+        return R.ok(aiChatService.steer(sessionId, (Long) auth.getPrincipal(), body,
+                httpRequest.getRemoteAddr()));
     }
 
     @GetMapping("/sessions/{sessionId}/messages")

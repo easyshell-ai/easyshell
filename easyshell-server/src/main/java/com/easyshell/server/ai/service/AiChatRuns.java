@@ -68,6 +68,18 @@ public class AiChatRuns {
     }
 
     public record Event(long sequence, JsonNode event) {}
+
+    /** In-process steer admission state for one top-level run. */
+    public enum DeliveryState { OPEN, CLOSING, CLOSED }
+
+    /** Frozen settings used to complete an old-client steer body before it can ever become queue. */
+    public record DeliverySettings(String provider, String model, java.util.List<String> targetAgentIds,
+                                   String executionMode, String agentKey, Boolean enableTools) {
+        public DeliverySettings {
+            targetAgentIds = targetAgentIds == null ? null : java.util.List.copyOf(targetAgentIds);
+        }
+    }
+
     public record Snapshot(String runId, String sessionId, String status, long oldestSequence,
                            long latestSequence, String content, boolean contentTruncated,
                            List<Event> events, String recoveryScope, Long assistantMessageId,
@@ -112,6 +124,13 @@ public class AiChatRuns {
     /** Registration callback runs before source subscription, allowing service-owned message correlation. */
     public Snapshot start(String sessionId, Flux<AgentEvent> source, CompletableFuture<Void> finalized,
                           Supplier<OrchestrationRun> lifetime, java.util.function.Consumer<String> registered) {
+        return start(sessionId, source, finalized, lifetime, registered, null);
+    }
+
+    /** Top-level runs carry the settings an old-client steer request must inherit. */
+    public Snapshot start(String sessionId, Flux<AgentEvent> source, CompletableFuture<Void> finalized,
+                          Supplier<OrchestrationRun> lifetime, java.util.function.Consumer<String> registered,
+                          DeliverySettings deliverySettings) {
         Run run;
         synchronized (this) {
             // Never evict an active run. Finished records are the only eviction candidates.
@@ -121,7 +140,7 @@ public class AiChatRuns {
                                 new BusinessException(429, "Chat run capacity reached"));
                 runs.remove(candidate);
             }
-            run = new Run(sessionId, lifetime);
+            run = new Run(sessionId, lifetime, deliverySettings);
             run.persist(); // Commit admission before subscribing to anything executable.
             runs.put(run.id, run);
         }
@@ -165,6 +184,49 @@ public class AiChatRuns {
         Run run = runs.get(runId);
         return run != null && !run.finished;
     }
+
+    /** True only while the top-level run can still consume a steer at its next model call. */
+    public boolean acceptsSteer(String sessionId) {
+        Run run = activeRun(sessionId);
+        if (run == null) return false;
+        synchronized (run) {
+            return !run.finished && run.deliveryState == DeliveryState.OPEN;
+        }
+    }
+
+    /**
+     * Atomically closes steer admission once. Callers hold the session row lock in the
+     * same transaction that claims the remaining steer rows.
+     */
+    public boolean tryBeginClosing(String sessionId) {
+        Run run = activeRun(sessionId);
+        if (run == null) return false;
+        synchronized (run) {
+            if (run.finished || run.deliveryState != DeliveryState.OPEN) return false;
+            run.deliveryState = DeliveryState.CLOSING;
+            return true;
+        }
+    }
+
+    public DeliverySettings deliverySettings(String sessionId) {
+        Run run = activeRun(sessionId);
+        if (run == null) return null;
+        synchronized (run) { return run.finished ? null : run.deliverySettings; }
+    }
+
+    public String activeRunId(String sessionId) {
+        Run run = activeRun(sessionId);
+        return run == null ? null : run.id;
+    }
+
+    private Run activeRun(String sessionId) {
+        synchronized (this) {
+            Run active = null;
+            for (Run run : runs.values()) if (run.sessionId.equals(sessionId) && !run.finished) active = run;
+            return active;
+        }
+    }
+
 
     public synchronized String sessionId(String runId) { return require(runId).sessionId; }
     public synchronized Snapshot snapshot(String runId) { return require(runId).snapshot(); }
@@ -253,7 +315,10 @@ public class AiChatRuns {
             synchronized (run) { run.sourceSettled = true; }
         }
         OrchestrationRun execution = run.lifetime.get();
-        if (execution != null) execution.cancel();
+        if (execution != null) {
+            execution.markStoppedByUser();
+            execution.cancel();
+        }
         run.persist();
     }
 
@@ -269,6 +334,7 @@ public class AiChatRuns {
         final String id;
         final String sessionId;
         final Supplier<OrchestrationRun> lifetime;
+        final DeliverySettings deliverySettings;
         final ArrayDeque<Event> events = new ArrayDeque<>();
         final ArrayDeque<Integer> sizes = new ArrayDeque<>();
         final ArrayDeque<JsonNode> presentation = new ArrayDeque<>();
@@ -287,6 +353,7 @@ public class AiChatRuns {
         boolean dirty = true;
         boolean sourceSettled;
         Long assistantMessageId;
+        DeliveryState deliveryState = DeliveryState.OPEN;
         final long startedAtMs = System.currentTimeMillis();
         Long firstTokenAtMs;
         long finishedAtMs;
@@ -294,10 +361,11 @@ public class AiChatRuns {
         int steps;
         final java.util.Map<String, Long> toolStarts = new java.util.HashMap<>();
 
-        Run(String sessionId, Supplier<OrchestrationRun> lifetime) {
+        Run(String sessionId, Supplier<OrchestrationRun> lifetime, DeliverySettings deliverySettings) {
             this.id = UUID.randomUUID().toString();
             this.sessionId = sessionId;
             this.lifetime = lifetime;
+            this.deliverySettings = deliverySettings;
         }
 
         Run(ChatRunRecord record) {
@@ -305,6 +373,7 @@ public class AiChatRuns {
             id = s.runId();
             sessionId = s.sessionId();
             lifetime = () -> null;
+            deliverySettings = null;
             status = record.finished() ? s.status() : "UNKNOWN";
             sequence = s.latestSequence();
             content = s.content();
@@ -340,7 +409,11 @@ public class AiChatRuns {
                 Long start = toolStarts.remove(toolKey);
                 if (start != null) toolTimeMs += Math.max(0, System.currentTimeMillis() - start);
             }
-            JsonNode frozen = json.valueToTree(filter.filterJson(json.convertValue(event, Object.class)));
+            // The applied-steer event carries the original user text for the timeline; the model
+            // copy was already filtered. Do not mask the event itself, or replay cannot restore it.
+            JsonNode frozen = event.getType() == AgentEvent.Type.STEER_APPLIED
+                    ? json.valueToTree(json.convertValue(event, Object.class))
+                    : json.valueToTree(filter.filterJson(json.convertValue(event, Object.class)));
             int size = frozen.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             long next = ++sequence;
             if (event.getType() == AgentEvent.Type.ERROR) {
@@ -403,6 +476,7 @@ public class AiChatRuns {
             status = "FAILED".equals(status) || "UNKNOWN".equals(status) ? status : terminal;
             if ("FAILED".equals(status) && error == null) error = "AI chat failed";
             finished = true;
+            deliveryState = DeliveryState.CLOSED;
             finishedAtMs = System.currentTimeMillis();
             dirty = true;
             persistSafely();

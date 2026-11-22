@@ -15,7 +15,7 @@ import com.easyshell.server.ai.learning.SopRetriever;
 import com.easyshell.server.ai.memory.MemoryRetriever;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
-import com.easyshell.server.ai.service.SessionSteerService;
+import com.easyshell.server.ai.service.ChatSteerService;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.service.CopilotAuthService;
@@ -101,7 +101,7 @@ public class OrchestratorEngine {
     private final PlanExecutor planExecutor;
     private final PlanConfirmationManager planConfirmationManager;
     private final AiIterationMessageRepository aiIterationMessageRepository;
-    private final SessionSteerService steerQueue;
+    private final ChatSteerService chatSteers;
     /** Same masking rule as direct sends: history keeps the original, the model gets the filtered copy. */
     private final com.easyshell.server.ai.security.SensitiveDataFilter sensitiveDataFilter =
             new com.easyshell.server.ai.security.SensitiveDataFilter();
@@ -225,7 +225,7 @@ public class OrchestratorEngine {
             @Lazy PlanExecutor planExecutor,
             PlanConfirmationManager planConfirmationManager,
             AiIterationMessageRepository aiIterationMessageRepository,
-            SessionSteerService steerQueue,
+            ChatSteerService chatSteers,
             MemoryRetriever memoryRetriever,
             SopRetriever sopRetriever,
             TaskClassifier taskClassifier,
@@ -267,7 +267,7 @@ public class OrchestratorEngine {
         this.planExecutor = planExecutor;
         this.planConfirmationManager = planConfirmationManager;
         this.aiIterationMessageRepository = aiIterationMessageRepository;
-        this.steerQueue = steerQueue;
+        this.chatSteers = chatSteers;
         this.memoryRetriever = memoryRetriever;
         this.sopRetriever = sopRetriever;
         this.taskClassifier = taskClassifier;
@@ -328,7 +328,6 @@ public class OrchestratorEngine {
     }
 
     private void executeOrchestration(OrchestratorRequest request, FluxSink<AgentEvent> sink) {
-        if (steerQueue != null) steerQueue.open(request.getSessionId());
         AtomicBoolean cancelled = new AtomicBoolean(false);
         AtomicReference<CompletableFuture<Boolean>> pendingConfirmation = new AtomicReference<>();
         OrchestrationRun run = request.getRun();
@@ -579,6 +578,11 @@ public class OrchestratorEngine {
                 if (run.isCancelled()) return;
                 emitApprovalIfNeeded(request.getResponseContent(), sink);
 
+                // Plan execution must consume steers at its end even when synthesis is off.
+                // Do not claim here: executeAgenticLoop claims at its next model call so
+                // Phase B always owns the rows it appends.
+                boolean planEndSteerPending = hasPendingSteers(request.getSessionId());
+
                 // Post-plan synthesis: let the main agent analyze sub-agent results and iterate if needed
                 boolean synthesisEnabled = agenticConfigService.getBoolean("ai.plan.synthesis-enabled", true);
                 String aggregatedResults = request.getResponseContent();
@@ -593,6 +597,8 @@ public class OrchestratorEngine {
                             "Please analyze and summarize the execution results above. If any step failed or a sub-agent was unable to complete an operation, " +
                             "analyze the root cause and try alternative approaches to complete the task. Provide your final analysis and recommendations."));
 
+                    executeAgenticLoop(chatModel, filteredCallbacks, toolMap, messages, request, sink, cancelled);
+                } else if (planEndSteerPending) {
                     executeAgenticLoop(chatModel, filteredCallbacks, toolMap, messages, request, sink, cancelled);
                 } else {
                     sink.next(AgentEvent.done(request.getSessionId()));
@@ -611,10 +617,30 @@ public class OrchestratorEngine {
                 sink.complete();
             }
         } finally {
-            if (steerQueue != null) steerQueue.close(request.getSessionId());
+            finishSteerDelivery(request);
             if (heartbeat != null) {
                 heartbeat.cancel(false);
             }
+        }
+    }
+
+    /** Run-end safety net; independent of which model loop path ended the turn. */
+    private void finishSteerDelivery(OrchestratorRequest request) {
+        if (chatSteers == null || request.getSessionId() == null) return;
+        var run = request.getRun();
+        String status;
+        boolean stoppedByUser = false;
+        if (run != null && run.isWaitingInput()) status = "WAITING_INPUT";
+        else if (run != null && run.isFailed()) status = "FAILED";
+        else if (run != null && run.isCancelled()) {
+            stoppedByUser = run.isStoppedByUser();
+            status = stoppedByUser ? "CANCELLED" : "INTERRUPTED";
+        } else status = "COMPLETED";
+        try {
+            chatSteers.completeRun(request.getSessionId(), status, stoppedByUser);
+        } catch (RuntimeException failure) {
+            log.warn("Steer run-end cleanup failed for session {}: {}",
+                    request.getSessionId(), failure.getClass().getSimpleName());
         }
     }
 
@@ -645,6 +671,10 @@ public class OrchestratorEngine {
             }
             if (request.getRun().isCancelled()) return;
             emitApprovalIfNeeded(request.getResponseContent(), sink);
+            if (hasPendingSteers(request.getSessionId())) {
+                executeAgenticLoop(chatModel, filteredCallbacks, toolMap, messages, request, sink, cancelled);
+                return;
+            }
             sink.next(AgentEvent.done(request.getSessionId()));
             sink.complete();
             return;
@@ -664,6 +694,10 @@ public class OrchestratorEngine {
             planExecutor.executePlan(resume.plan(), request, sink, cancelled);
             if (request.getRun().isCancelled()) return;
             emitApprovalIfNeeded(request.getResponseContent(), sink);
+            if (hasPendingSteers(request.getSessionId())) {
+                executeAgenticLoop(chatModel, filteredCallbacks, toolMap, messages, request, sink, cancelled);
+                return;
+            }
             sink.next(AgentEvent.done(request.getSessionId()));
             sink.complete();
             return;
@@ -740,11 +774,13 @@ public class OrchestratorEngine {
 
         ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, List.of(toolCallbacks));
 
+        List<ChatSteerService.SteerItem> pendingSteers = new ArrayList<>();
         agentLoop: while (!repeatedStop && !request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());
             iteration++;
             sink.next(iterationEvent(iteration, "Agent execution"));
-            injectPendingSteers(request.getSessionId(), messages);
+            List<ChatSteerService.SteerItem> claimedSteers = injectPendingSteers(request.getSessionId(), messages);
+            if (!claimedSteers.isEmpty()) pendingSteers = new ArrayList<>(claimedSteers);
 
             Prompt prompt = new Prompt(messages, chatOptions);
 
@@ -793,6 +829,11 @@ public class OrchestratorEngine {
             }
             if (!llmSuccess) break;
 
+            // Phase B: only a successful model return proves this turn received the steers.
+            // Deletion happens first; STEER_APPLIED follows in the same emitter order.
+            applySteerPhaseB(pendingSteers, sink);
+            pendingSteers.clear();
+
             if (request.getRun().isCancelled()) break;
 
             List<AssistantMessage.ToolCall> toolCalls = accumulator.getCompleted();
@@ -809,11 +850,10 @@ public class OrchestratorEngine {
                 }
                 persistIterationMessage(request.getSessionId(), iteration, "assistant",
                         iterationText.toString(), null, null, null, "assistant", null);
-                List<String> lateSteers = steerQueue == null ? List.of()
-                        : steerQueue.closeAndDrain(request.getSessionId());
+                List<ChatSteerService.SteerItem> lateSteers = closeAndClaimSteers(request.getSessionId());
                 if (!lateSteers.isEmpty()) {
-                    appendSteerMessages(messages, lateSteers);
-                    steerQueue.open(request.getSessionId());
+                    appendSteerMessages(messages, lateSteers.stream().map(ChatSteerService.SteerItem::text).toList());
+                    pendingSteers = new ArrayList<>(lateSteers);
                     continue;
                 }
                 break;
@@ -2026,9 +2066,56 @@ public class OrchestratorEngine {
     }
     private static boolean isRunCancelled(OrchestrationRun run) { return run != null && run.isCancelled(); }
 
-    private void injectPendingSteers(String sessionId, List<Message> messages) {
-        if (steerQueue == null || sessionId == null) return;
-        appendSteerMessages(messages, steerQueue.drain(sessionId));
+    List<ChatSteerService.SteerItem> injectPendingSteers(String sessionId, List<Message> messages) {
+        if (chatSteers == null || sessionId == null) return List.of();
+        List<ChatSteerService.SteerItem> items;
+        try {
+            items = chatSteers.claimPending(sessionId);
+        } catch (RuntimeException unavailable) {
+            // Phase A failure must not fail the model turn: the rows stay PENDING and are
+            // retried on the next iteration.
+            log.warn("Steer Phase A skipped for session {}: {}",
+                    sessionId, unavailable.getClass().getSimpleName());
+            return List.of();
+        }
+        if (items == null || items.isEmpty()) return List.of();
+        appendSteerMessages(messages, items.stream().map(ChatSteerService.SteerItem::text).toList());
+        return items;
+    }
+
+    boolean hasPendingSteers(String sessionId) {
+        return chatSteers != null && chatSteers.hasPending(sessionId);
+    }
+
+    List<ChatSteerService.SteerItem> closeAndClaimSteers(String sessionId) {
+        if (chatSteers == null || sessionId == null) return List.of();
+        try {
+            List<ChatSteerService.SteerItem> items = chatSteers.closeAndClaim(sessionId);
+            return items == null ? List.of() : items;
+        } catch (RuntimeException unavailable) {
+            // The run-end safety net converts any row the failed claim left behind.
+            log.warn("Steer close-and-claim skipped for session {}: {}",
+                    sessionId, unavailable.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    /** Phase B: delete after model confirmation, then publish the replayable timeline event. */
+    void applySteerPhaseB(List<ChatSteerService.SteerItem> pending, FluxSink<AgentEvent> sink) {
+        if (chatSteers == null || pending == null || pending.isEmpty()) return;
+        List<ChatSteerService.SteerItem> applied;
+        try {
+            applied = chatSteers.confirmDelivered(pending);
+        } catch (RuntimeException unavailable) {
+            // History is already written; run-end cleanup marks SENDING FAILED and never
+            // resends. Do not fail the model turn just because the acknowledgement write failed.
+            log.warn("Steer Phase B skipped: {}", unavailable.getClass().getSimpleName());
+            return;
+        }
+        if (applied == null) return;
+        for (ChatSteerService.SteerItem item : applied) {
+            sink.next(AgentEvent.steerApplied(item.messageId(), item.text()));
+        }
     }
 
     /** Both steer delivery points share this method so a new path cannot skip masking. */
