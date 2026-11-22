@@ -711,8 +711,8 @@
       "minimumSeverityRequired": "Choose a minimum notification severity",
       "channels": "Notification channels",
       "channelsPlaceholder": "Select notification channels",
-      "noChannels": "No notification channel configured",
-      "noChannelsHint": "No notification channel is enabled. Scans still run and write to the risk dashboard; enable channels in AI settings first.",
+      "noChannels": "No external notification channel configured",
+      "noChannelsHint": "No external notification channel is enabled. You can still use in-app notifications, or enable external channels in AI settings first.",
       "dashboardOnly": "Risk dashboard only",
       "dashboardOnlyHint": "With no channel selected, results only go to the risk dashboard.",
       "events": "Notification events",
@@ -1844,7 +1844,8 @@
       "dingtalk": "DingTalk",
       "feishu": "Feishu",
       "slack": "Slack",
-      "wechatWork": "WeCom"
+      "wechatWork": "WeCom",
+      "inapp": "In-app notification"
     }
   },
   "reports": {

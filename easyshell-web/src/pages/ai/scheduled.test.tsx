@@ -47,7 +47,7 @@ const securityPolicyJson = JSON.stringify({
   provider: 'provider-a',
   notifyPolicy: {
     minimumSeverity: 'MEDIUM',
-    channels: ['feishu'],
+    channels: ['inapp', 'feishu'],
     events: ['FINDING_NEW'],
     customField: 'keep-me',
   },
@@ -201,7 +201,7 @@ describe('security scan policy form', () => {
       screen.getByRole('combobox', { name: 'security.policy.channels' }),
     );
     fireEvent.click(
-      await screen.findByText('scheduled.channel.feishu', {
+      await screen.findByText('scheduled.channel.inapp', {
         selector: '.ant-select-item-option-content',
       }),
     );
@@ -225,7 +225,7 @@ describe('security scan policy form', () => {
       executionMode: 'BUILD',
       notifyPolicy: {
         minimumSeverity: 'HIGH',
-        channels: ['feishu'],
+        channels: ['inapp'],
         events: [
           'FINDING_NEW',
           'REOPENED',
@@ -255,6 +255,7 @@ describe('security scan policy form', () => {
       'security.policy.objective',
     )) as HTMLTextAreaElement;
     expect(objective.value).toBe('Check SSH exposure');
+    expect(screen.getByText('scheduled.channel.inapp')).toBeTruthy();
     expect(screen.getByText('scheduled.channel.feishu')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
@@ -270,7 +271,7 @@ describe('security scan policy form', () => {
     expect(parsed.executionMode).toBe('BUILD');
     expect(parsed.notifyPolicy).toEqual({
       minimumSeverity: 'MEDIUM',
-      channels: ['feishu'],
+      channels: ['inapp', 'feishu'],
       events: ['FINDING_NEW'],
       customField: 'keep-me',
     });
@@ -281,6 +282,19 @@ describe('security scan policy form', () => {
     await fillCommonFields('Legacy script plan');
 
     expect(screen.queryByTestId('security-policy-section')).toBeNull();
+    fireEvent.mouseDown(
+      screen.getByRole('combobox', { name: 'scheduled.field.notifyChannels' }),
+    );
+    expect(
+      await screen.findByText('scheduled.channel.feishu', {
+        selector: '.ant-select-item-option-content',
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText('scheduled.channel.inapp', {
+        selector: '.ant-select-item-option-content',
+      }),
+    ).toBeNull();
     fireEvent.change(screen.getByLabelText('scheduled.field.aiPrompt'), {
       target: { value: 'legacy prompt' },
     });
@@ -310,6 +324,11 @@ describe('security scan policy form', () => {
     fireEvent.mouseDown(
       screen.getByRole('combobox', { name: 'security.policy.channels' }),
     );
+    expect(
+      await screen.findByText('scheduled.channel.inapp', {
+        selector: '.ant-select-item-option-content',
+      }),
+    ).toBeTruthy();
     expect(
       screen.queryByText('scheduled.channel.telegram', {
         selector: '.ant-select-item-option-content',

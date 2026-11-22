@@ -69,6 +69,7 @@ const { Title, Text } = Typography;
 const { TextArea } = Input;
 
 const SECURITY_TASK_TYPE = 'SECURITY_SCAN';
+const IN_APP_CHANNEL = 'inapp';
 const SECURITY_SEVERITIES: SecurityPolicySeverity[] = ['HIGH', 'MEDIUM', 'LOW'];
 const DEFAULT_SECURITY_EVENTS: SecurityPolicyEvent[] = [...SECURITY_POLICY_EVENTS];
 
@@ -272,6 +273,13 @@ const AiScheduled: React.FC = () => {
     slack: t('scheduled.channel.slack'),
     'wechat-work': t('scheduled.channel.wechatWork'),
   }), [t]);
+
+  // In-app delivery is always available to SECURITY_SCAN plans; external channels are
+  // added only when the existing AI configuration reports them as enabled.
+  const securityChannelOptions = useMemo(() => [
+    { key: IN_APP_CHANNEL, label: t('scheduled.channel.inapp') },
+    ...configuredChannels.filter((channel) => channel.key !== IN_APP_CHANNEL),
+  ], [configuredChannels, t]);
 
   const fetchTasks = useCallback(() => {
     setLoading(true);
@@ -972,25 +980,20 @@ const AiScheduled: React.FC = () => {
               <Form.Item
                 name="securityChannels"
                 label={t('security.policy.channels')}
-                extra={configuredChannels.length === 0 ? t('security.policy.dashboardOnlyHint') : undefined}
+                extra={securityChannelOptions.length === 1 ? t('security.policy.dashboardOnlyHint') : undefined}
               >
                 <Select
                   mode="multiple"
                   aria-label={t('security.policy.channels')}
-                  placeholder={
-                    configuredChannels.length === 0
-                      ? t('security.policy.noChannels')
-                      : t('security.policy.channelsPlaceholder')
-                  }
-                  notFoundContent={t('security.policy.noChannels')}
-                  options={configuredChannels.map((channel) => ({
+                  placeholder={t('security.policy.channelsPlaceholder')}
+                  options={securityChannelOptions.map((channel) => ({
                     value: channel.key,
                     label: channel.label,
                   }))}
                 />
               </Form.Item>
 
-              {configuredChannels.length === 0 && (
+              {securityChannelOptions.length === 1 && (
                 <Alert
                   type="info"
                   showIcon
@@ -1023,7 +1026,11 @@ const AiScheduled: React.FC = () => {
               )}
 
               <Form.Item name="notifyChannels" label={t('scheduled.field.notifyChannels')}>
-                <Select mode="multiple" placeholder={t('scheduled.field.notifyChannelsPlaceholder')}>
+                <Select
+                  aria-label={t('scheduled.field.notifyChannels')}
+                  mode="multiple"
+                  placeholder={t('scheduled.field.notifyChannelsPlaceholder')}
+                >
                   {enabledChannels.map((ch) => (
                     <Select.Option key={ch.key} value={ch.key}>{ch.label}</Select.Option>
                   ))}

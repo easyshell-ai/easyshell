@@ -711,8 +711,8 @@
       "minimumSeverityRequired": "请选择通知最低等级",
       "channels": "通知渠道",
       "channelsPlaceholder": "选择通知渠道",
-      "noChannels": "尚未配置通知渠道",
-      "noChannelsHint": "当前没有已启用的通知渠道。扫描仍会执行并写入风险看板；请先在 AI 配置中启用渠道。",
+      "noChannels": "尚未配置外部通知渠道",
+      "noChannelsHint": "当前没有已启用的外部通知渠道；仍可选择“应用内通知”，或先在 AI 配置中启用外部渠道。",
       "dashboardOnly": "仅进入风险看板",
       "dashboardOnlyHint": "未选择渠道时，结果只进入风险看板。",
       "events": "通知事件",
@@ -1844,7 +1844,8 @@
       "dingtalk": "钉钉",
       "feishu": "飞书",
       "slack": "Slack",
-      "wechatWork": "企业微信"
+      "wechatWork": "企业微信",
+      "inapp": "应用内通知"
     }
   },
   "reports": {
