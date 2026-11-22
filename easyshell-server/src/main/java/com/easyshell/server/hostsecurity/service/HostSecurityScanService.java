@@ -3,10 +3,13 @@ package com.easyshell.server.hostsecurity.service;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
+import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanTargetState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
@@ -42,6 +45,7 @@ public class HostSecurityScanService {
     private static final int MAX_SCOPE = 2000;
 
     private final HostSecurityScanRepository scans;
+    private final HostSecurityScanTargetRepository targets;
     private final HostIdentityService identities;
     private final HostSecurityScanAdmissionWriter writer;
     private final ObjectMapper json;
@@ -50,6 +54,7 @@ public class HostSecurityScanService {
     private final AiChatSessionRepository sessions;
 
     public HostSecurityScanService(HostSecurityScanRepository scans,
+                                   HostSecurityScanTargetRepository targets,
                                    HostIdentityService identities,
                                    HostSecurityScanAdmissionWriter writer,
                                    ObjectMapper json,
@@ -57,6 +62,7 @@ public class HostSecurityScanService {
                                    AuditLogService audit,
                                    AiChatSessionRepository sessions) {
         this.scans = scans;
+        this.targets = targets;
         this.identities = identities;
         this.writer = writer;
         this.json = json;
@@ -204,10 +210,19 @@ public class HostSecurityScanService {
         scan.setStatus(status);
         scan.setActiveSessionId(null);
         scan.setFinishedAt(LocalDateTime.now());
+        // H-1 has no script-coverage measurement; coverage stays NOT_STARTED rather than
+        // claiming a full or partial script pass. Target states close the business run only.
+        HostSecurityScanTargetState targetState = status == HostSecurityScanStatus.COMPLETED
+                ? HostSecurityScanTargetState.COMPLETED : HostSecurityScanTargetState.CANCELLED;
+        List<HostSecurityScanTarget> scanTargets = targets.findByScanId(scan.getId());
+        if (scanTargets == null) scanTargets = List.of();
+        scanTargets.forEach(target -> target.setState(targetState));
+        targets.saveAll(scanTargets);
         scans.saveAndFlush(scan);
         audit.logSync(actor.id(), actor.username(), "SECURITY_SCAN_FINISH",
                 "host_security_scan", String.valueOf(scan.getId()),
-                "from=" + before + ";to=" + status, clientIp, "success");
+                "from=" + before + ";to=" + status + ";targets=" + targetState,
+                clientIp, "success");
         return scan;
     }
 

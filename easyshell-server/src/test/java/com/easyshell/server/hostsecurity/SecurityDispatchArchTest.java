@@ -42,6 +42,7 @@ class SecurityDispatchArchTest {
                 ROOT.resolve("controller/HostSecurityController.java"), StandardCharsets.UTF_8)
                 .toLowerCase(Locale.ROOT);
         assertThat(controller).contains("@postmapping(\"/scans\")")
+                .contains("@getmapping(\"/scans\")")
                 .contains("@getmapping(\"/scans/{id}\")")
                 .contains("@postmapping(\"/scans/{id}/finish\")")
                 .contains("@getmapping(\"/findings\")")

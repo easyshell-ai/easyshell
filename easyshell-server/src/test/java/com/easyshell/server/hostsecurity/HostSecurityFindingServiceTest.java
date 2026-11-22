@@ -64,9 +64,9 @@ class HostSecurityFindingServiceTest {
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final SensitiveDataFilter sensitive = mock(SensitiveDataFilter.class);
     private final AuditLogService audit = mock(AuditLogService.class);
-    private final HostSecurityScanService scanLifecycle = new HostSecurityScanService(scans, identities,
-            mock(HostSecurityScanAdmissionWriter.class), new ObjectMapper(), users, audit,
-            mock(AiChatSessionRepository.class));
+    private final HostSecurityScanService scanLifecycle = new HostSecurityScanService(scans,
+            mock(HostSecurityScanTargetRepository.class), identities, mock(HostSecurityScanAdmissionWriter.class),
+            new ObjectMapper(), users, audit, mock(AiChatSessionRepository.class));
 
     private final HostSecurityFindingService service = new HostSecurityFindingService(scans, scanLifecycle, targets,
             findings, observations, stateEvents, taskSnapshots, jobs, identities, users, sensitive, audit,

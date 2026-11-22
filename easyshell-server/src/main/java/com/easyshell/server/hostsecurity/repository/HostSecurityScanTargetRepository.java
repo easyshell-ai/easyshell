@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -19,4 +20,8 @@ public interface HostSecurityScanTargetRepository extends JpaRepository<HostSecu
     @Query("select t from HostSecurityScanTarget t where t.id.scanId = :scanId and t.id.agentId = :agentId")
     Optional<HostSecurityScanTarget> findFrozenTarget(@Param("scanId") Long scanId,
                                                       @Param("agentId") String agentId);
+
+    @Query("select t.id.scanId, count(t) from HostSecurityScanTarget t "
+            + "where t.id.scanId in :scanIds group by t.id.scanId")
+    List<Object[]> countByScanIdIn(@Param("scanIds") Collection<Long> scanIds);
 }

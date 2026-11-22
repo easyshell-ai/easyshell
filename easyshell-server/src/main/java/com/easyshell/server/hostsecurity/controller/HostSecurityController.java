@@ -11,6 +11,7 @@ import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanFinishRequest
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingDetailVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityOverviewVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
@@ -55,6 +56,15 @@ public class HostSecurityController {
         HostSecurityScan scan = scanService.create(request, idempotencyKey, actor,
                 httpRequest == null ? null : httpRequest.getRemoteAddr());
         return R.ok(queryService.scanDetail(scan));
+    }
+
+    @GetMapping("/scans")
+    public R<HostSecurityScanPageVO> scans(@RequestParam(required = false) String status,
+                                           @RequestParam(defaultValue = "0") int page,
+                                           @RequestParam(defaultValue = "20") int size,
+                                           @CurrentUser ActiveUser actor) {
+        access.requireUser(actor);
+        return R.ok(queryService.scans(status, page, size));
     }
 
     @GetMapping("/scans/{id}")

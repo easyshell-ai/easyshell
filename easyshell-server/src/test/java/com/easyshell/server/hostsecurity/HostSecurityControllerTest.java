@@ -12,6 +12,8 @@ import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingDetailVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityOverviewVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanPageVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanSummaryVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
@@ -160,6 +162,50 @@ class HostSecurityControllerTest {
                         .param("size", "500"))
                 .andExpect(status().isOk());
         verify(queryService).findings("HIGH", "OPEN", "host-1", "nginx", 3L, 2, 500);
+    }
+
+    @Test
+    @DisplayName("scan list returns a bounded summary page to any active account")
+    void listScans() throws Exception {
+        when(queryService.scans(null, 0, 20)).thenReturn(new HostSecurityScanPageVO(
+                List.of(scanSummary()), 0, 20, 1, 1));
+
+        mvc.perform(get("/api/v1/security/scans"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(11))
+                .andExpect(jsonPath("$.data.items[0].status").value("COMPLETED"))
+                .andExpect(jsonPath("$.data.items[0].targetCount").value(2))
+                .andExpect(jsonPath("$.data.items[0].findingCount").value(3))
+                .andExpect(jsonPath("$.data.total").value(1));
+        verify(access).requireUser(any(ActiveUser.class));
+        verify(queryService).scans(null, 0, 20);
+    }
+
+    @Test
+    @DisplayName("scan list forwards status and paging and accepts an empty page")
+    void listScansFiltersAndEmpty() throws Exception {
+        when(queryService.scans("COMPLETED", 2, 500)).thenReturn(new HostSecurityScanPageVO(
+                List.of(), 2, 200, 0, 0));
+
+        mvc.perform(get("/api/v1/security/scans")
+                        .param("status", "COMPLETED")
+                        .param("page", "2")
+                        .param("size", "500"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0))
+                .andExpect(jsonPath("$.data.total").value(0));
+        verify(queryService).scans("COMPLETED", 2, 500);
+    }
+
+    @Test
+    @DisplayName("invalid scan status surfaces the query service's 400")
+    void listScansInvalidStatus() throws Exception {
+        when(queryService.scans(eq("BOGUS"), anyInt(), anyInt()))
+                .thenThrow(new BusinessException(400, "Unsupported status filter"));
+
+        mvc.perform(get("/api/v1/security/scans").param("status", "BOGUS"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
     }
 
     @Test
@@ -326,6 +372,13 @@ class HostSecurityControllerTest {
                 .andExpect(jsonPath("$.data.totalFindings").value(3))
                 .andExpect(jsonPath("$.data.unresolvedFindings").value(2))
                 .andExpect(jsonPath("$.data.bySeverity.LOW").value(1));
+    }
+
+    private static HostSecurityScanSummaryVO scanSummary() {
+        return new HostSecurityScanSummaryVO(11L, HostSecurityScanType.MANUAL, 7L,
+                HostSecurityScanStatus.COMPLETED, "NOT_STARTED",
+                LocalDateTime.now().minusMinutes(5), LocalDateTime.now().minusMinutes(4),
+                LocalDateTime.now(), 2L, 3L);
     }
 
     private static HostSecurityScan scan(Long id) {

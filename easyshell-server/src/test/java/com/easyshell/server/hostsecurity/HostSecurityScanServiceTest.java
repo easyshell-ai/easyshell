@@ -4,10 +4,13 @@ import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
+import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanTargetState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
 import com.easyshell.server.model.entity.User;
@@ -34,13 +37,14 @@ import static org.mockito.Mockito.*;
 class HostSecurityScanServiceTest {
 
     private final HostSecurityScanRepository scans = mock(HostSecurityScanRepository.class);
+    private final HostSecurityScanTargetRepository targets = mock(HostSecurityScanTargetRepository.class);
     private final HostIdentityService identities = mock(HostIdentityService.class);
     private final HostSecurityScanAdmissionWriter writer = mock(HostSecurityScanAdmissionWriter.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
     private final HostSecurityScanService service = new HostSecurityScanService(
-            scans, identities, writer, new ObjectMapper(), users, audit, sessions);
+            scans, targets, identities, writer, new ObjectMapper(), users, audit, sessions);
 
     private final ActiveUser actor = new ActiveUser(7L, "alice");
     private static final String KEY = "scan-submission-key-0001";
@@ -253,20 +257,50 @@ class HostSecurityScanServiceTest {
     }
 
     @Test
-    @DisplayName("finish clears the active session binding and audits only the scan actor")
-    void finishClearsActiveSession() {
+    @DisplayName("finish completes every target, clears the active session binding and audits")
+    void finishClearsActiveSessionAndCompletesTargets() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
+        scan.setCoverage("NOT_STARTED");
         when(scans.findById(42L)).thenReturn(Optional.of(scan));
+        HostSecurityScanTarget first = new HostSecurityScanTarget(42L, "host-1", 3L);
+        HostSecurityScanTarget second = new HostSecurityScanTarget(42L, "host-2", 3L);
+        second.setState(HostSecurityScanTargetState.RUNNING);
+        assertThat(first.getState()).isEqualTo(HostSecurityScanTargetState.PENDING);
+        assertThat(second.getState()).isEqualTo(HostSecurityScanTargetState.RUNNING);
+        when(targets.findByScanId(42L)).thenReturn(List.of(first, second));
 
         HostSecurityScan finished = service.finish(42L, actor, HostSecurityScanStatus.COMPLETED, "127.0.0.1");
 
         assertThat(finished.getStatus()).isEqualTo(HostSecurityScanStatus.COMPLETED);
         assertThat(finished.getActiveSessionId()).isNull();
         assertThat(finished.getFinishedAt()).isNotNull();
+        assertThat(finished.getCoverage()).isEqualTo("NOT_STARTED");
+        assertThat(first.getState()).isEqualTo(HostSecurityScanTargetState.COMPLETED);
+        assertThat(second.getState()).isEqualTo(HostSecurityScanTargetState.COMPLETED);
+        verify(targets).saveAll(List.of(first, second));
         verify(scans).saveAndFlush(scan);
         verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_FINISH"),
-                eq("host_security_scan"), eq("42"), eq("from=RUNNING;to=COMPLETED"),
+                eq("host_security_scan"), eq("42"), eq("from=RUNNING;to=COMPLETED;targets=COMPLETED"),
                 eq("127.0.0.1"), eq("success"));
+    }
+
+    @Test
+    @DisplayName("cancelled finish cancels every target but keeps the active session cleared")
+    void finishCancelledTargets() {
+        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
+        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+        HostSecurityScanTarget target = new HostSecurityScanTarget(42L, "host-1", 3L);
+        when(targets.findByScanId(42L)).thenReturn(List.of(target));
+
+        HostSecurityScan finished = service.finish(42L, actor, HostSecurityScanStatus.CANCELLED, null);
+
+        assertThat(finished.getStatus()).isEqualTo(HostSecurityScanStatus.CANCELLED);
+        assertThat(finished.getActiveSessionId()).isNull();
+        assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.CANCELLED);
+        verify(targets).saveAll(List.of(target));
+        verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_FINISH"),
+                eq("host_security_scan"), eq("42"), eq("from=RUNNING;to=CANCELLED;targets=CANCELLED"),
+                isNull(), eq("success"));
     }
 
     @Test

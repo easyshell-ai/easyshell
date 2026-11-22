@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -27,4 +28,8 @@ public interface HostSecurityObservationRepository extends Repository<HostSecuri
 
     @Query("select count(distinct o.findingId) from HostSecurityObservation o where o.scanId = :scanId")
     long countDistinctFindingIdsByScanId(@Param("scanId") Long scanId);
+
+    @Query("select o.scanId, count(distinct o.findingId) from HostSecurityObservation o "
+            + "where o.scanId in :scanIds group by o.scanId")
+    List<Object[]> countDistinctFindingIdsByScanIds(@Param("scanIds") Collection<Long> scanIds);
 }

@@ -11,6 +11,8 @@ import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingSummaryVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityObservationVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityOverviewVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanPageVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanSummaryVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanTargetVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityStateEventVO;
@@ -80,6 +82,29 @@ public class HostSecurityQueryService {
                 .finishedAt(scan.getFinishedAt())
                 .version(scan.getVersion())
                 .build();
+    }
+
+    public HostSecurityScanPageVO scans(String status, int page, int size) {
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+        HostSecurityScanStatus statusFilter = parseScanStatus(status);
+        PageRequest request = PageRequest.of(safePage, safeSize,
+                Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.DESC, "id")));
+        Page<HostSecurityScan> result = scans.search(statusFilter, request);
+        List<Long> scanIds = result.getContent().stream().map(HostSecurityScan::getId).toList();
+        Map<Long, Long> targetCounts = scanIds.isEmpty()
+                ? Map.of() : counts(targets.countByScanIdIn(scanIds));
+        Map<Long, Long> findingCounts = scanIds.isEmpty()
+                ? Map.of() : counts(observations.countDistinctFindingIdsByScanIds(scanIds));
+        List<HostSecurityScanSummaryVO> items = result.getContent().stream()
+                .map(scan -> new HostSecurityScanSummaryVO(
+                        scan.getId(), scan.getScanType(), scan.getActorUserId(), scan.getStatus(),
+                        scan.getCoverage(), scan.getCreatedAt(), scan.getStartedAt(), scan.getFinishedAt(),
+                        targetCounts.getOrDefault(scan.getId(), 0L),
+                        findingCounts.getOrDefault(scan.getId(), 0L)))
+                .toList();
+        return new HostSecurityScanPageVO(items, result.getNumber(), result.getSize(),
+                result.getTotalElements(), result.getTotalPages());
     }
 
     public HostSecurityFindingPageVO findings(String severity, String status, String host,
@@ -153,6 +178,26 @@ public class HostSecurityQueryService {
         long activeScans = scans.countByStatusIn(List.of(HostSecurityScanStatus.PENDING,
                 HostSecurityScanStatus.RUNNING, HostSecurityScanStatus.WAITING));
         return new HostSecurityOverviewVO(findings.count(), unresolved, activeScans, bySeverity, byDisposition);
+    }
+
+    private static HostSecurityScanStatus parseScanStatus(String value) {
+        String normalized = blankToNull(value);
+        if (normalized == null) return null;
+        try {
+            return HostSecurityScanStatus.valueOf(normalized.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            throw new BusinessException(400, "Unsupported status filter");
+        }
+    }
+
+    private static Map<Long, Long> counts(List<Object[]> rows) {
+        Map<Long, Long> counts = new LinkedHashMap<>();
+        if (rows == null) return counts;
+        for (Object[] row : rows) {
+            if (row == null || row.length < 2 || row[0] == null || row[1] == null) continue;
+            counts.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+        }
+        return counts;
     }
 
     private static HostSecuritySeverity parseSeverity(String value) {
