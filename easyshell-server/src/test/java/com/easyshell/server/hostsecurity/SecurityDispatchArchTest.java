@@ -43,6 +43,7 @@ class SecurityDispatchArchTest {
                 .toLowerCase(Locale.ROOT);
         assertThat(controller).contains("@postmapping(\"/scans\")")
                 .contains("@getmapping(\"/scans/{id}\")")
+                .contains("@postmapping(\"/scans/{id}/finish\")")
                 .contains("@getmapping(\"/findings\")")
                 .contains("@getmapping(\"/findings/{id}\")")
                 .contains("@postmapping(\"/findings/{id}/disposition\")")

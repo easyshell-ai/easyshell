@@ -28,6 +28,9 @@ public final class PlanToolPolicy {
         SCHEDULES("listScheduledTasks", "getInspectReports"),
         SCOPED_READ("listHosts", "listHostsByStatus", "getHostTags", "getDashboardStats", "listClusters", "getClusterDetail"),
         SCOPED_OPERATIONS("getTaskStatus", "getTaskOutput"),
+        SECURITY_READ("listSecurityFindings", "getSecurityFinding"),
+        /** Writes are BUILD-only and registered only for a session with an active scan. */
+        SECURITY_WRITE("createOrUpdateSecurityFinding"),
         // This origin must only wrap DelegateTaskTool.forContext: children inherit the ceiling.
         TRUSTED_DELEGATION("delegateTask"),
         USER_QUESTION("askUser"),
@@ -52,12 +55,16 @@ public final class PlanToolPolicy {
      */
     private static final Set<String> PLANNING_ALLOWED = planningAllowlist();
 
+    /** Origins whose effects must never be reachable from PLAN, even when explicitly registered. */
+    private static final Set<Origin> BUILD_ONLY_ORIGINS = Set.of(
+            Origin.CLUSTER_MUTATIONS, Origin.SECURITY_WRITE);
+
     private static Set<String> planningAllowlist() {
         Set<String> names = new LinkedHashSet<>();
         for (Origin origin : new Origin[] {
                 Origin.HOSTS, Origin.HOST_TAGS, Origin.MONITORING, Origin.AUDIT,
                 Origin.TASKS, Origin.SCRIPTS, Origin.CLUSTERS, Origin.SCHEDULES,
-                Origin.SCOPED_READ, Origin.SCOPED_OPERATIONS,
+                Origin.SCOPED_READ, Origin.SCOPED_OPERATIONS, Origin.SECURITY_READ,
                 Origin.TIME, Origin.CALCULATOR, Origin.TEXT, Origin.DATA, Origin.ENCODING,
                 Origin.WEB_FETCH, Origin.WEB_SEARCH, Origin.KNOWLEDGE, Origin.PROJECT_KNOWLEDGE, Origin.SESSION_TODO }) {
             names.addAll(origin.allowed);
@@ -75,6 +82,7 @@ public final class PlanToolPolicy {
         java.util.Objects.requireNonNull(mode, "Explicit execution mode required");
         java.util.Objects.requireNonNull(origin, "Explicit callback origin required");
         if (mode == ChatExecutionMode.BUILD) return callbacks;
+        if (BUILD_ONLY_ORIGINS.contains(origin)) return new ToolCallback[0];
         return Arrays.stream(callbacks)
                 .filter(callback -> origin.allowed.contains(callback.getToolDefinition().name()))
                 .toArray(ToolCallback[]::new);

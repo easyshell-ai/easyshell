@@ -51,6 +51,8 @@ public class ToolSetSelector {
             Map.entry(TaskType.QUERY, Set.of(
                     "listHosts", "listHostsByStatus", "getHostTags",
                     "listRecentTasks", "getTaskDetail",
+                    "getTaskStatus", "getTaskOutput",
+                    "listSecurityFindings", "getSecurityFinding", "createOrUpdateSecurityFinding",
                     "listScripts", "getScriptDetail",
                     "listClusters", "getClusterDetail",
                     "getDashboardStats", "getHostMetrics",
@@ -72,6 +74,8 @@ public class ToolSetSelector {
                     "requestAddHostTag", "requestRemoveHostTag", "requestCreateScript",
                     "getDashboardStats",
                     "executeScript", "createTask", "getTaskDetail",
+                    "getTaskStatus", "getTaskOutput",
+                    "listSecurityFindings", "getSecurityFinding", "createOrUpdateSecurityFinding",
                     "createScript", "detectSoftware",
                     "fetchUrl", "webSearch", "searchKnowledge"
             ))

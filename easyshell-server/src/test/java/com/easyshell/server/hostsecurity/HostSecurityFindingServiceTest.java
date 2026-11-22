@@ -21,6 +21,8 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
+import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
+import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.User;
@@ -61,8 +63,10 @@ class HostSecurityFindingServiceTest {
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final SensitiveDataFilter sensitive = mock(SensitiveDataFilter.class);
     private final AuditLogService audit = mock(AuditLogService.class);
+    private final HostSecurityScanService scanLifecycle = new HostSecurityScanService(scans, identities,
+            mock(HostSecurityScanAdmissionWriter.class), new ObjectMapper(), users, audit);
 
-    private final HostSecurityFindingService service = new HostSecurityFindingService(scans, targets,
+    private final HostSecurityFindingService service = new HostSecurityFindingService(scans, scanLifecycle, targets,
             findings, observations, stateEvents, taskSnapshots, jobs, identities, users, sensitive, audit,
             new ObjectMapper());
 
@@ -139,6 +143,20 @@ class HostSecurityFindingServiceTest {
         verify(targets).save(target);
         assertThat(target.getLastTaskId()).isEqualTo("task-1");
         assertThat(target.getLastSeenAt()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("the first accepted finding write starts the scan with an audit event")
+    void firstWriteMarksScanRunning() {
+        scan.setStatus(HostSecurityScanStatus.PENDING);
+
+        service.createOrUpdate(command());
+
+        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
+        assertThat(scan.getStartedAt()).isNotNull();
+        verify(scans).save(scan);
+        verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_START"),
+                eq("host_security_scan"), eq("11"), eq("from=PENDING"), isNull(), eq("success"));
     }
 
     @Test

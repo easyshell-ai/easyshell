@@ -7,20 +7,25 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.TreeSet;
 
@@ -39,15 +44,21 @@ public class HostSecurityScanService {
     private final HostIdentityService identities;
     private final HostSecurityScanAdmissionWriter writer;
     private final ObjectMapper json;
+    private final LiteUserAccess users;
+    private final AuditLogService audit;
 
     public HostSecurityScanService(HostSecurityScanRepository scans,
                                    HostIdentityService identities,
                                    HostSecurityScanAdmissionWriter writer,
-                                   ObjectMapper json) {
+                                   ObjectMapper json,
+                                   LiteUserAccess users,
+                                   AuditLogService audit) {
         this.scans = scans;
         this.identities = identities;
         this.writer = writer;
         this.json = json;
+        this.users = users;
+        this.audit = audit;
     }
 
     public HostSecurityScan create(HostSecurityScanCreateRequest request, String idempotencyKey,
@@ -121,6 +132,78 @@ public class HostSecurityScanService {
             }
             throw new BusinessException(409, "SCAN_ADMISSION_CONFLICT");
         }
+    }
+
+    /**
+     * First finding write starts the investigation. Repeated writes are idempotent and do not
+     * duplicate the start audit. A terminal scan cannot be reopened implicitly.
+     */
+    @Transactional
+    public HostSecurityScan markRunning(Long scanId, Long actorUserId, String clientIp) {
+        if (actorUserId == null || actorUserId <= 0) {
+            throw new BusinessException(401, "User authentication required");
+        }
+        if (scanId == null || scanId <= 0) throw new BusinessException(404, "SCAN_NOT_FOUND");
+        HostSecurityScan scan = scans.findById(scanId)
+                .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+        return markRunning(scan, actorUserId, clientIp);
+    }
+
+    @Transactional
+    public HostSecurityScan markRunning(HostSecurityScan scan, Long actorUserId, String clientIp) {
+        if (actorUserId == null || actorUserId <= 0) {
+            throw new BusinessException(401, "User authentication required");
+        }
+        if (scan == null) throw new BusinessException(404, "SCAN_NOT_FOUND");
+        if (!Objects.equals(scan.getActorUserId(), actorUserId)) {
+            throw new BusinessException(403, "SCAN_ACTOR_MISMATCH");
+        }
+        if (scan.getStatus() != null && scan.getStatus().terminal()) {
+            throw new BusinessException(409, "SCAN_ALREADY_FINISHED");
+        }
+        if (scan.getStatus() == HostSecurityScanStatus.RUNNING) return scan;
+
+        var actor = users.requireActive(actorUserId);
+        HostSecurityScanStatus before = scan.getStatus();
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        if (scan.getStartedAt() == null) scan.setStartedAt(LocalDateTime.now());
+        scans.save(scan);
+        audit.logSync(actorUserId, actor.getUsername(), "SECURITY_SCAN_START",
+                "host_security_scan", String.valueOf(scan.getId()), "from=" + before, clientIp, "success");
+        return scan;
+    }
+
+    /**
+     * User-driven investigation end. Only the admitted scan actor may finish it; completing or
+     * cancelling releases the one-active-scan-per-session binding without deleting history.
+     */
+    @Transactional
+    public HostSecurityScan finish(Long scanId, ActiveUser actor, HostSecurityScanStatus status, String clientIp) {
+        if (actor == null || actor.id() == null || actor.id() <= 0) {
+            throw new BusinessException(401, "User authentication required");
+        }
+        if (status != HostSecurityScanStatus.COMPLETED && status != HostSecurityScanStatus.CANCELLED) {
+            throw new BusinessException(400, "Only COMPLETED or CANCELLED may finish a scan");
+        }
+        if (scanId == null || scanId <= 0) throw new BusinessException(404, "SCAN_NOT_FOUND");
+        HostSecurityScan scan = scans.findById(scanId)
+                .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+        if (!Objects.equals(scan.getActorUserId(), actor.id())) {
+            throw new BusinessException(403, "SCAN_ACTOR_MISMATCH");
+        }
+        if (scan.getStatus() != null && scan.getStatus().terminal()) {
+            throw new BusinessException(409, "SCAN_ALREADY_FINISHED");
+        }
+
+        HostSecurityScanStatus before = scan.getStatus();
+        scan.setStatus(status);
+        scan.setActiveSessionId(null);
+        scan.setFinishedAt(LocalDateTime.now());
+        scans.saveAndFlush(scan);
+        audit.logSync(actor.id(), actor.username(), "SECURITY_SCAN_FINISH",
+                "host_security_scan", String.valueOf(scan.getId()),
+                "from=" + before + ";to=" + status, clientIp, "success");
+        return scan;
     }
 
     private static HostSecurityScan replay(HostSecurityScan scan, String requestDigest) {

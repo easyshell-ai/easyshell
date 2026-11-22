@@ -12,4 +12,6 @@ public interface HostSecurityStateEventRepository extends Repository<HostSecurit
     <S extends HostSecurityStateEvent> S save(S entity);
 
     List<HostSecurityStateEvent> findByFindingIdOrderByCreatedAtAscIdAsc(Long findingId);
+
+    List<HostSecurityStateEvent> findTop10ByFindingIdOrderByCreatedAtDescIdAsc(Long findingId);
 }

@@ -41,6 +41,7 @@ public class HostSecurityFindingService {
     private static final int MAX_EVIDENCE_SUMMARY = 16_000;
 
     private final HostSecurityScanRepository scans;
+    private final HostSecurityScanService scanLifecycle;
     private final HostSecurityScanTargetRepository targets;
     private final HostSecurityFindingRepository findings;
     private final HostSecurityObservationRepository observations;
@@ -54,6 +55,7 @@ public class HostSecurityFindingService {
     private final ObjectMapper json;
 
     public HostSecurityFindingService(HostSecurityScanRepository scans,
+                                      HostSecurityScanService scanLifecycle,
                                       HostSecurityScanTargetRepository targets,
                                       HostSecurityFindingRepository findings,
                                       HostSecurityObservationRepository observations,
@@ -66,6 +68,7 @@ public class HostSecurityFindingService {
                                       AuditLogService audit,
                                       ObjectMapper json) {
         this.scans = scans;
+        this.scanLifecycle = scanLifecycle;
         this.targets = targets;
         this.findings = findings;
         this.observations = observations;
@@ -91,6 +94,8 @@ public class HostSecurityFindingService {
         HostSecurityScanTarget target = targets.findFrozenTarget(scan.getId(), command.agentId())
                 .orElseThrow(() -> new BusinessException(404, "SCAN_TARGET_NOT_FOUND"));
         validateEvidence(command, target);
+        // The first accepted write starts the investigation; a failed write rolls this back.
+        scanLifecycle.markRunning(scan, command.actorUserId(), null);
 
         // Serialize finding upserts for this installation identity. The unique key remains the
         // final guard, but the lock keeps firstSeen/lastSeen and revision ordering deterministic.

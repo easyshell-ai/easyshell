@@ -1,10 +1,13 @@
 package com.easyshell.server.hostsecurity.controller;
 
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingDispositionRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanFinishRequest;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingDetailVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityOverviewVO;
@@ -57,6 +60,23 @@ public class HostSecurityController {
     @GetMapping("/scans/{id}")
     public R<HostSecurityScanVO> scan(@PathVariable Long id, @CurrentUser ActiveUser actor) {
         HostSecurityScan scan = access.requireScan(id, actor);
+        return R.ok(queryService.scanDetail(scan));
+    }
+
+    @PostMapping("/scans/{id}/finish")
+    public R<HostSecurityScanVO> finish(@PathVariable Long id,
+                                        @Valid @RequestBody HostSecurityScanFinishRequest request,
+                                        @CurrentUser ActiveUser actor,
+                                        HttpServletRequest httpRequest) {
+        access.requireScan(id, actor);
+        HostSecurityScanStatus status;
+        try {
+            status = HostSecurityScanStatus.valueOf(request.getStatus().trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (RuntimeException invalid) {
+            throw new BusinessException(400, "Unsupported finish status");
+        }
+        HostSecurityScan scan = scanService.finish(id, actor, status,
+                httpRequest == null ? null : httpRequest.getRemoteAddr());
         return R.ok(queryService.scanDetail(scan));
     }
 

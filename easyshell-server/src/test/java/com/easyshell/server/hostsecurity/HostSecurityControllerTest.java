@@ -176,6 +176,68 @@ class HostSecurityControllerTest {
     }
 
     @Test
+    @DisplayName("scan actor can finish with COMPLETED or CANCELLED")
+    void finishScan() throws Exception {
+        HostSecurityScan scan = scan(11L);
+        HostSecurityScan finished = scan(11L);
+        finished.setStatus(HostSecurityScanStatus.COMPLETED);
+        when(access.requireScan(eq(11L), any(ActiveUser.class))).thenReturn(scan);
+        when(scanService.finish(eq(11L), any(ActiveUser.class), eq(HostSecurityScanStatus.COMPLETED), anyString()))
+                .thenReturn(finished);
+        when(queryService.scanDetail(finished)).thenReturn(scanVO(finished));
+
+        mvc.perform(post("/api/v1/security/scans/11/finish")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"status":"COMPLETED"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("COMPLETED"));
+        verify(scanService).finish(eq(11L), any(ActiveUser.class),
+                eq(HostSecurityScanStatus.COMPLETED), anyString());
+    }
+
+    @Test
+    @DisplayName("another account cannot finish someone else's scan")
+    void finishRequiresScanActor() throws Exception {
+        when(access.requireScan(eq(11L), any(ActiveUser.class))).thenReturn(scan(11L));
+        when(scanService.finish(eq(11L), any(ActiveUser.class), eq(HostSecurityScanStatus.CANCELLED), anyString()))
+                .thenThrow(new BusinessException(403, "SCAN_ACTOR_MISMATCH"));
+
+        mvc.perform(post("/api/v1/security/scans/11/finish")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"status":"CANCELLED"}
+                                """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
+    }
+
+    @Test
+    @DisplayName("finishing a terminal scan is a 409 and invalid status is a 400")
+    void finishConflicts() throws Exception {
+        when(access.requireScan(eq(11L), any(ActiveUser.class))).thenReturn(scan(11L));
+        when(scanService.finish(eq(11L), any(ActiveUser.class), eq(HostSecurityScanStatus.COMPLETED), anyString()))
+                .thenThrow(new BusinessException(409, "SCAN_ALREADY_FINISHED"));
+
+        mvc.perform(post("/api/v1/security/scans/11/finish")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"status":"COMPLETED"}
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+
+        mvc.perform(post("/api/v1/security/scans/11/finish")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"status":"DONE"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+    }
+
+    @Test
     @DisplayName("missing scan is a 404")
     void missingScanIs404() throws Exception {
         when(access.requireScan(eq(99L), any(ActiveUser.class)))
@@ -225,6 +287,21 @@ class HostSecurityControllerTest {
                                 && "business accepted".equals(request.getReason())
                                 && Long.valueOf(2L).equals(request.getExpectedVersion())),
                 any(ActiveUser.class), eq("127.0.0.1"));
+    }
+
+    @Test
+    @DisplayName("finishing a missing scan is a 404")
+    void finishMissingScanIs404() throws Exception {
+        when(access.requireScan(eq(99L), any(ActiveUser.class)))
+                .thenThrow(new BusinessException(404, "SCAN_NOT_FOUND"));
+
+        mvc.perform(post("/api/v1/security/scans/99/finish")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"status":"CANCELLED"}
+                                """))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
     }
 
     @Test

@@ -177,10 +177,16 @@ public class OrchestratorEngine {
     private com.easyshell.server.ai.tool.scope.ScopedReadToolFactory scopedReadTools;
     private com.easyshell.server.ai.tool.scope.ScopedToolAccess scopedToolAccess;
     private com.easyshell.server.ai.tool.scope.ScopedOperationCallbacks workspaceOperations;
+    private HostSecurityFindingTool hostSecurityFindingTool;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setWorkspaceOperations(com.easyshell.server.ai.tool.scope.ScopedOperationCallbacks operations) {
         this.workspaceOperations = operations;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setHostSecurityFindingTool(HostSecurityFindingTool tool) {
+        this.hostSecurityFindingTool = tool;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -1303,6 +1309,8 @@ public class OrchestratorEngine {
                 register(callbacks, context, Origin.USER_QUESTION, ToolCallbacks.from(scopedAskUser));
             }
             if (workspaceOperations != null) register(callbacks, context, Origin.SCOPED_OPERATIONS, workspaceOperations.callbacks(context));
+            register(callbacks, context, Origin.SECURITY_READ, securityReadCallbacks(context));
+            register(callbacks, context, Origin.SECURITY_WRITE, securityWriteCallbacks(context));
             var scopedKnowledge = projectKnowledgeTool == null ? null : projectKnowledgeTool.forContext(context);
             if (scopedKnowledge != null) {
                 register(callbacks, context, Origin.PROJECT_KNOWLEDGE, ToolCallbacks.from(scopedKnowledge));
@@ -1314,10 +1322,25 @@ public class OrchestratorEngine {
             return callbacks.toArray(ToolCallback[]::new);
         }
         if (context.executionMode() == ChatExecutionMode.PLAN) return planCallbacks(context);
-        return java.util.stream.Stream.concat(
-                Arrays.stream(ToolCallbacks.from(getAllTools(context.userId(), context.sourceIp(), context))),
-                workflow ? Arrays.stream(getWorkflowDraftCallbacks(context.userId(), context.sourceIp(), context.sessionId()))
-                        : java.util.stream.Stream.<ToolCallback>empty()).toArray(ToolCallback[]::new);
+        List<ToolCallback> callbacks = new ArrayList<>(Arrays.asList(
+                ToolCallbacks.from(getAllTools(context.userId(), context.sourceIp(), context))));
+        register(callbacks, context, Origin.SECURITY_READ, securityReadCallbacks(context));
+        register(callbacks, context, Origin.SECURITY_WRITE, securityWriteCallbacks(context));
+        if (workflow) {
+            callbacks.addAll(Arrays.asList(getWorkflowDraftCallbacks(
+                    context.userId(), context.sourceIp(), context.sessionId())));
+        }
+        return callbacks.toArray(ToolCallback[]::new);
+    }
+
+    private ToolCallback[] securityReadCallbacks(AiToolContext context) {
+        return hostSecurityFindingTool == null
+                ? new ToolCallback[0] : hostSecurityFindingTool.readCallbacks(context);
+    }
+
+    private ToolCallback[] securityWriteCallbacks(AiToolContext context) {
+        return hostSecurityFindingTool == null
+                ? new ToolCallback[0] : hostSecurityFindingTool.writeCallbacks(context);
     }
 
     private void register(List<ToolCallback> target, AiToolContext context, Origin origin, ToolCallback[] callbacks) {
@@ -1336,6 +1359,7 @@ public class OrchestratorEngine {
         register(result, context, Origin.SCRIPTS, ToolCallbacks.from(scriptManageTool.forUser(user, ip)));
         register(result, context, Origin.CLUSTERS, ToolCallbacks.from(clusterManageTool.forUser(user, ip)));
         register(result, context, Origin.SCHEDULES, ToolCallbacks.from(scheduledTaskTool.forUser(user, ip)));
+        register(result, context, Origin.SECURITY_READ, securityReadCallbacks(context));
         register(result, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
         register(result, context, Origin.DELEGATED_RESULT, ToolCallbacks.from(getTaskResultTool.forContext(context)));
         register(result, context, Origin.USER_QUESTION, ToolCallbacks.from(askUserTool.forContext(context)));

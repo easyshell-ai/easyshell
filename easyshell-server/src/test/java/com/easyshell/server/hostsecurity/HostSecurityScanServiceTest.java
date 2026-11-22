@@ -8,7 +8,10 @@ import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
+import com.easyshell.server.model.entity.User;
 import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,14 +34,21 @@ class HostSecurityScanServiceTest {
     private final HostSecurityScanRepository scans = mock(HostSecurityScanRepository.class);
     private final HostIdentityService identities = mock(HostIdentityService.class);
     private final HostSecurityScanAdmissionWriter writer = mock(HostSecurityScanAdmissionWriter.class);
+    private final LiteUserAccess users = mock(LiteUserAccess.class);
+    private final AuditLogService audit = mock(AuditLogService.class);
     private final HostSecurityScanService service =
-            new HostSecurityScanService(scans, identities, writer, new ObjectMapper());
+            new HostSecurityScanService(scans, identities, writer, new ObjectMapper(), users, audit);
 
     private final ActiveUser actor = new ActiveUser(7L, "alice");
     private static final String KEY = "scan-submission-key-0001";
 
     @BeforeEach
     void setup() {
+        User user = new User();
+        user.setId(7L);
+        user.setUsername("alice");
+        user.setStatus(1);
+        when(users.requireActive(7L)).thenReturn(user);
         when(identities.activeGeneration(anyString())).thenReturn(OptionalLong.of(3L));
         when(writer.admit(any(HostSecurityScan.class), anyList(), eq("alice"), any()))
                 .thenAnswer(invocation -> {
@@ -152,6 +162,115 @@ class HostSecurityScanServiceTest {
                 .extracting(failure -> ((BusinessException) failure).getCode())
                 .isEqualTo(400);
         verifyNoInteractions(writer);
+    }
+
+    @Test
+    @DisplayName("first finding write marks a pending scan RUNNING once and audits the start")
+    void markRunningStartsPendingScan() {
+        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.PENDING);
+        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+
+        HostSecurityScan running = service.markRunning(42L, 7L, "127.0.0.1");
+
+        assertThat(running.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
+        assertThat(running.getStartedAt()).isNotNull();
+        assertThat(running.getActiveSessionId()).isEqualTo("session-1");
+        verify(scans).save(scan);
+        verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_START"),
+                eq("host_security_scan"), eq("42"), eq("from=PENDING"), eq("127.0.0.1"), eq("success"));
+
+        service.markRunning(42L, 7L, "127.0.0.1");
+        verify(scans, times(1)).save(scan);
+        verify(audit, times(1)).logSync(eq(7L), anyString(), eq("SECURITY_SCAN_START"),
+                anyString(), anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("markRunning rejects another actor and a finished scan")
+    void markRunningRejectsActorAndTerminal() {
+        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.PENDING);
+        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+
+        assertThatThrownBy(() -> service.markRunning(42L, 8L, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(403);
+
+        scan.setStatus(HostSecurityScanStatus.COMPLETED);
+        assertThatThrownBy(() -> service.markRunning(42L, 7L, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(409);
+        verify(scans, never()).save(any());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("finish clears the active session binding and audits only the scan actor")
+    void finishClearsActiveSession() {
+        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
+        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+
+        HostSecurityScan finished = service.finish(42L, actor, HostSecurityScanStatus.COMPLETED, "127.0.0.1");
+
+        assertThat(finished.getStatus()).isEqualTo(HostSecurityScanStatus.COMPLETED);
+        assertThat(finished.getActiveSessionId()).isNull();
+        assertThat(finished.getFinishedAt()).isNotNull();
+        verify(scans).saveAndFlush(scan);
+        verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_FINISH"),
+                eq("host_security_scan"), eq("42"), eq("from=RUNNING;to=COMPLETED"),
+                eq("127.0.0.1"), eq("success"));
+    }
+
+    @Test
+    @DisplayName("lifecycle transitions for a missing scan are a 404")
+    void lifecycleMissingScanIs404() {
+        when(scans.findById(99L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.markRunning(99L, 7L, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(404);
+        assertThatThrownBy(() -> service.finish(99L, actor, HostSecurityScanStatus.CANCELLED, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(404);
+    }
+
+    @Test
+    @DisplayName("finish requires the scan actor, a live scan and an allowed terminal status")
+    void finishGuards() {
+        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
+        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+
+        assertThatThrownBy(() -> service.finish(42L, new ActiveUser(8L, "bob"),
+                HostSecurityScanStatus.CANCELLED, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(403);
+        assertThatThrownBy(() -> service.finish(42L, actor,
+                HostSecurityScanStatus.PARTIAL, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(400);
+
+        scan.setStatus(HostSecurityScanStatus.CANCELLED);
+        assertThatThrownBy(() -> service.finish(42L, actor,
+                HostSecurityScanStatus.COMPLETED, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(409);
+        verify(scans, never()).saveAndFlush(any());
+        verifyNoInteractions(audit);
+    }
+
+    private static HostSecurityScan scan(Long id, HostSecurityScanStatus status) {
+        HostSecurityScan scan = new HostSecurityScan();
+        scan.setId(id);
+        scan.setActorUserId(7L);
+        scan.setAiSessionId("session-1");
+        scan.setActiveSessionId("session-1");
+        scan.setStatus(status);
+        return scan;
     }
 
     private static HostSecurityScanCreateRequest request(String... targets) {
