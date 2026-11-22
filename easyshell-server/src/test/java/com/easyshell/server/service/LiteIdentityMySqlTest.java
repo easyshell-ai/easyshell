@@ -77,7 +77,8 @@ class LiteIdentityMySqlTest {
         @Bean SetupService setup(SetupStateRepository state, UserRepository users,
                 UserRefreshGenerationRepository generations, PasswordEncoder passwords, AuditLogService audit) {
             var setup = new SetupService(state, users, generations, passwords, audit,
-                    mock(HostIdentityService.class), mock(AgentRepository.class), mock(com.easyshell.server.repository.SystemConfigRepository.class));
+                    mock(HostIdentityService.class), mock(AgentRepository.class), mock(com.easyshell.server.repository.SystemConfigRepository.class),
+                    new com.easyshell.server.security.SetupTokenVerifier(PROOF));
             return setup;
         }
         @Bean UserService users(UserRepository users, PasswordEncoder passwords, SetupStateRepository state,

@@ -5,6 +5,7 @@ import com.easyshell.server.model.dto.PasswordResetRequest;
 import com.easyshell.server.model.dto.UserCreateRequest;
 import com.easyshell.server.model.dto.UserUpdateRequest;
 import com.easyshell.server.model.entity.User;
+import com.easyshell.server.model.vo.UserDirectoryVO;
 import com.easyshell.server.model.vo.UserVO;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.repository.SetupStateRepository;
@@ -47,6 +48,18 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    public List<UserDirectoryVO> findDirectory() {
+        return userRepository.findAll().stream()
+                .filter(user -> Integer.valueOf(1).equals(user.getStatus()))
+                .map(user -> UserDirectoryVO.builder()
+                        .id(user.getId())
+                        .username(user.getUsername())
+                        .status(user.getStatus())
+                        .build())
+                .toList();
+    }
+
+    @Override
     public UserVO findById(Long id) {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "用户不存在"));
@@ -72,7 +85,7 @@ public class UserServiceImpl implements UserService {
 
         user = userRepository.saveAndFlush(user);
         generations.initialize(user.getId());
-        audit("CREATE_USER", user.getId());
+        audit("ACCOUNT_ADMIN_CREATE", user.getId());
         return toVO(user);
     }
 
@@ -100,7 +113,7 @@ public class UserServiceImpl implements UserService {
         }
 
         user = userRepository.save(user);
-        audit("UPDATE_USER", id);
+        audit("ACCOUNT_ADMIN_UPDATE", id);
         return toVO(user);
     }
 
@@ -120,7 +133,7 @@ public class UserServiceImpl implements UserService {
         user.setStatus(0);
         userRepository.save(user);
         refreshTokenStore.revokeAllForUser(id);
-        audit("DELETE_USER", id);
+        audit("ACCOUNT_ADMIN_DELETE", id);
     }
 
     @Override
@@ -137,7 +150,7 @@ public class UserServiceImpl implements UserService {
         userRepository.save(user);
         // Password change invalidates every previously issued refresh token
         refreshTokenStore.revokeAllForUser(id);
-        audit("RESET_PASSWORD", id);
+        audit("ACCOUNT_ADMIN_RESET_PASSWORD", id);
     }
 
     private void requireCanDisable(User user) {
@@ -155,10 +168,14 @@ public class UserServiceImpl implements UserService {
 
     private void audit(String action, Long target) {
         var auth = SecurityContextHolder.getContext().getAuthentication();
+        Long actor = requireActor();
         String ip = RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs
                 ? attrs.getRequest().getRemoteAddr() : null;
-        auditLogService.logSync(requireActor(), AuditUsers.name(auth), action, "user",
-                target.toString(), null, ip, "success");
+        String safeIp = ip == null || ip.isBlank() ? "unknown" : ip;
+        String detail = "actor=" + actor + ", target=" + target + ", ip=" + safeIp
+                + ", result=success";
+        auditLogService.logSync(actor, AuditUsers.name(auth), action, "user",
+                target.toString(), detail, ip, "success");
     }
 
     private UserVO toVO(User user) {

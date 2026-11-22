@@ -8,14 +8,11 @@ import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
+import com.easyshell.server.security.SetupTokenVerifier;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 
 @Service
 @RequiredArgsConstructor
@@ -28,9 +25,7 @@ public class SetupService {
     private final HostIdentityService hostIdentities;
     private final AgentRepository agents;
     private final SystemConfigRepository configs;
-
-    @Value("${easyshell.setup.token:${EASYSHELL_SETUP_TOKEN:}}")
-    private String setupToken;
+    private final SetupTokenVerifier setupTokens;
 
     public boolean isInitialized() {
         return state.isInitialized();
@@ -48,11 +43,10 @@ public class SetupService {
     @Transactional
     public void complete(String suppliedToken, String username, String password, String email, String externalUrl, String ip) {
         if (state.lock()) throw new BusinessException(409, "系统已完成初始化，请登录");
-        if (setupToken == null || setupToken.isBlank()) {
+        if (!setupTokens.isConfigured()) {
             throw new BusinessException(503, "尚未配置初始化凭据，请部署者设置 EASYSHELL_SETUP_TOKEN 后重试");
         }
-        if (suppliedToken == null || !MessageDigest.isEqual(setupToken.getBytes(StandardCharsets.UTF_8),
-                suppliedToken.getBytes(StandardCharsets.UTF_8))) {
+        if (!setupTokens.matches(suppliedToken)) {
             throw new BusinessException(403, "初始化凭据无效");
         }
         if (state.hasAnyUser()) throw new BusinessException(409, "已有账号，禁止重新初始化，请联系部署者");
