@@ -1641,7 +1641,7 @@ export function useAiChat(options?: {
 
   useEffect(() => {
     const handler = (native: Event) => {
-      const detail = (native as CustomEvent<{ sessionId?: string; runId?: string | null }>).detail;
+      const detail = (native as CustomEvent<{ sessionId?: string; runId?: string | null; afterRunId?: string | null }>).detail;
       if (!detail?.sessionId || detail.sessionId !== currentSessionIdRef.current) return;
       let attempts = 20;
       const poll = () => {
@@ -1649,7 +1649,10 @@ export function useAiChat(options?: {
         void aiApi.getChatRecovery(detail.sessionId as string).then(recovery => {
           if (epoch !== getSessionEpoch()) return;
           const run = recovery?.data?.run;
-          if (run && (!detail.runId || run.runId === detail.runId)
+          // afterRunId only attaches to a *new* run. Polling again keeps the old run
+          // from being reattached after the queue was handed to the server.
+          const isNewRun = !detail.afterRunId || (run != null && run.runId !== detail.afterRunId);
+          if (run && isNewRun && (!detail.runId || run.runId === detail.runId)
               && !['INTERRUPTED', 'UNKNOWN'].includes(run.status)) {
             recoverRunRef.current(run, recovery.data.messages);
           } else if (attempts-- > 0) {

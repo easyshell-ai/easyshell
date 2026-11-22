@@ -102,6 +102,9 @@ public class OrchestratorEngine {
     private final PlanConfirmationManager planConfirmationManager;
     private final AiIterationMessageRepository aiIterationMessageRepository;
     private final SessionSteerService steerQueue;
+    /** Same masking rule as direct sends: history keeps the original, the model gets the filtered copy. */
+    private final com.easyshell.server.ai.security.SensitiveDataFilter sensitiveDataFilter =
+            new com.easyshell.server.ai.security.SensitiveDataFilter();
     private final MemoryRetriever memoryRetriever;
     private final SopRetriever sopRetriever;
     private final TaskClassifier taskClassifier;
@@ -809,7 +812,7 @@ public class OrchestratorEngine {
                 List<String> lateSteers = steerQueue == null ? List.of()
                         : steerQueue.closeAndDrain(request.getSessionId());
                 if (!lateSteers.isEmpty()) {
-                    for (String text : lateSteers) messages.add(new UserMessage(text));
+                    appendSteerMessages(messages, lateSteers);
                     steerQueue.open(request.getSessionId());
                     continue;
                 }
@@ -2025,8 +2028,13 @@ public class OrchestratorEngine {
 
     private void injectPendingSteers(String sessionId, List<Message> messages) {
         if (steerQueue == null || sessionId == null) return;
-        for (String text : steerQueue.drain(sessionId)) {
-            messages.add(new UserMessage(text));
+        appendSteerMessages(messages, steerQueue.drain(sessionId));
+    }
+
+    /** Both steer delivery points share this method so a new path cannot skip masking. */
+    void appendSteerMessages(List<Message> messages, List<String> texts) {
+        for (String text : texts) {
+            messages.add(new UserMessage(sensitiveDataFilter.filter(text)));
         }
     }
 

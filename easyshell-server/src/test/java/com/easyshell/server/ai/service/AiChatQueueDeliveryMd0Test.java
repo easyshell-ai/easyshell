@@ -13,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
-import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -25,7 +24,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * MD-0 behavioural reproductions for the message-delivery remediation (§1.3).
@@ -64,15 +65,20 @@ class AiChatQueueDeliveryMd0Test {
     }
 
     @Test
-    @Disabled("MD-0: hasActiveRun only checks ai_chat_run_snapshot; a WAITING question is treated as idle")
     void waitingAnswerCountsAsBusy() {
         waitingContinuation("chat_1");
 
         assertThat(repository.hasActiveRun("chat_1")).isTrue();
+
+        jdbc.update("UPDATE ai_chat_continuation SET state='READY' WHERE session_id='chat_1'");
+        assertThat(repository.hasActiveRun("chat_1")).isTrue();
+        jdbc.update("UPDATE ai_chat_continuation SET state='RESUMING' WHERE session_id='chat_1'");
+        assertThat(repository.hasActiveRun("chat_1")).isTrue();
+        jdbc.update("UPDATE ai_chat_continuation SET state='RESUMED' WHERE session_id='chat_1'");
+        assertThat(repository.hasActiveRun("chat_1")).isFalse();
     }
 
     @Test
-    @Disabled("MD-0: dispatcher sends while WAITING_INPUT, and the new run cancels the pending question")
     void dispatcherDoesNotSendWhileWaitingForAnswer() {
         waitingContinuation("chat_1");
         long id = repository.insert("chat_1", 9L, "127.0.0.1", requestJson("still here?"), Instant.now().minusSeconds(1));
@@ -83,6 +89,39 @@ class AiChatQueueDeliveryMd0Test {
         assertThat(repository.find(id, 9L).orElseThrow().state()).isEqualTo("PENDING");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_continuation WHERE session_id='chat_1' "
                 + "AND state='WAITING'", Integer.class)).isEqualTo(1);
+
+        // Answering the question moves the record to terminal; the resumed run's end
+        // is then the first point where the queued message may be dispatched.
+        jdbc.update("UPDATE ai_chat_continuation SET state='RESUMED' WHERE session_id='chat_1'");
+        when(submissions.submit(any(), eq(9L), anyString(), anyString()))
+                .thenReturn(new AiChatSubmissionService.Result("ASSOCIATED", false, "run-1", "chat_1", null));
+
+        service.dispatchDue();
+
+        verify(submissions, times(1)).submit(any(), eq(9L), anyString(), anyString());
+        assertThat(repository.find(id, 9L)).isEmpty();
+    }
+
+    @Test
+    void busySendNowLeavesExactlyOneDispatchForAfterTheRun() {
+        long id = repository.insert("chat_1", 9L, "127.0.0.1", requestJson("send me once"),
+                Instant.now().minusSeconds(1));
+        unfinishedRun("run-1", "chat_1");
+
+        var outcome = service.sendNow(id, 9L);
+        assertThat(outcome.action()).isEqualTo("QUEUED_AFTER_RUN");
+        var row = repository.find(id, 9L).orElseThrow();
+        assertThat(row.state()).isEqualTo("PENDING");
+
+        jdbc.update("UPDATE ai_chat_run_snapshot SET finished=TRUE WHERE run_id='run-1'");
+        when(submissions.submit(any(), eq(9L), anyString(), anyString()))
+                .thenReturn(new AiChatSubmissionService.Result("ASSOCIATED", false, "run-2", "chat_1", null));
+
+        service.dispatchDue();
+        service.dispatchDue();
+
+        verify(submissions, times(1)).submit(any(), eq(9L), anyString(), anyString());
+        assertThat(repository.find(id, 9L)).isEmpty();
     }
 
     @Test
@@ -101,16 +140,15 @@ class AiChatQueueDeliveryMd0Test {
     }
 
     @Test
-    @Disabled("MD-0: POST /queue/{id}/send-now does not exist yet; busy send-now must keep the attachment row queued")
-    void attachmentRowStaysQueuedWhenSentWhileRunning() throws Exception {
+    void attachmentRowStaysQueuedWhenSentWhileRunning() {
         long id = repository.insert("chat_1", 9L, "127.0.0.1",
                 attachmentRequestJson("inspect the log", "attachment-1"), Instant.now());
         unfinishedRun("run-1", "chat_1");
 
-        Method sendNow = AiChatQueueService.class.getMethod("sendNow", long.class, Long.class);
-        Object outcome = sendNow.invoke(service, id, 9L);
+        var outcome = service.sendNow(id, 9L);
 
-        assertThat(outcome.toString()).contains("QUEUED_AFTER_RUN");
+        assertThat(outcome.action()).isEqualTo("QUEUED_AFTER_RUN");
+        assertThat(outcome.delivery()).isEqualTo("queue");
         var row = repository.find(id, 9L).orElseThrow();
         assertThat(row.state()).isEqualTo("PENDING");
         assertThat(row.requestJson()).contains("attachment-1");

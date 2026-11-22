@@ -27,6 +27,7 @@ class ChatQueueMigrationH2Test {
                         + "status VARCHAR(32) NOT NULL, oldest_sequence BIGINT NOT NULL, latest_sequence BIGINT NOT NULL, "
                         + "content LONGTEXT NOT NULL, content_truncated BOOLEAN NOT NULL, events_json LONGTEXT NOT NULL, "
                         + "finished BOOLEAN NOT NULL, assistant_message_id BIGINT NULL)");
+                statement.execute("CREATE TABLE ai_chat_continuation (session_id VARCHAR(64) NOT NULL, state VARCHAR(16) NOT NULL)");
             }
         }
         repository = new AiChatQueueRepository(new JdbcTemplate(dataSource));

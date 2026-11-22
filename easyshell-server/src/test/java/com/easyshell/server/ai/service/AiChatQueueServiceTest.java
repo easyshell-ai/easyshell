@@ -70,7 +70,7 @@ class AiChatQueueServiceTest {
         var row = row(7L, "chat_main", 9L);
         when(queue.due(any(), eq(20))).thenReturn(List.of(row));
         when(queue.hasActiveRun("chat_main")).thenReturn(false);
-        when(queue.claim(7L)).thenReturn(true);
+        when(queue.claimQueue(7L)).thenReturn(true);
         when(submissions.submit(any(), eq(9L), eq("chat-queue-0000000000000000007"), anyString()))
                 .thenReturn(new AiChatSubmissionService.Result("ASSOCIATED", false, "run_1", "chat_main", null));
 
@@ -85,7 +85,7 @@ class AiChatQueueServiceTest {
         var row = row(8L, "chat_main", 9L);
         when(queue.due(any(), eq(20))).thenReturn(List.of(row));
         when(queue.hasActiveRun("chat_main")).thenReturn(false);
-        when(queue.claim(8L)).thenReturn(true);
+        when(queue.claimQueue(8L)).thenReturn(true);
         when(submissions.submit(any(), eq(9L), anyString(), anyString()))
                 .thenThrow(new BusinessException(409, "session busy"));
 
@@ -100,7 +100,7 @@ class AiChatQueueServiceTest {
         var row = row(9L, "chat_main", 9L);
         when(queue.due(any(), eq(20))).thenReturn(List.of(row));
         when(queue.hasActiveRun("chat_main")).thenReturn(false);
-        when(queue.claim(9L)).thenReturn(true);
+        when(queue.claimQueue(9L)).thenReturn(true);
         when(submissions.submit(any(), eq(9L), anyString(), anyString()))
                 .thenReturn(new AiChatSubmissionService.Result("UNKNOWN", false, null, null, null));
 
@@ -117,7 +117,7 @@ class AiChatQueueServiceTest {
 
         service.dispatchDue();
 
-        verify(queue, never()).claim(anyLong());
+        verify(queue, never()).claimQueue(anyLong());
         verifyNoInteractions(submissions);
     }
 

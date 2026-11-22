@@ -2,6 +2,7 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.vo.AiChatQueueItemVO;
+import com.easyshell.server.ai.model.vo.AiChatQueueSendNowResult;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
@@ -116,6 +117,44 @@ public class AiChatQueueService {
         }
     }
 
+    /**
+     * MD-1 send-now. One request, no queue→steer conversion, no history write and no
+     * row deletion while the conversation is busy:
+     * <ul>
+     *   <li>an unfinished run keeps the row PENDING and returns {@code QUEUED_AFTER_RUN};</li>
+     *   <li>a WAITING/READY/RESUMING continuation claims the row synchronously and
+     *       starts the new run (the existing start path cancels the question);</li>
+     *   <li>an idle session hands the row to the server dispatcher.</li>
+     * </ul>
+     * Every row is a queue row in MD-1 because the delivery column does not exist yet.
+     */
+    public AiChatQueueSendNowResult sendNow(long id, Long userId) {
+        users.requireActive(userId);
+        var row = queue.find(id, userId).orElse(null);
+        if (row == null) return AiChatQueueSendNowResult.rejected(id, "排队消息不存在");
+        if (!"PENDING".equals(row.state())) {
+            return AiChatQueueSendNowResult.rejected(id, "只有待发送的消息可以立即发送");
+        }
+        String sessionId = row.sessionId();
+        if (queue.hasUnfinishedRun(sessionId)) {
+            return AiChatQueueSendNowResult.queuedAfterRun(id, sessionId, "当前回答结束后发送");
+        }
+        if (queue.hasActiveContinuation(sessionId)) {
+            if (!queue.claimQueue(id)) {
+                return AiChatQueueSendNowResult.rejected(id, "该消息已被发送或正在发送");
+            }
+            var dispatched = dispatchOne(row);
+            if (dispatched != null && "ASSOCIATED".equals(dispatched.status())) {
+                return AiChatQueueSendNowResult.dispatched(id, dispatched.runId(), sessionId);
+            }
+            return AiChatQueueSendNowResult.rejected(id, "当前不能立即发送，请稍后重试");
+        }
+        if (queue.dispatchNow(id, userId) == 0) {
+            return AiChatQueueSendNowResult.rejected(id, "该消息已被发送或正在发送");
+        }
+        return AiChatQueueSendNowResult.dispatched(id, null, sessionId);
+    }
+
     public void complete(long id, Long userId) {
         users.requireActive(userId);
         queue.find(id, userId).orElseThrow(() -> new BusinessException(404, "排队消息不存在"));
@@ -150,11 +189,11 @@ public class AiChatQueueService {
                 } catch (DataAccessException unavailable) {
                     if (!schemaWarningLogged) {
                         schemaWarningLogged = true;
-                        log.warn("Chat queue dispatch skipped: run snapshot table unavailable");
+                        log.warn("Chat queue dispatch skipped: run snapshot or continuation table unavailable");
                     }
                     return;
                 }
-                if (!queue.claim(row.id())) continue;
+                if (!queue.claimQueue(row.id())) continue;
                 dispatchOne(row);
             }
         } catch (DataAccessException unavailable) {
@@ -169,7 +208,7 @@ public class AiChatQueueService {
         }
     }
 
-    private void dispatchOne(AiChatQueueRepository.Row row) {
+    private AiChatSubmissionService.Result dispatchOne(AiChatQueueRepository.Row row) {
         String key = "chat-queue-" + String.format("%019d", row.id());
         try {
             AiChatRequest request = readRequest(row);
@@ -178,18 +217,21 @@ public class AiChatQueueService {
                     row.sourceIp() == null || row.sourceIp().isBlank() ? "ai-chat-queue" : row.sourceIp());
             if ("ASSOCIATED".equals(result.status())) {
                 queue.complete(row.id());
-                return;
+                return result;
             }
             queue.fail(row.id(), "发送结果未知，已停止自动重派以避免重复执行");
+            return result;
         } catch (BusinessException rejected) {
             if (retryable(rejected.getCode()) && row.attempts() + 1 < MAX_ATTEMPTS) {
                 queue.release(row.id(), Instant.now().plusSeconds(backoffSeconds(row.attempts())), rejected.getMessage());
             } else {
                 queue.fail(row.id(), rejected.getMessage());
             }
+            return null;
         } catch (Exception failure) {
             log.warn("Queued chat dispatch failed for item {}: {}", row.id(), failure.getClass().getSimpleName());
             queue.fail(row.id(), "自动发送失败，请手动重试");
+            return null;
         }
     }
 

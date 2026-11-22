@@ -151,7 +151,9 @@
       "full": "单会话排队上限为 20 条",
       "failed": "加入队列失败，请重试",
       "sendFailed": "发送排队消息失败，请重试",
-      "failedState": "发送失败"
+      "failedState": "发送失败",
+      "afterRun": "当前回答结束后发送",
+      "rejected": "当前不能立即发送"
     },
     "sessionTodos": {
       "title": "待办",

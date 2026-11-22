@@ -2,10 +2,12 @@ package com.easyshell.server.ai.controller;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.vo.AiChatQueueItemVO;
+import com.easyshell.server.ai.model.vo.AiChatQueueSendNowResult;
 import com.easyshell.server.ai.service.AiChatQueueService;
 import com.easyshell.server.common.result.R;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -52,6 +54,24 @@ public class AiChatQueueController {
     public R<Void> dispatch(@PathVariable long id, Authentication auth) {
         queue.dispatchNow(id, userId(auth));
         return R.ok();
+    }
+
+    /**
+     * MD-1 send-now: one request, no client-side steer/complete. 202 means the row
+     * stays queued until the current answer ends; 409 means nothing was changed.
+     */
+    @PostMapping("/{id}/send-now")
+    public ResponseEntity<R<AiChatQueueSendNowResult>> sendNow(@PathVariable long id, Authentication auth) {
+        AiChatQueueSendNowResult result = queue.sendNow(id, userId(auth));
+        int status = switch (result.action()) {
+            case AiChatQueueSendNowResult.DISPATCHED -> 200;
+            case AiChatQueueSendNowResult.QUEUED_AFTER_RUN -> 202;
+            default -> 409;
+        };
+        String message = result.reason() == null ? "success" : result.reason();
+        R<AiChatQueueSendNowResult> body = status == 200
+                ? R.ok(result) : R.of(status, message, result);
+        return ResponseEntity.status(status).body(body);
     }
 
     @PostMapping("/{id}/complete")

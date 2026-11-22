@@ -77,15 +77,37 @@ public class AiChatQueueRepository {
                 + "ORDER BY id LIMIT ?", this::map, Timestamp.from(now), limit);
     }
 
+    /**
+     * A session is busy while a run is unfinished or an AI-34 question/confirmation is
+     * still active. Keep the continuation states in sync with
+     * {@link AiChatContinuationService#findActiveBySession(String)}.
+     */
     public boolean hasActiveRun(String sessionId) {
+        return hasUnfinishedRun(sessionId) || hasActiveContinuation(sessionId);
+    }
+
+    /** The chat-run mutation lease only: an unfinished model run in this process. */
+    public boolean hasUnfinishedRun(String sessionId) {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_run_snapshot "
                 + "WHERE session_id=? AND finished=FALSE", Integer.class, sessionId);
         return count != null && count > 0;
     }
 
-    public boolean claim(long id) {
+    /** WAITING/READY/RESUMING match AiChatContinuationService.findActiveBySession. */
+    public boolean hasActiveContinuation(String sessionId) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_continuation "
+                + "WHERE session_id=? AND state IN ('WAITING','READY','RESUMING')", Integer.class, sessionId);
+        return count != null && count > 0;
+    }
+
+    /** Queue-only claim. MD-1 has no delivery column yet; the name keeps the future split explicit. */
+    public boolean claimQueue(long id) {
         return jdbc.update("UPDATE ai_chat_queued_message SET state='SENDING', updated_at=CURRENT_TIMESTAMP(6) "
                 + "WHERE id=? AND state='PENDING'", id) == 1;
+    }
+
+    public boolean claim(long id) {
+        return claimQueue(id);
     }
 
     public boolean take(long id, long userId) {

@@ -359,4 +359,28 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.messages).toEqual([]);
     expect(hook.result.current.currentSessionId).toBeNull();
   });
+
+  it('attaches only to a run different from afterRunId and keeps polling otherwise', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    await act(async () => mocks.send.mock.calls[0][3]());
+    const sendsAfterRecovery = mocks.send.mock.calls.length;
+    expect(sendsAfterRecovery).toBe(1);
+
+    act(() => window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+      detail: { sessionId: 'session', afterRunId: 'run' },
+    })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+    expect(mocks.send).toHaveBeenCalledTimes(sendsAfterRecovery);
+
+    const nextRun = { ...run, runId: 'run-2' };
+    mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId: 'session', messages: [], run: nextRun } });
+    act(() => window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+      detail: { sessionId: 'session', afterRunId: 'run' },
+    })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+
+    expect(mocks.send).toHaveBeenCalledTimes(sendsAfterRecovery + 1);
+    expect(mocks.send.mock.calls.at(-1)?.[4]).toMatchObject({ runId: 'run-2' });
+  });
 });

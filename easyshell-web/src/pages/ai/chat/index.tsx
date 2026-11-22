@@ -24,9 +24,11 @@ import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPa
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatTrace } from '../../../api/ai';
 import {
-  completeChatQueue, deleteChatQueue, dispatchChatQueue, editChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue,
+  deleteChatQueue, editChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue,
 } from '../../../api/ai';
 import type { AiChatQueueItem } from '../../../api/ai';
+import { deliverQueueSendNow } from './queueSendNow';
+import { useChatResumeSignals } from './useChatResumeSignals';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
 import type { ProcessData } from './types';
@@ -515,6 +517,16 @@ const AiChat: React.FC = () => {
 
   const currentQueuedMessages = queuedMessages.filter(item => item.sessionId === chat.currentSessionId);
   const queueSessionId = chat.currentSessionId;
+  const currentSessionWorkspaceStatus = currentWorkspaceStatus?.snapshot?.sessions
+    .find(status => status.sessionId === chat.currentSessionId);
+  useChatResumeSignals({
+    sessionId: chat.currentSessionId,
+    isStreaming: chat.isStreaming,
+    hasPendingQueue: currentQueuedMessages.some(item => item.state === 'PENDING'),
+    waitingForInput: currentSessionWorkspaceStatus?.runStatus === 'WAITING_INPUT'
+      || chatSnapshot.questions.length > 0,
+    workspaceStatus: currentSessionWorkspaceStatus,
+  });
   const refreshQueue = useCallback(async (sessionId: string) => {
     if (!sessionId) { setQueuedMessages([]); return; }
     try {
@@ -606,33 +618,16 @@ const AiChat: React.FC = () => {
   };
   const sendQueuedNow = async (item: AiChatQueueItem) => {
     if (item.sessionId !== chat.currentSessionId || queueRequestInFlight.current) return;
-    if (chat.isStreaming) {
-      const sent = await chat.handleSteer(item.message);
-      if (sent) {
-        setQueuedMessages(previous => previous.filter(entry => entry.id !== item.id));
-        void completeChatQueue(item.id).catch(() => {});
-      }
-      return;
-    }
     queueRequestInFlight.current = true;
     try {
-      // The server dispatcher sends with the stable queue idempotency key. Taking the
-      // item client-side and then deleting it before the run existed lost the message
-      // when admission returned UNKNOWN.
-      const response = await dispatchChatQueue(item.id);
-      if (response.code !== 200) {
-        if (queueSessionId) await refreshQueue(queueSessionId);
-        return;
-      }
-      setQueuedMessages(previous => previous.map(entry =>
-        entry.id === item.id ? { ...entry, state: 'SENDING' } : entry));
-      window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
-        detail: { sessionId: item.sessionId },
-      }));
-      if (queueSessionId) void refreshQueue(queueSessionId);
-    } catch {
-      if (queueSessionId) await refreshQueue(queueSessionId);
-      message.error(t('workspace.queue.sendFailed'));
+      // One server decision. The client never steers, completes or dispatch-promotes.
+      await deliverQueueSendNow(item, {
+        notifyResumed: detail => window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', { detail })),
+        messageAfterRun: () => message.info(t('workspace.queue.afterRun')),
+        messageRejected: reason => message.warning(reason || t('workspace.queue.rejected')),
+        messageFailed: () => message.error(t('workspace.queue.sendFailed')),
+        refreshQueue: async () => { if (queueSessionId) await refreshQueue(queueSessionId); },
+      });
     } finally {
       queueRequestInFlight.current = false;
     }
@@ -664,13 +659,6 @@ const AiChat: React.FC = () => {
       void chat.reloadCurrentSessionHistory();
     }
   }, [currentQueuedMessages.length, chat.isStreaming, chat.loading, chat.currentSessionId]);
-  useEffect(() => {
-    if (chat.isStreaming || chat.loading || !chat.currentSessionId) return;
-    const next = currentQueuedMessages.find(item => item.state === 'PENDING');
-    if (!next) return;
-    const timer = window.setTimeout(() => { void sendQueuedNow(next); }, 500);
-    return () => window.clearTimeout(timer);
-  }, [chat.isStreaming, chat.loading, chat.currentSessionId, currentQueuedMessages]);
 
   const canChangeContext = () => canSend() && !!chat.currentSessionId && !chat.loading && !chat.isStreaming && !sessionExecutionActive && !!activeContext;
   const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming

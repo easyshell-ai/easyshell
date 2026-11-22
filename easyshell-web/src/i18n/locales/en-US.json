@@ -151,7 +151,9 @@
       "full": "A session can queue at most 20 messages",
       "failed": "Could not add to the queue; please retry",
       "sendFailed": "Could not send the queued message; please retry",
-      "failedState": "Send failed"
+      "failedState": "Send failed",
+      "afterRun": "Sends after the current answer",
+      "rejected": "Cannot send now"
     },
     "sessionTodos": {
       "title": "Tasks",

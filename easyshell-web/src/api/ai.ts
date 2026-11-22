@@ -224,6 +224,18 @@ export interface AiChatQueueItem {
   createdAt?: string;
 }
 
+/** MD-1 server result; STEER/QUEUED stay defined for the persistent-steer rollout. */
+export type ChatQueueSendNowAction = 'STEER' | 'DISPATCHED' | 'QUEUED' | 'QUEUED_AFTER_RUN' | 'REJECTED';
+
+export interface ChatQueueSendNowResult {
+  id: number;
+  delivery: 'queue' | 'steer';
+  action: ChatQueueSendNowAction;
+  runId?: string | null;
+  sessionId?: string | null;
+  reason?: string | null;
+}
+
 export function getChatQueue(sessionId?: string): Promise<ApiResponse<AiChatQueueItem[]>> {
   return request.get('/v1/ai/chat/queue', { params: sessionId ? { sessionId } : undefined });
 }
@@ -246,6 +258,11 @@ export function takeChatQueue(id: number): Promise<ApiResponse<AiChatRequest>> {
 
 export function dispatchChatQueue(id: number): Promise<ApiResponse<void>> {
   return request.post(`/v1/ai/chat/queue/${id}/dispatch`);
+}
+
+/** One server-side decision for a queued item; busy sessions keep the row queued. */
+export function sendChatQueueNow(id: number): Promise<ApiResponse<ChatQueueSendNowResult>> {
+  return request.post(`/v1/ai/chat/queue/${id}/send-now`);
 }
 
 export function completeChatQueue(id: number): Promise<ApiResponse<void>> {
