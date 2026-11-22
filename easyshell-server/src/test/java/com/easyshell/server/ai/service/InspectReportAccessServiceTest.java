@@ -20,11 +20,11 @@ class InspectReportAccessServiceTest {
         var service=new InspectReportAccessService(reports,jdbc,tasks,jobs,snapshots,acl,mock(InspectReportQueryRepository.class),users);
         var report=new AiInspectReport();report.setId(7L);report.setCreatedBy(99L);
         when(reports.findById(7L)).thenReturn(Optional.of(report));
-        var actor=new User();actor.setStatus(1);actor.setRole("viewer");when(users.findById(2L)).thenReturn(Optional.of(actor));
-        assertThat(service.detail(7L,2L,false)).isSameAs(report);
+        var actor=new User();actor.setStatus(1);when(users.findById(2L)).thenReturn(Optional.of(actor));
+        assertThat(service.detail(7L,2L)).isSameAs(report);
         verifyNoInteractions(jdbc,tasks,jobs,snapshots,acl);
-        actor.setStatus(0);assertThatThrownBy(()->service.detail(7L,2L,true)).isInstanceOf(BusinessException.class);
+        actor.setStatus(0);assertThatThrownBy(()->service.detail(7L,2L)).isInstanceOf(BusinessException.class);
         when(reports.findById(8L)).thenReturn(Optional.empty());
-        assertThatThrownBy(()->service.detail(8L,2L,true)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->service.detail(8L,2L)).isInstanceOf(BusinessException.class);
     }
 }

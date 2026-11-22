@@ -74,12 +74,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * B2/B4 回归：task 详情/列表端点的资源归属校验。
- * detail 端点此前已有 requireAccess（此处锁定不回退）；
- * list/page 端点此前不过滤 createdBy，任何登录用户可读全部任务（存量越权读）。
+ * TaskController 的 Lite 访问语义：读端点对所有有效账号开放，历史任务不会因执行身份或
+ * 主机代次变化而隐藏；写端点仍走唯一风险门禁。
  */
 @ExtendWith(MockitoExtension.class)
-@DisplayName("TaskController — 任务读写端点的归属校验")
+@DisplayName("TaskController — 任务读写端点的 Lite 访问语义")
 class TaskControllerTest {
 
     private static final String SECRET = "PRIVATE_COMMAND_SENTINEL_8675309";
@@ -106,13 +105,13 @@ class TaskControllerTest {
         return user;
     }
 
-    private Authentication auth(Long userId, String role) {
+    private Authentication auth(Long userId) {
         Authentication auth = mock(Authentication.class);
-        // lenient：admin 路径不读 principal；create 路径不读 authorities
+        // lenient：读取路径不读 principal；create 路径不读 authorities
         lenient().when(auth.getPrincipal()).thenReturn(userId);
         lenient().when(auth.isAuthenticated()).thenReturn(true);
         java.util.Collection<org.springframework.security.core.GrantedAuthority> authorities =
-                List.of(new SimpleGrantedAuthority("ROLE_" + role.toUpperCase()));
+                List.of(new SimpleGrantedAuthority("ROLE_USER"));
         // thenAnswer 避开 getAuthorities() 通配符捕获导致的 thenReturn 类型约束
         lenient().when(auth.getAuthorities()).thenAnswer(inv -> authorities);
         return auth;
@@ -143,7 +142,6 @@ class TaskControllerTest {
 
     @Test
     void collectionReadsDelegateToDatabaseAuthorization() {
-        Authentication actor = auth(42L, "admin");
         when(taskAccessQueries.page(42L, 1, 2, 10)).thenReturn(org.springframework.data.domain.Page.empty());
         controller.page(1, 2, 10, user(42L));
         controller.agentJobs("agent-1", user(42L));
@@ -160,17 +158,16 @@ class TaskControllerTest {
 
     @Test
     @DisplayName("detail：历史任务全局可见")
-    void detail_nonOwner_isVisible() {
+    void detail_otherAccount_isVisible() {
         when(taskService.getTaskDetail("task_x"))
                 .thenReturn(TaskDetailVO.builder().task(taskOwnedBy(99L)).jobs(List.of()).build());
 
         assertThat(controller.detail("task_x", user(42L)).getData().getTask().getCreatedBy()).isEqualTo(99L);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"operator", "admin"})
-    void readsRetainHistoryWhenExecutionIdentityIsUnavailable(String role) throws Exception {
-        var auth = auth(42L, role);
+    @Test
+    void readsRetainHistoryWhenExecutionIdentityIsUnavailable() throws Exception {
+        var auth = auth(42L);
         Task task = taskOwnedBy(42L);
         task.setSource("workflow");
         Job job = new Job();
@@ -240,7 +237,7 @@ class TaskControllerTest {
     private String postCreate(TaskCreateRequest request) throws Exception {
         return mvc()
                 .perform(post("/api/v1/task")
-                        .principal(auth(42L, "operator"))
+                        .principal(auth(42L))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(new ObjectMapper().writeValueAsString(request)))
                 .andExpect(status().isOk())

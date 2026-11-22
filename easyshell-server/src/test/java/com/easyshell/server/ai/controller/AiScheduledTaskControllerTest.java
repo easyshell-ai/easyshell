@@ -45,14 +45,14 @@ class AiScheduledTaskControllerTest {
         request = new MockHttpServletRequest();
     }
 
-    private Authentication auth(long id, String role) {
-        return new UsernamePasswordAuthenticationToken(id, "user", List.of(new SimpleGrantedAuthority("ROLE_" + role)));
+    private Authentication auth(long id) {
+        return new UsernamePasswordAuthenticationToken(id, "user", List.of(new SimpleGrantedAuthority("ROLE_USER")));
     }
 
-    private AiScheduledTask task(Long owner) {
+    private AiScheduledTask task(Long creator) {
         AiScheduledTask task = new AiScheduledTask();
         task.setId(7L);
-        task.setCreatedBy(owner);
+        task.setCreatedBy(creator);
         task.setName("original");
         return task;
     }
@@ -70,41 +70,30 @@ class AiScheduledTaskControllerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"view,VIEWER", "update,VIEWER", "delete,VIEWER", "enable,VIEWER", "disable,VIEWER", "run,VIEWER",
-            "update,ADMIN", "enable,ADMIN", "run,ADMIN", "update,SUPER_ADMIN", "enable,SUPER_ADMIN", "run,SUPER_ADMIN"})
-    void permitsCrossOwnerOperationsWithActualActor(String action, String role) {
+    @CsvSource({"view", "update", "delete", "enable", "disable", "run"})
+    void anyActiveAccountCanOperateScheduleAsActualActor(String action) {
         AiScheduledTask task = task(1L);
         when(repository.findById(7L)).thenReturn(Optional.of(task));
         if (action.equals("update")) when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
-        invoke(action,auth(2L,role));
-        verify(users,atLeastOnce()).requireActive(2L);
-        if (action.equals("run")) verify(scheduler).executeScheduledTaskAsync(7L,2L);
+        invoke(action, auth(2L));
+        verify(users, atLeastOnce()).requireActive(2L);
+        if (action.equals("run")) verify(scheduler).executeScheduledTaskAsync(7L, 2L);
+        if (action.equals("disable") || action.equals("delete")) verify(scheduler).cancelTask(7L);
         assertThat(task.getCreatedBy()).isEqualTo(1L);
     }
 
-    @ParameterizedTest
-    @CsvSource({"view,ADMIN", "delete,ADMIN", "disable,ADMIN", "view,SUPER_ADMIN", "delete,SUPER_ADMIN", "disable,SUPER_ADMIN",
-            "view,VIEWER", "update,VIEWER", "delete,VIEWER", "enable,VIEWER", "disable,VIEWER", "run,VIEWER"})
-    void permitsOwnerAndAdminEmergencyActions(String action, String role) {
-        when(repository.findById(7L)).thenReturn(Optional.of(task(1L)));
-        if (action.equals("update")) when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
-        invoke(action, auth(role.equals("VIEWER") ? 1L : 2L, role));
-        if (action.equals("run")) verify(scheduler).executeScheduledTaskAsync(7L,role.equals("VIEWER") ? 1L : 2L);
-        if (action.equals("disable") || action.equals("delete")) verify(scheduler).cancelTask(7L);
-    }
-
     @Test
-    void listUsesOwnerQueryUnlessAdmin() {
+    void listReturnsAllSchedulesForAnyActiveAccount() {
         when(repository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(task(1L), task(2L)));
-        assertThat(controller.list(auth(1L, "VIEWER")).getData()).hasSize(2);
+        assertThat(controller.list(auth(1L)).getData()).hasSize(2);
         verify(repository, never()).findByCreatedByOrderByCreatedAtDesc(anyLong());
-        assertThat(controller.list(auth(2L, "ADMIN")).getData()).hasSize(2);
+        assertThat(controller.list(auth(2L)).getData()).hasSize(2);
     }
 
     @Test
-    void missingOrOwnerlessTaskFailsClosed() {
+    void missingTaskFailsClosed() {
         when(repository.findById(7L)).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> controller.getById(7L, auth(1L, "VIEWER"), request))
+        assertThatThrownBy(() -> controller.getById(7L, auth(1L), request))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
         verifyNoInteractions(scheduler);
     }
@@ -114,13 +103,13 @@ class AiScheduledTaskControllerTest {
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(401));
         doThrow(new BusinessException(403, "Active user account required"))
                 .when(users).requireActive(2L);
-        assertThatThrownBy(() -> controller.list(auth(2L, "USER")))
+        assertThatThrownBy(() -> controller.list(auth(2L)))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(403));
     }
 
     @Test void disabledActorCannotTriggerAnySchedule() {
         doThrow(new BusinessException(401,"Active user required")).when(users).requireActive(2L);
-        assertThatThrownBy(()->controller.runNow(7L,auth(2L,"USER"),request)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->controller.runNow(7L,auth(2L),request)).isInstanceOf(BusinessException.class);
         verifyNoInteractions(repository,scheduler);
     }
 
@@ -129,12 +118,12 @@ class AiScheduledTaskControllerTest {
         when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
         AiScheduledTaskRequest body = new AiScheduledTaskRequest();
         body.setEnabled(false);
-        assertThat(controller.create(body, auth(5L, "VIEWER"), request).getData().getCreatedBy()).isEqualTo(5L);
+        assertThat(controller.create(body, auth(5L), request).getData().getCreatedBy()).isEqualTo(5L);
     }
 
     @Test void rebindChangesExecutionAccountWithoutRewritingCreatorAndAuditsActualActor() {
         var task=task(1L);when(repository.findById(7L)).thenReturn(Optional.of(task));
-        var result=controller.rebindExecutionAccount(7L,new AiScheduledTaskController.ExecutionAccountRequest(3L),auth(2L,"USER"),request);
+        var result=controller.rebindExecutionAccount(7L,new AiScheduledTaskController.ExecutionAccountRequest(3L),auth(2L),request);
         assertThat(result.getData().getCreatedBy()).isEqualTo(1L);
         assertThat(result.getData().getExecutionUserId()).isEqualTo(3L);
         verify(users).requireActive(3L);
@@ -146,7 +135,7 @@ class AiScheduledTaskControllerTest {
         doThrow(new IllegalStateException("audit unavailable")).when(audit).logSync(any(),any(),any(),any(),any(),any(),any(),any());
         org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
         try {
-            assertThatThrownBy(()->controller.disable(7L,auth(2L,"USER"),request)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(()->controller.disable(7L,auth(2L),request)).isInstanceOf(IllegalStateException.class);
             verifyNoInteractions(scheduler);
             for(var callback:org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations())
                 callback.afterCompletion(org.springframework.transaction.support.TransactionSynchronization.STATUS_ROLLED_BACK);

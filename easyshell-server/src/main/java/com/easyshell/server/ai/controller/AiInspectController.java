@@ -28,7 +28,7 @@ public class AiInspectController {
             @RequestParam(defaultValue = "20") int size, Authentication auth) {
         Long userId = requireUserId(auth);
         if (page < 0 || size < 1 || size > 100) throw new BusinessException(400, "Invalid pagination");
-        Page<AiInspectReportVO> result = access.page(userId, isAdmin(auth), page, size).map(this::toVO);
+        Page<AiInspectReportVO> result = access.page(userId, page, size).map(this::toVO);
         return R.ok(Map.of("content", result.getContent(), "totalElements", result.getTotalElements(),
                 "totalPages", result.getTotalPages(), "number", result.getNumber(), "size", result.getSize()));
     }
@@ -37,7 +37,7 @@ public class AiInspectController {
     @PreAuthorize("hasRole('USER')")
     public R<AiInspectReportVO> getReport(@PathVariable Long id, Authentication auth) {
         Long userId = requireUserId(auth);
-        AiInspectReport report = access.detail(id, userId, isAdmin(auth));
+        AiInspectReport report = access.detail(id, userId);
         return R.ok(toVO(report));
     }
 
@@ -47,11 +47,6 @@ public class AiInspectController {
             throw new BusinessException(403, "Access denied");
         }
         return userId;
-    }
-
-    private boolean isAdmin(Authentication auth) {
-        return auth.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority())
-                || "ROLE_SUPER_ADMIN".equals(a.getAuthority()));
     }
 
     private AiInspectReportVO toVO(AiInspectReport report) {

@@ -36,9 +36,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <b>节点日志不在这里重造</b>：script-exec 的 agent 原始日志仍走
  * {@code /ws/task/log/{taskId}，监控页按 nodeRun.taskId 分别建连。</p>
  *
- * <p><b>资源级授权（B4 / C-12 硬要求）</b>：握手通过只证明"登录了"，
- * {@link #afterConnectionEstablished} 还要证明"这个 run 属于他"——
- * 属主（startedBy）或工作流创建者或 admin 放行；run 不存在 / 查询异常一律拒绝
+ * <p><b>资源级授权（Lite）</b>：握手通过只证明"登录了"，
+ * {@link #afterConnectionEstablished} 还要检查当前连接有有效账号且 run 真实存在；
+ * 不检查 startedBy、工作流创建者或角色。run 不存在 / 查询异常一律拒绝
  * （fail-closed，不向探测方泄露 runId 是否存在），越权关闭为
  * {@link CloseStatus#POLICY_VIOLATION} 并记 WARN 审计。范式与 1.1.2 修好的
  * {@link TaskLogWebSocketHandler} 完全一致。</p>
@@ -93,7 +93,7 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
             closeQuietly(session, CloseStatus.BAD_DATA);
             return;
         }
-        if (!canAccessRun(userId, roleOf(session), runId)) {
+        if (!canAccessRun(userId, runId)) {
             log.warn("Rejected workflow run WebSocket: user {} is not allowed to subscribe run {}",
                     userId, runId);
             auditDenial(userId, runId);
@@ -105,10 +105,10 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
     }
 
     /**
-     * 资源级授权：run 的触发人 / 所属工作流创建者 / 管理员放行，其余一律拒绝。
+     * 资源级授权：当前连接有有效账号且 run 存在即放行；不检查触发人、创建者或角色。
      * 任何异常（仓库不可用等）按拒绝处理——安全通道不能因故障放行。
      */
-    private boolean canAccessRun(Long userId, String role, String runId) {
+    private boolean canAccessRun(Long userId, String runId) {
         try {
             liteUsers.requireActive(userId);
             WorkflowRun run = runRepository.findById(runId).orElse(null);
@@ -189,7 +189,7 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
         Object principal = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
         Long userId = principal instanceof Long ? (Long) principal : null;
         if (userSessions != null && userSessions.isCurrent(session.getAttributes())
-                && userId != null && runId != null && canAccessRun(userId, roleOf(session), runId)) return true;
+                && userId != null && runId != null && canAccessRun(userId, runId)) return true;
         log.warn("Revoked workflow run WebSocket: user {} run {}", userId, runId);
         auditDenial(userId, runId);
         var sessions = runId == null ? null : runSessions.get(runId);
@@ -226,11 +226,6 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
                 }
             }
         });
-    }
-
-    private static String roleOf(WebSocketSession session) {
-        Object role = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_ROLE);
-        return role != null ? role.toString() : null;
     }
 
     private static void closeQuietly(WebSocketSession session, CloseStatus status) {

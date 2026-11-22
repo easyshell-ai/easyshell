@@ -32,8 +32,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     Page<Task> findByStatusOrderByCreatedAtDesc(Integer status, Pageable pageable);
 
     /**
-     * 归属过滤的分页查询（B2）：非管理员用户只能看到自己创建的任务，
-     * 与 GET /task/{taskId} 的 requireAccess 语义保持一致。
+     * 历史归属过滤分页（B2）。当前任务读取端点不再按创建者限制；保留查询以兼容旧调用。
      */
     Page<Task> findByCreatedByOrderByCreatedAtDesc(Long createdBy, Pageable pageable);
 

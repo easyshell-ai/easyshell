@@ -42,11 +42,10 @@ class TerminalWebSocketHandlerTest {
         lenient().when(identities.activeGeneration(anyString())).thenReturn(OptionalLong.empty());
     }
 
-    private WebSocketSession session(String role) throws Exception {
+    private WebSocketSession session() throws Exception {
         WebSocketSession session = mock(WebSocketSession.class);
         Map<String, Object> attributes = new HashMap<>();
         attributes.put(WebSocketAuthInterceptor.ATTR_USER_ID, USER);
-        if (role != null) attributes.put(WebSocketAuthInterceptor.ATTR_ROLE, role);
         when(session.getAttributes()).thenReturn(attributes);
         lenient().when(session.getUri()).thenReturn(new URI("/ws/terminal/" + AGENT + "?token=fake"));
         return session;
@@ -71,25 +70,18 @@ class TerminalWebSocketHandlerTest {
     }
 
     @Test
-    void migratedOperatorCanOpenWithoutTrustingTokenRole() throws Exception {
+    void activeAccountCanOpenTerminal() throws Exception {
         allowOpen();
-        WebSocketSession session = session("viewer");
+        WebSocketSession session = session();
         open(session);
         verify(agentHandler).sendToAgent(eq(AGENT), contains("terminal_open"));
         verify(acl).allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL);
     }
 
     @Test
-    void grantedAdministratorCanOpen() throws Exception {
-        allowOpen();
-        open(session("admin"));
-        verify(agentHandler).sendToAgent(eq(AGENT), contains("terminal_open"));
-    }
-
-    @Test
     void revokeEventClosesTerminalsForThatUser() throws Exception {
         allowOpen();
-        WebSocketSession session = session("viewer");
+        WebSocketSession session = session();
         open(session);
         when(userSessions.isCurrent(anyMap())).thenReturn(false);
 
@@ -99,8 +91,8 @@ class TerminalWebSocketHandlerTest {
     }
 
     @Test
-    void ungrantedAdministratorIsDenied() throws Exception {
-        WebSocketSession session = session("admin");
+    void missingHostAuthorizationIsDenied() throws Exception {
+        WebSocketSession session = session();
         when(acl.authorizedGeneration(USER, AGENT, Permission.TERMINAL)).thenReturn(OptionalLong.empty());
         open(session);
         denied(session);
@@ -109,7 +101,7 @@ class TerminalWebSocketHandlerTest {
 
     @Test
     void databaseFailureIsDenied() throws Exception {
-        WebSocketSession session = session("operator");
+        WebSocketSession session = session();
         when(acl.authorizedGeneration(USER, AGENT, Permission.TERMINAL)).thenThrow(new IllegalStateException());
         open(session);
         denied(session);
@@ -119,7 +111,7 @@ class TerminalWebSocketHandlerTest {
     @Test
     void revocationStopsInputAndCloseMessages() throws Exception {
         allowOpen();
-        WebSocketSession session = session("operator");
+        WebSocketSession session = session();
         open(session);
         when(acl.allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL)).thenReturn(false);
         handler.handleTextMessage(session, new TextMessage("{\"type\":\"input\",\"data\":\"id\"}"));
@@ -131,7 +123,7 @@ class TerminalWebSocketHandlerTest {
     @Test
     void generationChangeOrDisabledUserStopsOutput() throws Exception {
         allowOpen();
-        WebSocketSession session = session("operator");
+        WebSocketSession session = session();
         String id = open(session);
         when(session.isOpen()).thenReturn(true);
         when(acl.allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL)).thenReturn(false);
@@ -143,7 +135,7 @@ class TerminalWebSocketHandlerTest {
     @Test
     void recheckFailureStopsReady() throws Exception {
         allowOpen();
-        WebSocketSession session = session(null);
+        WebSocketSession session = session();
         String id = open(session);
         when(session.isOpen()).thenReturn(true);
         when(acl.allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL)).thenThrow(new IllegalStateException());
@@ -155,7 +147,7 @@ class TerminalWebSocketHandlerTest {
     @Test
     void resizeIsRechecked() throws Exception {
         allowOpen();
-        WebSocketSession session = session("operator");
+        WebSocketSession session = session();
         open(session);
         handler.handleTextMessage(session, new TextMessage("{\"type\":\"resize\",\"cols\":80,\"rows\":24}"));
         verify(acl, times(2)).allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL);
@@ -163,7 +155,7 @@ class TerminalWebSocketHandlerTest {
     }
 
     @Test void expiredIdleSessionReleasesPtyOnOriginalHostAndStopsInput() throws Exception {
-        allowOpen();var session=session("user");open(session);
+        allowOpen();var session=session();open(session);
         when(userSessions.isCurrent(session.getAttributes())).thenReturn(false);
         when(identities.activeGeneration(AGENT)).thenReturn(OptionalLong.of(3));
         handler.expireIdleSessions();
@@ -174,7 +166,7 @@ class TerminalWebSocketHandlerTest {
     }
 
     @Test void missingSessionCredentialsCannotOpenTerminal() throws Exception {
-        var session=session(null);when(userSessions.isCurrent(anyMap())).thenReturn(false);
+        var session=session();when(userSessions.isCurrent(anyMap())).thenReturn(false);
         open(session);
         verify(session).close(CloseStatus.POLICY_VIOLATION);
         verify(audit).logSync(isNull(),anyString(),eq("WS_ACCESS_DENIED"),eq("agent"),eq(AGENT),anyString(),isNull(),eq("denied"));

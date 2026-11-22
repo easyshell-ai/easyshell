@@ -47,11 +47,12 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * 工作流引擎 REST API（18 个端点，其中 14 个带路径变量）。
+ * 工作流引擎 REST API（19 个端点，其中 14 个带路径变量）。
  *
- * <p><b>权限注解与数据级校验一一对应</b>（硬规则，缺一即漏洞）：方法级注解管"角色能不能
- * 碰这类操作"，{@link WorkflowAccess} 管"这个 id 是不是他的"。带路径变量的 14 个端点
- * 全部经过 {@link WorkflowAccess} 的三个函数，没有第二份内联实现（反面教材：
+ * <p><b>权限注解与数据级校验一一对应</b>（硬规则，缺一即漏洞）：方法级注解只做登录门槛
+ * （{@code hasRole('USER')} 或 {@code isAuthenticated()}），{@link WorkflowAccess} 检查
+ * 当前请求有有效账号且资源真实存在；执行确认额外要求当前执行账号。带路径变量的 14 个
+ * 端点全部经过 {@link WorkflowAccess}，没有第二份内联实现（反面教材：
  * {@code TaskController.java:203-211}）。</p>
  *
  * <p>M1 <b>不做</b>的端点（设计明示）：retry(M2)、replay(M3)、/draft(M3)、/templates(M3)、
@@ -110,7 +111,7 @@ public class WorkflowController {
     }
 
     // ==================================================================
-    // ① GET /page —— 分页（非 admin 只返回 created_by=本人 或 visibility=public）
+    // ① GET /page —— 全局分页（任意有效账号看到相同列表）
     // ==================================================================
 
     @GetMapping("/page")
@@ -302,8 +303,8 @@ public class WorkflowController {
     public R<WorkflowTestRunVO> testRun(@PathVariable String runId, @PathVariable String nodeKey,
                                         @CurrentUser ActiveUser user) {
         WorkflowRun run = access.requireRunAccess(runId, user);
-        // §6.1 规定 test-run 的数据级校验是 requireWorkflowOwner（不是 requireRunAccess）：
-        // 试运行会读出渲染后的脚本，只有工作流属主可以。
+        // test-run 会读出渲染后的脚本，但读取仍只要求有效账号 + run/workflow 存在；
+        // script-exec 的最终执行确认才要求当前执行账号本人。
         Workflow workflow = access.requireWorkflowOwner(run.getWorkflowId(), user);
         WorkflowTestRunVO result = testRunService.testRun(run, workflow, nodeKey,
                 user.id(), user.username());

@@ -40,7 +40,7 @@ class WorkflowEndpointMappingTest {
     private static final String PREFIX = "/api/v1/workflow";
 
     /**
-     * The deliberately explicit 18/14 contract. The value is the method-level authorization
+     * The deliberately explicit 19/14 contract. The value is the method-level authorization
      * contract; null means authentication is required but there is no role annotation.
      */
     private static final Map<Endpoint, String> DECLARED_ENDPOINTS = declaredEndpoints();
@@ -74,20 +74,20 @@ class WorkflowEndpointMappingTest {
     }
 
     @Test
-    @DisplayName("every mapped path variable is covered by the existing parameterized 403 fixture")
-    void mappedPathVariablesMatchParameterizedForbiddenFixture() throws Exception {
+    @DisplayName("every mapped path variable is covered by the existing unauthenticated 401 fixture")
+    void mappedPathVariablesMatchParameterizedUnauthenticatedFixture() throws Exception {
         Set<String> mappedPathVariables = actualWorkflowMappings().keySet().stream()
                 .map(Endpoint::asDisplayName)
                 .filter(endpoint -> endpoint.contains("{"))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
-        Set<String> forbiddenFixture = WorkflowControllerTest.pathVariableEndpoints()
+        Set<String> unauthenticatedFixture = WorkflowControllerTest.pathVariableEndpoints()
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
         assertThat(mappedPathVariables)
                 .as("each mapped path-variable endpoint must have a concrete denial case")
-                .containsExactlyInAnyOrderElementsOf(forbiddenFixture);
-        assertThat(forbiddenFixture).hasSize(14);
+                .containsExactlyInAnyOrderElementsOf(unauthenticatedFixture);
+        assertThat(unauthenticatedFixture).hasSize(14);
 
         Method deniedTest = WorkflowControllerTest.class
                 .getDeclaredMethod("pathVariableEndpoint_unauthenticated_isDenied", String.class);

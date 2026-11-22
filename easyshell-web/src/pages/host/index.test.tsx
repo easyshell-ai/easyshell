@@ -2,13 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Host from './index';
 import { getHostList, recoverHostIdentity } from '../../api/host';
-import { getMe } from '../../api/auth';
 import { getProvisionList, getProvisionById, retryProvision } from '../../api/provision';
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../api/host', () => ({ getHostList: vi.fn(), getAgentTags: vi.fn(), deleteHost: vi.fn(), deleteCredential: vi.fn(), recoverHostIdentity: vi.fn() }));
-vi.mock('../../api/auth', () => ({ getMe: vi.fn() }));
 vi.mock('../../api/provision', () => ({ getProvisionList: vi.fn(), getProvisionById: vi.fn(), provisionHost: vi.fn(), deleteProvision: vi.fn(), retryProvision: vi.fn(), batchDeploy: vi.fn(), importCsv: vi.fn(), downloadTemplate: vi.fn(), reinstallByCredentialId: vi.fn() }));
 vi.mock('../../api/system', () => ({ getSystemConfigList: vi.fn().mockResolvedValue({ code: 200, data: [{ configKey: 'server.external-url', configValue: 'url' }] }) }));
 vi.mock('../../hooks/useVersion', () => ({ useVersion: () => undefined }));
@@ -47,7 +45,6 @@ describe('deployment history', () => {
     expect(screen.getByRole('button', { name: 'common.refresh' })).toBeTruthy();
   });
   it('clears stale history on failure and retries to a genuinely empty result', async () => {
-    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { role: 'admin' } } as never);
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
     vi.mocked(getProvisionList).mockReset().mockResolvedValueOnce({ code: 200, data: [{ id: 1, ip: '192.0.2.1', sshPort: 22, sshUsername: 'root', provisionStatus: 'SUCCESS' }] } as never)
       .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ code: 200, data: [] } as never);
@@ -64,7 +61,6 @@ describe('deployment history', () => {
   });
 
   it('ignores an older response after a newer request succeeds', async () => {
-    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { role: 'admin' } } as never);
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
     let resolveOld!: (value: never) => void;
     vi.mocked(getProvisionList).mockReset().mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
@@ -118,7 +114,6 @@ describe('host list', () => {
   });
 
   it('loads authorized agents independently of credentials and slices the requested page', async () => {
-    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { role: 'viewer' } } as never);
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: Array.from({ length: 5 }, (_, i) => ({ id: `agent-${i}` })) } as never);
     const { getAgentTags } = await import('../../api/host');
     vi.mocked(getAgentTags).mockResolvedValue({ code: 200, data: [] } as never);

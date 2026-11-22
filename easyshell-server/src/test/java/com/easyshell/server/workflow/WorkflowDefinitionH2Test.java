@@ -84,7 +84,7 @@ import static org.mockito.Mockito.verify;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@DisplayName("WorkflowDefinitionService — 草稿乐观锁 / 发布门禁 / 归属分页（真实 H2）")
+@DisplayName("WorkflowDefinitionService — 草稿乐观锁 / 发布门禁 / 历史分页查询（真实 H2）")
 class WorkflowDefinitionH2Test {
 
     private static final Long OWNER = 42L;
@@ -694,7 +694,7 @@ class WorkflowDefinitionH2Test {
     }
 
     @Test
-    void librarySnapshotHidesPrivateScriptFromNonOwnerDespiteAdminToken() throws Exception {
+    void librarySnapshotHidesPrivateScriptFromOtherAccount() throws Exception {
         var script = new com.easyshell.server.model.entity.Script();
         script.setName("private-snapshot-" + System.nanoTime());
         script.setContent("df -h");
@@ -709,9 +709,9 @@ class WorkflowDefinitionH2Test {
                 .put("version", 1).put("sha256", hash);
         Workflow workflow = newWorkflow(OWNER, "private");
         service.saveDraft(workflow.getId(), draft(definition.toString(), 0, null), OWNER, authOf(OWNER), null);
-        var adminToken = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(OWNER, "",
-                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_ADMIN")));
-        assertThat(service.publish(workflow.getId(), publishRequest(workflow.getId(), null), OWNER, adminToken, null)
+        var otherAccountAuth = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(OWNER, "",
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER")));
+        assertThat(service.publish(workflow.getId(), publishRequest(workflow.getId(), null), OWNER, otherAccountAuth, null)
                 .getDefinitionJson()).contains("df -h", hash);
         scriptRepository.deleteById(script.getId());
     }
@@ -876,12 +876,12 @@ class WorkflowDefinitionH2Test {
     }
 
     // ------------------------------------------------------------------
-    // 归属分页（GET /page 与 GET /runs 的可见范围）
+    // 历史 repository 查询的可见范围（Controller 已改为全局列表，这些方法仅为兼容保留）
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("GET /page：非管理员只看自己的+公开的；管理员看全部；status 可过滤")
-    void page_scopesByVisibilityAndRole() {
+    @DisplayName("历史 repository：pageForUser 保留归属/公开过滤；pageForAdmin 返回全部；status 可过滤")
+    void legacyPageQueriesKeepVisibilityScopes() {
         newWorkflow(OWNER, "private");
         newWorkflow(OTHER, "public");
         newWorkflow(OTHER, "private");
@@ -892,8 +892,8 @@ class WorkflowDefinitionH2Test {
         Page<Workflow> asOther = service.pageForUser(null, null, null, OTHER, PageRequest.of(0, 20));
         assertThat(asOther.getContent()).hasSize(2);   // 自己的两个
 
-        Page<Workflow> asAdmin = service.pageForAdmin(null, null, null, PageRequest.of(0, 20));
-        assertThat(asAdmin.getContent()).hasSize(3);
+        Page<Workflow> all = service.pageForAdmin(null, null, null, PageRequest.of(0, 20));
+        assertThat(all.getContent()).hasSize(3);
 
         Page<Workflow> published = service.pageForAdmin("draft", null, null, PageRequest.of(0, 20));
         assertThat(published.getContent()).hasSize(3);
@@ -902,8 +902,8 @@ class WorkflowDefinitionH2Test {
     }
 
     @Test
-    @DisplayName("GET /runs：可见范围 = 自己触发的 + 自己工作流上的；admin 全部")
-    void runs_visibilityScope() {
+    @DisplayName("历史 repository：findVisibleToUser 保留归属过滤；findAllFiltered 返回全部")
+    void legacyRunQueriesKeepVisibilityScopes() {
         Workflow mine = newWorkflow(OWNER, "private");
         Workflow theirs = newWorkflow(OTHER, "public");
 
@@ -920,8 +920,8 @@ class WorkflowDefinitionH2Test {
         assertThat(asOther.getContent()).extracting(WorkflowRun::getId)
                 .containsExactlyInAnyOrder("wfr_b", "wfr_c");
 
-        Page<WorkflowRun> asAdmin = runRepository.findAllFiltered(null, null, PageRequest.of(0, 20));
-        assertThat(asAdmin.getContent()).hasSize(3);
+        Page<WorkflowRun> allRuns = runRepository.findAllFiltered(null, null, PageRequest.of(0, 20));
+        assertThat(allRuns.getContent()).hasSize(3);
 
         // 过滤参数：status / workflowId（HQL 参数化 IS NULL）
         assertThat(runRepository.findVisibleToUser(OWNER, "running", null, PageRequest.of(0, 20))

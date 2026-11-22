@@ -13,11 +13,11 @@ class AiInspectControllerTest {
     @Test void delegatesBothReadsToSharedAccessService() {
         var access = mock(InspectReportAccessService.class);
         var controller = new AiInspectController(access);
-        var auth = new UsernamePasswordAuthenticationToken(1L, "user", List.of(new SimpleGrantedAuthority("ROLE_VIEWER")));
-        when(access.page(1L, false, 0, 20)).thenReturn(org.springframework.data.domain.Page.empty(org.springframework.data.domain.PageRequest.of(0, 20)));
+        var auth = new UsernamePasswordAuthenticationToken(1L, "user", List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        when(access.page(1L, 0, 20)).thenReturn(org.springframework.data.domain.Page.empty(org.springframework.data.domain.PageRequest.of(0, 20)));
         controller.listReports(0, 20, auth);
-        verify(access).page(1L, false, 0, 20);
-        when(access.detail(7L, 1L, false)).thenThrow(new BusinessException(503, "unavailable"));
+        verify(access).page(1L, 0, 20);
+        when(access.detail(7L, 1L)).thenThrow(new BusinessException(503, "unavailable"));
         assertThatThrownBy(() -> controller.getReport(7L, auth)).isInstanceOf(BusinessException.class);
     }
 

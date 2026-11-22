@@ -33,14 +33,13 @@ public class InspectReportAccessService {
     private final InspectReportQueryRepository reportQuery;
     private final UserRepository users;
 
-    public Page<AiInspectReport> page(long userId, boolean admin, int page, int size) {
-        // The query repository applies the role/owner predicate itself. The admin argument is
-        // intentionally not used as an authorization bypass; it is represented by the DB role.
+    public Page<AiInspectReport> page(long userId, int page, int size) {
+        // Historical reports are readable by every active account; execution is gated separately.
         return reportQuery.page(userId, page, size);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public AiInspectReport detail(Long id, Long userId, boolean admin) {
+    public AiInspectReport detail(Long id, Long userId) {
         AiInspectReport report = reports.findById(id).orElseThrow(() -> new BusinessException(404, "巡检报告不存在"));
         var user = userId == null ? null : users.findById(userId).orElse(null);
         if (user == null || !Integer.valueOf(1).equals(user.getStatus()))

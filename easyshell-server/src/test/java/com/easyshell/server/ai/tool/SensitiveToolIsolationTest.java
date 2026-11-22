@@ -60,24 +60,24 @@ class SensitiveToolIsolationTest {
         AiInspectReportRepository reports = mock(AiInspectReportRepository.class);
         AiInspectReport own = new AiInspectReport(); own.setCreatedBy(1L); own.setTaskName("own-report");
         InspectReportAccessService access = mock(InspectReportAccessService.class);
-        when(access.page(1L, false, 0, 1)).thenReturn(new org.springframework.data.domain.PageImpl<>(
+        when(access.page(1L, 0, 1)).thenReturn(new org.springframework.data.domain.PageImpl<>(
                 List.of(own), org.springframework.data.domain.PageRequest.of(0, 1), 3));
         var users=mock(UserRepository.class);var actor=new User();actor.setStatus(1);when(users.findById(1L)).thenReturn(Optional.of(actor));
         ScheduledTaskTool tool = new ScheduledTaskTool(tasks, reports, mock(AiSchedulerService.class), users, access);
         assertThat(tool.forUser(1L, null).getInspectReports(1))
                 .contains("own-report", "共 3 条，显示 1 条").doesNotContain("secret-report");
-        verify(access, times(1)).page(1L, false, 0, 1);
+        verify(access, times(1)).page(1L, 0, 1);
     }
 
     @Test void reportQueryFailureIsNotPresentedAsEmpty() {
         InspectReportAccessService access = mock(InspectReportAccessService.class);
-        when(access.page(1L, false, 0, 10)).thenThrow(new IllegalStateException("database unavailable"));
+        when(access.page(1L, 0, 10)).thenThrow(new IllegalStateException("database unavailable"));
         var users=mock(UserRepository.class);var actor=new User();actor.setStatus(1);when(users.findById(1L)).thenReturn(Optional.of(actor));
         ScheduledTaskTool tool = new ScheduledTaskTool(mock(AiScheduledTaskRepository.class),
                 mock(AiInspectReportRepository.class), mock(AiSchedulerService.class), users, access);
         assertThat(tool.forUser(1L, null).getInspectReports(10))
                 .contains("错误", "不可用").doesNotContain("暂无", "database unavailable");
-        verify(access, times(1)).page(1L, false, 0, 10);
+        verify(access, times(1)).page(1L, 0, 10);
     }
 
     @Test void hostReadsFilterAclAndTagWritesRequireAdmin() {

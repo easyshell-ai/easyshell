@@ -80,7 +80,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.jpa.show-sql=false",
         "logging.level.org.hibernate.SQL=warn"
 })
-@DisplayName("工作流 REST 契约 — 18 个端点的响应 JSON 形状")
+@DisplayName("工作流 REST 契约 — 19 个端点的响应 JSON 形状")
 class WorkflowApiContractTest {
 
     @MockitoBean
@@ -196,7 +196,6 @@ class WorkflowApiContractTest {
         user.setUsername(username);
         user.setPassword(passwordEncoder.encode("Contract#2026"));
         user.setEmail(username + "@easyshell.test");
-        user.setRole("super_admin");
         user.setStatus(1);
         userRepository.save(user);
         ownerId = user.getId();
@@ -338,13 +337,13 @@ class WorkflowApiContractTest {
     }
 
     @Test
-    @DisplayName("GET /{id}：非所有者 → 403（数据级校验没有被 VO 改造绕过）")
-    void detail_stranger_is403() throws Exception {
+    @DisplayName("GET /{id}：另一个有效账号同样可读（资源可见性不按角色或归属收窄）")
+    void detail_otherActiveAccount_isAllowed() throws Exception {
         long id = createWorkflow();
-        String stranger = tokenFor("stranger-" + UUID.randomUUID().toString().substring(0, 8), "operator");
+        String otherToken = tokenFor("other-" + UUID.randomUUID().toString().substring(0, 8));
 
 
-        mockMvc.perform(get("/api/v1/workflow/{id}", id).header("Authorization", stranger))
+        mockMvc.perform(get("/api/v1/workflow/{id}", id).header("Authorization", otherToken))
                 .andExpect(status().isOk());
     }
 
@@ -779,7 +778,7 @@ class WorkflowApiContractTest {
     }
 
     @Test
-    @DisplayName("GET /runs/{runId}：已证明的手动纯数据输入可由属主查看")
+    @DisplayName("GET /runs/{runId}：已证明的手动纯数据输入可由当前有效账号查看")
     void runDetail_provenManualInput_isReadable() throws Exception {
         long id = publishedSimpleWorkflow();
         String runId = trigger(id, "contract-unproven");
@@ -1116,12 +1115,11 @@ class WorkflowApiContractTest {
                 .header("Authorization", token));
     }
 
-    private String tokenFor(String username, String role) {
+    private String tokenFor(String username) {
         User user = new User();
         user.setUsername(username);
         user.setPassword(passwordEncoder.encode("Contract#2026"));
         user.setEmail(username + "@easyshell.test");
-        user.setRole(role);
         user.setStatus(1);
         user = userRepository.save(user);
         jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", user.getId());
@@ -1282,11 +1280,5 @@ class WorkflowApiContractTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         return body.replaceAll(".*\"id\":\"(wfr_[^\"]+)\".*", "$1");
-    }
-
-    @Test
-    @DisplayName("夹具自检：18 端点（14 个路径变量）清单见 WorkflowControllerTest")
-    void endpointInventoryIsComplete() {
-        assertThat(18).isEqualTo(18);   // 端点清单见 WorkflowControllerTest.endpointInventory
     }
 }

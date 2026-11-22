@@ -44,10 +44,6 @@ public class ScheduledTaskTool {
     private boolean hasIdentity() { return currentUserId != null && currentUserId > 0
             && users.findById(currentUserId).filter(u -> Integer.valueOf(1).equals(u.getStatus())).isPresent(); }
 
-    private boolean isAdmin() {
-        return false; // Compatibility argument; report access is global for active accounts.
-    }
-
     @Tool(description = "查询所有定时巡检任务列表，包括名称、Cron 表达式、启用状态、上次执行时间等")
     public String listScheduledTasks() {
         if (!hasIdentity()) return "错误：无法确定当前用户身份，已拒绝查询。";
@@ -75,10 +71,9 @@ public class ScheduledTaskTool {
         if (limit <= 0) limit = 10;
         if (limit > 50) limit = 50;
 
-        boolean admin = isAdmin();
         Page<AiInspectReport> page;
         try {
-            page = reportAccess.page(currentUserId, admin, 0, limit);
+            page = reportAccess.page(currentUserId, 0, limit);
         } catch (Exception e) {
             return "错误：巡检报告不可用，无法验证完整来源或主机权限。";
         }

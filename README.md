@@ -124,7 +124,7 @@ When you dispatch a script, EasyShell streams output from every agent in real ti
 
 > Built-in safeguards: approval workflows, audit trails, and operation restrictions.
 
-Configure which operations require approval before execution. All actions are logged for compliance. Role-based access control limits who can do what, and sensitive commands can be flagged or blocked entirely.
+Configure which operations require approval before execution. All actions are logged for compliance. Every active account has the same business capabilities; accounts exist for authentication and audit, and sensitive commands can still be flagged or blocked entirely.
 
 <p align="center">
   <img src="docs/images/security-controls.png" alt="Security Controls — approval workflows and audit logging" width="90%" />
@@ -278,7 +278,7 @@ Start ──> Collect disk usage ──> Normalize ──> Over threshold? ─�
 - **Transform** reshapes upstream output into named variables so downstream nodes do not repeat long paths.
 - **Condition** evaluates one expression and has two real exits: `IF` and `ELSE`.
 - **AI Analyze** asks the platform-configured model for a conclusion (**analysis only, never executes commands**).
-- **Approval** suspends the run until an administrator decides; it is the only legitimate path for high-risk scripts.
+- **Approval** suspends the run until an active account decides; `script-exec` confirmation must come from the execution account, and it is the only legitimate path for high-risk scripts.
 - **Notify** pushes to configured bot channels and reports delivery honestly.
 - **Wait** sleeps for a bounded duration; cancellation is never trapped in the sleep.
 - **End** declares the run's final output fields, shown directly in the run detail.

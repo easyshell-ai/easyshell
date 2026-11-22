@@ -109,7 +109,7 @@ public class WorkflowDefinitionService {
     // ------------------------------------------------------------------
 
     /**
-     * 管理员视角的工作流分页（§6.1 GET /page）。
+     * 全局工作流分页（§6.1 GET /page）。方法名里的 Admin 是历史命名，不表示角色判断。
      *
      * @param status   为空表示不过滤
      * @param keyword  名称模糊匹配（列表页搜索框），为空不过滤
@@ -122,7 +122,7 @@ public class WorkflowDefinitionService {
         return page;
     }
 
-    /** 非管理员视角：created_by=本人 或 visibility=public */
+    /** 历史归属过滤分页（当前 Controller 不再调用；保留兼容，不参与端点授权）。 */
     public Page<Workflow> pageForUser(String status, String keyword, String category, Long userId,
                                       Pageable pageable) {
         Page<Workflow> page = workflowRepository.pageForUser(blankToNull(status), userId, blankToNull(keyword),

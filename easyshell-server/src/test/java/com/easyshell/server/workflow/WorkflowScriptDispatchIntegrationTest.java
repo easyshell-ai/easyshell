@@ -116,10 +116,10 @@ class WorkflowScriptDispatchIntegrationTest {
     void lowRiskWorkflowDispatchesAndRequiresRealHostPermissions() throws Exception {
         jdbc.update("UPDATE lite_setup_state SET initialized = 1 WHERE id = 1");
         assertThat(registry.executorFor(NodeType.SCRIPT_EXEC)).isInstanceOf(ScriptExecNodeExecutor.class);
-        User owner = user("workflow-owner", "super_admin");
-        User stranger = user("workflow-stranger", "operator");
+        User owner = user("workflow-owner");
+        User otherAccount = user("workflow-other-account");
         String ownerToken = token(owner);
-        String strangerToken = token(stranger);
+        String otherAccountToken = token(otherAccount);
 
         Agent agent = new Agent();
         agent.setId(AGENT);
@@ -149,7 +149,7 @@ class WorkflowScriptDispatchIntegrationTest {
         mvc.perform(post("/api/v1/workflow/{id}/publish", workflowId).header("Authorization", ownerToken)
                 .contentType(MediaType.APPLICATION_JSON).content(publish))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.estimatedRisk").value("LOW"));
-        mvc.perform(get("/api/v1/workflow/{id}", workflowId).header("Authorization", strangerToken))
+        mvc.perform(get("/api/v1/workflow/{id}", workflowId).header("Authorization", otherAccountToken))
                 .andExpect(status().isOk());
         String runId = body(mvc.perform(post("/api/v1/workflow/{id}/runs", workflowId)
                 .header("Authorization", ownerToken).contentType(MediaType.APPLICATION_JSON).content("{\"input\":{}}"))
@@ -208,7 +208,7 @@ class WorkflowScriptDispatchIntegrationTest {
                 .andExpect(status().isOk());
         mvc.perform(get("/api/v1/workflow/runs/{runId}", runId).header("Authorization", ownerToken))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.run.status").value("succeeded"));
-        mvc.perform(get("/api/v1/workflow/runs/{runId}", runId).header("Authorization", strangerToken))
+        mvc.perform(get("/api/v1/workflow/runs/{runId}", runId).header("Authorization", otherAccountToken))
                 .andExpect(status().isOk());
     }
 
@@ -258,12 +258,11 @@ class WorkflowScriptDispatchIntegrationTest {
         return socket;
     }
 
-    private User user(String name, String role) {
+    private User user(String name) {
         User user = new User();
         user.setUsername(name);
         user.setEmail(name + "@easyshell.test");
         user.setPassword(passwords.encode("Integration#2026"));
-        user.setRole(role);
         user.setStatus(1);
         return users.saveAndFlush(user);
     }

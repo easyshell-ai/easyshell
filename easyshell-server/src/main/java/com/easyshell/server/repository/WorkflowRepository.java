@@ -15,12 +15,12 @@ import java.time.LocalDateTime;
 public interface WorkflowRepository extends JpaRepository<Workflow, Long> {
 
     /**
-     * 管理员视角的全量分页（按创建时间倒序）。
+     * 全局分页（按创建时间倒序）。方法名中的 Admin 是历史命名，不参与授权判断。
      */
     Page<Workflow> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
     /**
-     * 非管理员视角：只能看到"自己创建的"或"公开的"（§6.1 GET /page 的归属过滤）。
+     * 历史归属过滤：只返回"自己创建的"或"公开的"。当前 Controller 不再调用。
      */
     Page<Workflow> findByVisibilityOrCreatedByOrderByCreatedAtDesc(String visibility, Long createdBy, Pageable pageable);
 
@@ -29,7 +29,8 @@ public interface WorkflowRepository extends JpaRepository<Workflow, Long> {
     Page<Workflow> findByStatusOrderByCreatedAtDesc(String status, Pageable pageable);
 
     /**
-     * 管理员视角的分页（§6.1 GET /page）。{@code status} 为空表示不过滤。
+     * 全局工作流分页（§6.1 GET /page）。方法名中的 Admin 是历史命名，不参与授权判断。
+     * {@code status} 为空表示不过滤。
      *
      * <p>{@code keyword} 匹配名称（大小写不敏感，列表页搜索框）、{@code category} 精确匹配
      * （{@code idx_wf_category} 索引列）；两者为空表示不过滤。未知查询参数由 Controller
@@ -45,8 +46,8 @@ public interface WorkflowRepository extends JpaRepository<Workflow, Long> {
                                 @Param("category") String category, Pageable pageable);
 
     /**
-     * 非管理员视角的分页：只能看到"自己创建的"或"公开的"（§6.1 GET /page 的归属过滤，
-     * 与 {@code WorkflowAccess.requireWorkflowOwner} 的读侧对应物）。
+     * 历史归属过滤分页：只返回"自己创建的"或"公开的"。当前 Controller 不再调用，
+     * 端点读权限只要求有效账号 + 资源存在。
      */
     @Query("select w from Workflow w where (w.visibility = 'public' or w.createdBy = :userId) " +
             "and (:status is null " +
