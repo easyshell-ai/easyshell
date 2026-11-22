@@ -479,40 +479,6 @@
   "channelIdentity": {
     "temporarilyUnavailable": "Channel AI is temporarily unavailable."
   },
-  "hostPermissions": {
-    "title": "Host permissions",
-    "independentPermissionsNotice": "The three permissions are independent; granting one does not automatically grant the other two.",
-    "inheritanceNotice": "A user's effective permissions are the union of direct grants and grants from their roles. Removing a direct grant does not remove permissions granted by a role.",
-    "terminalWarning": "Terminal access is high risk: it permits interactive commands on the host. Grant it only to trusted users and roles.",
-    "viewerTerminalForbidden": "The viewer role cannot use the terminal, even if terminal permission is granted.",
-    "invalidGrant": "Invalid grant. Check the principal, host, and permission and try again.",
-    "explicitHostsNotice": "Grants apply only to the selected hosts; they do not automatically include hosts added in the future.",
-    "catalogError": "Unable to load users, roles, or hosts.",
-    "retry": "Retry",
-    "principalType": "Principal type",
-    "user": "User",
-    "role": "Role",
-    "principal": "User or role",
-    "permission": "Permission",
-    "selectPrincipal": "Select a user or role",
-    "searchHosts": "Search hosts",
-    "host": "Host",
-    "selectHost": "Select a host",
-    "grant": "Grant",
-    "revoke": "Revoke",
-    "stale": "The host catalog or identity generation has changed. Refresh and select the host again before managing permissions.",
-    "view": "View",
-    "execute": "Execute",
-    "terminal": "Terminal",
-    "permissionForHost": "{{permission}} permission for {{host}}",
-    "forbidden": "You do not have permission to manage these host grants.",
-    "conflict": "Permissions changed since they were loaded. Reload before saving again.",
-    "loadError": "Unable to load host permissions.",
-    "saveError": "Unable to save host permissions.",
-    "reload": "Reload",
-    "saveSuccess": "Host permissions saved.",
-    "save": "Save permissions"
-  },
   "resourceIdentity": {
     "unavailable": "Permissions or resource identity cannot currently be verified. Please contact an administrator.",
     "fetchFailed": "Unable to load data. Check your connection and retry; contact an administrator if the problem persists."
@@ -741,20 +707,21 @@
     "resetSuccess": "Password reset successfully",
     "resetError": "Failed to reset password",
     "confirmDelete": "Are you sure to delete this user?",
+    "setupToken": {
+      "title": "Installation credential",
+      "hint": "Account administration requires the installation credential configured by the deployer. It is kept only in this page's memory and must be entered again after a refresh or when you leave.",
+      "placeholder": "Enter installation credential",
+      "verify": "Verify and continue",
+      "invalid": "Invalid installation credential",
+      "notConfigured": "The deployer has not configured an account administration credential"
+    },
     "col": {
       "username": "Username",
       "email": "Email",
-      "role": "Role",
       "status": "Status",
       "lastLogin": "Last Login",
       "createdAt": "Created At",
       "actions": "Actions"
-    },
-    "role": {
-      "super_admin": "Super Admin",
-      "admin": "Admin",
-      "operator": "Operator",
-      "viewer": "Viewer"
     },
     "status": {
       "enabled": "Enabled",
@@ -774,9 +741,6 @@
       "newPasswordRequired": "Please enter new password",
       "email": "Email",
       "emailPlaceholder": "Enter email (optional)",
-      "role": "Role",
-      "rolePlaceholder": "Select role",
-      "roleRequired": "Please select role",
       "status": "Status",
       "statusPlaceholder": "Select status"
     }

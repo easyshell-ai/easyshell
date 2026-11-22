@@ -479,40 +479,6 @@
   "channelIdentity": {
     "temporarilyUnavailable": "渠道 AI 暂不可用，请稍后重试。"
   },
-  "hostPermissions": {
-    "title": "主机权限",
-    "independentPermissionsNotice": "三种权限相互独立，授予一项不自动授予其他两项。",
-    "inheritanceNotice": "用户的有效权限是直接授权与其角色授权的并集。移除直接授权不会移除角色授予的权限。",
-    "terminalWarning": "终端权限风险较高，允许在主机上交互式执行命令。请仅授予可信的用户和角色。",
-    "viewerTerminalForbidden": "viewer 角色无法使用终端，即使已获得终端授权。",
-    "invalidGrant": "授权无效，请检查授权对象、主机和权限后重试。",
-    "explicitHostsNotice": "授权仅适用于选定的主机，不会自动覆盖将来新增的主机。",
-    "catalogError": "无法加载用户、角色或主机列表。",
-    "retry": "重试",
-    "principalType": "授权对象类型",
-    "user": "用户",
-    "role": "角色",
-    "principal": "用户或角色",
-    "permission": "权限",
-    "selectPrincipal": "请选择用户或角色",
-    "searchHosts": "搜索主机",
-    "host": "主机",
-    "selectHost": "请选择主机",
-    "grant": "授权",
-    "revoke": "撤销授权",
-    "stale": "主机目录或主机身份代次已变化，请刷新并重新选择主机后再管理权限。",
-    "view": "查看",
-    "execute": "执行",
-    "terminal": "终端",
-    "permissionForHost": "{{host}}的{{permission}}权限",
-    "forbidden": "您无权管理这些主机授权。",
-    "conflict": "权限在加载后已发生变更，请重新加载后再保存。",
-    "loadError": "无法加载主机权限。",
-    "saveError": "无法保存主机权限。",
-    "reload": "重新加载",
-    "saveSuccess": "主机权限已保存。",
-    "save": "保存权限"
-  },
   "resourceIdentity": {
     "unavailable": "当前无法验证权限或资源身份，请联系管理员。",
     "fetchFailed": "无法加载数据，请检查网络连接并重试；如果问题仍然存在，请联系管理员。"
@@ -741,20 +707,21 @@
     "resetSuccess": "密码重置成功",
     "resetError": "重置密码失败",
     "confirmDelete": "确认删除该用户？",
+    "setupToken": {
+      "title": "安装凭据",
+      "hint": "账号管理需要部署者提供的安装凭据。凭据只保存在当前页面内存中，刷新或离开后需要重新输入。",
+      "placeholder": "请输入安装凭据",
+      "verify": "验证并进入",
+      "invalid": "安装凭据无效",
+      "notConfigured": "部署者未配置账号管理凭据"
+    },
     "col": {
       "username": "用户名",
       "email": "邮箱",
-      "role": "角色",
       "status": "状态",
       "lastLogin": "最后登录",
       "createdAt": "创建时间",
       "actions": "操作"
-    },
-    "role": {
-      "super_admin": "超级管理员",
-      "admin": "管理员",
-      "operator": "操作员",
-      "viewer": "观察者"
     },
     "status": {
       "enabled": "启用",
@@ -774,9 +741,6 @@
       "newPasswordRequired": "请输入新密码",
       "email": "邮箱",
       "emailPlaceholder": "请输入邮箱（可选）",
-      "role": "角色",
-      "rolePlaceholder": "请选择角色",
-      "roleRequired": "请选择角色",
       "status": "状态",
       "statusPlaceholder": "请选择状态"
     }

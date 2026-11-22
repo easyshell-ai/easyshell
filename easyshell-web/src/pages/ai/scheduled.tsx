@@ -43,9 +43,9 @@ import { getHostList } from '../../api/host';
 import { getClusterList } from '../../api/cluster';
 import { getTagList } from '../../api/tag';
 import { getScriptList } from '../../api/script';
-import { getUserList } from '../../api/system';
+import { getUserDirectory } from '../../api/system';
 import { getMe } from '../../api/auth';
-import type { UserVO } from '../../types';
+import type { UserDirectoryVO } from '../../types';
 import type { AiScheduledTask, AiScheduledTaskRequest, AiScheduleOccurrence, BuiltInTemplate, Agent, ClusterVO, TagVO, Script } from '../../types';
 import { taskTypeMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
@@ -211,11 +211,11 @@ const AiScheduled: React.FC = () => {
   const [occurrences, setOccurrences] = useState<AiScheduleOccurrence[]>([]);
   const [occurrencesLoading, setOccurrencesLoading] = useState(false);
   const [form] = Form.useForm();
-  const [accounts, setAccounts] = useState<UserVO[]>([]);
+  const [accounts, setAccounts] = useState<UserDirectoryVO[]>([]);
   const [currentAccountId, setCurrentAccountId] = useState<number>();
   useEffect(() => {
     let active = true;
-    getUserList().then((res) => { if (active && res.code === 200) setAccounts((res.data || []).filter((account) => account.status === 1)); }).catch(() => {});
+    getUserDirectory().then((res) => { if (active && res.code === 200) setAccounts(res.data || []); }).catch(() => {});
     getMe().then((res) => { if (active && res.code === 200) setCurrentAccountId(res.data.id); }).catch(() => {});
     return () => { active = false; };
   }, []);

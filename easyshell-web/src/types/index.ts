@@ -28,10 +28,18 @@ export interface UserVO {
   id: number;
   username: string;
   email: string;
+  /** Legacy compatibility output; the lite edition always returns "user". */
   role: string;
   status: number;
   lastLoginAt: string;
   createdAt: string;
+}
+
+/** Minimal active-account entry exposed to ordinary features such as scheduled tasks. */
+export interface UserDirectoryVO {
+  id: number;
+  username: string;
+  status: number;
 }
 
 export interface UserCreateRequest {
