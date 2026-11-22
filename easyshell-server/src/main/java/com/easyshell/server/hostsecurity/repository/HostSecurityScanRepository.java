@@ -10,6 +10,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -26,6 +27,8 @@ public interface HostSecurityScanRepository extends JpaRepository<HostSecuritySc
             Long scheduledTaskId, Collection<HostSecurityScanStatus> statuses);
 
     Optional<HostSecurityScan> findTopByScheduledTaskIdOrderByIdDesc(Long scheduledTaskId);
+
+    List<HostSecurityScan> findTop50ByStatusOrderByUpdatedAtAsc(HostSecurityScanStatus status);
 
     @Query("select s from HostSecurityScan s where (:status is null or s.status = :status)")
     Page<HostSecurityScan> search(@Param("status") HostSecurityScanStatus status, Pageable pageable);

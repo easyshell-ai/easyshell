@@ -16,6 +16,7 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingCommand;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingDispositionRequest;
+import com.easyshell.server.hostsecurity.notification.HostSecurityNotificationEvent;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
@@ -40,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -73,11 +75,13 @@ class HostSecurityFindingServiceTest {
             new ObjectMapper());
 
     private final AtomicLong observationIds = new AtomicLong(200);
+    private final List<HostSecurityNotificationEvent> published = new ArrayList<>();
     private HostSecurityScan scan;
     private HostSecurityScanTarget target;
 
     @BeforeEach
     void setup() {
+        service.setEvents(event -> published.add((HostSecurityNotificationEvent) event));
         User user = new User();
         user.setId(7L);
         user.setUsername("alice");
@@ -145,6 +149,11 @@ class HostSecurityFindingServiceTest {
         verify(targets).save(target);
         assertThat(target.getLastTaskId()).isEqualTo("task-1");
         assertThat(target.getLastSeenAt()).isNotNull();
+        assertThat(published).hasSize(1);
+        assertThat(published.get(0).eventType()).isEqualTo(HostSecurityNotificationEvent.FINDING_NEW);
+        assertThat(published.get(0).eventId()).isEqualTo("finding:100:new");
+        assertThat(published.get(0).severity()).isEqualTo(HostSecuritySeverity.HIGH);
+        assertThat(published.get(0).summary()).contains("主机 host-1");
     }
 
     @Test
@@ -180,6 +189,9 @@ class HostSecurityFindingServiceTest {
         assertThat(observationsCaptor.getAllValues()).extracting(HostSecurityObservation::getFindingRevision)
                 .containsExactly(0L, 0L);
         verify(stateEvents, times(1)).save(any(HostSecurityStateEvent.class));
+        assertThat(published).hasSize(2);
+        assertThat(published).extracting(HostSecurityNotificationEvent::eventId)
+                .containsExactly("finding:100:new", "finding:100:new");
     }
 
     @Test
@@ -207,6 +219,9 @@ class HostSecurityFindingServiceTest {
         assertThat(event.getValue().getFromDisposition()).isEqualTo(HostSecurityDisposition.RESOLVED);
         assertThat(event.getValue().getToDisposition()).isEqualTo(HostSecurityDisposition.REOPENED);
         assertThat(event.getValue().getExpectedVersion()).isEqualTo(2L);
+        assertThat(published).hasSize(1);
+        assertThat(published.get(0).eventType()).isEqualTo(HostSecurityNotificationEvent.FINDING_REOPENED);
+        assertThat(published.get(0).dedupeKey()).isEqualTo("finding:100:reopened:2");
     }
 
     @Test

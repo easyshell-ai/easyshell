@@ -7,7 +7,9 @@ import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanTargetState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
+import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
+import com.easyshell.server.hostsecurity.notification.HostSecurityNotificationEvent;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
 import com.easyshell.server.security.ActiveUser;
@@ -15,6 +17,7 @@ import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,6 +57,7 @@ public class HostSecurityScanService {
     private final LiteUserAccess users;
     private final AuditLogService audit;
     private final AiChatSessionRepository sessions;
+    private ApplicationEventPublisher events;
 
     public HostSecurityScanService(HostSecurityScanRepository scans,
                                    HostSecurityScanTargetRepository targets,
@@ -71,6 +75,12 @@ public class HostSecurityScanService {
         this.users = users;
         this.audit = audit;
         this.sessions = sessions;
+    }
+
+    /** Optional in unit tests; production publishes after-commit notification events. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setEvents(ApplicationEventPublisher events) {
+        this.events = events;
     }
 
     public HostSecurityScan create(HostSecurityScanCreateRequest request, String idempotencyKey,
@@ -280,6 +290,7 @@ public class HostSecurityScanService {
         scans.saveAndFlush(scan);
         HostSecurityScanTargetState targetState = switch (status) {
             case COMPLETED -> HostSecurityScanTargetState.COMPLETED;
+            case PARTIAL -> HostSecurityScanTargetState.PARTIAL;
             case CANCELLED -> HostSecurityScanTargetState.CANCELLED;
             default -> HostSecurityScanTargetState.FAILED;
         };
@@ -289,7 +300,37 @@ public class HostSecurityScanService {
                 "from=" + before + ";to=" + status + ";targets=" + targetState
                         + (reason == null || reason.isBlank() ? "" : ";reason=" + bounded(reason)),
                 clientIp, "success");
+        publishTerminal(scan, status, reason);
         return scan;
+    }
+
+    /**
+     * Only scheduled scans emit lifecycle notifications. SCAN_COMPLETED is an internal fact in
+     * the first policy contract; FAILED/PARTIAL/WAITING_EXPIRED are routable. The event is
+     * published inside the transaction and consumed only after commit; a delivery failure can
+     * never change or retry the scan.
+     */
+    private void publishTerminal(HostSecurityScan scan, HostSecurityScanStatus status, String reason) {
+        if (events == null || scan.getScanType() != HostSecurityScanType.SCHEDULED) return;
+        String eventType = switch (status) {
+            case COMPLETED -> HostSecurityNotificationEvent.SCAN_COMPLETED;
+            case FAILED -> HostSecurityNotificationEvent.SCAN_FAILED;
+            case PARTIAL -> HostSecurityNotificationEvent.SCAN_PARTIAL;
+            default -> null;
+        };
+        if (eventType == null) return;
+        boolean waitingExpired = status == HostSecurityScanStatus.PARTIAL
+                && reason != null && reason.startsWith("waiting-expired:");
+        String suffix = waitingExpired ? "waiting-expired" : status.name().toLowerCase(java.util.Locale.ROOT);
+        String eventId = "scan:" + scan.getId() + ":" + suffix;
+        String summary = "扫描 #" + scan.getId() + " " + switch (status) {
+            case COMPLETED -> "已完成";
+            case FAILED -> "失败";
+            case PARTIAL -> waitingExpired ? "等待确认过期，部分完成" : "部分完成";
+            default -> status.name();
+        };
+        events.publishEvent(HostSecurityNotificationEvent.scan(eventId, eventId, scan.getId(),
+                HostSecuritySeverity.HIGH, eventType, summary, scan.getActorUserId()));
     }
 
     private void setTargetState(Long scanId, HostSecurityScanTargetState state) {

@@ -7,5 +7,6 @@ public enum HostSecurityScanTargetState {
     COMPLETED,
     FAILED,
     WAITING,
-    CANCELLED
+    CANCELLED,
+    PARTIAL
 }

@@ -24,6 +24,9 @@ public interface HostSecurityObservationRepository extends Repository<HostSecuri
 
     Optional<HostSecurityObservation> findTopByFindingIdOrderByIdDesc(Long findingId);
 
+    /** Policy routing for late verify events: recover the scan that first observed the finding. */
+    Optional<HostSecurityObservation> findTopByFindingIdAndScanIdIsNotNullOrderByIdDesc(Long findingId);
+
     long countByScanId(Long scanId);
 
     @Query("select count(distinct o.findingId) from HostSecurityObservation o where o.scanId = :scanId")

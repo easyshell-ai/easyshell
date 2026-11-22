@@ -10,8 +10,9 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Typed H-3 policy stored in ai_scheduled_task.security_policy_json. Notification severity
- * routing is deliberately reserved here (stored, not acted on) until H-3B/H-4.
+ * Typed H-3 policy stored in ai_scheduled_task.security_policy_json. H-3B reads the nested
+ * {@code notifications} object (or the earlier {@code notifyPolicy} alias) for severity routing;
+ * no second plan store is introduced.
  */
 public record AiSecurityScanPolicy(String objective, String scope, ChatExecutionMode executionMode,
                                    String provider, String model, JsonNode notifyPolicy) {

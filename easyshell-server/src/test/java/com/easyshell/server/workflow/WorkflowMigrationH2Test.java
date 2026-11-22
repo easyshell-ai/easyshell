@@ -201,11 +201,11 @@ class WorkflowMigrationH2Test {
     @DisplayName("flyway_schema_history 每个 version 可追溯 SQL 资源或 Java migration 类（F3-③）")
     void schemaHistory_versionsResolveToScriptFiles() throws Exception {
         assertThat(java.util.Arrays.stream(flyway.info().applied())
-                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(36);
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(37);
         assertThat(java.util.Arrays.stream(flyway.info().applied())
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
                 .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38", "1.2.39", "1.2.40", "1.2.41", "1.2.42", "1.2.43");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.54");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.55");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;
@@ -259,6 +259,14 @@ class WorkflowMigrationH2Test {
                         .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
                         .as("V1_2_54 exact approved H-3 schedule columns, occurrence states and active-scan reservation")
                         .isEqualTo("26f00d7dd1d9b7514016e821b5fba894a54330166800bca7ddf0ac6c00013fa0");
+                continue;
+            }
+            if ("V1_2_55__host_security_notification.sql".equals(script.getFilename())) {
+                String reviewed = stripComments(readScript(script));
+                assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(reviewed.getBytes(StandardCharsets.UTF_8))))
+                        .as("V1_2_55 exact approved H-3B notification outbox and waiting-expiry states")
+                        .isEqualTo("f5e1b2e6b69c94e671477ac00fbd24ea7cfa0fafaddbbcc2c4cccc55b47be4ce");
                 continue;
             }
             Map<String, String> reviewedAdditions = Map.of(

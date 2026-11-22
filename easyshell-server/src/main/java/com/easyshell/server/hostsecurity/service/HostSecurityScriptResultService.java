@@ -12,6 +12,7 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScriptApplyState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptCoverage;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptExecutionState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptKind;
+import com.easyshell.server.hostsecurity.notification.HostSecurityNotificationEvent;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScriptAttemptRepository;
@@ -27,6 +28,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -65,6 +67,7 @@ public class HostSecurityScriptResultService {
     private final SensitiveDataFilter sensitive;
     private final AuditLogService audit;
     private final TransactionTemplate transactions;
+    private ApplicationEventPublisher events;
 
     public HostSecurityScriptResultService(HostSecurityFindingRepository findings,
                                            HostSecurityScriptVersionRepository versions,
@@ -86,6 +89,11 @@ public class HostSecurityScriptResultService {
         this.sensitive = sensitive;
         this.audit = audit;
         this.transactions = new TransactionTemplate(transactionManager);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setEvents(ApplicationEventPublisher events) {
+        this.events = events;
     }
 
     /** Bounded polling keeps looking only at not-yet-final attempts; UNKNOWN is terminal. */
@@ -370,6 +378,34 @@ public class HostSecurityScriptResultService {
         audit.logSync(null, null, "SECURITY_SCRIPT_RESULT_APPLIED", "host_security_finding",
                 String.valueOf(finding.getId()), "attempt=" + attempt.getId() + ";from=" + before
                         + ";to=" + next + ";result=" + attempt.getResultCode(), null, "success");
+        publishDisposition(finding, next);
+    }
+
+    private void publishDisposition(HostSecurityFinding finding, HostSecurityDisposition next) {
+        if (events == null) return;
+        String eventType = switch (next) {
+            case OPEN -> HostSecurityNotificationEvent.FINDING_NEW;
+            case REOPENED -> HostSecurityNotificationEvent.FINDING_REOPENED;
+            case NEEDS_REVIEW -> HostSecurityNotificationEvent.NEEDS_REVIEW;
+            case RESOLVED -> HostSecurityNotificationEvent.FINDING_RESOLVED;
+            default -> null;
+        };
+        if (eventType == null) return;
+        long version = finding.getVersion() == null ? 0L : finding.getVersion();
+        Long scanId = observations.findTopByFindingIdAndScanIdIsNotNullOrderByIdDesc(finding.getId())
+                .map(HostSecurityObservation::getScanId)
+                .orElse(null);
+        String eventId = "finding:" + finding.getId() + ":" + eventType.toLowerCase(java.util.Locale.ROOT)
+                + ":" + version;
+        String summary = switch (next) {
+            case REOPENED -> "风险复发 " + finding.getSeverity() + ": " + finding.getTitle();
+            case NEEDS_REVIEW -> "风险需复核 " + finding.getSeverity() + ": " + finding.getTitle();
+            case RESOLVED -> "风险已解决: " + finding.getTitle();
+            default -> "风险仍存在 " + finding.getSeverity() + ": " + finding.getTitle();
+        };
+        events.publishEvent(HostSecurityNotificationEvent.finding(eventId, eventId, scanId,
+                finding.getId(), finding.getSeverity(), eventType,
+                summary + " (主机 " + finding.getAgentId() + ")", null));
     }
 
     private void appendObservation(HostSecurityScriptAttempt attempt, HostSecurityFinding finding,

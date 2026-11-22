@@ -82,6 +82,19 @@ public class ChatNotificationService {
         }
     }
 
+    /**
+     * In-app security alert for the scan actor. Dedupe uses the stable security event id, so a
+     * replayed notification or repeated observation leaves the existing unread fact untouched.
+     * Returns true when the fact exists after the call (created here or already deduped).
+     */
+    public boolean securityEvent(Long userId, String sessionId, String title, String body,
+                                 String dedupeKey) {
+        if (userId == null || userId <= 0 || dedupeKey == null || dedupeKey.isBlank()) return false;
+        return create(userId, sessionId, null, null, null, "SECURITY_ALERT",
+                title == null || title.isBlank() ? "主机安全提醒" : title,
+                body == null ? "" : body, dedupeKey);
+    }
+
     public List<NotificationView> list(Long userId, String excludeSessionId, int limit) {
         int bounded = Math.max(1, Math.min(MAX_LIST, limit));
         List<NotificationView> rows = jdbc.query("SELECT id,session_id,group_session_id,run_id,request_id,kind,"
@@ -134,8 +147,8 @@ public class ChatNotificationService {
                 "group:" + rootId + ":" + kind + ":" + bucket);
     }
 
-    private void create(Long userId, String sessionId, String groupId, String runId, String requestId,
-                        String kind, String title, String body, String dedupe) {
+    private boolean create(Long userId, String sessionId, String groupId, String runId, String requestId,
+                           String kind, String title, String body, String dedupe) {
         try {
             jdbc.update("INSERT INTO ai_chat_notification(id,user_id,session_id,group_session_id,run_id,"
                             + "request_id,kind,title,body,state,dedupe_key,created_at) "
@@ -143,14 +156,17 @@ public class ChatNotificationService {
                     UUID.randomUUID().toString(), userId, sessionId, groupId, runId, requestId, kind,
                     excerpt(title, 200), excerpt(body, 500), dedupe,
                     LocalDateTime.now(ZoneOffset.UTC));
+            return true;
         } catch (DuplicateKeyException duplicate) {
             // Same event or same storm bucket; the existing unread fact is authoritative.
+            return true;
         } catch (RuntimeException unavailable) {
             log.warn("AI_CHAT_NOTIFICATION_WRITE_FAILED kind={} exceptionClass={}",
                     kind, unavailable.getClass().getSimpleName());
             if (metrics != null) {
                 metrics.counter("easyshell.ai.notification.failures", "stage", "write").increment();
             }
+            return false;
         }
     }
 

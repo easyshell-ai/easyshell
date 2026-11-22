@@ -12,6 +12,7 @@ import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
 import com.easyshell.server.hostsecurity.model.HostSecurityObservationSource;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingCommand;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingDispositionRequest;
+import com.easyshell.server.hostsecurity.notification.HostSecurityNotificationEvent;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
@@ -25,6 +26,7 @@ import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -53,6 +55,7 @@ public class HostSecurityFindingService {
     private final SensitiveDataFilter sensitive;
     private final AuditLogService audit;
     private final ObjectMapper json;
+    private ApplicationEventPublisher events;
 
     public HostSecurityFindingService(HostSecurityScanRepository scans,
                                       HostSecurityScanService scanLifecycle,
@@ -80,6 +83,11 @@ public class HostSecurityFindingService {
         this.sensitive = sensitive;
         this.audit = audit;
         this.json = json;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setEvents(ApplicationEventPublisher events) {
+        this.events = events;
     }
 
     @Transactional
@@ -139,6 +147,11 @@ public class HostSecurityFindingService {
                     "host_security_finding", String.valueOf(finding.getId()),
                     "scan=" + scan.getId() + ";severity=" + finding.getSeverity()
                             + ";type=" + finding.getType(), null, "success");
+            publishFinding(scan, finding, HostSecurityNotificationEvent.FINDING_NEW,
+                    "finding:" + finding.getId() + ":new",
+                    "finding:" + finding.getId() + ":new",
+                    "新增风险 " + finding.getSeverity() + ": " + finding.getTitle(),
+                    command.actorUserId());
             return new HostSecurityFindingUpsertResult(finding, observation.getId(), true);
         }
 
@@ -158,12 +171,19 @@ public class HostSecurityFindingService {
         finding.setConfidence(command.confidence() == null ? HostSecurityConfidence.NEEDS_REVIEW : command.confidence());
         finding.setLastSeenAt(now);
         HostSecurityDisposition before = finding.getDisposition();
+        boolean reopened = false;
         if (before == HostSecurityDisposition.RESOLVED || before == HostSecurityDisposition.FALSE_POSITIVE) {
             finding.setDisposition(HostSecurityDisposition.REOPENED);
             finding.setResolvedAt(null);
             finding.setAcceptedUntil(null);
-            stateEvents.save(event(finding.getId(), before, HostSecurityDisposition.REOPENED,
-                    command.actorUserId(), source(command), "Re-observed by scan", revision));
+            stateEvents.save(event(finding.getId(), before,
+                    HostSecurityDisposition.REOPENED, command.actorUserId(), source(command),
+                    "Re-observed by scan", revision));
+            reopened = true;            publishFinding(scan, finding, HostSecurityNotificationEvent.FINDING_REOPENED,
+                    "finding:" + finding.getId() + ":reopened:" + revision,
+                    "finding:" + finding.getId() + ":reopened:" + revision,
+                    "风险复发 " + finding.getSeverity() + ": " + finding.getTitle(),
+                    command.actorUserId());
         }
         try {
             findings.saveAndFlush(finding);
@@ -175,6 +195,15 @@ public class HostSecurityFindingService {
                 "host_security_finding", String.valueOf(finding.getId()),
                 "scan=" + scan.getId() + ";severity=" + finding.getSeverity()
                         + ";disposition=" + finding.getDisposition(), null, "success");
+        if (!reopened) {
+            // Repeated observation keeps the stable new-event identity: the notification table's
+            // (dedupe_key, channel) key makes replay a no-op instead of a new alert.
+            publishFinding(scan, finding, HostSecurityNotificationEvent.FINDING_NEW,
+                    "finding:" + finding.getId() + ":new",
+                    "finding:" + finding.getId() + ":new",
+                    "风险观察 " + finding.getSeverity() + ": " + finding.getTitle(),
+                    command.actorUserId());
+        }
         return new HostSecurityFindingUpsertResult(finding, observation.getId(), false);
     }
 
@@ -362,6 +391,15 @@ public class HostSecurityFindingService {
         if (taskId != null && !taskId.isBlank()) target.setLastTaskId(taskId);
         target.setLastSeenAt(seenAt);
         targets.save(target);
+    }
+
+    private void publishFinding(HostSecurityScan scan, HostSecurityFinding finding,
+                                String eventType, String eventId, String dedupeKey,
+                                String summary, Long actorUserId) {
+        if (events == null) return;
+        events.publishEvent(HostSecurityNotificationEvent.finding(eventId, dedupeKey,
+                scan.getId(), finding.getId(), finding.getSeverity(), eventType,
+                summary + " (主机 " + finding.getAgentId() + ")", actorUserId));
     }
 
     private static String evidenceTaskId(HostSecurityFindingCommand command) {

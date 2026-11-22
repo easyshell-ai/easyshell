@@ -12,6 +12,7 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScriptApplyState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptCoverage;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptExecutionState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptKind;
+import com.easyshell.server.hostsecurity.notification.HostSecurityNotificationEvent;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScriptAttemptRepository;
@@ -31,6 +32,7 @@ import org.mockito.ArgumentCaptor;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -57,12 +59,14 @@ class HostSecurityScriptResultServiceTest {
             mock(org.springframework.transaction.PlatformTransactionManager.class));
 
     private final AtomicLong observationIds = new AtomicLong(1000);
+    private final List<HostSecurityNotificationEvent> published = new ArrayList<>();
     private HostSecurityFinding finding;
     private HostSecurityScriptVersion version;
     private HostSecurityScriptAttempt attempt;
 
     @BeforeEach
     void setup() {
+        service.setEvents(event -> published.add((HostSecurityNotificationEvent) event));
         finding = finding(HostSecurityDisposition.OPEN, 5L);
         version = version(HostSecurityScriptCoverage.FINDING, HostSecurityScriptKind.VERIFY, "id -u");
         attempt = attempt(5L, HostSecurityScriptExecutionState.DISPATCHED);
@@ -144,6 +148,10 @@ class HostSecurityScriptResultServiceTest {
         verify(stateEvents).save(event.capture());
         assertThat(event.getValue().getToDisposition()).isEqualTo(HostSecurityDisposition.RESOLVED);
         assertThat(event.getValue().getSource()).isEqualTo(HostSecurityObservationSource.VERIFY);
+        assertThat(published).hasSize(1);
+        assertThat(published.get(0).eventType()).isEqualTo(HostSecurityNotificationEvent.FINDING_RESOLVED);
+        assertThat(published.get(0).findingId()).isEqualTo(100L);
+        assertThat(published.get(0).summary()).contains("风险已解决");
     }
 
     @Test

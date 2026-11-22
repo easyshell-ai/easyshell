@@ -144,6 +144,21 @@ class AiSecurityScanScheduleServiceTest {
     }
 
     @Test
+    @DisplayName("an active WAITING scan for the same plan also blocks the next cron")
+    void waitingScanSkipsOverlap() {
+        HostSecurityScan active = new HostSecurityScan();
+        active.setId(100L);
+        active.setStatus(HostSecurityScanStatus.WAITING);
+        when(scanRepository.findFirstByScheduledTaskIdAndStatusInOrderByIdDesc(eq(5L), anyList()))
+                .thenReturn(Optional.of(active));
+
+        service.execute(task(), false, null);
+
+        verify(occurrences).skippedOverlap(eq("occ-1"), contains("PENDING/RUNNING/WAITING"), eq(100L));
+        verifyNoInteractions(scans, chatService);
+    }
+
+    @Test
     @DisplayName("no active target generation is recorded and not retried")
     void inactiveTargetSkipsWithoutRun() {
         when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.empty());

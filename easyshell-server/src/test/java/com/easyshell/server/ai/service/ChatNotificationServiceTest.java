@@ -45,6 +45,16 @@ class ChatNotificationServiceTest {
         assertThat(notifications.list(1L, null, 20)).hasSize(1);
     }
 
+    @Test void securityEventUsesStableDedupe() {
+        assertThat(notifications.securityEvent(1L, "root", "主机安全提醒",
+                "扫描 #1 部分完成", "security:scan:1:partial")).isTrue();
+        assertThat(notifications.securityEvent(1L, "root", "主机安全提醒",
+                "扫描 #1 部分完成", "security:scan:1:partial")).isTrue();
+        var rows = notifications.list(1L, null, 20);
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).kind()).isEqualTo("SECURITY_ALERT");
+    }
+
     @Test void childRunStormsCollapseAndExcludeTheActiveSession() {
         notifications.runFinished("child", "child-run-1", "COMPLETED");
         notifications.runFinished("child", "child-run-2", "COMPLETED");

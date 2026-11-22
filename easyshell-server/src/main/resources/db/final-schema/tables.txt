@@ -51,6 +51,7 @@ host_provision_confirmation
 host_provision_owner
 host_registration_detection
 host_security_finding
+host_security_notification
 host_security_observation
 host_security_scan
 host_security_scan_target

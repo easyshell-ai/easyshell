@@ -111,10 +111,20 @@ public class AiScheduleOccurrenceService {
 
     /** Terminal scan status, including a stopped/unknown run (never retried). */
     public void finishScan(String id, String state, String runId, String error) {
-        if (!"COMPLETED".equals(state) && !"FAILED".equals(state) && !"CANCELLED".equals(state)) {
+        if (!"COMPLETED".equals(state) && !"FAILED".equals(state) && !"CANCELLED".equals(state)
+                && !"PARTIAL".equals(state)) {
             throw new IllegalArgumentException("Unsupported security occurrence state: " + state);
         }
         updateSecurity(id, state, null, runId, error, null, "CLAIMED", "SENT", "WAITING");
+    }
+
+    /**
+     * A scheduled scan waited long enough that its question/confirmation/continuation expired or
+     * was cancelled. This is a distinct terminal occurrence state; the old intent is not retried.
+     */
+    public void waitingExpiredScan(String id, String reason) {
+        updateSecurity(id, "WAITING_EXPIRED", null, null, reason, reason,
+                "CLAIMED", "SENT", "WAITING");
     }
 
     /** Target/actor/policy precondition was not met. No AI run starts and no retry is scheduled. */

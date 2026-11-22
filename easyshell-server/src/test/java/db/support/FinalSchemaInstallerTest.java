@@ -31,7 +31,7 @@ class FinalSchemaInstallerTest {
             assertTrue(expected.containsAll(Set.of("ai_chat_context_state", "ai_chat_context_revision",
                     "ai_chat_context_entry", "ai_chat_context_fork_key",
                     "host_security_scan", "host_security_scan_target", "host_security_finding",
-                    "host_security_observation", "host_security_state_event",
+                    "host_security_notification", "host_security_observation", "host_security_state_event",
                     "host_security_script_version", "host_security_script_attempt")));
             assertEquals(expected,actual);
             assertEquals(inventory(a),inventory(b));

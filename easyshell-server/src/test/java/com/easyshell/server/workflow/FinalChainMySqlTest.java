@@ -22,9 +22,9 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(26);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(27);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.24");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.25");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
@@ -85,6 +85,15 @@ class FinalChainMySqlTest {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
                     + "AND table_name='host_security_scan' AND index_name='uk_hs_scan_active_schedule' "
                     + "AND non_unique=0")).isGreaterThanOrEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_notification'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_notification' AND column_name IN "
+                    + "('event_id','scan_id','finding_id','severity','event_type','channel','dedupe_key',"
+                    + "'status','attempt','created_at','sent_at','last_error')")).isEqualTo(12);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_notification' AND index_name='uk_hs_notification_dedupe' "
+                    + "AND non_unique=0")).isEqualTo(2);
         }
     }
 
