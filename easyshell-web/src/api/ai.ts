@@ -210,8 +210,12 @@ export function getChatMessages(sessionId: string): Promise<ApiResponse<AiChatMe
   return request.get(`/v1/ai/chat/sessions/${sessionId}/messages`);
 }
 
-export function steerChat(sessionId: string, message: string): Promise<ApiResponse<void>> {
-  return request.post(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/steer`, { message });
+/**
+ * Offer a durable steer. The server decides between steer and queue admission and
+ * always returns the stored row, so callers must not append the message locally.
+ */
+export function steerChat(sessionId: string, data: AiChatRequest): Promise<ApiResponse<AiChatQueueItem>> {
+  return request.post(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/steer`, data);
 }
 
 export interface AiChatQueueItem {
@@ -219,12 +223,13 @@ export interface AiChatQueueItem {
   sessionId: string;
   message: string;
   state: 'PENDING' | 'SENDING' | 'FAILED';
+  delivery: 'queue' | 'steer';
   attempts: number;
   lastError?: string | null;
   createdAt?: string;
 }
 
-/** MD-1 server result; STEER/QUEUED stay defined for the persistent-steer rollout. */
+/** One server-side send-now decision; only queue rows expose the action. */
 export type ChatQueueSendNowAction = 'STEER' | 'DISPATCHED' | 'QUEUED' | 'QUEUED_AFTER_RUN' | 'REJECTED';
 
 export interface ChatQueueSendNowResult {
@@ -252,25 +257,9 @@ export function deleteChatQueue(id: number): Promise<ApiResponse<void>> {
   return request.delete(`/v1/ai/chat/queue/${id}`);
 }
 
-export function takeChatQueue(id: number): Promise<ApiResponse<AiChatRequest>> {
-  return request.post(`/v1/ai/chat/queue/${id}/take`);
-}
-
-export function dispatchChatQueue(id: number): Promise<ApiResponse<void>> {
-  return request.post(`/v1/ai/chat/queue/${id}/dispatch`);
-}
-
 /** One server-side decision for a queued item; busy sessions keep the row queued. */
 export function sendChatQueueNow(id: number): Promise<ApiResponse<ChatQueueSendNowResult>> {
   return request.post(`/v1/ai/chat/queue/${id}/send-now`);
-}
-
-export function completeChatQueue(id: number): Promise<ApiResponse<void>> {
-  return request.post(`/v1/ai/chat/queue/${id}/complete`);
-}
-
-export function releaseChatQueue(id: number): Promise<ApiResponse<void>> {
-  return request.post(`/v1/ai/chat/queue/${id}/release`);
 }
 
 export function retryChatQueue(id: number): Promise<ApiResponse<void>> {

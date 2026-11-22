@@ -605,6 +605,7 @@ export type AgentEventType =
   | 'APPROVAL'
   | 'PLATFORM_OPERATION_CONFIRMATION'
   | 'AWAITING_INPUT'
+  | 'STEER_APPLIED'
   | 'DONE'
   | 'ERROR'
   // Phase 1 agentic additions
@@ -677,6 +678,8 @@ export interface AgentEvent {
   planId?: string;
   waitKind?: string;
   waitRef?: string;
+  /** Chat message id for STEER_APPLIED; the timeline deduplicates by it. */
+  messageId?: number;
   approvalData?: Record<string, unknown>;
   platformOperationData?: Record<string, unknown>;
   metadata?: Record<string, string>;

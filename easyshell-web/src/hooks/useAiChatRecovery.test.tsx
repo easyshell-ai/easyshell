@@ -360,6 +360,23 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.currentSessionId).toBeNull();
   });
 
+  it('deduplicates a replayed STEER_APPLIED against snapshot history', async () => {
+    const steerMessage = { id: 9, sessionId: 'session', role: 'user' as const, content: 'durable steer', createdAt: '' };
+    mocks.recovery.mockResolvedValue({ code: 200, data: {
+      sessionId: 'session', messages: [steerMessage], run: { ...run, latestSequence: 0 },
+    } });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    expect(mocks.send).toHaveBeenCalledOnce();
+
+    act(() => mocks.send.mock.calls[0][6]({
+      ...run, content: '', latestSequence: 1,
+      presentationEvents: [{ type: 'STEER_APPLIED', messageId: 9, content: 'durable steer' }],
+    }));
+
+    expect(hook.result.current.messages.filter(message => message.id === 9)).toEqual([steerMessage]);
+  });
+
   it('attaches only to a run different from afterRunId and keeps polling otherwise', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));

@@ -6,16 +6,17 @@ import {
 
 const api = vi.hoisted(() => ({
   sendChatQueueNow: vi.fn(), steerChat: vi.fn(), completeChatQueue: vi.fn(), dispatchChatQueue: vi.fn(),
+  takeChatQueue: vi.fn(), releaseChatQueue: vi.fn(),
 }));
 vi.mock('../../../api/ai', () => api);
 
 const item: AiChatQueueItem = {
-  id: 12, sessionId: 'chat', message: 'hello', state: 'PENDING', attempts: 0,
+  id: 12, sessionId: 'chat', message: 'hello', state: 'PENDING', delivery: 'queue', attempts: 0,
 };
 
 function deps() {
   return {
-    notifyResumed: vi.fn(), messageAfterRun: vi.fn(), messageRejected: vi.fn(),
+    notifyResumed: vi.fn(), messageSteer: vi.fn(), messageAfterRun: vi.fn(), messageRejected: vi.fn(),
     messageFailed: vi.fn(), refreshQueue: vi.fn(),
   };
 }
@@ -26,7 +27,7 @@ describe('deliverQueueSendNow', () => {
     api.sendChatQueueNow.mockResolvedValue({ code: 200, data: null });
   });
 
-  it('issues one server request and never steers, completes or dispatch-promotes', async () => {
+  it('issues one server request and never steers, completes, dispatches, takes or releases', async () => {
     api.sendChatQueueNow.mockResolvedValue({ code: 200, data: {
       id: 12, delivery: 'queue', action: 'DISPATCHED', runId: 'run-2', sessionId: 'chat',
     } });
@@ -38,7 +39,38 @@ describe('deliverQueueSendNow', () => {
     expect(api.steerChat).not.toHaveBeenCalled();
     expect(api.completeChatQueue).not.toHaveBeenCalled();
     expect(api.dispatchChatQueue).not.toHaveBeenCalled();
+    expect(api.takeChatQueue).not.toHaveBeenCalled();
+    expect(api.releaseChatQueue).not.toHaveBeenCalled();
     expect(handlers.notifyResumed).toHaveBeenCalledExactlyOnceWith({ sessionId: 'chat', runId: 'run-2' });
+    expect(handlers.refreshQueue).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a steer row in the panel and never attaches', async () => {
+    api.sendChatQueueNow.mockResolvedValue({ code: 200, data: {
+      id: 12, delivery: 'steer', action: 'STEER', sessionId: 'chat',
+    } });
+    const handlers = deps();
+
+    await deliverQueueSendNow(item, handlers);
+
+    expect(api.sendChatQueueNow).toHaveBeenCalledExactlyOnceWith(12);
+    expect(handlers.messageSteer).toHaveBeenCalledOnce();
+    expect(handlers.messageAfterRun).not.toHaveBeenCalled();
+    expect(handlers.notifyResumed).not.toHaveBeenCalled();
+    expect(handlers.refreshQueue).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the row queued when the server answers QUEUED', async () => {
+    api.sendChatQueueNow.mockResolvedValue({ code: 202, data: {
+      id: 12, delivery: 'queue', action: 'QUEUED', sessionId: 'chat', reason: 'waiting for input',
+    } });
+    const handlers = deps();
+
+    await deliverQueueSendNow(item, handlers);
+
+    expect(handlers.messageAfterRun).toHaveBeenCalledOnce();
+    expect(handlers.messageSteer).not.toHaveBeenCalled();
+    expect(handlers.notifyResumed).not.toHaveBeenCalled();
     expect(handlers.refreshQueue).toHaveBeenCalledOnce();
   });
 

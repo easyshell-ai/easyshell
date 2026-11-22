@@ -27,8 +27,9 @@ import {
   deleteChatQueue, editChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue,
 } from '../../../api/ai';
 import type { AiChatQueueItem } from '../../../api/ai';
-import { needsCancelQuestionConfirm, requestQueueSendNow } from './queueSendNow';
+import { CHAT_QUEUE_REFRESH_EVENT, needsCancelQuestionConfirm, requestQueueSendNow } from './queueSendNow';
 import { useChatResumeSignals } from './useChatResumeSignals';
+import ChatQueueStrip from './ChatQueueStrip';
 import { confirmCancelWaitingQuestion } from './waitingQuestionConfirm';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
@@ -519,6 +520,8 @@ const AiChat: React.FC = () => {
 
   const currentQueuedMessages = queuedMessages.filter(item => item.sessionId === chat.currentSessionId);
   const queueSessionId = chat.currentSessionId;
+  const toolExecutionActive = chat.isStreaming
+    && chat.streamingToolCalls.some(call => call.toolResult === undefined);
   const currentSessionWorkspaceStatus = currentWorkspaceStatus?.snapshot?.sessions
     .find(status => status.sessionId === chat.currentSessionId);
   useChatResumeSignals({
@@ -551,6 +554,21 @@ const AiChat: React.FC = () => {
     const timer = window.setInterval(load, 5000);
     return () => { active = false; window.clearInterval(timer); };
   }, [queueSessionId, refreshQueue]);
+  useEffect(() => {
+    const handler = (native: Event) => {
+      const detail = (native as CustomEvent<{ sessionId?: string }>).detail;
+      if (!detail?.sessionId || detail.sessionId !== queueSessionId) return;
+      void refreshQueue(detail.sessionId);
+    };
+    window.addEventListener(CHAT_QUEUE_REFRESH_EVENT, handler);
+    return () => window.removeEventListener(CHAT_QUEUE_REFRESH_EVENT, handler);
+  }, [queueSessionId, refreshQueue]);
+  const wasStreamingForQueue = useRef(chat.isStreaming);
+  useEffect(() => {
+    const ended = wasStreamingForQueue.current && !chat.isStreaming;
+    wasStreamingForQueue.current = chat.isStreaming;
+    if (ended && queueSessionId) void refreshQueue(queueSessionId);
+  }, [chat.isStreaming, queueSessionId, refreshQueue]);
 
   const buildQueueRequest = (text: string) => {
     const actualTargetIds = chat.selectedTargetIds.filter(id => !id.startsWith('cluster_') && id !== 'ungrouped');
@@ -622,6 +640,7 @@ const AiChat: React.FC = () => {
     if (item.sessionId !== chat.currentSessionId) return;
     await requestQueueSendNow(item, {
       notifyResumed: detail => window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', { detail })),
+      messageSteer: () => message.info(t('workspace.queue.steerAccepted')),
       messageAfterRun: () => message.info(t('workspace.queue.afterRun')),
       messageRejected: reason => message.warning(reason || t('workspace.queue.rejected')),
       messageFailed: () => message.error(t('workspace.queue.sendFailed')),
@@ -632,6 +651,16 @@ const AiChat: React.FC = () => {
       confirmQuestionCancel: () => confirmCancelWaitingQuestion(t),
       gate: { inFlight: queueRequestInFlight, confirming: queueConfirmPending },
     });
+  };
+  const sendSteer = (text: string) => {
+    const value = text.trim();
+    if (!value) return;
+    void chat.handleSteer(buildQueueRequest(value)).then(item => {
+      if (!item) return;
+      if (queueSessionId) void refreshQueue(queueSessionId);
+      // The server falls back to a durable queue row for attachments or a closing run.
+      if (item.delivery !== 'steer') message.info(t('workspace.queue.steerQueued'));
+    }).catch(() => message.error(t('common.error')));
   };
   const sendOrQueue = () => {
     if (!canSend()) return;
@@ -645,8 +674,7 @@ const AiChat: React.FC = () => {
       return;
     }
     if (followUpMode === 'steer') {
-      void chat.handleSteer(text).then(sent => { if (!sent) void enqueueMessage(text); })
-        .catch(() => message.error(t('common.error')));
+      sendSteer(text);
       return;
     }
     void enqueueMessage(text);
@@ -953,29 +981,15 @@ const AiChat: React.FC = () => {
             </span>}
           </div>}
           {!!currentQueuedMessages.length && (
-            <div className="workspace-queued-strip" aria-label={t('workspace.queuedTitle')}>
-              <div className="workspace-queued-head">
-                <span>{t('workspace.queuedTitle')} ({currentQueuedMessages.length})</span>
-                <span>{t('workspace.queuedHint')}</span>
-              </div>
-              {currentQueuedMessages.map(item => <div className="workspace-queued-item" key={item.id}>
-                <span className="workspace-queued-text">{maskChatSecrets(item.message)}</span>
-                {item.state === 'FAILED' && <span className="workspace-queued-state">{t('workspace.queue.failedState')}</span>}
-                {item.state === 'FAILED' && <Button type="text" size="small"
-                  onClick={() => { void retryChatQueue(item.id).then(() => { if (queueSessionId) void refreshQueue(queueSessionId); })
-                    .catch(() => message.error(t('common.error'))); }}>
-                  {t('common.retry')}
-                </Button>}
-                <Button type="text" size="small" onClick={() => openQueueEdit(item)} disabled={item.state !== 'PENDING'}>
-                  {t('common.edit')}
-                </Button>
-                <Button type="text" size="small" onClick={() => void sendQueuedNow(item)} disabled={item.state !== 'PENDING'}>
-                  {t('workspace.sendNow')}
-                </Button>
-                <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t('workspace.removeQueued')}
-                  onClick={() => removeQueuedMessage(item.id)} />
-              </div>)}
-            </div>
+            <ChatQueueStrip
+              items={currentQueuedMessages}
+              toolExecutionActive={toolExecutionActive}
+              onEdit={openQueueEdit}
+              onSendNow={item => void sendQueuedNow(item)}
+              onRetry={id => { void retryChatQueue(id).then(() => { if (queueSessionId) void refreshQueue(queueSessionId); })
+                .catch(() => message.error(t('common.error'))); }}
+              onRemove={removeQueuedMessage}
+            />
           )}
           {!!mergedApprovals.length && (
             <div className="workspace-approval-dock" aria-label={t('workspace.pendingApprovalsTitle')}>
@@ -1031,8 +1045,7 @@ const AiChat: React.FC = () => {
               event.preventDefault();
               const text = (chat.inputValue || '').trim();
               if (!text) return;
-              if (chat.isStreaming) void chat.handleSteer(text).then(sent => { if (!sent) void enqueueMessage(text); })
-                .catch(() => message.error(t('common.error')));
+              if (chat.isStreaming) sendSteer(text);
               else if (canSend()) chat.handleSend();
               return;
             }

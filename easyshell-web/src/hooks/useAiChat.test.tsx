@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
+import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
 vi.mock('../api/auth', () => ({ getMe: vi.fn().mockResolvedValue({ code: 200, data: { id: 1 } }) }));
 import { getHostList } from '../api/host';
 import { getClusterList, getClusterDetail } from '../api/cluster';
@@ -12,7 +13,7 @@ vi.mock('../api/chatAttachments', async importOriginal => ({
 const mocks = vi.hoisted(() => ({
   epoch: 0,
   listeners: new Set<() => void>(),
-  send: vi.fn(), messages: vi.fn(), save: vi.fn(), sessions: vi.fn(), deleteSession: vi.fn(),
+  send: vi.fn(), steer: vi.fn(), messages: vi.fn(), save: vi.fn(), sessions: vi.fn(), deleteSession: vi.fn(),
   approve: vi.fn(), reject: vi.fn(), confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(), decidePlatformOperation: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(),
   t: (key: string) => key,
 }));
@@ -26,6 +27,7 @@ vi.mock('../api/request', () => ({
 vi.mock('../api/ai', () => ({
   getChatSessions: mocks.sessions,
   getChatMessages: mocks.messages, saveProcessData: mocks.save, sendChatStream: mocks.send,
+  steerChat: mocks.steer,
   deleteChatSession: mocks.deleteSession, approveExecution: mocks.approve, rejectExecution: mocks.reject,
   confirmPlan: mocks.confirmPlan, rejectPlan: mocks.rejectPlan, approveCheckpoint: mocks.approveCheckpoint, rejectCheckpoint: mocks.rejectCheckpoint,
   decidePlatformOperation: mocks.decidePlatformOperation,
@@ -49,6 +51,7 @@ beforeEach(() => {
   vi.mocked(getClusterList).mockReset().mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getClusterDetail).mockReset();
   mocks.send.mockReset();
+  mocks.steer.mockReset();
   vi.mocked(uploadChatAttachment).mockReset();
   mocks.warning.mockReset();
   mocks.error.mockReset();
@@ -910,6 +913,71 @@ describe('chat authentication epoch isolation', () => {
     act(changeEpoch);
     await act(async () => resolve({ code: 200, data: [{ id: 1, content: 'secret' }] }));
     expect(hook.result.current.messages).toEqual([]);
+  });
+});
+
+describe('durable steer timeline', () => {
+  it('offers the full request without appending a local user message', async () => {
+    mocks.steer.mockResolvedValue({ code: 200, data: {
+      id: 12, sessionId: 'chat', message: 'steer me', state: 'PENDING', delivery: 'steer', attempts: 0,
+    } });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('chat'));
+    hook.result.current.setInputValue('steer me');
+
+    let applied: unknown;
+    await act(async () => {
+      applied = await hook.result.current.handleSteer({
+        sessionId: 'chat', message: 'steer me', provider: 'openai', model: 'gpt', executionMode: 'PLAN',
+      });
+    });
+
+    expect(mocks.steer).toHaveBeenCalledExactlyOnceWith('chat', {
+      sessionId: 'chat', message: 'steer me', provider: 'openai', model: 'gpt', executionMode: 'PLAN',
+    });
+    expect(applied).toMatchObject({ id: 12, delivery: 'steer' });
+    expect(hook.result.current.messages).toEqual([]);
+    expect(hook.result.current.inputValue).toBe('');
+  });
+
+  it('inserts the raw STEER_APPLIED text once and refreshes the queue per event', () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const queueRefresh = vi.fn();
+    const resumed = vi.fn();
+    window.addEventListener(CHAT_QUEUE_REFRESH_EVENT, queueRefresh);
+    window.addEventListener('easyshell:chat-resumed', resumed);
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('question'));
+    const [, event] = mocks.send.mock.calls[0];
+
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'chat' });
+      event({ type: 'STEER_APPLIED', messageId: 42, content: 'password=steer-secret' });
+      event({ type: 'STEER_APPLIED', messageId: 42, content: 'password=steer-secret' });
+    });
+
+    const steers = hook.result.current.messages.filter(message => message.id === 42);
+    expect(steers).toHaveLength(1);
+    expect(steers[0]).toMatchObject({ role: 'user', content: 'password=steer-secret', sessionId: 'chat' });
+    expect(queueRefresh).toHaveBeenCalledTimes(2);
+    expect(queueRefresh.mock.calls[0][0]).toMatchObject({ detail: { sessionId: 'chat' } });
+    expect(resumed).not.toHaveBeenCalled();
+    window.removeEventListener(CHAT_QUEUE_REFRESH_EVENT, queueRefresh);
+    window.removeEventListener('easyshell:chat-resumed', resumed);
+  });
+
+  it('ignores unknown event types without touching the timeline', () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('question'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'chat' });
+      event({ type: 'FUTURE_EVENT' as never, content: 'ignored' });
+    });
+
+    expect(hook.result.current.messages.map(message => message.content)).toEqual(['question']);
+    expect(mocks.error).not.toHaveBeenCalled();
   });
 });
 

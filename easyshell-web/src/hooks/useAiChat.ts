@@ -14,8 +14,11 @@ import type { WorkspaceAgentKey } from '../api/agent';
 import { getClusterList, getClusterDetail } from '../api/cluster';
 import { getHostList } from '../api/host';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
-import type { AiChatSession, AiChatMessage, AiToolCall, ClusterDetailVO, Agent, AgentEvent, ExecutionPlan } from '../types';
+import type { AiChatSession, AiChatMessage, AiChatRequest, AiToolCall, ClusterDetailVO, Agent, AgentEvent, ExecutionPlan } from '../types';
 import type { ApprovalRequest, PlatformOperationRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot, StreamSegment } from '../pages/ai/chat/types';
+import type { AiChatQueueItem } from '../api/ai';
+import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
+import { appendSteerApplied } from '../pages/ai/chat/steerTimeline';
 import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/ai/chat/workflowToolResult';
 
 // Client-written processData is presentation only: explicitly project legacy fields.
@@ -1148,7 +1151,8 @@ export function useAiChat(options?: {
         if (event.type !== 'SESSION' && event.sessionId && event.sessionId !== singletonState.sessionId) return;
         // Finalization may have persisted the assistant while the run still owns
         // cleanup. Observe its terminal waterline without replaying presentation/actions.
-        if (event.type !== 'SESSION' && hasPersistedRunMessage(singletonState)) return;
+        // STEER_APPLIED still refreshes the queue projection and deduplicates by message id.
+        if (event.type !== 'SESSION' && event.type !== 'STEER_APPLIED' && hasPersistedRunMessage(singletonState)) return;
         const appendTextSegment = (value?: string) => {
           if (!value) return;
           const segments = singletonState.segments;
@@ -1270,6 +1274,20 @@ export function useAiChat(options?: {
 
             }
             break;
+          case 'STEER_APPLIED': {
+            const applied = appendSteerApplied(singletonState.messages, event, singletonState.sessionId);
+            if (applied.inserted) {
+              singletonState.messages = applied.messages;
+              if (mountedRef.current && currentSessionIdRef.current === singletonState.sessionId
+                  && attachedStreamRef.current === singletonState) {
+                setMessages([...singletonState.messages]);
+              }
+            }
+            window.dispatchEvent(new CustomEvent(CHAT_QUEUE_REFRESH_EVENT, {
+              detail: { sessionId: singletonState.sessionId },
+            }));
+            break;
+          }
           case 'DONE':
             break;
           case 'ITERATION_START': {
@@ -1706,32 +1724,31 @@ export function useAiChat(options?: {
     if (value) doSend(value);
   }, [doSend]);
 
-  /** Deliver a follow-up into the running turn; the server injects it at the next iteration. */
-  const handleSteer = useCallback(async (text: string): Promise<boolean> => {
-    const value = text.trim();
+  /**
+   * Offer a follow-up to the server. A running turn may accept it as a steer; the
+   * server otherwise persists it as a queue row. The timeline only changes when the
+   * run emits STEER_APPLIED, never from this response.
+   */
+  const handleSteer = useCallback(async (request: AiChatRequest): Promise<AiChatQueueItem | null> => {
+    const value = request.message?.trim();
     const sessionId = currentSessionIdRef.current;
-    if (!value || !sessionId || !activeStream || activeStream.sessionId !== sessionId) return false;
+    if (!value || !sessionId || (request.sessionId && request.sessionId !== sessionId)) return null;
     const epoch = getSessionEpoch();
     try {
-      const response = await steerChat(sessionId, value);
-      if (epoch !== getSessionEpoch()) return false;
-      if (response.code === 409) return false;
-      if (response.code !== 200) {
-        message.error(t('workspace.steerFailed'));
-        return false;
+      const response = await steerChat(sessionId, { ...request, sessionId, message: value });
+      if (epoch !== getSessionEpoch()) return null;
+      if (response.code !== 200 || !response.data) {
+        message.error(response.message || t('workspace.steerFailed'));
+        return null;
       }
-      const userMessage: AiChatMessage = {
-        id: Date.now(), sessionId, role: 'user', content: value, createdAt: new Date().toISOString(),
-      };
-      setMessages([...messagesRef.current, userMessage]);
       setInputValue('');
       writeChatDraft('');
-      return true;
+      return response.data;
     } catch {
       if (epoch === getSessionEpoch()) {
         message.error(t('workspace.steerFailed'));
       }
-      return false;
+      return null;
     }
   }, [t]);
 

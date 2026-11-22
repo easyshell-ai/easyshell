@@ -1,8 +1,12 @@
 import { sendChatQueueNow, type AiChatQueueItem } from '../../../api/ai';
 
+/** Attach-only queue projection refresh after the server consumes a steer. */
+export const CHAT_QUEUE_REFRESH_EVENT = 'easyshell:chat-queue-refresh';
+
 export interface QueueSendNowDeps {
   /** Attach to the run the server started; this never sends a queue request. */
   notifyResumed: (detail: { sessionId: string; runId?: string }) => void;
+  messageSteer: () => void;
   messageAfterRun: () => void;
   messageRejected: (reason: string) => void;
   messageFailed: () => void;
@@ -61,21 +65,23 @@ export async function requestQueueSendNow(
 }
 
 /**
- * MD-1 send-now: exactly one request. The server keeps a busy row PENDING and
- * decides whether to dispatch; the client never steers, completes or dispatches.
+ * MD-5 send-now: exactly one request. The server decides between steer, dispatch
+ * and keeping the row queued; the client never steers, completes or dispatches.
  */
 export async function deliverQueueSendNow(item: AiChatQueueItem, deps: QueueSendNowDeps): Promise<void> {
   try {
     const response = await sendChatQueueNow(item.id);
     const result = response.data;
-    if (result?.action === 'DISPATCHED') {
+    if (result?.action === 'STEER') {
+      // The row stays in the queue panel until the server emits STEER_APPLIED.
+      deps.messageSteer();
+    } else if (result?.action === 'DISPATCHED') {
       deps.notifyResumed({
         sessionId: result.sessionId || item.sessionId,
         ...(result.runId ? { runId: result.runId } : {}),
       });
     } else if (result?.action === 'QUEUED_AFTER_RUN' || result?.action === 'QUEUED'
-        || response.code === 202 || result?.action === 'STEER') {
-      // MD-1 never converts to steer; keep the row and do not attach.
+        || response.code === 202) {
       deps.messageAfterRun();
     } else if (result?.action === 'REJECTED' || response.code === 409) {
       deps.messageRejected(result?.reason || response.message || '');
