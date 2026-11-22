@@ -8,7 +8,13 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataAccessException;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,19 +24,22 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Durable follow-up queue. The server owns ordering and dispatch; clients may display,
  * edit and take items, but only one dispatcher may claim an item. A stable idempotency key
  * per row keeps crash recovery at-most-once through the existing submission ledger.
  *
- * <p>Steer rows are never dispatched here. The queue sends exactly one queue row per
- * session and run.</p>
+ * <p>Steer rows are never dispatched here. The queue is woken by
+ * {@link ChatRunEndedEvent} and sends exactly one queue row per session/run.</p>
  */
 @Slf4j
 @Service
-public class AiChatQueueService {
+public class AiChatQueueService implements DisposableBean {
     static final int MAX_PER_SESSION = 20;
     static final int MAX_REQUEST_BYTES = 256 * 1024;
     private static final int MAX_ATTEMPTS = 5;
@@ -42,25 +51,35 @@ public class AiChatQueueService {
     private final ObjectMapper json;
     private final AiChatSubmissionService submissions;
     private final SessionDeliveryGate gate;
+    private final TaskScheduler scheduler;
     private final AtomicBoolean dispatching = new AtomicBoolean(false);
-    private final Set<String> inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, ScheduledFuture<?>> scheduled = new ConcurrentHashMap<>();
     private volatile boolean schemaWarningLogged;
 
+    @Value("${easyshell.chat.queue-wake-delay-ms:300}")
+    private long wakeDelayMs = 300;
+    @Value("${easyshell.chat.queue-stop-delay-ms:2000}")
+    private long stopDelayMs = 2_000;
+
+    /** Isolated-test constructor: no in-memory run gate, no wake scheduler. */
     public AiChatQueueService(AiChatQueueRepository queue, AiChatSessionRepository sessions,
                               LiteUserAccess users, ObjectMapper json, AiChatSubmissionService submissions) {
-        this(queue, sessions, users, json, submissions, null);
+        this(queue, sessions, users, json, submissions, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public AiChatQueueService(AiChatQueueRepository queue, AiChatSessionRepository sessions,
                               LiteUserAccess users, ObjectMapper json, AiChatSubmissionService submissions,
-                              SessionDeliveryGate gate) {
+                              SessionDeliveryGate gate,
+                              @Qualifier("chatDeliveryTaskScheduler") TaskScheduler scheduler) {
         this.queue = queue;
         this.sessions = sessions;
         this.users = users;
         this.json = json;
         this.submissions = submissions;
         this.gate = gate != null ? gate : new SessionDeliveryGate(null, queue, sessions);
+        this.scheduler = scheduler;
     }
 
     @Transactional
@@ -159,6 +178,7 @@ public class AiChatQueueService {
         if (queue.dispatchNow(id, userId) == 0) {
             throw new BusinessException(409, "该消息已被发送或正在发送");
         }
+        wake(row.sessionId(), 0);
     }
 
     /**
@@ -217,6 +237,7 @@ public class AiChatQueueService {
         if (queue.dispatchNow(id, userId) == 0) {
             return AiChatQueueSendNowResult.rejected(id, "该消息已被发送或正在发送");
         }
+        wake(sessionId, 0);
         return AiChatQueueSendNowResult.dispatched(id, null, sessionId);
     }
 
@@ -268,6 +289,7 @@ public class AiChatQueueService {
         }
         lockSession(row.sessionId());
         if (queue.retry(id, userId) == 0) throw new BusinessException(409, "只有失败的消息可以重试");
+        wake(row.sessionId(), 0);
     }
 
     private void lockSession(String sessionId) {
@@ -278,7 +300,7 @@ public class AiChatQueueService {
      * Fallback polling only. The normal path is a run-end wake; this catches lost
      * wakeups and restart windows. One queue row per session per tick, never a steer.
      */
-    @Scheduled(fixedDelayString = "${easyshell.chat.queue-dispatch-interval-ms:2000}", initialDelay = 5000)
+    @Scheduled(fixedDelayString = "${easyshell.chat.queue-dispatch-interval-ms:5000}", initialDelay = 5000)
     public void dispatchDue() {
         if (!dispatching.compareAndSet(false, true)) return;
         try {
@@ -320,6 +342,43 @@ public class AiChatQueueService {
         } finally {
             inFlight.remove(sessionId);
         }
+    }
+
+    @EventListener
+    @Order(10)
+    public void onRunEnded(ChatRunEndedEvent event) {
+        if (event.waitingInput() || "WAITING_INPUT".equals(event.status())) return;
+        wake(event.sessionId(), event.stoppedByUser() ? stopDelayMs : wakeDelayMs);
+    }
+
+    private void wake(String sessionId, long delayMs) {
+        if (scheduler == null || sessionId == null) return;
+        AtomicReference<ScheduledFuture<?>> current = new AtomicReference<>();
+        ScheduledFuture<?> future;
+        try {
+            future = scheduler.schedule(() -> {
+                ScheduledFuture<?> mine = current.get();
+                if (mine != null) scheduled.remove(sessionId, mine);
+                try {
+                    dispatchSession(sessionId);
+                } catch (RuntimeException failure) {
+                    log.warn("Chat queue wake failed: {}", failure.getClass().getSimpleName());
+                }
+            }, Instant.now().plusMillis(Math.max(0, delayMs)));
+        } catch (RuntimeException unavailable) {
+            log.warn("Chat queue wake scheduling skipped: {}", unavailable.getClass().getSimpleName());
+            return;
+        }
+        if (future == null) return;
+        current.set(future);
+        ScheduledFuture<?> previous = scheduled.put(sessionId, future);
+        if (previous != null) previous.cancel(false);
+    }
+
+    @Override
+    public void destroy() {
+        for (ScheduledFuture<?> future : scheduled.values()) future.cancel(false);
+        scheduled.clear();
     }
 
     private AiChatSubmissionService.Result dispatchOne(AiChatQueueRepository.Row row) {

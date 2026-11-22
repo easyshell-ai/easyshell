@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.scheduling.TaskScheduler;
 
 import java.time.Instant;
 import java.util.List;
@@ -38,6 +39,7 @@ class AiChatQueueSendNowTest {
     @Mock private LiteUserAccess users;
     @Mock private AiChatSubmissionService submissions;
     @Mock private AiChatRuns runs;
+    @Mock private TaskScheduler scheduler;
 
     private final ObjectMapper json = new ObjectMapper();
     private SessionDeliveryGate gate;
@@ -46,7 +48,7 @@ class AiChatQueueSendNowTest {
     @BeforeEach
     void setUp() {
         gate = new SessionDeliveryGate(runs, queue, sessions);
-        service = new AiChatQueueService(queue, sessions, users, json, submissions, gate);
+        service = new AiChatQueueService(queue, sessions, users, json, submissions, gate, scheduler);
         lenient().when(sessions.findByIdForUpdate("chat")).thenReturn(Optional.of(session()));
     }
 
@@ -173,6 +175,7 @@ class AiChatQueueSendNowTest {
         assertThat(result.runId()).isNull();
         verify(queue).dispatchNow(14L, 9L);
         verify(queue, never()).claimQueue(anyLong());
+        verify(scheduler).schedule(any(Runnable.class), any(Instant.class));
         verifyNoInteractions(submissions);
     }
 
@@ -213,6 +216,20 @@ class AiChatQueueSendNowTest {
         assertThat(result.action()).isEqualTo("REJECTED");
         assertThat(result.reason()).contains("不存在");
         verify(queue, never()).delete(anyLong(), anyLong());
+    }
+
+    @Test
+    void stopWaitWindowRejectsSendNow() {
+        when(queue.find(20L, 9L)).thenReturn(Optional.of(row(20L, "PENDING", false)));
+        when(queue.hasUnfinishedRun("chat")).thenReturn(false);
+        when(queue.hasActiveContinuation("chat")).thenReturn(false);
+        gate.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "CANCELLED", true, false));
+
+        var result = service.sendNow(20L, 9L);
+
+        assertThat(result.action()).isEqualTo("REJECTED");
+        assertThat(result.reason()).contains("刚停止");
+        verify(queue, never()).dispatchNow(anyLong(), anyLong());
     }
 
     private AiChatSession session() {

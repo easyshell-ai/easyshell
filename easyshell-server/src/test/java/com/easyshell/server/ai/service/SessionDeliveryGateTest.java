@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
@@ -81,9 +82,10 @@ class SessionDeliveryGateTest {
     }
 
     @Test
-    void waitingAnswerDeniesDispatchAndSteer() {
+    void waitingAnswerAndStopWindowDenyDispatch() {
         var runs = new AiChatRuns();
         var gate = new SessionDeliveryGate(runs, queue, sessions);
+        ReflectionTestUtils.setField(gate, "stopWaitMs", 10L);
         when(sessions.findByIdForUpdate("chat")).thenReturn(Optional.of(session()));
         when(queue.hasUnfinishedRun("chat")).thenReturn(false);
         when(queue.hasActiveContinuation("chat")).thenReturn(true);
@@ -92,6 +94,17 @@ class SessionDeliveryGateTest {
         assertThat(waiting.waitingAnswer()).isTrue();
         assertThat(waiting.canDispatch()).isFalse();
         assertThat(waiting.canSteer()).isFalse();
+
+        when(queue.hasActiveContinuation("chat")).thenReturn(false);
+        gate.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "CANCELLED", true, false));
+        var stopped = gate.evaluateLocked("chat");
+        assertThat(stopped.stopWait()).isTrue();
+        assertThat(stopped.canDispatch()).isFalse();
+
+        waitMillis(20);
+        var expired = gate.evaluateLocked("chat");
+        assertThat(expired.stopWait()).isFalse();
+        assertThat(expired.canDispatch()).isTrue();
     }
 
     @Test
@@ -111,5 +124,13 @@ class SessionDeliveryGateTest {
         session.setProvider("default");
         session.setTitle("test");
         return session;
+    }
+
+    private static void waitMillis(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

@@ -12,6 +12,8 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -173,6 +175,14 @@ public class ChatSteerService {
         if (sessions.findByIdForUpdate(sessionId).isEmpty()) return;
         queue.failSteerSending(sessionId, RESTART_SENDING_ERROR);
         queue.steerPendingToQueueFailed(sessionId, RESTART_PENDING_ERROR);
+    }
+
+    /** Run-end recovery must run before the queue wake listener and outside any run monitor. */
+    @EventListener
+    @Order(0)
+    @Transactional
+    public void onRunEnded(ChatRunEndedEvent event) {
+        finishRun(event.sessionId(), event.status(), event.stoppedByUser());
     }
 
     private void finishRun(String sessionId, String status, boolean stoppedByUser) {

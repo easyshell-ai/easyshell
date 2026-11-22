@@ -35,6 +35,7 @@ public class AiChatRuns {
     private ChatNotificationService notifications;
     private ChatRunStatsService stats;
     private MeterRegistry metrics;
+    private org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setNotifications(ChatNotificationService notifications) { this.notifications = notifications; }
@@ -44,6 +45,11 @@ public class AiChatRuns {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setMetrics(MeterRegistry metrics) { this.metrics = metrics; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEventPublisher(org.springframework.context.ApplicationEventPublisher eventPublisher) {
+        this.eventPublisher = eventPublisher;
+    }
 
     /** Compatibility for isolated legacy unit tests only; Spring must use the required store constructor. */
     public AiChatRuns() { this.store = null; }
@@ -471,27 +477,41 @@ public class AiChatRuns {
             if (event.getType() != AgentEvent.Type.CONTENT && event.getType() != AgentEvent.Type.THINKING) persistSafely();
         }
 
-        synchronized void end(String terminal) {
-            if (finished) return;
-            status = "FAILED".equals(status) || "UNKNOWN".equals(status) ? status : terminal;
-            if ("FAILED".equals(status) && error == null) error = "AI chat failed";
-            finished = true;
-            deliveryState = DeliveryState.CLOSED;
-            finishedAtMs = System.currentTimeMillis();
-            dirty = true;
-            persistSafely();
-            if (notifications != null) {
-                try { notifications.runFinished(sessionId, id, status); }
-                catch (RuntimeException failure) { reportFailure("chat-run-notification", id, failure); }
+        void end(String terminal) {
+            ChatRunEndedEvent ended = null;
+            synchronized (this) {
+                if (finished) return;
+                status = "FAILED".equals(status) || "UNKNOWN".equals(status) ? status : terminal;
+                if ("FAILED".equals(status) && error == null) error = "AI chat failed";
+                finished = true;
+                deliveryState = DeliveryState.CLOSED;
+                finishedAtMs = System.currentTimeMillis();
+                dirty = true;
+                persistSafely();
+                if (notifications != null) {
+                    try { notifications.runFinished(sessionId, id, status); }
+                    catch (RuntimeException failure) { reportFailure("chat-run-notification", id, failure); }
+                }
+                if (stats != null) {
+                    try {
+                        OrchestrationRun execution = lifetime.get();
+                        Long firstTokenMs = firstTokenAtMs == null ? null : firstTokenAtMs - startedAtMs;
+                        Long modelTimeMs = execution == null ? null : execution.modelTimeMs();
+                        stats.record(id, sessionId, status, startedAtMs, finishedAtMs, firstTokenMs,
+                                modelTimeMs, toolTimeMs, steps);
+                    } catch (RuntimeException failure) { reportFailure("chat-run-stats", id, failure); }
+                }
+                if (eventPublisher != null) {
+                    ended = new ChatRunEndedEvent(sessionId, id, status, stopping,
+                            "WAITING_INPUT".equals(status));
+                }
             }
-            if (stats != null) {
-                try {
-                    OrchestrationRun execution = lifetime.get();
-                    Long firstTokenMs = firstTokenAtMs == null ? null : firstTokenAtMs - startedAtMs;
-                    Long modelTimeMs = execution == null ? null : execution.modelTimeMs();
-                    stats.record(id, sessionId, status, startedAtMs, finishedAtMs, firstTokenMs,
-                            modelTimeMs, toolTimeMs, steps);
-                } catch (RuntimeException failure) { reportFailure("chat-run-stats", id, failure); }
+            // Publish outside the run monitor: consumers take the session row lock, and steer
+            // admission takes the session lock before the run monitor. Publishing inside would
+            // invert that order.
+            if (ended != null) {
+                try { eventPublisher.publishEvent(ended); }
+                catch (RuntimeException failure) { reportFailure("chat-run-ended-event", id, failure); }
             }
         }
 
