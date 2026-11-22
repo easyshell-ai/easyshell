@@ -30,6 +30,7 @@ import type { AiChatQueueItem } from '../../../api/ai';
 import { CHAT_QUEUE_REFRESH_EVENT, needsCancelQuestionConfirm, requestQueueSendNow } from './queueSendNow';
 import { useChatResumeSignals } from './useChatResumeSignals';
 import ChatQueueStrip from './ChatQueueStrip';
+import { useFindingPrefill } from './findingPrefill';
 import { confirmCancelWaitingQuestion } from './waitingQuestionConfirm';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
@@ -49,6 +50,11 @@ const AiChat: React.FC = () => {
   const routeSessionId = new URLSearchParams(location.search).get('session') || null;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
+  useFindingPrefill({
+    search: location.search,
+    inputValue: chat.inputValue,
+    setInputValue: chat.setInputValue,
+  });
   const chatSnapshot = useChatSnapshot(chat.currentSessionId, chat.isStreaming);
   const refreshChatSnapshot = chatSnapshot.refresh;
   useEffect(() => { if (chat.isStreaming) void refreshChatSnapshot(); }, [chat.isStreaming, refreshChatSnapshot]);
