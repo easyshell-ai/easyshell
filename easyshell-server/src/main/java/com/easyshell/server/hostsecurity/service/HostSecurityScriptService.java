@@ -44,7 +44,6 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
 
@@ -220,6 +219,9 @@ public class HostSecurityScriptService {
 
         HostSecurityScriptVersion version = versions.findByIdAndFindingId(versionId, finding.getId())
                 .orElseThrow(() -> new BusinessException(404, "SCRIPT_VERSION_NOT_FOUND"));
+        if (!version.isActive()) {
+            throw new BusinessException(409, "SCRIPT_VERSION_INACTIVE");
+        }
         String actualHash = HostSecurityJson.sha256(version.getContent());
         String expectedHash = request == null || request.getExpectedSha256() == null
                 ? null : request.getExpectedSha256().trim().toLowerCase(Locale.ROOT);
@@ -317,17 +319,9 @@ public class HostSecurityScriptService {
         }
         Job job = taskJobs.get(0);
         attempt.setJobId(job.getId());
-        int status = job.getStatus() == null ? 0 : job.getStatus();
-        attempt.setExecutionState(switch (status) {
-            case 3, 4, 5 -> HostSecurityScriptExecutionState.FAILED;
-            case 6 -> HostSecurityScriptExecutionState.UNKNOWN;
-            default -> HostSecurityScriptExecutionState.DISPATCHED;
-        });
-        if (status == 3 || status == 4 || status == 5) {
-            attempt.setApplyState(HostSecurityScriptApplyState.REJECTED);
-            attempt.setResultSummary("INCONCLUSIVE: dispatch did not complete");
-            attempt.setAppliedAt(LocalDateTime.now());
-        }
+        // Terminal job status is interpreted by the result poller, which has the payload,
+        // exit code and truncation evidence. Do not freeze a "dispatch failed" summary here.
+        attempt.setExecutionState(HostSecurityScriptExecutionState.DISPATCHED);
     }
 
     /** The existing summary API is keyed by the pending task id, not by confirmation id. */

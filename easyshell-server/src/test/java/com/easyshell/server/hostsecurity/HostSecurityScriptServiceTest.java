@@ -192,6 +192,25 @@ class HostSecurityScriptServiceTest {
     }
 
     @Test
+    @DisplayName("an inactive script version is rejected before any attempt, task or success audit")
+    void inactiveVersionCannotExecute() {
+        HostSecurityScriptVersion version = version(31L, 1, "id -u", false);
+        when(versions.findByIdAndFindingId(31L, 100L)).thenReturn(Optional.of(version));
+
+        assertThatThrownBy(() -> service.execute(100L, 31L, null, "key-inactive", actor, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(409);
+        assertThatThrownBy(() -> service.execute(100L, 31L, null, "key-inactive", actor, null))
+                .hasMessage("SCRIPT_VERSION_INACTIVE");
+
+        verifyNoInteractions(tasks);
+        verify(attempts, never()).saveAndFlush(any());
+        verify(attempts, never()).save(any());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
     @DisplayName("the same Idempotency-Key returns the same attempt and never creates a second task")
     void doubleClickIsIdempotent() {
         HostSecurityScriptVersion version = version(31L, 1, "id -u", true);

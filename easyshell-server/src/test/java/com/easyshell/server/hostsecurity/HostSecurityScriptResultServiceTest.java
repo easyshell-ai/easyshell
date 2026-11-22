@@ -175,6 +175,71 @@ class HostSecurityScriptResultServiceTest {
     }
 
     @Test
+    @DisplayName("a confirmed execution that exits 2 keeps its payload but reports the non-zero exit")
+    void nonZeroConfirmationReportsPayloadWithoutResolving() {
+        approvedConfirmation();
+        job(3, 2, "exit code: 2", payload(1));
+
+        service.process(44L);
+
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
+        assertThat(finding.getResolvedAt()).isNull();
+        assertThat(attempt.getExecutionState()).isEqualTo(HostSecurityScriptExecutionState.FAILED);
+        assertThat(attempt.getResultCode()).isEqualTo(1);
+        assertThat(attempt.getResultSummary()).contains("INCONCLUSIVE")
+                .contains("script exited non-zero");
+        assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.APPLIED);
+        ArgumentCaptor<HostSecurityObservation> observation = ArgumentCaptor.forClass(HostSecurityObservation.class);
+        verify(observations).save(observation.capture());
+        assertThat(observation.getValue().getResultCode()).isEqualTo(1);
+        verify(stateEvents, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("a confirmed timeout is INCONCLUSIVE even when a payload exists")
+    void timeoutConfirmationDoesNotResolve() {
+        approvedConfirmation();
+        job(4, null, "", payload(1));
+
+        service.process(44L);
+
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
+        assertThat(attempt.getExecutionState()).isEqualTo(HostSecurityScriptExecutionState.FAILED);
+        assertThat(attempt.getResultSummary()).contains("INCONCLUSIVE")
+                .contains("execution timed out");
+        assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.APPLIED);
+        verify(observations).save(any(HostSecurityObservation.class));
+        verify(stateEvents, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("terminal job status without a payload reports the exact failure, never resolved")
+    void terminalFailureWithoutPayloadIsAccurate() {
+        job(3, 2, "", "");
+        service.process(44L);
+        assertThat(attempt.getExecutionState()).isEqualTo(HostSecurityScriptExecutionState.FAILED);
+        assertThat(attempt.getResultSummary()).isEqualTo("INCONCLUSIVE: script exited non-zero");
+        assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.REJECTED);
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
+
+        resetProcessForOpen();
+        job(4, null, "", null);
+        service.process(44L);
+        assertThat(attempt.getExecutionState()).isEqualTo(HostSecurityScriptExecutionState.FAILED);
+        assertThat(attempt.getResultSummary()).isEqualTo("INCONCLUSIVE: execution timed out");
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
+
+        resetProcessForOpen();
+        job(5, null, null, null);
+        service.process(44L);
+        assertThat(attempt.getExecutionState()).isEqualTo(HostSecurityScriptExecutionState.FAILED);
+        assertThat(attempt.getResultSummary()).isEqualTo("INCONCLUSIVE: execution cancelled");
+        assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.REJECTED);
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
+        verify(stateEvents, never()).save(any());
+    }
+
+    @Test
     @DisplayName("code 1 with timeout or truncated output is INCONCLUSIVE")
     void timeoutAndTruncationDoNotResolve() {
         job(4, null, "", payload(1));
@@ -371,6 +436,17 @@ class HostSecurityScriptResultServiceTest {
         assertThat(attempt.getResultSummary()).contains("verification required");
         verify(observations).save(any(HostSecurityObservation.class));
         verify(stateEvents, never()).save(any());
+    }
+
+    private void approvedConfirmation() {
+        attempt.setExecutionState(HostSecurityScriptExecutionState.PREPARED);
+        attempt.setTaskId("task-pending");
+        attempt.setConfirmationId("confirmation-1");
+        DispatchConfirmation confirmation = new DispatchConfirmation();
+        confirmation.setId("confirmation-1");
+        confirmation.setStatus("approved");
+        confirmation.setDispatchedTaskId("task-1");
+        when(confirmations.findById("confirmation-1")).thenReturn(Optional.of(confirmation));
     }
 
     private void resetProcessForOpen() {

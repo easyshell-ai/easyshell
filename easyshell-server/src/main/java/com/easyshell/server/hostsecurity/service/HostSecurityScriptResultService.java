@@ -199,7 +199,7 @@ public class HostSecurityScriptResultService {
             return;
         }
         if (status == 5) {
-            fail(attempt, "Execution was cancelled");
+            fail(attempt, "execution cancelled");
             return;
         }
         ParsedResult parsed = parse(job.getResultPayload());
@@ -212,7 +212,7 @@ public class HostSecurityScriptResultService {
                         : "script exited non-zero");
             } else {
                 attempt.setResultSummary(status == 4
-                        ? "INCONCLUSIVE: execution timed out" : "INCONCLUSIVE: execution failed");
+                        ? "INCONCLUSIVE: execution timed out" : "INCONCLUSIVE: script exited non-zero");
                 attempt.setApplyState(HostSecurityScriptApplyState.REJECTED);
                 attempt.setAppliedAt(LocalDateTime.now());
             }
@@ -403,17 +403,9 @@ public class HostSecurityScriptResultService {
         Job job = job(attempt);
         if (job == null) return;
         attempt.setJobId(job.getId());
-        int status = job.getStatus() == null ? 0 : job.getStatus();
-        attempt.setExecutionState(switch (status) {
-            case 3, 4, 5 -> HostSecurityScriptExecutionState.FAILED;
-            case 6 -> HostSecurityScriptExecutionState.UNKNOWN;
-            default -> HostSecurityScriptExecutionState.DISPATCHED;
-        });
-        if (status == 3 || status == 4 || status == 5) {
-            attempt.setApplyState(HostSecurityScriptApplyState.REJECTED);
-            attempt.setResultSummary("INCONCLUSIVE: dispatch did not complete");
-            attempt.setAppliedAt(LocalDateTime.now());
-        }
+        // Terminal job status is interpreted by processDispatched, which can see the payload,
+        // exit code and truncation evidence. Keeping DISPATCHED lets 3/4/5/6 reach it.
+        attempt.setExecutionState(HostSecurityScriptExecutionState.DISPATCHED);
         attempts.save(attempt);
     }
 
