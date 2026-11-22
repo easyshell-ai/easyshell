@@ -265,6 +265,23 @@ public class HostSecurityFindingService {
                 "host_security_finding", String.valueOf(finding.getId()),
                 "from=" + before + ";to=" + next + ";acceptedUntil=" + finding.getAcceptedUntil(),
                 clientIp, "success");
+        // A user re-opening a finding or asking for review is a routable security event.
+        // Resolve the latest scan through the observation history, never from client input.
+        if (next == HostSecurityDisposition.REOPENED || next == HostSecurityDisposition.NEEDS_REVIEW) {
+            Long scanId = observations.findTopByFindingIdAndScanIdIsNotNullOrderByIdDesc(finding.getId())
+                    .map(HostSecurityObservation::getScanId).orElse(null);
+            if (scanId != null) {
+                scans.findById(scanId).ifPresent(scan -> {
+                    String eventType = next == HostSecurityDisposition.REOPENED
+                            ? HostSecurityNotificationEvent.FINDING_REOPENED
+                            : HostSecurityNotificationEvent.NEEDS_REVIEW;
+                    String key = "finding:" + finding.getId() + ":disposition:"
+                            + next.name().toLowerCase(Locale.ROOT) + ":" + finding.getVersion();
+                    publishFinding(scan, finding, eventType, key, key,
+                            "风险处置 " + next + ": " + finding.getTitle(), actor.id());
+                });
+            }
+        }
         return finding;
     }
 

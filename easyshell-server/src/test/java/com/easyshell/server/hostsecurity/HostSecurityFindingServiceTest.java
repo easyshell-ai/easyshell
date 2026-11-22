@@ -309,6 +309,37 @@ class HostSecurityFindingServiceTest {
     }
 
     @Test
+    @DisplayName("user reopening a finding publishes a routable notification event")
+    void disposeReopenedPublishesNotification() {
+        HostSecurityFinding finding = finding(100L, 4L, HostSecurityDisposition.RESOLVED,
+                HostSecuritySeverity.HIGH);
+        when(findings.findById(100L)).thenReturn(Optional.of(finding));
+        when(findings.saveAndFlush(any(HostSecurityFinding.class))).thenAnswer(invocation -> {
+            HostSecurityFinding saved = invocation.getArgument(0);
+            saved.setVersion(5L);
+            return saved;
+        });
+        HostSecurityObservation observation = new HostSecurityObservation();
+        observation.setScanId(11L);
+        when(observations.findTopByFindingIdAndScanIdIsNotNullOrderByIdDesc(100L))
+                .thenReturn(Optional.of(observation));
+
+        HostSecurityFindingDispositionRequest request = new HostSecurityFindingDispositionRequest();
+        request.setDisposition("REOPENED");
+        request.setReason("user saw it again");
+        request.setExpectedVersion(4L);
+
+        service.dispose(100L, request, new ActiveUser(7L, "alice"), "127.0.0.1");
+
+        assertThat(published).hasSize(1);
+        assertThat(published.get(0).eventType())
+                .isEqualTo(HostSecurityNotificationEvent.FINDING_REOPENED);
+        assertThat(published.get(0).scanId()).isEqualTo(11L);
+        assertThat(published.get(0).findingId()).isEqualTo(100L);
+        assertThat(published.get(0).dedupeKey()).contains("disposition:reopened:5");
+    }
+
+    @Test
     @DisplayName("LOW + INFORMATION without task, scripts or links is a valid finding")
     void lowInformationNeedsNoEvidenceTaskOrScripts() {
         var result = service.createOrUpdate(informationalCommand());
