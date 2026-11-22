@@ -23,6 +23,7 @@ const SopManagement = lazy(() => import('../pages/system/sop'));
 const AiChat = lazy(() => import('../pages/ai/chat'));
 const AiScheduled = lazy(() => import('../pages/ai/scheduled'));
 const AiReports = lazy(() => import('../pages/ai/reports'));
+const Security = lazy(() => import('../pages/security/SecurityPage'));
 const AiApproval = lazy(() => import('../pages/ai/approval'));
 const AiCapabilities = lazy(() => import('../pages/ai/capabilities'));
 const WorkflowList = lazy(() => import('../pages/workflow'));
@@ -57,6 +58,7 @@ export {
   AiChat,
   AiScheduled,
   AiReports,
+  Security,
   AiApproval,
   AiCapabilities,
   WorkflowList,
