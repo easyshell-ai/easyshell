@@ -37,6 +37,7 @@ class ChatQueueDeliveryMigrationH2Test {
 
         var after = Flyway.configure().dataSource(URL, "sa", "")
                 .locations("classpath:db/migration")
+                .target("1.2.50")
                 .baselineOnMigrate(true).baselineVersion("0")
                 .cleanDisabled(true).validateOnMigrate(true).load();
         assertThat(after.migrate().migrationsExecuted).isEqualTo(1);

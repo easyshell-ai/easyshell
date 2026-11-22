@@ -35,12 +35,15 @@ class FinalSchemaConsistencyCheckerTest {
             assertTrue(failures.contains("UNEXPECTED_TABLE:ai_team_work_item"));
             try(var s=c.createStatement()){s.execute("ALTER TABLE ai_chat_message DROP COLUMN process_data");}
             assertTrue(FinalSchemaContract.verify(c).contains("MISSING_COLUMN:ai_chat_message.process_data"));
+            try(var s=c.createStatement()){s.execute("DROP TABLE host_security_state_event");}
+            assertTrue(FinalSchemaContract.verify(c).contains("MISSING_TABLE:host_security_state_event"));
         }
         try(var context=context(ds,true,Map.of())) {
             var failure=assertThrows(IllegalStateException.class,()->context.getBean(FinalSchemaConsistencyChecker.class).run(null));
             assertTrue(failure.getMessage().startsWith("FINAL_SCHEMA_CONTRACT:"));
             assertTrue(failure.getMessage().contains("UNEXPECTED_TABLE:ai_team_work_item"));
             assertTrue(failure.getMessage().contains("MISSING_COLUMN:ai_chat_message.process_data"));
+            assertTrue(failure.getMessage().contains("MISSING_TABLE:host_security_state_event"));
         }
     }
     @Test void submissionHasExactV28DefinitionAndCompositeKey()throws Exception {

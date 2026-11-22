@@ -27,7 +27,8 @@ class WorkflowSchemaFilterProviderTest {
                     "ai_team_topic", "ai_team_reception_operation", "ai_team_event", "ai_team_message_mention",
                     "ai_team_work_item", "AI_TEAM_RUN", "ai_team_call", "AI_TEAM_MODEL_INPUT", "AI_TEAM_CREDENTIAL_METADATA",
                     "ai_team_routing_plan", "AI_TEAM_ROUTING_TARGET", "ai_team_tool_policy", "ai_team_tool_call", "ai_team_tool_budget",
-                    "ai_team_tool_work_usage", "AI_TEAM_TOOL_MODEL_USAGE", "ai_team_model_budget", "AI_TEAM_DELEGATION", "ai_team_model_slot", "ai_team_model_charge", "ai_team_tool_provision_ref", "ai_team_tool_reconciliation", "job_send_attempt", "agent_identity_rate_limit"}) {
+                    "ai_team_tool_work_usage", "AI_TEAM_TOOL_MODEL_USAGE", "ai_team_model_budget", "AI_TEAM_DELEGATION", "ai_team_model_slot", "ai_team_model_charge", "ai_team_tool_provision_ref", "ai_team_tool_reconciliation", "job_send_attempt", "agent_identity_rate_limit",
+                    "host_security_scan", "HOST_SECURITY_SCAN_TARGET", "host_security_finding", "HOST_SECURITY_OBSERVATION", "host_security_state_event"}) {
                 assertThat(filter.includeTable(table(name))).as(name).isFalse();
             }
             assertThat(filter.includeTable(table("task"))).isTrue();
@@ -45,6 +46,8 @@ class WorkflowSchemaFilterProviderTest {
         assertThat(filter.includeTable(table("AI_CHAT_MESSAGE"))).isTrue();
         assertThat(filter.includeTable(table("ai_chat_attachment"))).isTrue();
         assertThat(filter.includeTable(table("AI_CHAT_ATTACHMENT"))).isTrue();
+        assertThat(filter.includeTable(table("host_security_scan"))).isTrue();
+        assertThat(filter.includeTable(table("HOST_SECURITY_FINDING"))).isTrue();
         for (String name : new String[]{"ai_team_identity", "AI_TEAM_PARTICIPANT", "ai_team_topic",
                 "ai_team_reception_operation", "ai_team_event", "ai_team_message_mention",
                 "ai_team_work_item", "AI_TEAM_RUN", "ai_team_call", "AI_TEAM_MODEL_INPUT", "AI_TEAM_CREDENTIAL_METADATA",

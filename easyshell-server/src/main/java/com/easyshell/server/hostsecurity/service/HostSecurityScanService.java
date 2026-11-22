@@ -1,0 +1,171 @@
+package com.easyshell.server.hostsecurity.service;
+
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.service.HostIdentityService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
+import java.util.TreeSet;
+
+/**
+ * Scan admission. Idempotency is actor-scoped: the same Idempotency-Key and canonical request
+ * returns the same scan; a different request under the same key is a conflict. Target
+ * generations are resolved once here and frozen into host_security_scan_target.
+ */
+@Service
+public class HostSecurityScanService {
+    static final int MAX_TARGETS = 50;
+    private static final int MAX_OBJECTIVE = 2000;
+    private static final int MAX_SCOPE = 2000;
+
+    private final HostSecurityScanRepository scans;
+    private final HostIdentityService identities;
+    private final HostSecurityScanAdmissionWriter writer;
+    private final ObjectMapper json;
+
+    public HostSecurityScanService(HostSecurityScanRepository scans,
+                                   HostIdentityService identities,
+                                   HostSecurityScanAdmissionWriter writer,
+                                   ObjectMapper json) {
+        this.scans = scans;
+        this.identities = identities;
+        this.writer = writer;
+        this.json = json;
+    }
+
+    public HostSecurityScan create(HostSecurityScanCreateRequest request, String idempotencyKey,
+                                   ActiveUser actor, String clientIp) {
+        if (actor == null || actor.id() == null || actor.id() <= 0) {
+            throw new BusinessException(401, "User authentication required");
+        }
+        if (request == null) throw new BusinessException(400, "Scan request is required");
+        String sessionId = required(request.getAiSessionId(), "aiSessionId", 64);
+        String objective = required(request.getObjective(), "objective", MAX_OBJECTIVE);
+        String scope = optional(request.getScope(), "scope", MAX_SCOPE);
+        List<String> agentIds = normalizeTargets(request.getTargetAgentIds());
+
+        String keyDigest = submissionDigest(idempotencyKey);
+        Map<String, Object> requestSnapshot = new LinkedHashMap<>();
+        requestSnapshot.put("schemaVersion", 1);
+        requestSnapshot.put("objective", objective);
+        requestSnapshot.put("scope", scope);
+        requestSnapshot.put("targetAgentIds", agentIds);
+        String requestJson = HostSecurityJson.toJson(json, requestSnapshot);
+        String requestDigest = HostSecurityJson.sha256(requestJson);
+
+        var idempotent = scans.findByActorUserIdAndSubmissionKeyDigest(actor.id(), keyDigest);
+        if (idempotent.isPresent()) {
+            return replay(idempotent.get(), requestDigest);
+        }
+        var sessionConflict = scans.findByActiveSessionId(sessionId);
+        if (sessionConflict.isPresent()) {
+            throw new BusinessException(409, "SESSION_ALREADY_SCANNING");
+        }
+
+        List<HostSecurityScanAdmissionWriter.TargetGeneration> frozen = new ArrayList<>();
+        List<Map<String, Object>> targetSnapshots = new ArrayList<>();
+        for (String agentId : agentIds) {
+            OptionalLong generation = identities.activeGeneration(agentId);
+            if (generation.isEmpty()) {
+                throw new BusinessException(400, "TARGET_NOT_ACTIVE: " + agentId);
+            }
+            frozen.add(new HostSecurityScanAdmissionWriter.TargetGeneration(agentId, generation.getAsLong()));
+            Map<String, Object> target = new LinkedHashMap<>();
+            target.put("agentId", agentId);
+            target.put("generation", generation.getAsLong());
+            targetSnapshots.add(target);
+        }
+        Map<String, Object> definition = new LinkedHashMap<>();
+        definition.put("schemaVersion", 1);
+        definition.put("scanType", HostSecurityScanType.MANUAL.name());
+        definition.put("toolPolicy", "HOST_SECURITY_H1");
+        definition.put("targets", targetSnapshots);
+        String definitionJson = HostSecurityJson.toJson(json, definition);
+
+        HostSecurityScan scan = new HostSecurityScan();
+        scan.setScanType(HostSecurityScanType.MANUAL);
+        scan.setActorUserId(actor.id());
+        scan.setAiSessionId(sessionId);
+        scan.setActiveSessionId(sessionId);
+        scan.setSubmissionKeyDigest(keyDigest);
+        scan.setRequestDigest(requestDigest);
+        scan.setStatus(HostSecurityScanStatus.PENDING);
+        scan.setCoverage("NOT_STARTED");
+        scan.setRequestSnapshotJson(requestJson);
+        scan.setDefinitionSnapshotJson(definitionJson);
+
+        try {
+            return writer.admit(scan, frozen, actor.username(), clientIp);
+        } catch (DataIntegrityViolationException race) {
+            var existing = scans.findByActorUserIdAndSubmissionKeyDigest(actor.id(), keyDigest);
+            if (existing.isPresent()) return replay(existing.get(), requestDigest);
+            if (scans.findByActiveSessionId(sessionId).isPresent()) {
+                throw new BusinessException(409, "SESSION_ALREADY_SCANNING");
+            }
+            throw new BusinessException(409, "SCAN_ADMISSION_CONFLICT");
+        }
+    }
+
+    private static HostSecurityScan replay(HostSecurityScan scan, String requestDigest) {
+        if (!requestDigest.equals(scan.getRequestDigest())) {
+            throw new BusinessException(409, "IDEMPOTENCY_CONFLICT");
+        }
+        return scan;
+    }
+
+    private static List<String> normalizeTargets(List<String> raw) {
+        if (raw == null || raw.isEmpty()) throw new BusinessException(400, "targetAgentIds is required");
+        var unique = new LinkedHashSet<String>();
+        for (String value : raw) {
+            String agentId = required(value, "targetAgentIds", 64);
+            unique.add(agentId);
+        }
+        if (unique.isEmpty()) throw new BusinessException(400, "targetAgentIds is required");
+        if (unique.size() > MAX_TARGETS) throw new BusinessException(400, "At most 50 targets are allowed");
+        return List.copyOf(new TreeSet<>(unique));
+    }
+
+    private static String required(String value, String field, int max) {
+        if (value == null || value.isBlank()) throw new BusinessException(400, field + " is required");
+        String normalized = value.trim();
+        if (normalized.length() > max) throw new BusinessException(400, field + " is too long");
+        return normalized;
+    }
+
+    private static String optional(String value, String field, int max) {
+        if (value == null || value.isBlank()) return null;
+        String normalized = value.trim();
+        if (normalized.length() > max) throw new BusinessException(400, field + " is too long");
+        return normalized;
+    }
+
+    private static String submissionDigest(String key) {
+        if (key == null || !key.matches("[A-Za-z0-9._:-]{16,128}")) {
+            throw new BusinessException(400,
+                    "A valid Idempotency-Key header is required (16-128 ASCII token characters)");
+        }
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(key.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+    }
+}

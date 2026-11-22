@@ -29,7 +29,9 @@ class FinalSchemaInstallerTest {
             Set<String> actual=new TreeSet<>();
             try(var s=a.createStatement();var r=s.executeQuery("SELECT table_name FROM information_schema.tables WHERE table_schema=SCHEMA() AND table_name<>'flyway_schema_history'")){while(r.next())actual.add(r.getString(1));}
             assertTrue(expected.containsAll(Set.of("ai_chat_context_state", "ai_chat_context_revision",
-                    "ai_chat_context_entry", "ai_chat_context_fork_key")));
+                    "ai_chat_context_entry", "ai_chat_context_fork_key",
+                    "host_security_scan", "host_security_scan_target", "host_security_finding",
+                    "host_security_observation", "host_security_state_event")));
             assertEquals(expected,actual);
             assertEquals(inventory(a),inventory(b));
             for(String item:inventory(a))assertFalse(item.contains("ai_team_")||item.contains("budget")||item.contains("max_iterations"),item);

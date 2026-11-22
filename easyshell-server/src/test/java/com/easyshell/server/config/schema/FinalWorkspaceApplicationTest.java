@@ -6,6 +6,12 @@ import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.usage.*;
+import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
+import com.easyshell.server.hostsecurity.model.HostSecurityConfidence;
+import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
+import com.easyshell.server.hostsecurity.model.HostSecurityFindingType;
+import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
+import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import db.support.FinalSchemaContract;
 import jakarta.persistence.EntityManagerFactory;
 import org.junit.jupiter.api.Test;
@@ -33,6 +39,7 @@ class FinalWorkspaceApplicationTest {
     @Autowired AiChatSessionRepository sessions;
     @Autowired AiChatMessageRepository messages;
     @Autowired ActualUsageService usage;
+    @Autowired HostSecurityFindingRepository securityFindings;
     @Autowired DataSource dataSource;
 
     @Test void finalContextMapsOnlyCoreAndCanReadWriteChatWithoutLegacyColumns()throws Exception {
@@ -42,6 +49,9 @@ class FinalWorkspaceApplicationTest {
                 "teamSchemaVersion", "teamEnabledAt", "runtimeMode").contains(a.getName()));
         assertThat(emf.getMetamodel().entity(AiChatMessage.class).getAttributes()).noneMatch(a->a.getName().equals("topicId")||a.getName().equals("callId"));
         assertThat(emf.getMetamodel().entity(AgentDefinition.class).getAttributes()).noneMatch(a->a.getName().equals("maxIterations"));
+        assertThat(emf.getMetamodel().getEntities()).extracting(e -> e.getName())
+                .contains("HostSecurityScan", "HostSecurityScanTarget", "HostSecurityFinding",
+                        "HostSecurityObservation", "HostSecurityStateEvent");
         for(String bean:new String[]{"teamService","teamExecutionQueries","teamToolCallQueries","teamWorkerLifecycle","teamToolRecovery","aiTeamCallRepository","aiTeamCredentialRepository","workflowSchemaConsistencyChecker"})
             assertThat(context.containsBean(bean)).as(bean).isFalse();
         assertThat(context.getBean(com.easyshell.server.service.DispatchProvenanceService.class)).isNotNull();
@@ -53,6 +63,15 @@ class FinalWorkspaceApplicationTest {
         assertThat(messages.findById(message.getId())).isPresent();
         var from=Instant.parse("2026-11-16T00:00:00Z");
         assertThat(usage.read(new ActualUsageQuery(from,from.plusSeconds(3600),ActualUsageQuery.GroupBy.SESSION,null,null,id,0,20)).coverage()).isEqualTo("RECORDED_CHAT_ONLY");
+        var finding=new HostSecurityFinding();
+        finding.setFingerprint("a".repeat(64));finding.setAgentId("final-proof-host");finding.setGeneration(1L);
+        finding.setSeverity(HostSecuritySeverity.LOW);finding.setType(HostSecurityFindingType.INFORMATION);
+        finding.setConfidence(HostSecurityConfidence.CONFIRMED);finding.setDisposition(HostSecurityDisposition.OPEN);
+        finding.setTitle("final schema finding");finding.setFirstSeenAt(java.time.LocalDateTime.now());
+        finding.setLastSeenAt(java.time.LocalDateTime.now());finding.setCreatedBy(1L);
+        var savedFinding = securityFindings.saveAndFlush(finding);
+        assertThat(savedFinding.getId()).isNotNull();
+        assertThat(securityFindings.findById(savedFinding.getId())).isPresent();
         try(var c=dataSource.getConnection()){assertThat(FinalSchemaContract.verify(c)).isEmpty();}
     }
 }

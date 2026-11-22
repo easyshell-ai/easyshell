@@ -46,14 +46,20 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
             "ai_session_goal", "ai_chat_review", "ai_multirun_group", "ai_multirun_lane",
             "ai_chat_source_context", "ai_chat_session_todo", "ai_chat_run_stats");
     private static final String TASK_TARGET_SNAPSHOT_PREFIX = "task_target_snapshot";
+    private static final String HOST_SECURITY_TABLE_PREFIX = "host_security_";
 
     private static boolean isWorkflowTable(String name) {
         return name.toLowerCase(Locale.ROOT).startsWith(WORKFLOW_TABLE_PREFIX);
     }
 
+    private static boolean isHostSecurityTable(String name) {
+        return name.toLowerCase(Locale.ROOT).startsWith(HOST_SECURITY_TABLE_PREFIX);
+    }
+
     private static boolean isFlywayTable(String name) {
         String normalized = name.toLowerCase(Locale.ROOT);
-        return isWorkflowTable(normalized) || RESOURCE_TABLES.contains(normalized) || TEAM_TABLES.contains(normalized)
+        return isWorkflowTable(normalized) || isHostSecurityTable(normalized)
+                || RESOURCE_TABLES.contains(normalized) || TEAM_TABLES.contains(normalized)
                 || FLYWAY_JDBC_TABLES.contains(normalized)
                 || normalized.startsWith(TASK_TARGET_SNAPSHOT_PREFIX);
     }
@@ -86,6 +92,7 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
         @Override
         public boolean includeTable(Table table) {
             return table.getName() != null && (isWorkflowTable(table.getName())
+                    || isHostSecurityTable(table.getName())
                     || RESOURCE_TABLES.contains(table.getName().toLowerCase(Locale.ROOT))
                     || TEAM_TABLES.contains(table.getName().toLowerCase(Locale.ROOT))
                     || "dispatch_confirmation".equalsIgnoreCase(table.getName()));
