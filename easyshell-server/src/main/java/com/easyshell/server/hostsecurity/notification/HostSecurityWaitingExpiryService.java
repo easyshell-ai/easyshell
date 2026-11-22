@@ -13,6 +13,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
 
@@ -99,10 +101,10 @@ public class HostSecurityWaitingExpiryService {
     private String overdueReason(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) return "NO_SESSION";
         ContinuationState continuation = jdbc.query(
-                "SELECT state,wait_kind,wait_ref,(expires_at <= CURRENT_TIMESTAMP(6)) AS expired "
-                        + "FROM ai_chat_continuation WHERE session_id=? ORDER BY created_at DESC LIMIT 1",
+                "SELECT state,wait_kind,wait_ref,expires_at FROM ai_chat_continuation "
+                        + "WHERE session_id=? ORDER BY created_at DESC LIMIT 1",
                 (rs, n) -> new ContinuationState(rs.getString(1), rs.getString(2),
-                        rs.getString(3), rs.getBoolean(4)),
+                        rs.getString(3), rs.getTimestamp(4)),
                 sessionId).stream().findFirst().orElse(null);
         if (continuation == null) {
             return activeRun(sessionId) ? null : "NO_ACTIVE_CONTINUATION";
@@ -116,7 +118,8 @@ public class HostSecurityWaitingExpiryService {
         if ("RISK_CONFIRMATION".equals(waitKind)) {
             return confirmationExpiry(continuation.waitRef());
         }
-        if (continuation.expired()) {
+        if (continuation.expiresAt() != null
+                && !continuation.expiresAt().toLocalDateTime().isAfter(LocalDateTime.now())) {
             return "QUESTION_EXPIRED";
         }
         if ("QUESTION".equals(waitKind) || "REPEATED_CALL".equals(waitKind)) {
@@ -133,9 +136,8 @@ public class HostSecurityWaitingExpiryService {
 
     private String confirmationExpiry(String pendingTaskId) {
         ConfirmationState confirmation = jdbc.query(
-                "SELECT status,(expires_at <= CURRENT_TIMESTAMP(6)) AS expired "
-                        + "FROM dispatch_confirmation WHERE pending_task_id=?",
-                (rs, n) -> new ConfirmationState(rs.getString(1), rs.getBoolean(2)),
+                "SELECT status,expires_at FROM dispatch_confirmation WHERE pending_task_id=?",
+                (rs, n) -> new ConfirmationState(rs.getString(1), rs.getTimestamp(2)),
                 pendingTaskId).stream().findFirst().orElse(null);
         if (confirmation == null) return "CONFIRMATION_MISSING";
         String status = upper(confirmation.status());
@@ -143,7 +145,11 @@ public class HostSecurityWaitingExpiryService {
             return "CONFIRMATION_" + status;
         }
         if ("PENDING".equals(status)) {
-            return confirmation.expired() ? "CONFIRMATION_EXPIRED" : null;
+            if (confirmation.expiresAt() == null
+                    || !confirmation.expiresAt().toLocalDateTime().isAfter(LocalDateTime.now())) {
+                return "CONFIRMATION_EXPIRED";
+            }
+            return null;
         }
         // approved means the existing dispatch/resume path owns completion; never expire it here.
         return "APPROVED".equals(status) ? null : "CONFIRMATION_" + status;
@@ -160,9 +166,9 @@ public class HostSecurityWaitingExpiryService {
         return value == null ? "" : value.toUpperCase(Locale.ROOT);
     }
 
-    private record ContinuationState(String state, String waitKind, String waitRef, boolean expired) {
+    private record ContinuationState(String state, String waitKind, String waitRef, Timestamp expiresAt) {
     }
 
-    private record ConfirmationState(String status, boolean expired) {
+    private record ConfirmationState(String status, Timestamp expiresAt) {
     }
 }

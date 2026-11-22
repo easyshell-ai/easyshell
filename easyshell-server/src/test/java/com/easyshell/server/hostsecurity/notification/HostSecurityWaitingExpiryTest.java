@@ -21,6 +21,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -58,7 +60,7 @@ class HostSecurityWaitingExpiryTest {
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE ai_chat_continuation(id VARCHAR(64) PRIMARY KEY,session_id VARCHAR(64),"
                 + "state VARCHAR(16),wait_kind VARCHAR(24),wait_ref VARCHAR(64),expires_at TIMESTAMP,"
-                + "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+                + "created_at TIMESTAMP NULL)");
         jdbc.execute("CREATE TABLE ai_chat_question(id VARCHAR(64) PRIMARY KEY,state VARCHAR(16))");
         jdbc.execute("CREATE TABLE dispatch_confirmation(id VARCHAR(64) PRIMARY KEY,"
                 + "pending_task_id VARCHAR(64),status VARCHAR(16),expires_at TIMESTAMP)");
@@ -92,7 +94,7 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("expired question closes the scan as PARTIAL, records WAITING_EXPIRED and notifies once")
     void expiredQuestionBecomesPartial() {
-        continuation("WAITING", "QUESTION", "q1", true);
+        continuation("WAITING", "QUESTION", "q1", LocalDateTime.now().minusMinutes(1));
         jdbc.update("INSERT INTO ai_chat_question(id,state) VALUES('q1','PENDING')");
 
         assertThat(service.expireIfOverdue(11L)).isTrue();
@@ -115,7 +117,7 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("a cancelled continuation is a waiting expiry, not a rescan")
     void cancelledContinuationExpires() {
-        continuation("CANCELLED", "QUESTION", "q1", false);
+        continuation("CANCELLED", "QUESTION", "q1", LocalDateTime.now().plusMinutes(10));
 
         assertThat(service.expireIfOverdue(11L)).isTrue();
 
@@ -128,8 +130,8 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("expired risk confirmation is never extended or approved")
     void expiredRiskConfirmationExpires() {
-        continuation("WAITING", "RISK_CONFIRMATION", "pending-1", false);
-        confirmation("pending", true);
+        continuation("WAITING", "RISK_CONFIRMATION", "pending-1", LocalDateTime.now().plusMinutes(10));
+        confirmation("pending", LocalDateTime.now().minusMinutes(1));
 
         assertThat(service.expireIfOverdue(11L)).isTrue();
 
@@ -139,10 +141,10 @@ class HostSecurityWaitingExpiryTest {
     }
 
     @Test
-    @DisplayName("a pending confirmation before its database deadline stays waiting")
+    @DisplayName("a pending confirmation before its local deadline stays waiting")
     void pendingRiskConfirmationBeforeDeadlineStaysWaiting() {
-        continuation("WAITING", "RISK_CONFIRMATION", "pending-1", false);
-        confirmation("pending", false);
+        continuation("WAITING", "RISK_CONFIRMATION", "pending-1", LocalDateTime.now().plusMinutes(10));
+        confirmation("pending", LocalDateTime.now().plusMinutes(10));
 
         assertThat(service.expireIfOverdue(11L)).isFalse();
 
@@ -154,8 +156,8 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("a rejected confirmation is never approved by the waiting sweep")
     void rejectedRiskConfirmationExpires() {
-        continuation("WAITING", "RISK_CONFIRMATION", "pending-1", false);
-        confirmation("rejected", false);
+        continuation("WAITING", "RISK_CONFIRMATION", "pending-1", LocalDateTime.now().plusMinutes(10));
+        confirmation("rejected", LocalDateTime.now().plusMinutes(10));
 
         assertThat(service.expireIfOverdue(11L)).isTrue();
 
@@ -165,8 +167,8 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("an approved confirmation is owned by the existing resume path, not this sweep")
     void approvedRiskConfirmationIsNotExpiredHere() {
-        continuation("WAITING", "RISK_CONFIRMATION", "pending-1", true);
-        confirmation("approved", true);
+        continuation("WAITING", "RISK_CONFIRMATION", "pending-1", LocalDateTime.now().minusMinutes(1));
+        confirmation("approved", LocalDateTime.now().minusMinutes(1));
 
         assertThat(service.expireIfOverdue(11L)).isFalse();
 
@@ -177,7 +179,7 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("an answered READY continuation is not expired; its run end completes the scan")
     void answeredContinuationIsNotExpired() {
-        continuation("READY", "QUESTION", "q1", false);
+        continuation("READY", "QUESTION", "q1", LocalDateTime.now().minusMinutes(1));
 
         assertThat(service.expireIfOverdue(11L)).isFalse();
         assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.WAITING);
@@ -193,9 +195,21 @@ class HostSecurityWaitingExpiryTest {
     }
 
     @Test
+    @DisplayName("a RESUMING continuation is not expired by the waiting sweep")
+    void resumingContinuationIsNotExpired() {
+        continuation("RESUMING", "QUESTION", "q1", LocalDateTime.now().minusMinutes(1));
+
+        assertThat(service.expireIfOverdue(11L)).isFalse();
+
+        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.WAITING);
+        assertThat(published).isEmpty();
+        verifyNoInteractions(occurrences);
+    }
+
+    @Test
     @DisplayName("a question already EXPIRED closes the wait even if the continuation deadline is future")
     void expiredQuestionStateExpires() {
-        continuation("WAITING", "QUESTION", "q1", false);
+        continuation("WAITING", "QUESTION", "q1", LocalDateTime.now().plusMinutes(10));
         jdbc.update("INSERT INTO ai_chat_question(id,state) VALUES('q1','EXPIRED')");
 
         assertThat(service.expireIfOverdue(11L)).isTrue();
@@ -207,7 +221,7 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("a live question with a future deadline stays waiting")
     void activeWaitingQuestionStaysWaiting() {
-        continuation("WAITING", "QUESTION", "q1", false);
+        continuation("WAITING", "QUESTION", "q1", LocalDateTime.now().plusMinutes(10));
         jdbc.update("INSERT INTO ai_chat_question(id,state) VALUES('q1','PENDING')");
 
         assertThat(service.expireIfOverdue(11L)).isFalse();
@@ -239,20 +253,14 @@ class HostSecurityWaitingExpiryTest {
         assertThat(published).hasSize(1);
     }
 
-    /** Deadlines are computed by the database; no JVM clock or time-zone conversion is involved. */
-    private void continuation(String state, String waitKind, String waitRef, boolean expired) {
-        String deadline = expired
-                ? "DATEADD('MINUTE', -1, CURRENT_TIMESTAMP)"
-                : "DATEADD('MINUTE', 30, CURRENT_TIMESTAMP)";
+    private void continuation(String state, String waitKind, String waitRef, LocalDateTime expiresAt) {
         jdbc.update("INSERT INTO ai_chat_continuation(id,session_id,state,wait_kind,wait_ref,expires_at) "
-                + "VALUES(?,?,?,?,?," + deadline + ")", "cont-1", "scan_5_7", state, waitKind, waitRef);
+                        + "VALUES(?,?,?,?,?,?)", "cont-1", "scan_5_7", state, waitKind, waitRef,
+                Timestamp.valueOf(expiresAt));
     }
 
-    private void confirmation(String status, boolean expired) {
-        String deadline = expired
-                ? "DATEADD('MINUTE', -1, CURRENT_TIMESTAMP)"
-                : "DATEADD('MINUTE', 5, CURRENT_TIMESTAMP)";
+    private void confirmation(String status, LocalDateTime expiresAt) {
         jdbc.update("INSERT INTO dispatch_confirmation(id,pending_task_id,status,expires_at) "
-                + "VALUES('c1','pending-1',?," + deadline + ")", status);
+                        + "VALUES('c1','pending-1',?,?)", status, Timestamp.valueOf(expiresAt));
     }
 }
