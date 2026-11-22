@@ -13,6 +13,8 @@ import {
   getSecurityFinding,
   getSecurityFindings,
   getSecurityOverview,
+  getSecurityScan,
+  getSecurityScans,
   getSecurityScriptAttempt,
   getSecurityScriptAttempts,
   getSecurityScriptVersions,
@@ -23,6 +25,8 @@ import {
   type SecurityObservation,
   type SecurityOverview,
   type SecurityScan,
+  type SecurityScanPage,
+  type SecurityScanSummary,
   type SecurityScriptAttempt,
   type SecurityScriptAttemptPage,
   type SecurityScriptExecution,
@@ -30,9 +34,9 @@ import {
   type SecurityScriptVersion,
   type SecurityStateEvent,
 } from '../../api/security';
+import { getChatSessions, getScheduledOccurrences, getScheduledTasks } from '../../api/ai';
 import { getHostList } from '../../api/host';
-import { getChatSessions } from '../../api/ai';
-import type { Agent, AiChatSession, ApiResponse } from '../../types';
+import type { Agent, AiChatSession, AiScheduledTask, ApiResponse } from '../../types';
 
 vi.mock('../../api/security', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/security')>();
@@ -44,6 +48,7 @@ vi.mock('../../api/security', async (importOriginal) => {
     disposeSecurityFinding: vi.fn(),
     createSecurityScan: vi.fn(),
     getSecurityScan: vi.fn(),
+    getSecurityScans: vi.fn(),
     finishSecurityScan: vi.fn(),
     createSecurityScriptVersion: vi.fn(),
     fetchSecurityScriptContent: vi.fn(),
@@ -55,7 +60,11 @@ vi.mock('../../api/security', async (importOriginal) => {
   };
 });
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
-vi.mock('../../api/ai', () => ({ getChatSessions: vi.fn() }));
+vi.mock('../../api/ai', () => ({
+  getChatSessions: vi.fn(),
+  getScheduledTasks: vi.fn(),
+  getScheduledOccurrences: vi.fn(),
+}));
 vi.mock('react-i18next', () => {
   const t = (key: string, options?: Record<string, unknown>) =>
     options === undefined ? key : `${key} ${JSON.stringify(options)}`;
@@ -229,6 +238,149 @@ const scan: SecurityScan = {
   version: 0,
 };
 
+const scanSummaryManual: SecurityScanSummary = {
+  id: 42,
+  scanType: 'MANUAL',
+  actorUserId: 1,
+  status: 'RUNNING',
+  coverage: 'NOT_STARTED',
+  createdAt: '2026-11-22T01:00:00',
+  startedAt: '2026-11-22T01:01:00',
+  finishedAt: null,
+  targetCount: 2,
+  findingCount: 1,
+};
+
+const scanSummaryScheduled: SecurityScanSummary = {
+  id: 41,
+  scanType: 'SCHEDULED',
+  actorUserId: 1,
+  status: 'PARTIAL',
+  coverage: 'NOT_STARTED',
+  createdAt: '2026-11-21T03:00:00',
+  startedAt: '2026-11-21T03:00:05',
+  finishedAt: '2026-11-21T03:04:00',
+  targetCount: 1,
+  findingCount: 3,
+};
+
+const scanPage: SecurityScanPage = {
+  items: [scanSummaryManual, scanSummaryScheduled],
+  page: 0,
+  size: 20,
+  total: 2,
+  totalPages: 1,
+};
+
+const scanDetail: SecurityScan = {
+  ...scan,
+  status: 'PARTIAL',
+  findingCount: 1,
+  observationCount: 4,
+  scheduledTaskId: 5,
+  occurrenceId: 'occ-security-1',
+  reportState: 'READY',
+  notificationState: 'SENT',
+  startedAt: '2026-11-22T01:01:00',
+  finishedAt: '2026-11-22T01:05:00',
+  targets: [
+    { agentId: 'h1', generation: 4, state: 'COMPLETED', lastTaskId: 'task-1', lastSeenAt: '2026-11-22T01:03:00' },
+    { agentId: 'h2', generation: 5, state: 'FAILED', lastTaskId: 'task-2', lastSeenAt: '2026-11-22T01:04:00' },
+  ],
+};
+
+const securityPolicyJson = JSON.stringify({
+  objective: 'Check SSH exposure',
+  scope: 'Linux hosts',
+  executionMode: 'BUILD',
+  notifyPolicy: {
+    minimumSeverity: 'MEDIUM',
+    channels: ['feishu'],
+    events: ['FINDING_NEW', 'REOPENED', 'NEEDS_REVIEW', 'SCAN_FAILED', 'SCAN_PARTIAL'],
+  },
+});
+
+const securitySchedule = {
+  executionUserId: 1,
+  id: 5,
+  name: 'Nightly security scan',
+  description: 'Security scan summary',
+  taskType: 'SECURITY_SCAN',
+  cronExpression: '0 0 3 * * ?',
+  timeZone: 'UTC',
+  targetType: 'agent',
+  targetIds: 'h1,h2',
+  scriptTemplate: null,
+  aiPrompt: null,
+  enabled: true,
+  lastRunAt: '2026-11-22T03:00:00',
+  nextRunAt: null,
+  createdBy: 1,
+  createdAt: '2026-11-20T00:00:00',
+  updatedAt: '2026-11-22T00:00:00',
+  notifyStrategy: null,
+  notifyChannels: null,
+  notifyAiPrompt: null,
+  securityPolicyJson,
+} as AiScheduledTask & { securityPolicyJson: string };
+
+const legacySchedule: AiScheduledTask = {
+  executionUserId: 1,
+  id: 6,
+  name: 'Legacy script plan',
+  description: 'SCRIPT plan',
+  taskType: 'inspect',
+  cronExpression: '0 0 2 * * ?',
+  timeZone: 'Asia/Shanghai',
+  targetType: 'agent',
+  targetIds: 'h1',
+  scriptTemplate: 'echo hello',
+  aiPrompt: null,
+  enabled: true,
+  lastRunAt: null,
+  nextRunAt: null,
+  createdBy: 1,
+  createdAt: '2026-11-20T00:00:00',
+  updatedAt: '2026-11-20T00:00:00',
+  notifyStrategy: 'none',
+  notifyChannels: null,
+  notifyAiPrompt: null,
+};
+
+const securityScheduleWaiting = {
+  ...securitySchedule,
+  id: 7,
+  name: 'Waiting security scan',
+  description: 'Waiting plan',
+};
+
+const securityOccurrence = {
+  id: 'occ-security-1',
+  scheduledTaskId: 5,
+  slotKey: 'security:5:1700000000:v1',
+  state: 'SKIPPED_OVERLAP',
+  reportId: null,
+  taskId: null,
+  error: null,
+  createdAt: '2026-11-22T03:00:00',
+  createdAtEpochMs: 1763770800000,
+  scheduledFor: '2026-11-22T03:00:00',
+  definitionVersion: 1,
+  scanId: 42,
+  runId: null,
+  skipReason: 'Another scan of this plan is PENDING/RUNNING/WAITING (scan 41)',
+};
+
+const securityWaitingOccurrence = {
+  ...securityOccurrence,
+  id: 'occ-security-2',
+  scheduledTaskId: 7,
+  state: 'WAITING',
+  scanId: null,
+  runId: 'run-waiting',
+  skipReason: null,
+};
+
 const verifyHash = 'a'.repeat(64);
 const remediateHash = 'b'.repeat(64);
 
@@ -314,6 +466,7 @@ function mountPage(props: {
   return render(
     <MemoryRouter>
       <SecurityPage {...props} />
+      <Location />
     </MemoryRouter>,
   );
 }
@@ -412,6 +565,16 @@ beforeEach(() => {
   );
   vi.mocked(createSecurityScan).mockResolvedValue(response(scan));
   vi.mocked(finishSecurityScan).mockResolvedValue(response({ ...scan, status: 'COMPLETED' }));
+  vi.mocked(getSecurityScans).mockResolvedValue(response(scanPage));
+  vi.mocked(getSecurityScan).mockResolvedValue(response(scanDetail));
+  vi.mocked(getScheduledTasks).mockResolvedValue(
+    response([securitySchedule, securityScheduleWaiting, legacySchedule]),
+  );
+  vi.mocked(getScheduledOccurrences).mockImplementation(async (id: number) =>
+    response(
+      id === 7 ? [securityWaitingOccurrence] : [securityOccurrence],
+    ) as never,
+  );
   vi.mocked(getHostList).mockResolvedValue(response([hostOne, hostTwo]));
   vi.mocked(getChatSessions).mockResolvedValue(response([session]));
 });
@@ -480,18 +643,128 @@ describe('security risk dashboard', () => {
     );
   });
 
-  it('shows truthful H-2/H-3 placeholders on the other tabs', async () => {
+  it('lists scans newest-first and filters by the real status enum', async () => {
     mountPage();
     await screen.findByText('Exposed SSH root login');
 
     fireEvent.click(screen.getByText('security.tabs.scans'));
-    expect(await screen.findByText('security.upcoming.scansTitle')).toBeTruthy();
-    expect(screen.getByText('security.upcoming.scansDesc')).toBeTruthy();
 
+    expect(await screen.findByText('#42')).toBeTruthy();
+    expect(screen.getByText('#41')).toBeTruthy();
+    expect(screen.getByText('security.scanStatus.RUNNING')).toBeTruthy();
+    expect(screen.getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    expect(screen.getByText('security.scanType.MANUAL')).toBeTruthy();
+    expect(screen.getByText('security.scanType.SCHEDULED')).toBeTruthy();
+    expect(getSecurityScans).toHaveBeenLastCalledWith({ status: undefined, page: 0, size: 20 });
+
+    fireEvent.mouseDown(
+      screen.getByRole('combobox', { name: 'security.scans.filterStatus' }),
+    );
+    fireEvent.click(
+      await screen.findByText('security.scanStatus.PARTIAL', {
+        selector: '.ant-select-item-option-content',
+      }),
+    );
+    await waitFor(() =>
+      expect(getSecurityScans).toHaveBeenLastCalledWith({
+        status: 'PARTIAL',
+        page: 0,
+        size: 20,
+      }),
+    );
+  });
+
+  it('opens a scan detail with targets, coverage and linked risks that jump to the risk list', async () => {
+    mountPage();
+    await screen.findByText('Exposed SSH root login');
+    fireEvent.click(screen.getByText('security.tabs.scans'));
+    fireEvent.click(await screen.findByText('#42'));
+
+    expect(await screen.findByTestId('security-scan-detail')).toBeTruthy();
+    await waitFor(() => expect(getSecurityScan).toHaveBeenCalledWith(42));
+    await waitFor(() =>
+      expect(getSecurityFindings).toHaveBeenCalledWith(
+        expect.objectContaining({ scanId: 42, page: 0 }),
+      ),
+    );
+
+    expect(screen.getByText('security.scanTargetState.COMPLETED')).toBeTruthy();
+    expect(screen.getByText('security.scanTargetState.FAILED')).toBeTruthy();
+    expect(screen.getByText(/security\.scans\.coverageState\.NOT_STARTED/)).toBeTruthy();
+    expect(screen.getByText('security.scans.relatedFindings')).toBeTruthy();
+    expect(screen.getByText('security.scans.openFindingsForScan')).toBeTruthy();
+
+    const related = await screen.findByTestId('security-scan-related-findings');
+    fireEvent.click(within(related).getByText('Exposed SSH root login'));
+
+    await waitFor(() => expect(getSecurityFinding).toHaveBeenCalledWith(1));
+    expect(screen.getByText(/security\.list\.scanFilter/)).toBeTruthy();
+  });
+
+  it('shows an honest empty state when the scan API returns no records', async () => {
+    vi.mocked(getSecurityScans).mockResolvedValue(
+      response<SecurityScanPage>({
+        items: [],
+        page: 0,
+        size: 20,
+        total: 0,
+        totalPages: 0,
+      }),
+    );
+
+    mountPage();
+    await screen.findByText('Exposed SSH root login');
+    fireEvent.click(screen.getByText('security.tabs.scans'));
+
+    expect(await screen.findByText('security.scans.empty')).toBeTruthy();
+    expect(screen.queryByText('#42')).toBeNull();
+  });
+
+  it('lists only SECURITY_SCAN schedules with the latest occurrence and reuses the task page', async () => {
+    mountPage();
+    await screen.findByText('Exposed SSH root login');
     fireEvent.click(screen.getByText('security.tabs.schedules'));
-    expect(await screen.findByText('security.upcoming.schedulesTitle')).toBeTruthy();
-    expect(screen.getByText('security.upcoming.schedulesDesc')).toBeTruthy();
-    expect(screen.queryByText('security.scan.submit')).toBeNull();
+
+    expect(await screen.findByText('Nightly security scan')).toBeTruthy();
+    expect(screen.getByText('Waiting security scan')).toBeTruthy();
+    expect(screen.queryByText('Legacy script plan')).toBeNull();
+    await waitFor(() => expect(getScheduledOccurrences).toHaveBeenCalledWith(5, 1));
+    await waitFor(() => expect(getScheduledOccurrences).toHaveBeenCalledWith(7, 1));
+    await waitFor(() => expect(getSecurityScan).toHaveBeenCalledWith(42));
+
+    expect(screen.getByText(/security\.occurrenceState\.SKIPPED_OVERLAP/)).toBeTruthy();
+    expect(screen.getByText(/security\.occurrenceState\.WAITING/)).toBeTruthy();
+    expect(screen.getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    expect(screen.getByText(/Another scan of this plan/)).toBeTruthy();
+
+    const row = screen.getByText('Nightly security scan').closest('tr');
+    expect(row).not.toBeNull();
+    fireEvent.click(
+      within(row as HTMLElement).getByRole('button', { name: /security\.schedules\.edit/ }),
+    );
+    expect(screen.getByTestId('location').textContent).toBe(
+      '/ai/scheduled?taskType=SECURITY_SCAN&edit=5',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /security\.schedules\.create/ }));
+    expect(screen.getByTestId('location').textContent).toBe(
+      '/ai/scheduled?taskType=SECURITY_SCAN&create=1',
+    );
+  });
+
+  it('shows the no-schedule state when only legacy SCRIPT plans exist', async () => {
+    vi.mocked(getScheduledTasks).mockResolvedValue(response([legacySchedule]));
+
+    mountPage();
+    await screen.findByText('Exposed SSH root login');
+    fireEvent.click(screen.getByText('security.tabs.schedules'));
+
+    const empty = await screen.findByTestId('security-schedules-empty');
+    expect(within(empty).getByText('security.schedules.empty')).toBeTruthy();
+    expect(getScheduledOccurrences).not.toHaveBeenCalled();
+    expect(
+      within(empty).getByRole('button', { name: /security\.schedules\.create/ }),
+    ).toBeTruthy();
   });
 
   it('orders observations newest-first and state events oldest-first, without fake script actions', async () => {

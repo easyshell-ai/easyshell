@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Card,
   Button,
@@ -16,6 +16,7 @@ import {
   message,
   theme,
   Segmented,
+  Alert,
 } from 'antd';
 import {
   PlusOutlined,
@@ -38,6 +39,7 @@ import {
   getTemplates,
   getAiConfig,
   getScheduledOccurrences,
+  getScheduledTask,
 } from '../../api/ai';
 import { getHostList } from '../../api/host';
 import { getClusterList } from '../../api/cluster';
@@ -47,6 +49,13 @@ import { getUserDirectory } from '../../api/system';
 import { getMe } from '../../api/auth';
 import type { UserDirectoryVO } from '../../types';
 import type { AiScheduledTask, AiScheduledTaskRequest, AiScheduleOccurrence, BuiltInTemplate, Agent, ClusterVO, TagVO, Script } from '../../types';
+import {
+  SECURITY_POLICY_EVENTS,
+  buildSecurityPolicyJson,
+  parseSecurityPolicy,
+  type SecurityPolicyEvent,
+  type SecurityPolicySeverity,
+} from '../security/securityPolicy';
 import { taskTypeMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
 import CodeMirror from '@uiw/react-codemirror';
@@ -58,6 +67,19 @@ import 'react-js-cron/dist/styles.css';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
+
+const SECURITY_TASK_TYPE = 'SECURITY_SCAN';
+const SECURITY_SEVERITIES: SecurityPolicySeverity[] = ['HIGH', 'MEDIUM', 'LOW'];
+const DEFAULT_SECURITY_EVENTS: SecurityPolicyEvent[] = [...SECURITY_POLICY_EVENTS];
+
+type ScheduledTaskWithPolicy = AiScheduledTask & {
+  securityPolicyJson?: string | null;
+  definitionVersion?: number | null;
+};
+
+type ScheduledTaskRequestWithPolicy = AiScheduledTaskRequest & {
+  securityPolicyJson?: string;
+};
 
 // --- CronBuilder Component (react-js-cron wrapper for Spring 6-field cron) ---
 
@@ -213,6 +235,13 @@ const AiScheduled: React.FC = () => {
   const [form] = Form.useForm();
   const [accounts, setAccounts] = useState<UserDirectoryVO[]>([]);
   const [currentAccountId, setCurrentAccountId] = useState<number>();
+  const [configuredChannels, setConfiguredChannels] = useState<{ key: string; label: string }[]>([]);
+  const [policyBase, setPolicyBase] = useState<Record<string, unknown>>({});
+  const [policyNotifyBase, setPolicyNotifyBase] = useState<Record<string, unknown>>({});
+  const [policyProblem, setPolicyProblem] = useState<
+    'missing' | 'invalid' | 'notificationMissing' | null
+  >(null);
+  const autoOpenRef = useRef(false);
   useEffect(() => {
     let active = true;
     getUserDirectory().then((res) => { if (active && res.code === 200) setAccounts(res.data || []); }).catch(() => {});
@@ -231,6 +260,8 @@ const AiScheduled: React.FC = () => {
 
   const targetType = Form.useWatch('targetType', form);
   const notifyStrategy = Form.useWatch('notifyStrategy', form);
+  const taskType = Form.useWatch('taskType', form);
+  const isSecurityScan = taskType === SECURITY_TASK_TYPE;
   const [enabledChannels, setEnabledChannels] = useState<{ key: string; label: string }[]>([]);
 
   const CHANNEL_LABELS: Record<string, string> = useMemo(() => ({
@@ -310,12 +341,14 @@ const AiScheduled: React.FC = () => {
           const channels = Object.entries(res.data.channels || {})
             .filter(([, ch]) => ch.enabled)
             .map(([key]) => ({ key, label: CHANNEL_LABELS[key] || key }));
-          // Also include all known channels so user can select any
+          // The legacy SCRIPT form keeps its historical option list unchanged. The typed
+          // SECURITY_SCAN form only offers channels that are actually enabled.
           const allChannels = Object.keys(CHANNEL_LABELS).map((key) => ({
             key,
             label: CHANNEL_LABELS[key],
           }));
           setEnabledChannels(allChannels.length > 0 ? allChannels : channels);
+          setConfiguredChannels(channels);
         }
       })
       .catch(() => {});
@@ -332,15 +365,48 @@ const AiScheduled: React.FC = () => {
       .finally(() => setOccurrencesLoading(false));
   };
 
-  const handleCreate = () => {
+  const handleCreate = (initialTaskType = 'inspect') => {
     setEditingTask(null);
+    setPolicyBase({});
+    setPolicyNotifyBase({});
+    setPolicyProblem(null);
     form.resetFields();
-    form.setFieldsValue({ executionUserId: currentAccountId, taskType: 'inspect', targetType: 'agent', enabled: true, cronExpression: '0 0 2 * * ?', timeZone: 'Asia/Shanghai', notifyStrategy: 'none' });
+    form.setFieldsValue({
+      executionUserId: currentAccountId,
+      taskType: initialTaskType,
+      targetType: 'agent',
+      enabled: true,
+      cronExpression: '0 0 2 * * ?',
+      timeZone: 'Asia/Shanghai',
+      notifyStrategy: 'none',
+      securityMinimumSeverity: 'MEDIUM',
+      securityChannels: [],
+      securityEvents: DEFAULT_SECURITY_EVENTS,
+    });
     setModalVisible(true);
   };
 
   const handleEdit = (task: AiScheduledTask) => {
     setEditingTask(task);
+    const securityTask = task as ScheduledTaskWithPolicy;
+    const parsed = parseSecurityPolicy(
+      securityTask.taskType === SECURITY_TASK_TYPE ? securityTask.securityPolicyJson : null,
+    );
+    setPolicyBase(parsed.base);
+    setPolicyNotifyBase(parsed.notifyBase);
+    setPolicyProblem(
+      securityTask.taskType === SECURITY_TASK_TYPE
+        ? parsed.invalid
+          ? 'invalid'
+          : parsed.missing
+            ? 'missing'
+            : parsed.values.minimumSeverity == null ||
+                parsed.values.channels == null ||
+                parsed.values.events == null
+              ? 'notificationMissing'
+              : null
+        : null,
+    );
     form.setFieldsValue({
       executionUserId: task.executionUserId ?? task.createdBy,
       name: task.name,
@@ -356,6 +422,13 @@ const AiScheduled: React.FC = () => {
       notifyStrategy: task.notifyStrategy || 'none',
       notifyChannels: task.notifyChannels ? task.notifyChannels.split(',').map(s => s.trim()).filter(Boolean) : [],
       notifyAiPrompt: task.notifyAiPrompt || '',
+      securityObjective: parsed.values.objective,
+      securityScope: parsed.values.scope,
+      securityMinimumSeverity: parsed.values.minimumSeverity ?? 'MEDIUM',
+      securityChannels: parsed.values.channels ?? [],
+      securityEvents: parsed.values.events?.length
+        ? parsed.values.events
+        : DEFAULT_SECURITY_EVENTS,
     });
     setModalVisible(true);
   };
@@ -367,8 +440,14 @@ const AiScheduled: React.FC = () => {
         message.warning(t('scheduled.executionAccountRequired'));
         return;
       }
+      const isSecurity = values.taskType === SECURITY_TASK_TYPE;
+      const objective = (values.securityObjective ?? '').trim();
+      if (isSecurity && !objective) {
+        message.warning(t('security.policy.objectiveRequired'));
+        return;
+      }
       setSubmitting(true);
-      const data: AiScheduledTaskRequest = {
+      const data: ScheduledTaskRequestWithPolicy = {
         executionUserId: values.executionUserId,
         name: values.name,
         description: values.description,
@@ -377,13 +456,25 @@ const AiScheduled: React.FC = () => {
         timeZone: values.timeZone,
         targetType: values.targetType,
         targetIds: Array.isArray(values.targetIds) ? values.targetIds.join(',') : (values.targetIds || ''),
-        scriptTemplate: values.scriptTemplate,
-        aiPrompt: values.aiPrompt,
         enabled: values.enabled,
-        notifyStrategy: values.notifyStrategy,
-        notifyChannels: Array.isArray(values.notifyChannels) ? values.notifyChannels.join(',') : (values.notifyChannels || ''),
-        notifyAiPrompt: values.notifyAiPrompt || '',
       };
+      if (isSecurity) {
+        data.securityPolicyJson = buildSecurityPolicyJson({
+          objective,
+          scope: values.securityScope,
+          minimumSeverity: values.securityMinimumSeverity,
+          channels: Array.isArray(values.securityChannels) ? values.securityChannels : [],
+          events: Array.isArray(values.securityEvents) ? values.securityEvents : [],
+          base: policyBase,
+          notifyBase: policyNotifyBase,
+        });
+      } else {
+        data.scriptTemplate = values.scriptTemplate;
+        data.aiPrompt = values.aiPrompt;
+        data.notifyStrategy = values.notifyStrategy;
+        data.notifyChannels = Array.isArray(values.notifyChannels) ? values.notifyChannels.join(',') : (values.notifyChannels || '');
+        data.notifyAiPrompt = values.notifyAiPrompt || '';
+      }
 
       let res;
       if (editingTask) {
@@ -458,8 +549,25 @@ const AiScheduled: React.FC = () => {
     }
   };
 
-  const handleTaskTypeChange = (taskType: string) => {
-    const tpl = templates.find((t) => t.type === taskType);
+  const handleTaskTypeChange = (nextTaskType: string) => {
+    if (nextTaskType === SECURITY_TASK_TYPE) {
+      setPolicyProblem(null);
+      form.setFieldsValue({
+        scriptTemplate: '',
+        aiPrompt: '',
+        securityMinimumSeverity: form.getFieldValue('securityMinimumSeverity') ?? 'MEDIUM',
+        securityChannels: form.getFieldValue('securityChannels') ?? [],
+        securityEvents: form.getFieldValue('securityEvents')?.length
+          ? form.getFieldValue('securityEvents')
+          : DEFAULT_SECURITY_EVENTS,
+      });
+      return;
+    }
+
+    setPolicyBase({});
+    setPolicyNotifyBase({});
+    setPolicyProblem(null);
+    const tpl = templates.find((t) => t.type === nextTaskType);
     if (tpl) {
       form.setFieldsValue({
         scriptTemplate: tpl.script,
@@ -470,6 +578,36 @@ const AiScheduled: React.FC = () => {
       form.setFieldsValue({ scriptTemplate: '', aiPrompt: '' });
     }
   };
+
+  // The security page links here with the existing task page query, so "new" and "edit"
+  // both stay in this single plan-management surface instead of creating a second one.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('taskType') !== SECURITY_TASK_TYPE) return;
+    const rawId = params.get('edit');
+    if (!rawId) return;
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0) return;
+    if (autoOpenRef.current) return;
+    autoOpenRef.current = true;
+    getScheduledTask(id)
+      .then((res) => {
+        if (res.code === 200 && res.data) handleEdit(res.data as ScheduledTaskWithPolicy);
+        else message.error(res.message || t('scheduled.fetchError'));
+      })
+      .catch(() => message.error(t('scheduled.fetchError')));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (currentAccountId == null) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('taskType') !== SECURITY_TASK_TYPE || params.get('create') !== '1') return;
+    if (autoOpenRef.current) return;
+    autoOpenRef.current = true;
+    handleCreate(SECURITY_TASK_TYPE);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentAccountId]);
 
   const columns = [
     { title: t('scheduled.executionAccount'), dataIndex: 'executionUserId', key: 'executionUserId', render: (id: number | undefined, record: AiScheduledTask) => accounts.find((account) => account.id === (id ?? record.createdBy))?.username || `#${id ?? record.createdBy}` },
@@ -486,7 +624,9 @@ const AiScheduled: React.FC = () => {
       key: 'taskType',
       width: 120,
       render: (type: string) => {
-        const info = taskTypeMap[type] || { color: 'default', label: type };
+        const info = type === SECURITY_TASK_TYPE
+          ? { color: 'magenta', label: 'scheduled.taskType.securityScan' }
+          : taskTypeMap[type] || { color: 'default', label: type };
         return <Tag color={info.color}>{t(info.label)}</Tag>;
       },
     },
@@ -587,7 +727,7 @@ const AiScheduled: React.FC = () => {
           <Button icon={<ReloadOutlined />} onClick={fetchTasks}>
             {t('common.refresh')}
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => handleCreate()}>
             {t('scheduled.createTask')}
           </Button>
         </Space>
@@ -616,10 +756,10 @@ const AiScheduled: React.FC = () => {
       >
         <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
           <Form.Item name="executionUserId" label={t('scheduled.executionAccount')} extra={t('scheduled.executionAccountHint')} rules={[{ required: true, message: t('scheduled.executionAccountRequired') }]}>
-            <Select options={accounts.map((account) => ({ value: account.id, label: account.username }))} />
+            <Select aria-label={t('scheduled.executionAccount')} options={accounts.map((account) => ({ value: account.id, label: account.username }))} />
           </Form.Item>
           <Form.Item name="name" label={t('scheduled.field.name')} rules={[{ required: true, message: t('scheduled.field.nameRequired') }]}>
-            <Input placeholder={t('scheduled.field.namePlaceholder')} />
+            <Input aria-label={t('scheduled.field.name')} placeholder={t('scheduled.field.namePlaceholder')} />
           </Form.Item>
 
           <Form.Item name="description" label={t('scheduled.field.description')}>
@@ -627,13 +767,14 @@ const AiScheduled: React.FC = () => {
           </Form.Item>
 
           <Form.Item name="taskType" label={t('scheduled.field.taskType')} rules={[{ required: true, message: t('scheduled.field.taskTypeRequired') }]}>
-            <Select onChange={handleTaskTypeChange}>
+            <Select aria-label={t('scheduled.field.taskType')} onChange={handleTaskTypeChange}>
               <Select.Option value="inspect">{t('scheduled.taskType.inspect')}</Select.Option>
               <Select.Option value="detect">{t('scheduled.taskType.detect')}</Select.Option>
               <Select.Option value="security">{t('scheduled.taskType.security')}</Select.Option>
               <Select.Option value="disk">{t('scheduled.taskType.disk')}</Select.Option>
               <Select.Option value="docker_health">{t('scheduled.taskType.docker_health')}</Select.Option>
               <Select.Option value="custom">{t('scheduled.taskType.custom')}</Select.Option>
+              <Select.Option value={SECURITY_TASK_TYPE}>{t('scheduled.taskType.securityScan')}</Select.Option>
             </Select>
           </Form.Item>
 
@@ -663,6 +804,7 @@ const AiScheduled: React.FC = () => {
 
             <Form.Item name="targetIds" label={t('scheduled.field.targetIds')} rules={[{ required: true, message: t('scheduled.field.targetIdsRequired') }]} style={{ flex: 2 }}>
               <Select
+                aria-label={t('scheduled.field.targetIds')}
                 mode="multiple"
                 placeholder={t('scheduled.field.targetIdsPlaceholder')}
                 loading={loadingTargets}
@@ -675,8 +817,9 @@ const AiScheduled: React.FC = () => {
             </Form.Item>
           </div>
 
-          <Form.Item label={t('scheduled.field.scriptTemplate')}>
+          <Form.Item label={t('scheduled.field.scriptTemplate')} hidden={isSecurityScan}>
             <Select
+              aria-label={t('scheduled.field.scriptTemplate')}
               placeholder={t('scheduled.field.scriptFromLibraryPlaceholder')}
               allowClear
               showSearch
@@ -722,37 +865,172 @@ const AiScheduled: React.FC = () => {
             </div>
           </Form.Item>
 
-          <Form.Item name="aiPrompt" label={t('scheduled.field.aiPrompt')}>
-            <TextArea rows={3} placeholder={t('scheduled.field.aiPromptPlaceholder')} />
+          <Form.Item name="aiPrompt" label={t('scheduled.field.aiPrompt')} hidden={isSecurityScan}>
+            <TextArea
+              aria-label={t('scheduled.field.aiPrompt')}
+              rows={3}
+              placeholder={t('scheduled.field.aiPromptPlaceholder')}
+            />
           </Form.Item>
 
           <Form.Item name="enabled" label={t('scheduled.field.enabled')} valuePropName="checked">
             <Switch />
           </Form.Item>
 
-          <Form.Item name="notifyStrategy" label={t('scheduled.field.notifyStrategy')}>
-            <Select placeholder={t('scheduled.field.notifyStrategyPlaceholder')}>
-              <Select.Option value="none">{t('scheduled.field.notifyStrategyNone')}</Select.Option>
-              <Select.Option value="always">{t('scheduled.field.notifyStrategyAlways')}</Select.Option>
-              <Select.Option value="on_alert">{t('scheduled.field.notifyStrategyOnAlert')}</Select.Option>
-              <Select.Option value="on_failure">{t('scheduled.field.notifyStrategyOnFailure')}</Select.Option>
-              <Select.Option value="ai_decide">{t('scheduled.field.notifyStrategyAiDecide')}</Select.Option>
-            </Select>
-          </Form.Item>
+          {isSecurityScan ? (
+            <Card
+              size="small"
+              title={t('security.policy.title')}
+              data-testid="security-policy-section"
+              style={{ marginBottom: 16 }}
+            >
+              {policyProblem === 'missing' && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title={t('security.policy.missing')}
+                  style={{ marginBottom: 16 }}
+                />
+              )}
+              {policyProblem === 'invalid' && (
+                <Alert
+                  type="error"
+                  showIcon
+                  title={t('security.policy.invalid')}
+                  style={{ marginBottom: 16 }}
+                />
+              )}
+              {policyProblem === 'notificationMissing' && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title={t('security.policy.notificationMissing')}
+                  style={{ marginBottom: 16 }}
+                />
+              )}
 
-          {notifyStrategy === 'ai_decide' && (
-            <Form.Item name="notifyAiPrompt" label={t('scheduled.field.notifyAiPrompt')}>
-              <TextArea rows={3} placeholder={t('scheduled.field.notifyAiPromptPlaceholder')} />
-            </Form.Item>
+              <Form.Item
+                name="securityObjective"
+                label={t('security.policy.objective')}
+                rules={[
+                  { required: true, message: t('security.policy.objectiveRequired') },
+                  { max: 2000, message: t('security.policy.tooLong') },
+                ]}
+              >
+                <TextArea
+                  rows={3}
+                  aria-label={t('security.policy.objective')}
+                  placeholder={t('security.policy.objectivePlaceholder')}
+                />
+              </Form.Item>
+
+              <Form.Item
+                name="securityScope"
+                label={t('security.policy.scope')}
+                rules={[{ max: 2000, message: t('security.policy.tooLong') }]}
+              >
+                <TextArea
+                  rows={2}
+                  aria-label={t('security.policy.scope')}
+                  placeholder={t('security.policy.scopePlaceholder')}
+                />
+              </Form.Item>
+
+              <div style={{ display: 'flex', gap: 16 }}>
+                <Form.Item
+                  name="securityMinimumSeverity"
+                  label={t('security.policy.minimumSeverity')}
+                  rules={[{ required: true, message: t('security.policy.minimumSeverityRequired') }]}
+                  style={{ flex: 1 }}
+                >
+                  <Select
+                    aria-label={t('security.policy.minimumSeverity')}
+                    options={SECURITY_SEVERITIES.map((severity) => ({
+                      value: severity,
+                      label: t(`security.severity.${severity}`),
+                    }))}
+                  />
+                </Form.Item>
+
+                <Form.Item
+                  name="securityEvents"
+                  label={t('security.policy.events')}
+                  style={{ flex: 2 }}
+                >
+                  <Select
+                    mode="multiple"
+                    aria-label={t('security.policy.events')}
+                    placeholder={t('security.policy.eventsPlaceholder')}
+                    options={SECURITY_POLICY_EVENTS.map((event) => ({
+                      value: event,
+                      label: t(`security.policy.event.${event}`),
+                    }))}
+                  />
+                </Form.Item>
+              </div>
+
+              <Form.Item
+                name="securityChannels"
+                label={t('security.policy.channels')}
+                extra={configuredChannels.length === 0 ? t('security.policy.dashboardOnlyHint') : undefined}
+              >
+                <Select
+                  mode="multiple"
+                  aria-label={t('security.policy.channels')}
+                  placeholder={
+                    configuredChannels.length === 0
+                      ? t('security.policy.noChannels')
+                      : t('security.policy.channelsPlaceholder')
+                  }
+                  notFoundContent={t('security.policy.noChannels')}
+                  options={configuredChannels.map((channel) => ({
+                    value: channel.key,
+                    label: channel.label,
+                  }))}
+                />
+              </Form.Item>
+
+              {configuredChannels.length === 0 && (
+                <Alert
+                  type="info"
+                  showIcon
+                  title={t('security.policy.noChannels')}
+                  description={t('security.policy.noChannelsHint')}
+                  style={{ marginBottom: 16 }}
+                />
+              )}
+
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {t('security.policy.hint')}
+              </Typography.Text>
+            </Card>
+          ) : (
+            <>
+              <Form.Item name="notifyStrategy" label={t('scheduled.field.notifyStrategy')}>
+                <Select placeholder={t('scheduled.field.notifyStrategyPlaceholder')}>
+                  <Select.Option value="none">{t('scheduled.field.notifyStrategyNone')}</Select.Option>
+                  <Select.Option value="always">{t('scheduled.field.notifyStrategyAlways')}</Select.Option>
+                  <Select.Option value="on_alert">{t('scheduled.field.notifyStrategyOnAlert')}</Select.Option>
+                  <Select.Option value="on_failure">{t('scheduled.field.notifyStrategyOnFailure')}</Select.Option>
+                  <Select.Option value="ai_decide">{t('scheduled.field.notifyStrategyAiDecide')}</Select.Option>
+                </Select>
+              </Form.Item>
+
+              {notifyStrategy === 'ai_decide' && (
+                <Form.Item name="notifyAiPrompt" label={t('scheduled.field.notifyAiPrompt')}>
+                  <TextArea rows={3} placeholder={t('scheduled.field.notifyAiPromptPlaceholder')} />
+                </Form.Item>
+              )}
+
+              <Form.Item name="notifyChannels" label={t('scheduled.field.notifyChannels')}>
+                <Select mode="multiple" placeholder={t('scheduled.field.notifyChannelsPlaceholder')}>
+                  {enabledChannels.map((ch) => (
+                    <Select.Option key={ch.key} value={ch.key}>{ch.label}</Select.Option>
+                  ))}
+                </Select>
+              </Form.Item>
+            </>
           )}
-
-          <Form.Item name="notifyChannels" label={t('scheduled.field.notifyChannels')}>
-            <Select mode="multiple" placeholder={t('scheduled.field.notifyChannelsPlaceholder')}>
-              {enabledChannels.map((ch) => (
-                <Select.Option key={ch.key} value={ch.key}>{ch.label}</Select.Option>
-              ))}
-            </Select>
-          </Form.Item>
         </Form>
       </Modal>
 

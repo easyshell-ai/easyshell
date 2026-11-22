@@ -28,6 +28,8 @@ import type { Agent, AiChatSession } from '../../types';
 import FindingList from './FindingList';
 import FindingDetail from './FindingDetail';
 import ScanLaunchDialog from './ScanLaunchDialog';
+import SecurityScanHistory from './SecurityScanHistory';
+import SecuritySchedules from './SecuritySchedules';
 
 type SecurityTab = 'findings' | 'scans' | 'schedules';
 
@@ -56,15 +58,6 @@ export interface SecurityPageProps {
   defaultAiSessionId?: string | null;
 }
 
-function UpcomingPanel({ titleKey, descriptionKey }: { titleKey: string; descriptionKey: string }) {
-  const { t } = useTranslation();
-  return (
-    <Card>
-      <Alert type="info" showIcon title={t(titleKey)} description={t(descriptionKey)} />
-    </Card>
-  );
-}
-
 export default function SecurityPage({
   onAddToChat,
   onOpenChat,
@@ -88,8 +81,11 @@ export default function SecurityPage({
   const [disposition, setDisposition] = useState<SecurityDisposition | undefined>();
   const [host, setHost] = useState('');
   const [keyword, setKeyword] = useState('');
+  const [scanFilterId, setScanFilterId] = useState<number | null>(null);
   const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
   const [scanOpen, setScanOpen] = useState(false);
+  const [requestedScanId, setRequestedScanId] = useState<number | null>(null);
+  const [scanRefreshToken, setScanRefreshToken] = useState(0);
   const overviewRequestRef = useRef(0);
   const findingsRequestRef = useRef(0);
 
@@ -120,6 +116,7 @@ export default function SecurityPage({
       status: disposition,
       host: host.trim() || undefined,
       keyword: keyword.trim() || undefined,
+      scanId: scanFilterId ?? undefined,
       page,
       size: pageSize,
     })
@@ -138,7 +135,7 @@ export default function SecurityPage({
       .finally(() => {
         if (request === findingsRequestRef.current) setFindingsLoading(false);
       });
-  }, [severity, disposition, host, keyword, page, pageSize]);
+  }, [severity, disposition, host, keyword, scanFilterId, page, pageSize]);
 
   useEffect(() => {
     const requestRef = overviewRequestRef;
@@ -163,6 +160,37 @@ export default function SecurityPage({
 
   const handleLaunched = () => {
     loadOverview();
+    setScanRefreshToken((value) => value + 1);
+  };
+
+  const openFindingFromScan = useCallback((findingId: number, scanId: number) => {
+    setScanFilterId(scanId);
+    setPage(0);
+    setActiveTab('findings');
+    setSelectedFindingId(findingId);
+  }, []);
+
+  const openFindingsForScan = useCallback((scanId: number) => {
+    setScanFilterId(scanId);
+    setPage(0);
+    setActiveTab('findings');
+  }, []);
+
+  const openScanFromSchedule = useCallback((scanId: number) => {
+    setRequestedScanId(scanId);
+    setActiveTab('scans');
+  }, []);
+
+  const clearRequestedScan = useCallback(() => setRequestedScanId(null), []);
+
+  const handleTabChange = (key: string) => {
+    setActiveTab(key as SecurityTab);
+    if (key === 'findings') {
+      // A direct tab click shows the normal risk list; programmatic jumps set the
+      // filter before switching tabs and never go through this handler.
+      setScanFilterId(null);
+      setPage(0);
+    }
   };
 
   const resetFilters = () => {
@@ -170,6 +198,7 @@ export default function SecurityPage({
     setDisposition(undefined);
     setHost('');
     setKeyword('');
+    setScanFilterId(null);
     setPage(0);
   };
 
@@ -242,6 +271,25 @@ export default function SecurityPage({
           </Col>
         ))}
       </Row>
+
+      {scanFilterId != null && (
+        <Alert
+          type="info"
+          showIcon
+          title={t('security.list.scanFilter', { id: scanFilterId })}
+          action={
+            <Button
+              size="small"
+              onClick={() => {
+                setScanFilterId(null);
+                setPage(0);
+              }}
+            >
+              {t('security.list.clearScanFilter')}
+            </Button>
+          }
+        />
+      )}
 
       <Card size="small" styles={{ body: { padding: 12 } }}>
         <Space wrap>
@@ -345,28 +393,26 @@ export default function SecurityPage({
     >
       <Tabs
         activeKey={activeTab}
-        onChange={(key) => setActiveTab(key as SecurityTab)}
+        onChange={handleTabChange}
         items={[
           { key: 'findings', label: t('security.tabs.findings'), children: findingsTab },
           {
             key: 'scans',
             label: t('security.tabs.scans'),
             children: (
-              <UpcomingPanel
-                titleKey="security.upcoming.scansTitle"
-                descriptionKey="security.upcoming.scansDesc"
+              <SecurityScanHistory
+                onOpenFinding={openFindingFromScan}
+                onOpenFindingsForScan={openFindingsForScan}
+                requestedScanId={requestedScanId}
+                onRequestedScanHandled={clearRequestedScan}
+                refreshToken={scanRefreshToken}
               />
             ),
           },
           {
             key: 'schedules',
             label: t('security.tabs.schedules'),
-            children: (
-              <UpcomingPanel
-                titleKey="security.upcoming.schedulesTitle"
-                descriptionKey="security.upcoming.schedulesDesc"
-              />
-            ),
+            children: <SecuritySchedules onOpenScan={openScanFromSchedule} />,
           },
         ]}
       />

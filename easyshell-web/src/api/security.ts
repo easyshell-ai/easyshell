@@ -276,7 +276,7 @@ export interface SecurityScan {
   findingCount: number;
   observationCount: number;
   scheduledTaskId: number | null;
-  occurrenceId: number | null;
+  occurrenceId: string | null;
   reportState: string | null;
   notificationState: string | null;
   createdAt: string | null;
@@ -290,6 +290,34 @@ export interface SecurityScanCreateRequest {
   objective: string;
   scope?: string;
   targetAgentIds: string[];
+}
+
+/** Bounded scan-list projection; request/definition snapshots stay detail-only. */
+export interface SecurityScanSummary {
+  id: number;
+  scanType: SecurityScanType;
+  actorUserId: number | null;
+  status: SecurityScanStatus;
+  coverage: string | null;
+  createdAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  targetCount: number;
+  findingCount: number;
+}
+
+export interface SecurityScanPage {
+  items: SecurityScanSummary[];
+  page: number;
+  size: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface SecurityScanQuery {
+  status?: SecurityScanStatus;
+  page?: number;
+  size?: number;
 }
 
 export interface SecurityDispositionRequest {
@@ -347,6 +375,13 @@ export function createSecurityScan(
 
 export function getSecurityScan(id: number): Promise<ApiResponse<SecurityScan>> {
   return request.get(`/v1/security/scans/${id}`);
+}
+
+/** Paged scan history; the server sorts newest first and validates the status filter. */
+export function getSecurityScans(
+  params: SecurityScanQuery = {},
+): Promise<ApiResponse<SecurityScanPage>> {
+  return request.get('/v1/security/scans', { params });
 }
 
 /** Explicit investigation end; only the admitted scan actor may call it. */
