@@ -8,10 +8,11 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Typed notification policy from {@code ai_scheduled_task.security_policy_json.notifications}:
- * {@code {"minSeverity":"HIGH|MEDIUM|LOW","channels":["telegram","inapp"],"events":[...]}}.
- * Severity is a threshold, never a model-supplied free text. Missing event list means all five
- * routable events; an empty channel list means no notification at all.
+ * Typed notification policy from {@code ai_scheduled_task.security_policy_json.notifications}
+ * (or {@code notifyPolicy}): {@code {"minSeverity":"HIGH|MEDIUM|LOW","channels":[...],"events":[...]}}.
+ * {@code minimumSeverity} is accepted as the UI/legacy alias. Severity is a threshold, never a
+ * model-supplied free text. Missing event list means all five routable events; an empty channel
+ * list means no notification at all.
  */
 public record HostSecurityNotificationPolicy(HostSecuritySeverity minSeverity,
                                              Set<String> channels,
@@ -41,11 +42,14 @@ public record HostSecurityNotificationPolicy(HostSecuritySeverity minSeverity,
 
         // H-3A examples used {"HIGH":["inapp"]}; keep that shape usable while the typed form
         // {"minSeverity":...,"channels":[...],"events":[...]} is the canonical contract.
-        if (!node.has("minSeverity") && !node.has("channels") && !node.has("events")) {
+        if (!node.has("minSeverity") && !node.has("minimumSeverity")
+                && !node.has("channels") && !node.has("events")) {
             return parseSeverityMap(node);
         }
 
-        HostSecuritySeverity min = parseSeverity(node.get("minSeverity"), HostSecuritySeverity.HIGH);
+        JsonNode severityNode = node.has("minSeverity")
+                ? node.get("minSeverity") : node.get("minimumSeverity");
+        HostSecuritySeverity min = parseSeverity(severityNode, HostSecuritySeverity.HIGH);
         Set<String> channels = parseChannels(node.get("channels"));
         Set<String> events = parseEvents(node.get("events"));
         return new HostSecurityNotificationPolicy(min, channels, events);
@@ -94,6 +98,9 @@ public record HostSecurityNotificationPolicy(HostSecuritySeverity minSeverity,
             for (JsonNode value : node) {
                 if (value == null || !value.isTextual()) continue;
                 String event = value.asText().trim().toUpperCase(Locale.ROOT);
+                // The security UI historically offered "REOPENED"; the wire event is
+                // FINDING_REOPENED. Accept both so an existing saved policy keeps working.
+                if ("REOPENED".equals(event)) event = HostSecurityNotificationEvent.FINDING_REOPENED;
                 if (HostSecurityNotificationEvent.POLICY_EVENTS.contains(event)) events.add(event);
             }
         }
