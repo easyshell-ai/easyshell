@@ -188,8 +188,10 @@ class LiteIdentityMySqlTest {
                 tx.executeWithoutResult(status -> context.getBean(SetupStateRepository.class).initializeMissingGenerations());
                 List<Integer> disables = race(() -> disable(users, first, second), () -> disable(users, second, first));
                 assertEquals(1, Collections.frequency(disables, 200));
-                assertEquals(1, disables.stream().filter(code -> code == 400 || code == 401).count(),
-                        "Loser must observe the enabled-account invariant or its own disabled identity");
+                // LiteUserAccess reports a disabled account as 403; only the last-enabled-account
+                // invariant is a 400. Both mean the losing request was correctly refused.
+                assertEquals(1, disables.stream().filter(code -> code == 400 || code == 403).count(),
+                        "Loser must observe its own disabled identity (403) or the last-enabled-account invariant (400)");
                 assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM sys_user WHERE status=1", Integer.class));
                 assertEquals(1L, jdbc.queryForObject("SELECT SUM(generation) FROM user_refresh_generation", Long.class));
 
