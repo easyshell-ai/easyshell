@@ -274,20 +274,42 @@ class HostSecurityFindingServiceTest {
     }
 
     @Test
-    @DisplayName("LOW + INFORMATION without scripts or links is a valid finding")
-    void lowInformationNeedsNoVerificationOrRemediation() {
-        HostSecurityFindingCommand low = new HostSecurityFindingCommand(7L, 11L, "host-1",
-                "Listening port reminder", "No script is available", HostSecuritySeverity.LOW,
-                HostSecurityFindingType.INFORMATION, HostSecurityConfidence.CONFIRMED,
-                "network", "port 8080", null, null, null, null,
-                "task-1", null, "ss showed the listener", null, null, HostSecurityObservationSource.AI);
-        var result = service.createOrUpdate(low);
+    @DisplayName("LOW + INFORMATION without task, scripts or links is a valid finding")
+    void lowInformationNeedsNoEvidenceTaskOrScripts() {
+        var result = service.createOrUpdate(informationalCommand());
 
+        assertThat(result.created()).isTrue();
         assertThat(result.finding().getSeverity()).isEqualTo(HostSecuritySeverity.LOW);
         assertThat(result.finding().getType()).isEqualTo(HostSecurityFindingType.INFORMATION);
         assertThat(result.finding().getVerificationJson()).isNull();
         assertThat(result.finding().getRemediationJson()).isNull();
         assertThat(result.finding().getReferencesJson()).isNull();
+        ArgumentCaptor<HostSecurityObservation> observation = ArgumentCaptor.forClass(HostSecurityObservation.class);
+        verify(observations).save(observation.capture());
+        assertThat(observation.getValue().getTaskId()).isNull();
+        assertThat(observation.getValue().getJobId()).isNull();
+        assertThat(observation.getValue().getResultCode()).isNull();
+        assertThat(observation.getValue().getSource()).isEqualTo(HostSecurityObservationSource.AI);
+        verifyNoInteractions(taskSnapshots, jobs);
+        assertThat(target.getLastTaskId()).isNull();
+        assertThat(target.getLastSeenAt()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("no-task informational finding can be observed again without creating a duplicate")
+    void noTaskFindingCanBeObservedAgain() {
+        var first = service.createOrUpdate(informationalCommand());
+        when(findings.findByAgentIdAndGenerationAndFingerprint(anyString(), anyLong(), anyString()))
+                .thenReturn(Optional.of(first.finding()));
+
+        var second = service.createOrUpdate(informationalCommand());
+
+        assertThat(second.created()).isFalse();
+        assertThat(second.finding().getId()).isEqualTo(first.finding().getId());
+        verify(observations, times(2)).save(any(HostSecurityObservation.class));
+        verify(stateEvents, times(1)).save(any(HostSecurityStateEvent.class));
+        verifyNoInteractions(taskSnapshots, jobs);
+        assertThat(target.getLastTaskId()).isNull();
     }
 
     @Test
@@ -299,6 +321,14 @@ class HostSecurityFindingServiceTest {
                     .noneMatch(name -> name.startsWith("delete") || name.startsWith("remove")
                             || name.equals("saveAll") || name.equals("deleteAll"));
         }
+    }
+
+    private HostSecurityFindingCommand informationalCommand() {
+        return new HostSecurityFindingCommand(7L, 11L, "host-1",
+                "Listening port reminder", "No script is available", HostSecuritySeverity.LOW,
+                HostSecurityFindingType.INFORMATION, HostSecurityConfidence.CONFIRMED,
+                "network", "port 8080", null, null, null, null,
+                null, null, "ss showed the listener", null, null, HostSecurityObservationSource.AI);
     }
 
     private HostSecurityFindingCommand command() {

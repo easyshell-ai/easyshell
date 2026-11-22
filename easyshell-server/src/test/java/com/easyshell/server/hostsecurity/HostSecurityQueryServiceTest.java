@@ -1,0 +1,110 @@
+package com.easyshell.server.hostsecurity;
+
+import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
+import com.easyshell.server.hostsecurity.entity.HostSecurityObservation;
+import com.easyshell.server.hostsecurity.model.HostSecurityConfidence;
+import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
+import com.easyshell.server.hostsecurity.model.HostSecurityFindingType;
+import com.easyshell.server.hostsecurity.model.HostSecurityObservationSource;
+import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
+import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventRepository;
+import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+@DisplayName("H-1 query service — no-script LOW information is visible everywhere")
+class HostSecurityQueryServiceTest {
+
+    private final HostSecurityScanRepository scans = mock(HostSecurityScanRepository.class);
+    private final HostSecurityScanTargetRepository targets = mock(HostSecurityScanTargetRepository.class);
+    private final HostSecurityFindingRepository findings = mock(HostSecurityFindingRepository.class);
+    private final HostSecurityObservationRepository observations = mock(HostSecurityObservationRepository.class);
+    private final HostSecurityStateEventRepository stateEvents = mock(HostSecurityStateEventRepository.class);
+    private final HostSecurityQueryService service = new HostSecurityQueryService(
+            scans, targets, findings, observations, stateEvents, new ObjectMapper());
+
+    @Test
+    @DisplayName("LOW + INFORMATION appears in list, detail and overview with null script/result fields")
+    void lowInformationIsReadableAndCounted() {
+        HostSecurityFinding finding = finding();
+        when(findings.search(isNull(), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(finding), PageRequest.of(0, 20), 1));
+
+        var page = service.findings(null, null, null, null, null, 0, 20);
+        assertThat(page.total()).isEqualTo(1);
+        assertThat(page.items()).hasSize(1);
+        assertThat(page.items().get(0).severity()).isEqualTo(HostSecuritySeverity.LOW);
+        assertThat(page.items().get(0).type()).isEqualTo(HostSecurityFindingType.INFORMATION);
+        assertThat(page.items().get(0).title()).isEqualTo("Listening port reminder");
+
+        HostSecurityObservation observation = new HostSecurityObservation();
+        observation.setId(200L);
+        observation.setFindingId(100L);
+        observation.setSource(HostSecurityObservationSource.AI);
+        observation.setEvidenceSummary("ss showed the listener");
+        observation.setObservedAt(LocalDateTime.now());
+        observation.setReceivedAt(LocalDateTime.now());
+        observation.setFindingRevision(0L);
+        observation.setResultCode(null);
+        when(observations.findByFindingIdOrderByReceivedAtDescIdDesc(100L)).thenReturn(List.of(observation));
+        when(stateEvents.findByFindingIdOrderByCreatedAtAscIdAsc(100L)).thenReturn(List.of());
+
+        var detail = service.findingDetail(finding);
+        assertThat(detail.severity()).isEqualTo(HostSecuritySeverity.LOW);
+        assertThat(detail.type()).isEqualTo(HostSecurityFindingType.INFORMATION);
+        assertThat(detail.verification()).isNull();
+        assertThat(detail.remediation()).isNull();
+        assertThat(detail.references()).isNull();
+        assertThat(detail.observations()).hasSize(1);
+        assertThat(detail.observations().get(0).taskId()).isNull();
+        assertThat(detail.observations().get(0).resultCode()).isNull();
+        assertThat(detail.toString()).doesNotContain("echo", "scriptContent", "execute");
+
+        when(findings.count()).thenReturn(1L);
+        when(findings.countGroupedBySeverity()).thenReturn(List.<Object[]>of(new Object[]{HostSecuritySeverity.LOW, 1L}));
+        when(findings.countGroupedByDisposition()).thenReturn(List.<Object[]>of(new Object[]{HostSecurityDisposition.OPEN, 1L}));
+        when(scans.countByStatusIn(any())).thenReturn(0L);
+
+        var overview = service.overview();
+        assertThat(overview.totalFindings()).isEqualTo(1);
+        assertThat(overview.unresolvedFindings()).isEqualTo(1);
+        assertThat(overview.bySeverity()).containsEntry("LOW", 1L);
+        assertThat(overview.byDisposition()).containsEntry("OPEN", 1L);
+    }
+
+    private static HostSecurityFinding finding() {
+        HostSecurityFinding finding = new HostSecurityFinding();
+        finding.setId(100L);
+        finding.setFingerprint("a".repeat(64));
+        finding.setAgentId("host-1");
+        finding.setGeneration(3L);
+        finding.setSeverity(HostSecuritySeverity.LOW);
+        finding.setType(HostSecurityFindingType.INFORMATION);
+        finding.setConfidence(HostSecurityConfidence.CONFIRMED);
+        finding.setDisposition(HostSecurityDisposition.OPEN);
+        finding.setTitle("Listening port reminder");
+        finding.setDescription("No script is available");
+        finding.setFirstSeenAt(LocalDateTime.now().minusDays(1));
+        finding.setLastSeenAt(LocalDateTime.now());
+        finding.setCreatedBy(7L);
+        finding.setVersion(0L);
+        return finding;
+    }
+}

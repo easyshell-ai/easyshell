@@ -11,7 +11,8 @@ import java.util.Map;
 /**
  * Server-side command used by Lane B's AI finding tool. actorUserId and scanId come from the
  * bound session/scan, agentId selects one frozen target, and generation is resolved server-side.
- * evidenceTaskId must be a completed task target snapshot for that exact generation.
+ * evidenceTaskId is optional for no-script informational findings; when present it must be a
+ * completed task target snapshot containing that exact generation.
  */
 public record HostSecurityFindingCommand(
         Long actorUserId,

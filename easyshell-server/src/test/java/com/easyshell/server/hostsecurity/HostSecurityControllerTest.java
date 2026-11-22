@@ -197,6 +197,10 @@ class HostSecurityControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(100))
                 .andExpect(jsonPath("$.data.severity").value("LOW"))
+                .andExpect(jsonPath("$.data.type").value("INFORMATION"))
+                .andExpect(jsonPath("$.data.verification").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.remediation").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.references").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.data.observations.length()").value(0));
     }
 
@@ -271,6 +275,7 @@ class HostSecurityControllerTest {
         finding.setId(id);
         finding.setTitle("Listening port");
         finding.setSeverity(HostSecuritySeverity.LOW);
+        finding.setType(com.easyshell.server.hostsecurity.model.HostSecurityFindingType.INFORMATION);
         finding.setDisposition(HostSecurityDisposition.OPEN);
         finding.setVersion(2L);
         finding.setCreatedBy(7L);
@@ -281,7 +286,7 @@ class HostSecurityControllerTest {
 
     private static HostSecurityFindingDetailVO detail(HostSecurityFinding finding) {
         return HostSecurityFindingDetailVO.builder().id(finding.getId()).title(finding.getTitle())
-                .severity(finding.getSeverity()).disposition(finding.getDisposition())
+                .severity(finding.getSeverity()).type(finding.getType()).disposition(finding.getDisposition())
                 .version(finding.getVersion()).observations(List.of()).stateEvents(List.of()).build();
     }
 }

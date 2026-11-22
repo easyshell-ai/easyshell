@@ -248,9 +248,9 @@ public class HostSecurityFindingService {
         }
         if (command.severity() == null) throw new BusinessException(400, "severity is required");
         if (command.type() == null) throw new BusinessException(400, "type is required");
-        if (command.evidenceTaskId() == null || command.evidenceTaskId().isBlank()
-                || command.evidenceTaskId().length() > 64) {
-            throw new BusinessException(400, "evidenceTaskId is required");
+        String evidenceTaskId = evidenceTaskId(command);
+        if (evidenceTaskId != null && evidenceTaskId.length() > 64) {
+            throw new BusinessException(400, "evidenceTaskId is too long");
         }
         if (command.jobId() != null && command.jobId().length() > 64) {
             throw new BusinessException(400, "jobId is too long");
@@ -270,7 +270,11 @@ public class HostSecurityFindingService {
     }
 
     private void validateEvidence(HostSecurityFindingCommand command, HostSecurityScanTarget target) {
-        TaskTargetSnapshot snapshot = taskSnapshots.findComplete(command.evidenceTaskId())
+        String evidenceTaskId = evidenceTaskId(command);
+        // Informational findings may have no Shell evidence at all. In that case there is no
+        // task target to validate and no job may be attached implicitly.
+        if (evidenceTaskId == null) return;
+        TaskTargetSnapshot snapshot = taskSnapshots.findComplete(evidenceTaskId)
                 .orElseThrow(() -> new BusinessException(400, "EVIDENCE_TASK_NOT_ELIGIBLE"));
         boolean targetMatches = snapshot.targets().stream().anyMatch(candidate ->
                 target.getId().getAgentId().equals(candidate.agentId())
@@ -281,7 +285,7 @@ public class HostSecurityFindingService {
         if (command.jobId() != null && !command.jobId().isBlank()) {
             var job = jobs.findById(command.jobId())
                     .orElseThrow(() -> new BusinessException(400, "EVIDENCE_JOB_MISMATCH"));
-            if (!command.evidenceTaskId().equals(job.getTaskId())
+            if (!evidenceTaskId.equals(job.getTaskId())
                     || !target.getId().getAgentId().equals(job.getAgentId())
                     || job.getTargetGeneration() == null
                     || !job.getTargetGeneration().equals(target.getId().getGeneration())) {
@@ -304,12 +308,14 @@ public class HostSecurityFindingService {
     private HostSecurityObservation observation(HostSecurityFindingCommand command, HostSecurityScan scan,
                                                 Long findingId, String evidence,
                                                 LocalDateTime now, long revision) {
+        String evidenceTaskId = evidenceTaskId(command);
         HostSecurityObservation observation = new HostSecurityObservation();
         observation.setFindingId(findingId);
         observation.setScanId(scan.getId());
         observation.setSource(source(command));
-        observation.setTaskId(command.evidenceTaskId());
-        observation.setJobId(command.jobId() == null || command.jobId().isBlank() ? null : command.jobId());
+        observation.setTaskId(evidenceTaskId);
+        observation.setJobId(evidenceTaskId == null || command.jobId() == null || command.jobId().isBlank()
+                ? null : command.jobId());
         observation.setSessionId(scan.getAiSessionId());
         observation.setToolCallId(clean(command.toolCallId(), 128));
         observation.setEvidenceSummary(evidence);
@@ -348,9 +354,14 @@ public class HostSecurityFindingService {
     }
 
     private void touchTarget(HostSecurityScanTarget target, String taskId, LocalDateTime seenAt) {
-        target.setLastTaskId(taskId);
+        if (taskId != null && !taskId.isBlank()) target.setLastTaskId(taskId);
         target.setLastSeenAt(seenAt);
         targets.save(target);
+    }
+
+    private static String evidenceTaskId(HostSecurityFindingCommand command) {
+        if (command.evidenceTaskId() == null || command.evidenceTaskId().isBlank()) return null;
+        return command.evidenceTaskId().trim();
     }
 
     private static String clean(String value, int max) {
