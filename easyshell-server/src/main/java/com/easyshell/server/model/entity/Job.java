@@ -45,6 +45,11 @@ public class Job extends BaseEntity {
     @Column(columnDefinition = "MEDIUMTEXT")
     private String output;
 
+    /** H-2 canonical security result. Independent of output and never derived from it. */
+    @Lob
+    @Column(name = "result_payload", columnDefinition = "MEDIUMTEXT")
+    private String resultPayload;
+
     @Column(name = "started_at")
     private LocalDateTime startedAt;
 

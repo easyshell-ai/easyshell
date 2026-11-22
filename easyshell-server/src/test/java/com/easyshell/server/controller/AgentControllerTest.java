@@ -3,6 +3,7 @@ package com.easyshell.server.controller;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.dto.AgentRegisterRequest;
+import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.vo.AgentRegisterVO;
 import com.easyshell.server.repository.*;
 import com.easyshell.server.security.*;
@@ -119,8 +120,19 @@ class AgentControllerTest {
         verifyNoInteractions(jobs, ledger, taskService);
     }
 
-    @Test void rejectedLogEvidenceCannotReachLegacyWriter() {
-        ReflectionTestUtils.setField(controller, "jobSendLedger", ledger);
+    @Test void httpResultCarriesPayloadToService() {
+        var result = JobResultRequest.builder().jobId("j").agentId("host").status(2).exitCode(0)
+                .output("output")
+                .resultPayload("{\"schemaVersion\":1,\"resultCode\":1,\"result\":\"ISSUE_NOT_FOUND\",\"summary\":\"ok\",\"evidence\":{}}")
+                .build();
+        controller.reportJobResult(result, auth);
+        ArgumentCaptor<JobResultRequest> captor = ArgumentCaptor.forClass(JobResultRequest.class);
+        verify(taskService).reportJobResult(captor.capture(), eq("host"));
+        assertNotNull(captor.getValue().getResultPayload());
+        assertTrue(captor.getValue().getResultPayload().contains("\"resultCode\":1"));
+    }
+
+    @Test void rejectedLogEvidenceCannotReachLegacyWriter() {        ReflectionTestUtils.setField(controller, "jobSendLedger", ledger);
         assertThrows(BusinessException.class, () -> controller.reportJobLog(Map.of("jobId", "j", "log", "x"), auth));
         verify(ledger).logHttp(eq("j"), eq("host"), eq("x"), any());
         verifyNoInteractions(jobs, taskService);

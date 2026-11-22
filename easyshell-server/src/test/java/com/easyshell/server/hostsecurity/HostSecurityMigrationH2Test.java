@@ -39,6 +39,7 @@ class HostSecurityMigrationH2Test {
 
         var after = Flyway.configure().dataSource(url, "sa", "")
                 .locations("classpath:db/migration")
+                .target("1.2.51")
                 .baselineOnMigrate(true).baselineVersion("0")
                 .cleanDisabled(true).validateOnMigrate(true).load();
         assertThat(after.migrate().migrationsExecuted).isEqualTo(1);
@@ -56,6 +57,7 @@ class HostSecurityMigrationH2Test {
         String finalUrl = url("final");
         var finalFlyway = Flyway.configure().dataSource(finalUrl, "sa", "")
                 .locations("classpath:db/finalmigration")
+                .target("1.2.21")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
         assertThat(finalFlyway.migrate().migrationsExecuted).isEqualTo(23);
@@ -63,7 +65,8 @@ class HostSecurityMigrationH2Test {
 
         String legacyUrl = url("legacy_compare");
         Flyway.configure().dataSource(legacyUrl, "sa", "")
-                .locations("classpath:db/migration").baselineOnMigrate(true).baselineVersion("0")
+                .locations("classpath:db/migration").target("1.2.51")
+                .baselineOnMigrate(true).baselineVersion("0")
                 .cleanDisabled(true).validateOnMigrate(true).load().migrate();
 
         try (Connection finalDb = DriverManager.getConnection(finalUrl, "sa", "");

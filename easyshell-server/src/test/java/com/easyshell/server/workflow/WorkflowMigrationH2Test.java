@@ -201,11 +201,11 @@ class WorkflowMigrationH2Test {
     @DisplayName("flyway_schema_history 每个 version 可追溯 SQL 资源或 Java migration 类（F3-③）")
     void schemaHistory_versionsResolveToScriptFiles() throws Exception {
         assertThat(java.util.Arrays.stream(flyway.info().applied())
-                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(33);
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(34);
         assertThat(java.util.Arrays.stream(flyway.info().applied())
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
                 .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38", "1.2.39", "1.2.40", "1.2.41", "1.2.42", "1.2.43");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.51");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.52");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;
@@ -262,7 +262,8 @@ class WorkflowMigrationH2Test {
                     "V1_2_46__pause_retired_session_goals.sql", "82de058558c5e10c511e27aa89c2cfe8244fc445c5cf378e29736c523c997914",
                     "V1_2_47__registration_detection_parsed_index.sql", "721c8e7deb5cf3ed4234264fece507bbbd28d4c1d91c6256cc667461f516cc4f",
                     "V1_2_48__agent_status_heartbeat_index.sql", "41ec7ab866cd741c66ebadd12a48300c5a2e6140b138bea943517e20cb965747",
-                    "V1_2_50__chat_queue_delivery.sql", "da4bd636e11588540c06a413a6996793ef61e782a56f5f0ff8fe0c8909bec43e");
+                    "V1_2_50__chat_queue_delivery.sql", "da4bd636e11588540c06a413a6996793ef61e782a56f5f0ff8fe0c8909bec43e",
+                    "V1_2_52__job_result_payload.sql", "936b9f256568913084dcae927a09b9264313728c405c63152122544baeb8cdc9");
             if (reviewedAdditions.containsKey(script.getFilename())) {
                 String reviewed = stripComments(readScript(script));
                 assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")

@@ -60,9 +60,9 @@ public class TaskCounterService {
 
     /** Compare-and-set and counters share one transaction, including late UNKNOWN reconciliation. */
     @Transactional
-    public boolean resolveSentJob(Job job, int status, Integer exitCode, String output) {
+    public boolean resolveSentJob(Job job, int status, Integer exitCode, String output, String resultPayload) {
         if (status != 2 && status != 3 && status != 4) return false;
-        if (jobRepository.resolveSentJobAtomically(job.getId(), status, exitCode, output,
+        if (jobRepository.resolveSentJobAtomically(job.getId(), status, exitCode, output, resultPayload,
                 LocalDateTime.now()) != 1) return false;
         incrementCounters(job.getTaskId(), status);
         return true;

@@ -57,6 +57,7 @@ public class JobSendLedgerTest {
         jdbc.update("INSERT INTO task_target_snapshot VALUES ('t',1,1)");
         jdbc.update("INSERT INTO task_target_snapshot_item VALUES ('t','host',3)");
         new ResourceDatabasePopulator(new FileSystemResource("src/main/resources/db/migration/V1_2_16__job_send_ledger.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new FileSystemResource("src/main/resources/db/migration/V1_2_52__job_result_payload.sql")).execute(dataSource);
         try (var connection=dataSource.getConnection()) {
             var context=mock(org.flywaydb.core.api.migration.Context.class);
             when(context.getConnection()).thenReturn(connection);
@@ -115,7 +116,7 @@ public class JobSendLedgerTest {
         assertThat(ledger.result(JobResultRequest.builder().jobId("j").status(1).build(), "host", 3, "c1")).isFalse();
         assertThat(ledger.result(result, "host", 3, "c1")).isTrue();
         assertThat(ledger.result(result, "host", 3, "c1")).isFalse();
-        verify(counters, times(1)).resolveSentJob(any(), eq(2), isNull(), eq("done"));
+        verify(counters, times(1)).resolveSentJob(any(), eq(2), isNull(), eq("done"), isNull());
         assertThat(jdbc.queryForObject("SELECT result_output FROM job_send_attempt WHERE job_id='j'", String.class)).isEqualTo("done");
     }
 
@@ -129,9 +130,91 @@ public class JobSendLedgerTest {
                 "host", 3, "c1")).isTrue();
         assertThat(jdbc.queryForObject("SELECT result_output FROM job_send_attempt WHERE job_id='j'", String.class))
                 .isEqualTo("password=***");
-        verify(counters).resolveSentJob(any(), eq(2), isNull(), eq("password=***"));
+        verify(counters).resolveSentJob(any(), eq(2), isNull(), eq("password=***"), isNull());
         assertThat(ledger.safeOutput("x".repeat(JobSendLedger.MAX_RESULT_LENGTH + 1)))
                 .isEqualTo("[SYSTEM] Output exceeded limit");
+    }
+
+    @Test void payloadIsStoredCanonicallyAndSanitizedOnFirstResult() {
+        ledger.start("j", "host", 3, "c1", "LEGACY", false, 30);
+        String payload = "{\"schemaVersion\":1,\"resultCode\":0,\"result\":\"ISSUE_PRESENT\","
+                + "\"summary\":\"password=hunter2\",\"evidence\":{\"token\":\"sk-abcdefghijklmnopqrstuvwxyz\","
+                + "\"path\":\"/tmp/x\",\"nested\":{\"api_key\":\"AKIAABCDEFGHIJKLMNOP\"}}}";
+        assertThat(ledger.result(JobResultRequest.builder().jobId("j").status(2).output("done")
+                .resultPayload(payload).build(), "host", 3, "c1")).isTrue();
+        String stored = jdbc.queryForObject("SELECT result_payload FROM job_send_attempt WHERE job_id='j'", String.class);
+        assertThat(stored)
+                .contains("\"schemaVersion\":1")
+                .contains("\"resultCode\":0")
+                .contains("\"result\":\"ISSUE_PRESENT\"")
+                .contains("\"summary\":\"password=***\"")
+                .contains("\"token\":\"***\"")
+                .contains("\"api_key\":\"***\"")
+                .contains("\"path\":\"/tmp/x\"")
+                .doesNotContain("hunter2")
+                .doesNotContain("sk-abcdefghijklmnopqrstuvwxyz")
+                .doesNotContain("AKIAABCDEFGHIJKLMNOP");
+        verify(counters).resolveSentJob(any(), eq(2), isNull(), eq("done"), eq(stored));
+        assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job_send_attempt WHERE job_id='j'", Integer.class)).isEqualTo(1);
+    }
+
+    @Test void duplicateConflictingPayloadDoesNotOverwriteAuthoritativeValue() {
+        ledger.start("j", "host", 3, "c1", "LEGACY", false, 30);
+        String first = validPayload(0, "ISSUE_PRESENT", "first");
+        String second = validPayload(1, "ISSUE_NOT_FOUND", "second");
+        assertThat(ledger.result(JobResultRequest.builder().jobId("j").status(2).output("done")
+                .resultPayload(first).build(), "host", 3, "c1")).isTrue();
+        String stored = jdbc.queryForObject("SELECT result_payload FROM job_send_attempt WHERE job_id='j'", String.class);
+        assertThat(ledger.result(JobResultRequest.builder().jobId("j").status(2).output("done")
+                .resultPayload(second).build(), "host", 3, "c1")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT result_payload FROM job_send_attempt WHERE job_id='j'", String.class))
+                .isEqualTo(stored);
+        verify(counters, times(1)).resolveSentJob(any(), eq(2), isNull(), eq("done"), eq(stored));
+    }
+
+    @Test void unknownLateResultSavesPayloadExactlyOnce() {
+        ledger.start("j", "host", 3, "c1", "LEGACY", false, 30);
+        ledger.unknown("j");
+        String payload = validPayload(2, "INCONCLUSIVE", "late");
+        assertThat(ledger.result(JobResultRequest.builder().jobId("j").status(4).exitCode(-1)
+                .output("timed out").resultPayload(payload).build(), "host", 3, "c1")).isTrue();
+        String stored = jdbc.queryForObject("SELECT result_payload FROM job_send_attempt WHERE job_id='j'", String.class);
+        assertThat(stored).contains("\"resultCode\":2").contains("\"result\":\"INCONCLUSIVE\"");
+        assertThat(ledger.result(JobResultRequest.builder().jobId("j").status(4).output("timed out")
+                .resultPayload(validPayload(0, "ISSUE_PRESENT", "duplicate")).build(), "host", 3, "c1")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT result_payload FROM job_send_attempt WHERE job_id='j'", String.class))
+                .isEqualTo(stored);
+        verify(counters, times(1)).resolveSentJob(any(), eq(4), eq(-1), eq("timed out"), eq(stored));
+    }
+
+    @Test void invalidPayloadIsStoredAsNullWithoutRejectingExecutionResult() {
+        String[] invalid = {
+                "{not json",
+                validPayload(2, "ISSUE_PRESENT", "code/result conflict"),
+                "{\"schemaVersion\":2,\"resultCode\":0,\"result\":\"ISSUE_PRESENT\",\"summary\":\"x\",\"evidence\":{}}",
+                "{\"schemaVersion\":1,\"resultCode\":0,\"result\":\"ISSUE_PRESENT\",\"summary\":\"x\",\"evidence\":{},\"extra\":true}",
+                "{\"schemaVersion\":1,\"resultCode\":0,\"result\":\"ISSUE_PRESENT\",\"summary\":\"x\",\"evidence\":[]}",
+                "{\"schemaVersion\":1,\"schemaVersion\":1,\"resultCode\":0,\"result\":\"ISSUE_PRESENT\",\"summary\":\"x\",\"evidence\":{}}",
+                validPayload(0, "ISSUE_PRESENT", "x".repeat(2001)),
+                validPayload(0, "ISSUE_PRESENT", "x".repeat(70 * 1024))
+        };
+        for (int i = 0; i < invalid.length; i++) {
+            String id = "invalid-" + i;
+            insert(id, 3, false);
+            ledger.start(id, "host", 3, "c1", "LEGACY", false, 30);
+            assertThat(ledger.result(JobResultRequest.builder().jobId(id).status(2).output("done")
+                    .resultPayload(invalid[i]).build(), "host", 3, "c1"))
+                    .as("invalid payload %d must not reject the execution result", i).isTrue();
+            assertThat(jdbc.queryForObject("SELECT result_payload FROM job_send_attempt WHERE job_id=?", String.class, id))
+                    .as("invalid payload %d must be stored as NULL", i).isNull();
+        }
+        verify(counters, times(invalid.length)).resolveSentJob(any(), eq(2), isNull(), eq("done"), isNull());
+    }
+
+    private static String validPayload(int code, String result, String summary) {
+        return "{\"schemaVersion\":1,\"resultCode\":" + code + ",\"result\":\"" + result
+                + "\",\"summary\":\"" + summary + "\",\"evidence\":{}}";
     }
 
     @Test void httpResultUsesCredentialGenerationAndReconcilesOriginalUnknown() {
@@ -177,13 +260,13 @@ public class JobSendLedgerTest {
             when(claims.get("type")).thenReturn("agent");
             assertThat(ledger.resultHttp(result, "host")).isTrue();
             assertThat(ledger.logHttp("j", "host", "post-terminal", acceptedLogs::add)).isFalse();
-            verify(counters).resolveSentJob(any(), eq(2), isNull(), eq("token=***"));
+            verify(counters).resolveSentJob(any(), eq(2), isNull(), eq("token=***"), isNull());
         } finally { org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes(); }
     }
 
     void assertRollback(String id) {
         ledger.start(id, "host", 3, "c1", "LEGACY", false, 30);
-        when(counters.resolveSentJob(any(), anyInt(), any(), any())).thenThrow(new IllegalStateException("counter failure"));
+        when(counters.resolveSentJob(any(), anyInt(), any(), any(), any())).thenThrow(new IllegalStateException("counter failure"));
         assertThatThrownBy(() -> ledger.result(JobResultRequest.builder().jobId(id).status(2).build(), "host", 3, "c1"))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id=?", String.class, id)).isEqualTo("SEND_STARTED");

@@ -22,9 +22,9 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(23);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(24);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.21");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.22");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
@@ -54,6 +54,9 @@ class FinalChainMySqlTest {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
                     + "AND table_name='host_security_finding' AND column_name IN "
                     + "('fingerprint','version','first_seen_at','last_seen_at','accepted_until','created_by')")).isEqualTo(6);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name IN ('job','job_send_attempt') AND column_name='result_payload' "
+                    + "AND data_type='mediumtext' AND is_nullable='YES'")).isEqualTo(2);
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
                     + "AND table_name='host_security_finding' AND index_name='uk_hs_finding_generation_fingerprint' "
                     + "AND non_unique=0")).isEqualTo(3);

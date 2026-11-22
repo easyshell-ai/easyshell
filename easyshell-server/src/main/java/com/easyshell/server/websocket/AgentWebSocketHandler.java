@@ -236,6 +236,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                             .status(status)
                             .exitCode(node.has("exitCode") ? node.get("exitCode").asInt() : null)
                             .output(node.has("output") ? node.get("output").asText() : null)
+                            .resultPayload(node.has("resultPayload") && node.get("resultPayload").isTextual()
+                                    ? node.get("resultPayload").asText() : null)
                             .build();
                     Connection connection = connections.get(session);
                     if (connection != null) sendLedger.result(result, agentId, connection.generation(), connection.id());

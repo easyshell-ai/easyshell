@@ -198,6 +198,9 @@ public class JobSendLedger {
         if (result == null || result.getJobId() == null || agentId == null) return false;
         Integer status = result.getStatus();
         if (status == null || (status != 2 && status != 3 && status != 4)) return false;
+        // Validate and canonicalize outside the DB transaction. Invalid payloads are
+        // recorded as absent; they never reject or rewrite the execution result.
+        String safePayload = SecurityResultPayload.sanitize(result.getResultPayload(), sensitiveDataFilter);
         return Boolean.TRUE.equals(independent.execute(tx -> {
             var reportedJobs = jdbc.query("SELECT agent_id,target_generation,bound_required,status FROM job WHERE id = ? FOR UPDATE",
                     (rs, n) -> new LogJob(rs.getString(1), rs.getObject(2, Long.class), rs.getBoolean(3), rs.getInt(4)), result.getJobId());
@@ -227,9 +230,9 @@ public class JobSendLedger {
             if (job == null || !agentId.equals(job.getAgentId()) || !Objects.equals(job.getTargetGeneration(), generation)
                     || (job.isBoundRequired() && !"BOUND".equals(attempt.authKind()))) return false;
             String safeOutput = safeOutput(result.getOutput());
-            jdbc.update("UPDATE job_send_attempt SET state = 'RESULT', result_status = ?, result_exit_code = ?, result_output = ?, finished_at = ? WHERE job_id = ?",
-                    status, result.getExitCode(), safeOutput, LocalDateTime.now(), result.getJobId());
-            counters.resolveSentJob(job, status, result.getExitCode(), safeOutput);
+            jdbc.update("UPDATE job_send_attempt SET state = 'RESULT', result_status = ?, result_exit_code = ?, result_output = ?, result_payload = ?, finished_at = ? WHERE job_id = ?",
+                    status, result.getExitCode(), safeOutput, safePayload, LocalDateTime.now(), result.getJobId());
+            counters.resolveSentJob(job, status, result.getExitCode(), safeOutput, safePayload);
             return true;
         }));
     }
