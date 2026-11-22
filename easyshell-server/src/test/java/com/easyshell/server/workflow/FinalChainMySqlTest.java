@@ -22,9 +22,9 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(21);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(22);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.19");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.20");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
@@ -45,6 +45,9 @@ class FinalChainMySqlTest {
                     + "AND table_name LIKE 'ai_team%'")).isZero();
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
                     + "AND table_name='ai_chat_work_state' AND column_name='last_viewed_message_id'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='ai_chat_queued_message' AND column_name='delivery' "
+                    + "AND is_nullable='NO' AND column_default IS NOT NULL")).isEqualTo(1);
         }
     }
 

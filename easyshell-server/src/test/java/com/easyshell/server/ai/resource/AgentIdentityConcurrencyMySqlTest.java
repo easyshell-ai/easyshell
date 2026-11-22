@@ -52,7 +52,7 @@ class AgentIdentityConcurrencyMySqlTest {
                 .cleanDisabled(true).load();
         flyway.migrate();
         flyway.validate();
-        assertEquals("1.2.20", flyway.info().current().getVersion().getVersion());
+        assertEquals("1.2.50", flyway.info().current().getVersion().getVersion());
         assertEquals(0, flyway.info().pending().length);
         var jdbc = new JdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);

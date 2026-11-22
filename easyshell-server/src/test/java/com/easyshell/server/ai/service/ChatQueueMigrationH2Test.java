@@ -1,9 +1,11 @@
 package com.easyshell.server.ai.service;
 
+import db.support.ChatQueueDeliverySchema;
 import db.support.ChatQueueSchema;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -48,6 +50,36 @@ class ChatQueueMigrationH2Test {
         assertThat(repository.complete(first)).isEqualTo(1);
         assertThat(repository.list(9L, "chat_1")).extracting(AiChatQueueRepository.Row::id)
                 .containsExactly(second);
+    }
+
+    @Test
+    @DisplayName("delivery defaults new rows to queue and backfills existing rows")
+    void deliveryColumnDefaultsQueueAndBackfillsLegacyRows() throws Exception {
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(
+                "jdbc:h2:mem:queue_delivery_" + UUID.randomUUID()
+                        + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+        try (var connection = dataSource.getConnection()) {
+            ChatQueueSchema.install(connection);
+            try (var statement = connection.createStatement()) {
+                statement.executeUpdate("INSERT INTO ai_chat_queued_message"
+                        + "(session_id,user_id,source_ip,request_json,state) "
+                        + "VALUES ('chat_legacy',9,'127.0.0.1','{}','PENDING')");
+            }
+            ChatQueueDeliverySchema.install(connection);
+        }
+        var jdbc = new JdbcTemplate(dataSource);
+        assertThat(jdbc.queryForObject("SELECT delivery FROM ai_chat_queued_message "
+                + "WHERE session_id='chat_legacy'", String.class)).isEqualTo("queue");
+        jdbc.update("INSERT INTO ai_chat_queued_message"
+                + "(session_id,user_id,source_ip,request_json,state) "
+                + "VALUES ('chat_new',9,'127.0.0.1','{}','PENDING')");
+        assertThat(jdbc.queryForObject("SELECT delivery FROM ai_chat_queued_message "
+                + "WHERE session_id='chat_new'", String.class)).isEqualTo("queue");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbc.update(
+                        "INSERT INTO ai_chat_queued_message"
+                                + "(session_id,user_id,source_ip,request_json,state,delivery) "
+                                + "VALUES ('chat_bad',9,'127.0.0.1','{}','PENDING','other')"))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
