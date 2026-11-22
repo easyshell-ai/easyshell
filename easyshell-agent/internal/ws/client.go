@@ -72,11 +72,12 @@ type LogMessage struct {
 }
 
 type ResultMessage struct {
-	Type     string `json:"type"`
-	JobID    string `json:"jobId"`
-	Status   int    `json:"status"`
-	ExitCode int    `json:"exitCode"`
-	Output   string `json:"output"`
+	Type          string `json:"type"`
+	JobID         string `json:"jobId"`
+	Status        int    `json:"status"`
+	ExitCode      int    `json:"exitCode"`
+	Output        string `json:"output"`
+	ResultPayload string `json:"resultPayload,omitempty"`
 }
 
 func NewClient(serverURL string, agentID string, httpClient *client.HTTPClient, exec *executor.Executor, fileHandler *fileserver.Handler) *Client {
@@ -411,14 +412,15 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	}
 
 	result := ResultMessage{
-		Type:     "result",
-		JobID:    msg.JobID,
-		Status:   status,
-		ExitCode: exitCode,
-		Output:   outputText,
+		Type:          "result",
+		JobID:         msg.JobID,
+		Status:        status,
+		ExitCode:      exitCode,
+		Output:        outputText,
+		ResultPayload: output.resultPayload(),
 	}
 
-	slog.Info("sending job result", "job_id", msg.JobID, "status", status, "output_length", len(outputText), "truncated", truncated)
+	slog.Info("sending job result", "job_id", msg.JobID, "status", status, "output_length", len(outputText), "truncated", truncated, "result_payload_present", result.ResultPayload != "")
 	c.reportResult(ctx, result)
 }
 
@@ -434,11 +436,16 @@ type jobOutput struct {
 	lines     []string
 	size      int
 	truncated bool
+	tail      []string
+	tailSize  int
 }
 
 func (o *jobOutput) appendLine(line string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	// The security result must survive the terminal-output cap, so take the raw
+	// line into the bounded tail before the truncation check below.
+	o.appendTailLocked(line)
 	if o.truncated {
 		return
 	}
@@ -465,6 +472,30 @@ func (o *jobOutput) appendLine(line string) {
 	o.size += added
 }
 
+// appendTailLocked keeps the last maxResultTailBytes of raw lines. A single
+// overlong line cannot contain a valid 64 KiB frame and is discarded.
+func (o *jobOutput) appendTailLocked(line string) {
+	if len(line) > maxResultTailBytes {
+		o.tail = nil
+		o.tailSize = 0
+		return
+	}
+	added := len(line)
+	if len(o.tail) > 0 {
+		added++
+	}
+	o.tail = append(o.tail, line)
+	o.tailSize += added
+	for o.tailSize > maxResultTailBytes && len(o.tail) > 1 {
+		removed := len(o.tail[0])
+		if len(o.tail) > 1 {
+			removed++
+		}
+		o.tail = o.tail[1:]
+		o.tailSize -= removed
+	}
+}
+
 func (o *jobOutput) result() (string, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -472,6 +503,14 @@ func (o *jobOutput) result() (string, bool) {
 		return "", true
 	}
 	return strings.Join(o.lines, "\n"), false
+}
+
+// resultPayload returns the validated H2 frame stored in the raw tail, or ""
+// when the frame is missing, duplicated, malformed, conflicting or oversized.
+func (o *jobOutput) resultPayload() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return extractResultPayload(o.tail)
 }
 
 // A successful WS write is not a server acknowledgement. After reconnect an old job's
@@ -495,7 +534,8 @@ func (c *Client) reportResult(ctx context.Context, result ResultMessage) {
 func reportResultHTTP(ctx context.Context, result ResultMessage, agentID string,
 	submit func(context.Context, *client.JobResultRequest) error, retryDelay time.Duration) error {
 	request := client.JobResultRequest{JobID: result.JobID, AgentID: agentID,
-		Status: result.Status, ExitCode: result.ExitCode, Output: result.Output}
+		Status: result.Status, ExitCode: result.ExitCode, Output: result.Output,
+		ResultPayload: result.ResultPayload}
 	var err error
 	for attempt := 0; attempt < resultReportAttempts; attempt++ {
 		if ctx.Err() != nil {
