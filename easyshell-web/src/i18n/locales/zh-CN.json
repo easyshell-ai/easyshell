@@ -153,7 +153,10 @@
       "sendFailed": "发送排队消息失败，请重试",
       "failedState": "发送失败",
       "afterRun": "当前回答结束后发送",
-      "rejected": "当前不能立即发送"
+      "rejected": "当前不能立即发送",
+      "cancelQuestionTitle": "将取消当前提问",
+      "cancelQuestionContent": "立即发送这条排队消息会取消当前等待你回答的提问。是否继续？",
+      "cancelQuestionConfirm": "继续发送"
     },
     "sessionTodos": {
       "title": "待办",

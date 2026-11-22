@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AiChatQueueItem } from '../../../api/ai';
-import { deliverQueueSendNow } from './queueSendNow';
+import {
+  deliverQueueSendNow, needsCancelQuestionConfirm, requestQueueSendNow,
+} from './queueSendNow';
 
 const api = vi.hoisted(() => ({
   sendChatQueueNow: vi.fn(), steerChat: vi.fn(), completeChatQueue: vi.fn(), dispatchChatQueue: vi.fn(),
@@ -74,5 +76,87 @@ describe('deliverQueueSendNow', () => {
     expect(handlers.messageFailed).toHaveBeenCalledOnce();
     expect(handlers.refreshQueue).toHaveBeenCalledOnce();
     expect(handlers.notifyResumed).not.toHaveBeenCalled();
+  });
+});
+
+describe('requestQueueSendNow waiting-question confirmation', () => {
+  beforeEach(() => {
+    Object.values(api).forEach(mock => mock.mockReset());
+    api.sendChatQueueNow.mockResolvedValue({ code: 200, data: null });
+  });
+
+  it('uses the same waiting-input signal as the server gate', () => {
+    expect(needsCancelQuestionConfirm('WAITING_INPUT', 0)).toBe(true);
+    expect(needsCancelQuestionConfirm('RUNNING', 0)).toBe(false);
+    expect(needsCancelQuestionConfirm(undefined, 1)).toBe(true);
+    expect(needsCancelQuestionConfirm('COMPLETED', 0)).toBe(false);
+  });
+
+  it('does not send before confirmation and sends nothing when the user cancels', async () => {
+    let resolveConfirm!: (confirmed: boolean) => void;
+    const confirm = vi.fn(() => new Promise<boolean>(resolve => { resolveConfirm = resolve; }));
+    const gate = { inFlight: { current: false }, confirming: { current: false } };
+
+    const sending = requestQueueSendNow(item, deps(), {
+      requiresQuestionCancelConfirm: true, confirmQuestionCancel: confirm, gate,
+    });
+
+    expect(api.sendChatQueueNow).not.toHaveBeenCalled();
+    expect(gate.confirming.current).toBe(true);
+
+    resolveConfirm(false);
+    await expect(sending).resolves.toBe(false);
+
+    expect(api.sendChatQueueNow).not.toHaveBeenCalled();
+    expect(gate.confirming.current).toBe(false);
+    expect(gate.inFlight.current).toBe(false);
+  });
+
+  it('sends exactly once after confirmation and releases both gates', async () => {
+    const confirm = vi.fn().mockResolvedValue(true);
+    const gate = { inFlight: { current: false }, confirming: { current: false } };
+
+    await expect(requestQueueSendNow(item, deps(), {
+      requiresQuestionCancelConfirm: true, confirmQuestionCancel: confirm, gate,
+    })).resolves.toBe(true);
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(api.sendChatQueueNow).toHaveBeenCalledExactlyOnceWith(12);
+    expect(gate.confirming.current).toBe(false);
+    expect(gate.inFlight.current).toBe(false);
+  });
+
+  it('ignores a second click while the confirmation is open', async () => {
+    let resolveConfirm!: (confirmed: boolean) => void;
+    const confirm = vi.fn(() => new Promise<boolean>(resolve => { resolveConfirm = resolve; }));
+    const gate = { inFlight: { current: false }, confirming: { current: false } };
+
+    const first = requestQueueSendNow(item, deps(), {
+      requiresQuestionCancelConfirm: true, confirmQuestionCancel: confirm, gate,
+    });
+    const second = requestQueueSendNow(item, deps(), {
+      requiresQuestionCancelConfirm: true, confirmQuestionCancel: confirm, gate,
+    });
+    expect(await second).toBe(false);
+
+    resolveConfirm(true);
+    await expect(first).resolves.toBe(true);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(api.sendChatQueueNow).toHaveBeenCalledExactlyOnceWith(12);
+    expect(gate.inFlight.current).toBe(false);
+  });
+
+  it('sends directly without confirmation outside WAITING_INPUT', async () => {
+    const confirm = vi.fn();
+    const gate = { inFlight: { current: false }, confirming: { current: false } };
+
+    await expect(requestQueueSendNow(item, deps(), {
+      requiresQuestionCancelConfirm: needsCancelQuestionConfirm('COMPLETED', 0),
+      confirmQuestionCancel: confirm,
+      gate,
+    })).resolves.toBe(true);
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(api.sendChatQueueNow).toHaveBeenCalledExactlyOnceWith(12);
   });
 });

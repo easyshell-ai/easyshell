@@ -153,7 +153,10 @@
       "sendFailed": "Could not send the queued message; please retry",
       "failedState": "Send failed",
       "afterRun": "Sends after the current answer",
-      "rejected": "Cannot send now"
+      "rejected": "Cannot send now",
+      "cancelQuestionTitle": "Cancel the waiting question?",
+      "cancelQuestionContent": "Sending this queued message now will cancel the question the AI is waiting for. Continue?",
+      "cancelQuestionConfirm": "Send and cancel question"
     },
     "sessionTodos": {
       "title": "Tasks",

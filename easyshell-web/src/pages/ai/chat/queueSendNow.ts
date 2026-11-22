@@ -9,6 +9,57 @@ export interface QueueSendNowDeps {
   refreshQueue: () => void | Promise<void>;
 }
 
+export interface QueueSendNowGate {
+  inFlight: { current: boolean };
+  confirming: { current: boolean };
+}
+
+export interface QueueSendNowOptions {
+  /** WAITING_INPUT or a pending question: cancelling it needs explicit consent. */
+  requiresQuestionCancelConfirm?: boolean;
+  confirmQuestionCancel?: () => Promise<boolean>;
+  gate?: QueueSendNowGate;
+}
+
+/** Same predicate as useChatResumeSignals / the server's waiting-input gate. */
+export function needsCancelQuestionConfirm(
+  runStatus: string | null | undefined,
+  pendingQuestions: number,
+): boolean {
+  return runStatus === 'WAITING_INPUT' || pendingQuestions > 0;
+}
+
+/**
+ * Ask before cancelling a waiting question, then send at most once. The in-flight
+ * flag is only held while the request runs; a cancelled confirmation releases the
+ * separate confirming flag and never touches the in-flight flag.
+ */
+export async function requestQueueSendNow(
+  item: AiChatQueueItem,
+  deps: QueueSendNowDeps,
+  options: QueueSendNowOptions = {},
+): Promise<boolean> {
+  const gate = options.gate;
+  if (gate?.inFlight.current || gate?.confirming.current) return false;
+  if (options.requiresQuestionCancelConfirm) {
+    if (!options.confirmQuestionCancel) return false;
+    if (gate) gate.confirming.current = true;
+    try {
+      if (!(await options.confirmQuestionCancel())) return false;
+    } finally {
+      if (gate) gate.confirming.current = false;
+    }
+  }
+  if (gate?.inFlight.current) return false;
+  if (gate) gate.inFlight.current = true;
+  try {
+    await deliverQueueSendNow(item, deps);
+    return true;
+  } finally {
+    if (gate) gate.inFlight.current = false;
+  }
+}
+
 /**
  * MD-1 send-now: exactly one request. The server keeps a busy row PENDING and
  * decides whether to dispatch; the client never steers, completes or dispatches.

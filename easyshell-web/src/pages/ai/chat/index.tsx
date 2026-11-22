@@ -27,8 +27,9 @@ import {
   deleteChatQueue, editChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue,
 } from '../../../api/ai';
 import type { AiChatQueueItem } from '../../../api/ai';
-import { deliverQueueSendNow } from './queueSendNow';
+import { needsCancelQuestionConfirm, requestQueueSendNow } from './queueSendNow';
 import { useChatResumeSignals } from './useChatResumeSignals';
+import { confirmCancelWaitingQuestion } from './waitingQuestionConfirm';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
 import type { ProcessData } from './types';
@@ -199,6 +200,7 @@ const AiChat: React.FC = () => {
   const [editingQueue, setEditingQueue] = useState<AiChatQueueItem | null>(null);
   const [queueDraft, setQueueDraft] = useState('');
   const queueRequestInFlight = useRef(false);
+  const queueConfirmPending = useRef(false);
 
   const [rightMode, setRightMode] = useState<'info' | 'shell' | 'knowledge' | 'process'>('info');
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
@@ -617,20 +619,19 @@ const AiChat: React.FC = () => {
     void deleteChatQueue(id).catch(() => { if (queueSessionId) void refreshQueue(queueSessionId); });
   };
   const sendQueuedNow = async (item: AiChatQueueItem) => {
-    if (item.sessionId !== chat.currentSessionId || queueRequestInFlight.current) return;
-    queueRequestInFlight.current = true;
-    try {
-      // One server decision. The client never steers, completes or dispatch-promotes.
-      await deliverQueueSendNow(item, {
-        notifyResumed: detail => window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', { detail })),
-        messageAfterRun: () => message.info(t('workspace.queue.afterRun')),
-        messageRejected: reason => message.warning(reason || t('workspace.queue.rejected')),
-        messageFailed: () => message.error(t('workspace.queue.sendFailed')),
-        refreshQueue: async () => { if (queueSessionId) await refreshQueue(queueSessionId); },
-      });
-    } finally {
-      queueRequestInFlight.current = false;
-    }
+    if (item.sessionId !== chat.currentSessionId) return;
+    await requestQueueSendNow(item, {
+      notifyResumed: detail => window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', { detail })),
+      messageAfterRun: () => message.info(t('workspace.queue.afterRun')),
+      messageRejected: reason => message.warning(reason || t('workspace.queue.rejected')),
+      messageFailed: () => message.error(t('workspace.queue.sendFailed')),
+      refreshQueue: async () => { if (queueSessionId) await refreshQueue(queueSessionId); },
+    }, {
+      requiresQuestionCancelConfirm: needsCancelQuestionConfirm(
+        currentSessionWorkspaceStatus?.runStatus, chatSnapshot.questions.length),
+      confirmQuestionCancel: () => confirmCancelWaitingQuestion(t),
+      gate: { inFlight: queueRequestInFlight, confirming: queueConfirmPending },
+    });
   };
   const sendOrQueue = () => {
     if (!canSend()) return;
