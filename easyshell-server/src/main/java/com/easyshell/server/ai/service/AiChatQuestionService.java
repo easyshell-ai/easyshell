@@ -142,7 +142,7 @@ public class AiChatQuestionService {
     private Pending pendingRow(String id) {
         List<Pending> rows = jdbc.query("SELECT id,session_id,run_id,expires_at FROM ai_chat_question WHERE id=?",
                 (rs, n) -> new Pending(rs.getString(1), rs.getString(2), rs.getString(3),
-                        rs.getTimestamp(4).toLocalDateTime()), id);
+                        rs.getObject(4, LocalDateTime.class)), id);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -152,7 +152,7 @@ public class AiChatQuestionService {
         List<Pending> rows = jdbc.query("SELECT id,session_id,run_id,expires_at FROM ai_chat_question "
                         + "WHERE id=? AND state='PENDING' AND session_id=?",
                 (rs, n) -> new Pending(rs.getString(1), rs.getString(2), rs.getString(3),
-                        rs.getTimestamp(4).toLocalDateTime()), questionId, context.sessionId());
+                        rs.getObject(4, LocalDateTime.class)), questionId, context.sessionId());
         if (rows.isEmpty()) return null;
         Pending pending = rows.get(0);
         if (pending.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) return null;
@@ -296,8 +296,8 @@ public class AiChatQuestionService {
     private Row row(ResultSet rs) throws SQLException {
         return new Row(rs.getString("id"), rs.getString("session_id"), rs.getString("run_id"),
                 rs.getString("question_text"), rs.getString("schema_json"), rs.getString("state"),
-                rs.getLong("request_version"), rs.getTimestamp("created_at").toLocalDateTime(),
-                rs.getTimestamp("expires_at").toLocalDateTime(), rs.getString("answer_json"),
+                rs.getLong("request_version"), rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("expires_at", LocalDateTime.class), rs.getString("answer_json"),
                 (Long) rs.getObject("resolved_by"));
     }
 
