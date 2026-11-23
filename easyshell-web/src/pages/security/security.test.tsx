@@ -39,7 +39,7 @@ import {
   type SecurityScriptVersion,
   type SecurityStateEvent,
 } from '../../api/security';
-import { getChatSessions, getScheduledOccurrences, getScheduledTasks } from '../../api/ai';
+import { createChatSession, getChatSessions, getScheduledOccurrences, getScheduledTasks } from '../../api/ai';
 import { getHostList } from '../../api/host';
 import type { Agent, AiChatSession, AiScheduledTask, ApiResponse } from '../../types';
 
@@ -69,6 +69,7 @@ vi.mock('../../api/security', async (importOriginal) => {
 });
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
 vi.mock('../../api/ai', () => ({
+  createChatSession: vi.fn(),
   getChatSessions: vi.fn(),
   getScheduledTasks: vi.fn(),
   getScheduledOccurrences: vi.fn(),
@@ -536,12 +537,6 @@ async function chooseTargets() {
   fireEvent.change(screen.getByLabelText('security.scan.objective'), {
     target: { value: 'Check SSH exposure' },
   });
-  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'security.scan.session' }));
-  fireEvent.click(
-    await screen.findByText('Investigate host · sess-1', {
-      selector: '.ant-select-item-option-content',
-    }),
-  );
 }
 
 function submitButton() {
@@ -624,6 +619,9 @@ beforeEach(() => {
   );
   vi.mocked(getHostList).mockResolvedValue(response([hostOne, hostTwo]));
   vi.mocked(getChatSessions).mockResolvedValue(response([session]));
+  vi.mocked(createChatSession).mockResolvedValue(
+    response({ ...session, messageCount: 0, title: 'Host security investigation · Check SSH exposure' }),
+  );
 });
 
 afterEach(() => {
@@ -789,7 +787,7 @@ describe('security risk dashboard', () => {
     expect(screen.getByText('security.scanStatus.PARTIAL')).toBeTruthy();
     expect(screen.getByText(/Another scan of this plan/)).toBeTruthy();
 
-    const row = screen.getByText('Nightly security scan').closest('tr');
+    const row = screen.getByText('Nightly security scan').closest('[data-testid^="security-schedule-row-"]');
     expect(row).not.toBeNull();
     fireEvent.click(
       within(row as HTMLElement).getByRole('button', { name: /security\.schedules\.edit/ }),
@@ -891,7 +889,7 @@ describe('security risk dashboard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'security.detail.dispose.accept' }));
     await screen.findByLabelText('security.detail.dispose.reason');
-    expect(screen.getByText('security.detail.dispose.acceptedUntil')).toBeTruthy();
+    expect(await screen.findByText('security.detail.dispose.acceptedUntil')).toBeTruthy();
     expect(
       screen.getByPlaceholderText('security.detail.dispose.acceptedUntilPlaceholder'),
     ).toBeTruthy();
@@ -1170,14 +1168,14 @@ describe('security scan reports', () => {
     await waitFor(() => expect(getSecurityScanReports).toHaveBeenCalledWith(42));
     expect(getSecurityScanReports).toHaveBeenCalledWith(41);
 
-    const withReport = (await screen.findByText('#42')).closest('tr');
+    const withReport = (await screen.findByText('#42')).closest('[data-testid="security-scan-row-42"]');
     expect(withReport).not.toBeNull();
     expect(within(withReport as HTMLElement).getByText('v3')).toBeTruthy();
     expect(
       within(withReport as HTMLElement).getByText('security.reports.status.READY'),
     ).toBeTruthy();
 
-    const withoutReport = screen.getByText('#41').closest('tr');
+    const withoutReport = screen.getByText('#41').closest('[data-testid="security-scan-row-41"]');
     expect(withoutReport).not.toBeNull();
     expect(within(withoutReport as HTMLElement).getByText('security.scans.never')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
@@ -1200,6 +1198,8 @@ describe('security scripts', () => {
       'ss -lntp | grep 8080',
     );
     expect(screen.getAllByText(verifyHash).length).toBeGreaterThan(0);
+    expect(screen.getByText('security.detail.scripts.previewConfirm')).toBeTruthy();
+    expect(screen.getByText('security.detail.scripts.previewConfirmHint')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'common.close' }));
   }
 
@@ -1288,6 +1288,25 @@ describe('security scripts', () => {
     expect(screen.queryByTestId('security-script-preview')).toBeNull();
   });
 
+  it('presents a three-step verification rail and keeps advanced defaults', async () => {
+    await openScripts();
+
+    expect(screen.getByText('security.detail.scripts.flowAdd')).toBeTruthy();
+    expect(screen.getByText('security.detail.scripts.flowPreview')).toBeTruthy();
+    expect(screen.getByText('security.detail.scripts.flowExecute')).toBeTruthy();
+    expect(screen.getByText('security.detail.scripts.readOnlyNote')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.newVersion' }));
+    expect(await screen.findByTestId('security-script-create')).toBeTruthy();
+    expect(screen.getByLabelText('security.detail.scripts.kindLabel')).toBeTruthy();
+    expect(screen.getByLabelText('security.detail.scripts.purpose')).toBeTruthy();
+    expect(screen.getByLabelText('security.detail.scripts.content')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /security\.detail\.scripts\.advanced/ }));
+    expect(await screen.findByLabelText('security.detail.scripts.coverageLabel')).toBeTruthy();
+    expect(screen.getByLabelText('security.detail.scripts.resultContract')).toBeTruthy();
+  });
+
   it('requires a preview of the exact version and sends one execute request on double click', async () => {
     let resolveExecute: (value: ApiResponse<SecurityScriptExecution>) => void = () => undefined;
     vi.mocked(executeSecurityScriptVersion).mockImplementation(
@@ -1340,12 +1359,41 @@ describe('security scripts', () => {
     const result = await screen.findByTestId('security-script-execution');
     expect(result.textContent).toContain('security.detail.scripts.executionState.DISPATCHED');
     expect(result.textContent).toContain('task-9');
+    expect(result.textContent).toContain('security.detail.scripts.resultCode');
+    expect(result.textContent).toContain('security.detail.scripts.applyStateLabel');
+    expect(result.textContent).toContain('security.detail.scripts.findingImpact');
     expect(executeSecurityScriptVersion).toHaveBeenCalledTimes(1);
     expect(
       (screen.getByRole('button', {
         name: /security\.detail\.scripts\.runVerification/,
       }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+
+  it('keeps UNKNOWN or contract-less execution fail-closed', async () => {
+    vi.mocked(executeSecurityScriptVersion).mockResolvedValue(
+      response<SecurityScriptExecution>({
+        attempt: scriptAttempt({
+          executionState: 'UNKNOWN',
+          resultCode: null,
+          applyState: 'PENDING',
+          resultSummary: null,
+        }),
+        confirmation: null,
+      }),
+    );
+
+    await openScripts();
+    await previewCurrentVersion();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'security.detail.scripts.runVerification' }),
+    );
+
+    const result = await screen.findByTestId('security-script-execution');
+    expect(result.textContent).toContain('security.detail.scripts.executionState.UNKNOWN');
+    expect(result.textContent).toContain('security.detail.scripts.failClosed');
+    expect(result.textContent).toContain('security.detail.scripts.failClosedHint');
+    expect(result.textContent).toContain('security.detail.scripts.findingPending');
   });
 
   it('shows the existing personal confirmation for MEDIUM/HIGH without an approval bypass', async () => {
@@ -1485,9 +1533,17 @@ describe('security scan launch', () => {
     mountDialog({ onOpenChat });
     await chooseTargets();
 
+    expect(screen.queryByRole('combobox', { name: 'security.scan.session' })).toBeNull();
+    expect(screen.getByText('security.scan.autoSessionNote')).toBeTruthy();
+
     fireEvent.click(submitButton());
     fireEvent.click(submitButton());
-    expect(createSecurityScan).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(createSecurityScan).toHaveBeenCalledTimes(1));
+    expect(createChatSession).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(createChatSession).mock.calls[0][0]?.title).toContain('Check SSH exposure');
+    expect(vi.mocked(createChatSession).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(createSecurityScan).mock.invocationCallOrder[0],
+    );
 
     const [request, key] = vi.mocked(createSecurityScan).mock.calls[0];
     expect(key).toMatch(/^[A-Za-z0-9._:-]{16,128}$/);
@@ -1534,23 +1590,68 @@ describe('security scan launch', () => {
     fireEvent.click(submitButton());
     await screen.findByText('security.scan.success');
     expect(createSecurityScan).toHaveBeenCalledTimes(2);
+    expect(createChatSession).toHaveBeenCalledTimes(1);
     const firstKey = vi.mocked(createSecurityScan).mock.calls[0][1];
     const secondKey = vi.mocked(createSecurityScan).mock.calls[1][1];
     expect(firstKey).toMatch(/^[A-Za-z0-9._:-]{16,128}$/);
     expect(secondKey).toBe(firstKey);
   });
 
-  it('shows the explicit create-session path instead of inventing a session id', async () => {
-    const onClose = vi.fn();
-    mountDialog({ sessions: [], onClose });
+  it('creates a dedicated session without asking for an existing one', async () => {
+    const onOpenChat = vi.fn();
+    const launchedScan = { ...scan, id: 43, aiSessionId: 'sess-new' };
+    vi.mocked(createChatSession).mockResolvedValueOnce(
+      response({
+        ...session,
+        id: 'sess-new',
+        title: 'Host security investigation · Check SSH exposure',
+        messageCount: 0,
+      }),
+    );
+    vi.mocked(createSecurityScan).mockResolvedValueOnce(response(launchedScan));
 
-    expect(await screen.findByText('security.scan.noSessions')).toBeTruthy();
+    mountDialog({ onOpenChat });
     expect(screen.queryByRole('combobox', { name: 'security.scan.session' })).toBeNull();
-    expect((submitButton() as HTMLButtonElement).disabled).toBe(true);
+    await chooseTargets();
 
-    fireEvent.click(screen.getByRole('button', { name: 'security.scan.createSession' }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('location').textContent).toBe('/ai/chat');
+    fireEvent.click(submitButton());
+    fireEvent.click(submitButton());
+
+    expect(await screen.findByText('security.scan.success')).toBeTruthy();
+    expect(createChatSession).toHaveBeenCalledTimes(1);
+    expect(createSecurityScan).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(createSecurityScan).mock.calls[0][0].aiSessionId).toBe('sess-new');
+    expect(vi.mocked(createChatSession).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(createSecurityScan).mock.invocationCallOrder[0],
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'security.scan.openChat' }));
+    expect(onOpenChat).toHaveBeenCalledWith(launchedScan);
+  });
+
+  it('never creates a scan when the investigation session cannot be created', async () => {
+    vi.mocked(createChatSession).mockResolvedValueOnce({
+      code: 500,
+      message: 'SESSION_WRITE_FAILED',
+      data: null,
+    } as never);
+
+    mountDialog();
+    await chooseTargets();
+    fireEvent.click(submitButton());
+
+    expect(await screen.findByText('security.scan.errors.sessionCreateFailed')).toBeTruthy();
+    expect(screen.getByText('SESSION_WRITE_FAILED')).toBeTruthy();
+    expect(createSecurityScan).not.toHaveBeenCalled();
+    expect(screen.queryByText('security.scan.success')).toBeNull();
+
+    fireEvent.click(submitButton());
+    expect(await screen.findByText('security.scan.success')).toBeTruthy();
+    expect(createChatSession).toHaveBeenCalledTimes(2);
+    expect(createSecurityScan).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(createChatSession).mock.invocationCallOrder[1]).toBeLessThan(
+      vi.mocked(createSecurityScan).mock.invocationCallOrder[0],
+    );
   });
 
   it('finishes once with an explicit COMPLETED status and keeps chat available', async () => {

@@ -4,13 +4,11 @@ import {
   Button,
   Empty,
   Space,
-  Table,
+  Spin,
   Tag,
   Tooltip,
   Typography,
-  theme,
 } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
 import {
   EditOutlined,
   FileSearchOutlined,
@@ -91,7 +89,6 @@ export interface SecuritySchedulesProps {
 
 export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps) {
   const { t } = useTranslation();
-  const { token } = theme.useToken();
   const navigate = useNavigate();
   const [tasks, setTasks] = useState<SecurityTask[]>([]);
   const [latest, setLatest] = useState<Record<number, SecurityOccurrence | null>>({});
@@ -265,140 +262,15 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
     );
   };
 
-  const columns: ColumnsType<SecurityTask> = [
-    {
-      title: t('scheduled.col.name'),
-      dataIndex: 'name',
-      key: 'name',
-      width: 210,
-      render: (name: string, record) => (
-        <Space orientation="vertical" size={2}>
-          <Typography.Text strong>{name}</Typography.Text>
-          <Tag color={record.enabled ? 'green' : 'default'}>
-            {record.enabled
-              ? t('security.schedules.enabled')
-              : t('security.schedules.disabled')}
-          </Tag>
-        </Space>
-      ),
-    },
-    {
-      title: t('scheduled.col.cronExpression'),
-      dataIndex: 'cronExpression',
-      key: 'cronExpression',
-      width: 170,
-      render: (cron: string, record) => (
-        <Space orientation="vertical" size={2}>
-          <code
-            style={{
-              padding: '2px 6px',
-              borderRadius: 4,
-              background: token.colorFillTertiary,
-              fontSize: 12,
-            }}
-          >
-            {cron}
-          </code>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {record.timeZone || 'Asia/Shanghai'}
-          </Typography.Text>
-        </Space>
-      ),
-    },
-    {
-      title: t('security.schedules.targets'),
-      key: 'targets',
-      width: 150,
-      render: (_, record) => {
-        const count = record.targetIds
-          ? record.targetIds.split(',').filter((value) => value.trim() !== '').length
-          : 0;
-        return (
-          <Space orientation="vertical" size={2}>
-            <Tag>{t(`scheduled.targetType.${record.targetType}`, { defaultValue: record.targetType })}</Tag>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {t('security.schedules.targetSummary', { count })}
-            </Typography.Text>
-          </Space>
-        );
-      },
-    },
-    {
-      title: t('security.schedules.notifyPolicy'),
-      key: 'notifyPolicy',
-      width: 240,
-      render: (_, record) => policyCell(record),
-    },
-    {
-      title: t('security.schedules.latestOccurrence'),
-      key: 'latestOccurrence',
-      width: 190,
-      render: (_, record) => latestCell(record),
-    },
-    {
-      title: t('scheduled.col.lastRun'),
-      dataIndex: 'lastRunAt',
-      key: 'lastRunAt',
-      width: 170,
-      render: (value: string | null) => (
-        <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-          {value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : t('security.schedules.never')}
-        </Typography.Text>
-      ),
-    },
-    {
-      title: t('scheduled.col.actions'),
-      key: 'actions',
-      width: 190,
-      render: (_, record) => {
-        const scanId = latest[record.id]?.scanId;
-        return (
-          <Space size={4} wrap>
-            <Button
-              type="link"
-              size="small"
-              icon={<EditOutlined />}
-              onClick={() => goEdit(record.id)}
-            >
-              {t('security.schedules.edit')}
-            </Button>
-            {scanId != null && onOpenScan && (
-              <Button
-                type="link"
-                size="small"
-                icon={<FileSearchOutlined />}
-                onClick={() => onOpenScan(scanId)}
-              >
-                {t('security.schedules.openScan')}
-              </Button>
-            )}
-          </Space>
-        );
-      },
-    },
-  ];
-
   return (
-    <Space
-      orientation="vertical"
-      size="middle"
-      style={{ width: '100%' }}
-      data-testid="security-schedules"
-    >
-      <Alert type="info" showIcon title={t('security.schedules.intro')} />
-
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 12,
-          flexWrap: 'wrap',
-        }}
-      >
-        <Typography.Title level={5} style={{ margin: 0 }}>
-          {t('security.schedules.title')}
-        </Typography.Title>
+    <div className="security-schedules" data-testid="security-schedules">
+      <div className="security-section-head">
+        <div>
+          <span className="security-kicker">{t('security.console.planKicker')}</span>
+          <Typography.Title level={5} className="security-section-title">
+            {t('security.schedules.title')}
+          </Typography.Title>
+        </div>
         <Space wrap>
           <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
             {t('common.refresh')}
@@ -422,42 +294,99 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
         />
       )}
 
-      {!loading && tasks.length === 0 && !error ? (
-        <div
-          data-testid="security-schedules-empty"
-          style={{
-            background: token.colorBgContainer,
-            borderRadius: token.borderRadius,
-            padding: 48,
-            textAlign: 'center',
-          }}
-        >
+      {loading && tasks.length === 0 ? (
+        <div className="security-schedules-loading">
+          <Spin size="small" />
+        </div>
+      ) : !loading && tasks.length === 0 && !error ? (
+        <div className="security-schedules-empty" data-testid="security-schedules-empty">
           <Empty description={t('security.schedules.empty')} />
-          <Typography.Paragraph type="secondary" style={{ marginBottom: 16 }}>
-            {t('security.schedules.emptyHint')}
-          </Typography.Paragraph>
+          <Typography.Text type="secondary">{t('security.schedules.emptyHint')}</Typography.Text>
           <Button type="primary" icon={<PlusOutlined />} onClick={goCreate}>
             {t('security.schedules.create')}
           </Button>
         </div>
       ) : (
-        <div
-          style={{
-            background: token.colorBgContainer,
-            borderRadius: token.borderRadius,
-          }}
-        >
-          <Table<SecurityTask>
-            rowKey="id"
-            columns={columns}
-            dataSource={tasks}
-            loading={loading}
-            pagination={false}
-            scroll={{ x: 1320 }}
-            locale={{ emptyText: t('security.schedules.empty') }}
-          />
+        <div className="security-plan-list">
+          {tasks.map((task) => {
+            const scanId = latest[task.id]?.scanId;
+            const targetCount = task.targetIds
+              ? task.targetIds.split(',').filter((value) => value.trim() !== '').length
+              : 0;
+            return (
+              <article
+                key={task.id}
+                className="security-plan"
+                data-enabled={task.enabled}
+                data-testid={`security-schedule-row-${task.id}`}
+              >
+                <div className="security-plan-head">
+                  <div className="security-plan-name">
+                    <strong>{task.name}</strong>
+                    <Tag color={task.enabled ? 'green' : 'default'}>
+                      {task.enabled
+                        ? t('security.schedules.enabled')
+                        : t('security.schedules.disabled')}
+                    </Tag>
+                  </div>
+                  <Space size={4} wrap>
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<EditOutlined />}
+                      onClick={() => goEdit(task.id)}
+                    >
+                      {t('security.schedules.edit')}
+                    </Button>
+                    {scanId != null && onOpenScan && (
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<FileSearchOutlined />}
+                        onClick={() => onOpenScan(scanId)}
+                      >
+                        {t('security.schedules.openScan')}
+                      </Button>
+                    )}
+                  </Space>
+                </div>
+                <div className="security-plan-grid">
+                  <div className="security-plan-cell">
+                    <span>{t('scheduled.col.cronExpression')}</span>
+                    <code>{task.cronExpression}</code>
+                    <small>{task.timeZone || 'Asia/Shanghai'}</small>
+                  </div>
+                  <div className="security-plan-cell">
+                    <span>{t('security.schedules.targets')}</span>
+                    <Tag>
+                      {t(`scheduled.targetType.${task.targetType}`, {
+                        defaultValue: task.targetType,
+                      })}
+                    </Tag>
+                    <small>{t('security.schedules.targetSummary', { count: targetCount })}</small>
+                  </div>
+                  <div className="security-plan-cell">
+                    <span>{t('security.schedules.notifyPolicy')}</span>
+                    {policyCell(task)}
+                  </div>
+                  <div className="security-plan-cell">
+                    <span>{t('security.schedules.latestOccurrence')}</span>
+                    {latestCell(task)}
+                  </div>
+                  <div className="security-plan-cell">
+                    <span>{t('scheduled.col.lastRun')}</span>
+                    <small>
+                      {task.lastRunAt
+                        ? dayjs(task.lastRunAt).format('YYYY-MM-DD HH:mm:ss')
+                        : t('security.schedules.never')}
+                    </small>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
-    </Space>
+    </div>
   );
 }

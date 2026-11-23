@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
+  Collapse,
   Descriptions,
   Input,
   Modal,
@@ -13,6 +14,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
+import { PlusOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import {
@@ -430,20 +432,71 @@ export default function FindingScripts({
       : executionState === 'COMPLETED'
         ? 'success'
         : 'info';
+  const failClosed =
+    executionState === 'UNKNOWN' ||
+    executionState === 'FAILED' ||
+    (executionState === 'COMPLETED' && executionAttempt?.resultCode == null);
+  const findingImpact =
+    executionAttempt?.applyState === 'APPLIED'
+      ? t('security.detail.scripts.findingUpdated')
+      : executionAttempt?.applyState === 'PENDING'
+        ? t('security.detail.scripts.findingPending')
+        : t('security.detail.scripts.findingUnchanged');
+
+  const stepState = (step: 1 | 2 | 3): string => {
+    if (step === 1) return versions.length > 0 ? 'done' : 'active';
+    if (step === 2) return preview != null || previewed != null ? 'done' : versions.length > 0 ? 'active' : 'idle';
+    return executionResult != null ? 'done' : previewed != null ? 'active' : 'idle';
+  };
 
   return (
-    <section data-testid="security-scripts">
-      <Space style={{ width: '100%', justifyContent: 'space-between' }} wrap>
-        <Typography.Title level={5} style={{ margin: 0 }}>
-          {t('security.detail.scripts.title')}
-        </Typography.Title>
-        <Button size="small" onClick={openCreate}>
+    <section className="security-scripts" data-testid="security-scripts">
+      <div className="security-section-head">
+        <div>
+          <span className="security-kicker">{t('security.detail.scripts.kicker')}</span>
+          <Typography.Title level={5} className="security-section-title">
+            {t('security.detail.scripts.title')}
+          </Typography.Title>
+        </div>
+        <Button
+          type="primary"
+          ghost
+          icon={<PlusOutlined />}
+          aria-label={t('security.detail.scripts.newVersion')}
+          onClick={openCreate}
+        >
           {t('security.detail.scripts.newVersion')}
         </Button>
-      </Space>
-      <Typography.Paragraph type="secondary" style={{ marginTop: 4 }}>
-        {t('security.detail.scripts.intro')}
-      </Typography.Paragraph>
+      </div>
+
+      <div className="security-script-truth">
+        <span className="security-kicker">{t('security.detail.scripts.readOnlyKicker')}</span>
+        <Typography.Text>{t('security.detail.scripts.readOnlyNote')}</Typography.Text>
+      </div>
+
+      <ol className="security-verify-steps" aria-label={t('security.detail.scripts.flowLabel')}>
+        <li data-state={stepState(1)}>
+          <span className="security-step-index">01</span>
+          <div>
+            <strong>{t('security.detail.scripts.flowAdd')}</strong>
+            <span>{t('security.detail.scripts.flowAddHint')}</span>
+          </div>
+        </li>
+        <li data-state={stepState(2)}>
+          <span className="security-step-index">02</span>
+          <div>
+            <strong>{t('security.detail.scripts.flowPreview')}</strong>
+            <span>{t('security.detail.scripts.flowPreviewHint')}</span>
+          </div>
+        </li>
+        <li data-state={stepState(3)}>
+          <span className="security-step-index">03</span>
+          <div>
+            <strong>{t('security.detail.scripts.flowExecute')}</strong>
+            <span>{t('security.detail.scripts.flowExecuteHint')}</span>
+          </div>
+        </li>
+      </ol>
 
       {actionError && (
         <Alert
@@ -476,151 +529,203 @@ export default function FindingScripts({
       )}
 
       {!versionsLoading && !versionsError && versions.length === 0 && (
-        <Typography.Text type="secondary">
-          {hasVerification
-            ? t('security.detail.scripts.noFixedVersionWithMaterial')
-            : t('security.detail.scripts.noFixedVersion')}
-        </Typography.Text>
+        <div className="security-script-empty" data-testid="security-script-empty">
+          <strong>
+            {hasVerification
+              ? t('security.detail.scripts.noFixedVersionWithMaterial')
+              : t('security.detail.scripts.noFixedVersion')}
+          </strong>
+          <Button size="small" icon={<PlusOutlined />} onClick={openCreate}>
+            {t('security.detail.scripts.newVersion')}
+          </Button>
+        </div>
       )}
 
       {versions.length > 0 && (
-        <div data-testid="security-script-versions">
+        <div className="security-script-versions" data-testid="security-script-versions">
           {versions.map((version) => {
             const gateReady =
               previewed != null &&
               previewed.versionId === version.id &&
               previewed.sha256 === version.sha256;
             return (
-              <div
+              <article
                 key={version.id}
+                className="security-script-card"
                 data-testid={`security-script-version-${version.id}`}
-                style={{
-                  padding: '10px 0',
-                  borderBottom: '1px solid var(--es-color-border-secondary)',
-                }}
+                data-active={version.active}
+                data-previewed={gateReady}
               >
-                <Space size={4} wrap>
-                  <Tag color={kindColor[version.kind]}>
-                    {t(`security.detail.scripts.kind.${version.kind}`)}
-                  </Tag>
-                  <Typography.Text strong>v{version.version}</Typography.Text>
-                  <Tag>{t(`security.detail.scripts.coverage.${version.coverage}`)}</Tag>
-                  {version.active && (
-                    <Tag color="green">{t('security.detail.scripts.active')}</Tag>
+                <div className="security-script-card-main">
+                  <Space size={4} wrap>
+                    <Tag color={kindColor[version.kind]}>
+                      {t(`security.detail.scripts.kind.${version.kind}`)}
+                    </Tag>
+                    <Typography.Text strong>v{version.version}</Typography.Text>
+                    <Tag>{t(`security.detail.scripts.coverage.${version.coverage}`)}</Tag>
+                    {version.active ? (
+                      <Tag color="green">{t('security.detail.scripts.active')}</Tag>
+                    ) : (
+                      <Tag>{t('security.detail.scripts.inactive')}</Tag>
+                    )}
+                    <Typography.Text type="secondary">
+                      {formatTime(version.createdAt, t('security.detail.never'))}
+                    </Typography.Text>
+                  </Space>
+                  {version.purpose && (
+                    <Typography.Paragraph className="security-script-purpose">
+                      {version.purpose}
+                    </Typography.Paragraph>
                   )}
-                  <Typography.Text type="secondary">
-                    {formatTime(version.createdAt, t('security.detail.never'))}
+                  <Typography.Text
+                    type="secondary"
+                    className="security-script-hash"
+                  >
+                    {t('security.detail.scripts.hash')}: {version.sha256}
                   </Typography.Text>
-                </Space>
-                {version.purpose && (
-                  <div>
-                    <Typography.Text>{version.purpose}</Typography.Text>
+                  {!version.active && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {t('security.detail.scripts.inactiveHint')}
+                    </Typography.Text>
+                  )}
+                </div>
+                <div className="security-script-actions">
+                  <Button
+                    size="small"
+                    loading={previewLoadingId === version.id}
+                    onClick={() => void openPreview(version)}
+                  >
+                    {t('security.detail.scripts.preview')}
+                  </Button>
+                  {version.active && (
+                    <Tooltip
+                      title={
+                        gateReady
+                          ? undefined
+                          : t('security.detail.scripts.previewRequired')
+                      }
+                    >
+                      <span>
+                        <Button
+                          size="small"
+                          type="primary"
+                          disabled={!gateReady || executingId != null}
+                          loading={executingId === version.id}
+                          onClick={() => void execute(version)}
+                        >
+                          {version.kind === 'VERIFY'
+                            ? t('security.detail.scripts.runVerification')
+                            : t('security.detail.scripts.runRemediation')}
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  )}
+                </div>
+                {gateReady && (
+                  <div className="security-script-gate">
+                    {t('security.detail.scripts.previewedHint', { version: version.version })}
                   </div>
                 )}
-                <Typography.Text
-                  type="secondary"
-                  style={{ fontSize: 12, wordBreak: 'break-all' }}
-                >
-                  {t('security.detail.scripts.hash')}: {version.sha256}
-                </Typography.Text>
-                <div style={{ marginTop: 6 }}>
-                  <Space wrap>
-                    <Button
-                      size="small"
-                      loading={previewLoadingId === version.id}
-                      onClick={() => void openPreview(version)}
-                    >
-                      {t('security.detail.scripts.preview')}
-                    </Button>
-                    {version.active && (
-                      <Tooltip
-                        title={
-                          gateReady
-                            ? undefined
-                            : t('security.detail.scripts.previewRequired')
-                        }
-                      >
-                        <span>
-                          <Button
-                            size="small"
-                            type="primary"
-                            disabled={!gateReady || executingId != null}
-                            loading={executingId === version.id}
-                            onClick={() => void execute(version)}
-                          >
-                            {version.kind === 'VERIFY'
-                              ? t('security.detail.scripts.runVerification')
-                              : t('security.detail.scripts.runRemediation')}
-                          </Button>
-                        </span>
-                      </Tooltip>
-                    )}
-                    {!version.active && (
-                      <Typography.Text type="secondary">
-                        {t('security.detail.scripts.inactiveHint')}
-                      </Typography.Text>
-                    )}
-                  </Space>
-                </div>
-              </div>
+              </article>
             );
           })}
         </div>
       )}
 
       {previewedVersion && (
-        <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
+        <Typography.Text type="secondary" className="security-script-previewed">
           {t('security.detail.scripts.previewedHint', { version: previewedVersion.version })}
         </Typography.Text>
       )}
 
       {executionResult && executionAttempt && (
-        <Alert
+        <section
+          className="security-execution"
           data-testid="security-script-execution"
-          style={{ marginTop: 12 }}
-          type={executionAlertType}
-          showIcon
-          title={
-            confirmation
-              ? t('security.detail.scripts.confirmationRequired')
-              : t(`security.detail.scripts.executionState.${executionAttempt.executionState}`)
-          }
-          description={
-            <Space orientation="vertical" size={2}>
-              {confirmation ? (
+          data-state={executionAttempt.executionState}
+        >
+          <div className="security-execution-head">
+            <span className="security-kicker">{t('security.detail.scripts.resultKicker')}</span>
+            <Tag color={executionStateColor[executionAttempt.executionState]}>
+              {t(`security.detail.scripts.executionState.${executionAttempt.executionState}`)}
+            </Tag>
+          </div>
+          <Alert
+            type={executionAlertType}
+            showIcon
+            title={
+              confirmation
+                ? t('security.detail.scripts.confirmationRequired')
+                : t(`security.detail.scripts.executionState.${executionAttempt.executionState}`)
+            }
+            description={
+              <Space orientation="vertical" size={2}>
+                {confirmation ? (
+                  <Typography.Text>
+                    {t('security.detail.scripts.confirmationStatus', {
+                      id: confirmation.id,
+                      status: confirmation.status,
+                      expires: formatTime(confirmation.expiresAt, t('security.detail.never')),
+                    })}
+                  </Typography.Text>
+                ) : null}
                 <Typography.Text>
-                  {t('security.detail.scripts.confirmationStatus', {
-                    id: confirmation.id,
-                    status: confirmation.status,
-                    expires: formatTime(confirmation.expiresAt, t('security.detail.never')),
+                  {executionAttempt.resultSummary ||
+                    t('security.detail.scripts.waitingForResult')}
+                </Typography.Text>
+                <Typography.Text type="secondary">
+                  {t('security.detail.scripts.references', {
+                    task: executionAttempt.taskId ?? '—',
+                    job: executionAttempt.jobId ?? '—',
                   })}
                 </Typography.Text>
-              ) : null}
-              <Typography.Text>
-                {executionAttempt.resultSummary ||
-                  t('security.detail.scripts.waitingForResult')}
-              </Typography.Text>
-              <Typography.Text type="secondary">
-                {t('security.detail.scripts.references', {
-                  task: executionAttempt.taskId ?? '—',
-                  job: executionAttempt.jobId ?? '—',
-                })}
-              </Typography.Text>
-              {confirmation ? (
-                <Typography.Text type="secondary">
-                  {t('security.detail.scripts.confirmationHint')}
-                </Typography.Text>
-              ) : null}
-            </Space>
-          }
-        />
+                {confirmation ? (
+                  <Typography.Text type="secondary">
+                    {t('security.detail.scripts.confirmationHint')}
+                  </Typography.Text>
+                ) : null}
+              </Space>
+            }
+          />
+          <div className="security-result-grid">
+            <div>
+              <span>{t('security.detail.scripts.resultCode')}</span>
+              <strong>
+                {executionAttempt.resultCode == null
+                  ? '—'
+                  : executionAttempt.resultCode}
+              </strong>
+            </div>
+            <div>
+              <span>{t('security.detail.scripts.applyStateLabel')}</span>
+              <Tag color={applyStateColor[executionAttempt.applyState]}>
+                {t(`security.detail.scripts.applyState.${executionAttempt.applyState}`)}
+              </Tag>
+            </div>
+            <div className="security-result-impact">
+              <span>{t('security.detail.scripts.findingImpact')}</span>
+              <strong>{findingImpact}</strong>
+            </div>
+          </div>
+          {failClosed && (
+            <Alert
+              type="warning"
+              showIcon
+              title={t('security.detail.scripts.failClosed')}
+              description={t('security.detail.scripts.failClosedHint')}
+            />
+          )}
+        </section>
       )}
 
-      <div style={{ marginTop: 20 }}>
-        <Space style={{ width: '100%', justifyContent: 'space-between' }} wrap>
-          <Typography.Title level={5} style={{ margin: 0 }}>
-            {t('security.detail.scripts.attempts')}
-          </Typography.Title>
+      <div className="security-attempts">
+        <div className="security-section-head">
+          <div>
+            <span className="security-kicker">{t('security.detail.scripts.attemptsKicker')}</span>
+            <Typography.Title level={5} className="security-section-title">
+              {t('security.detail.scripts.attempts')}
+            </Typography.Title>
+          </div>
           <Button
             size="small"
             onClick={() => setAttemptsReload((value) => value + 1)}
@@ -628,8 +733,8 @@ export default function FindingScripts({
           >
             {t('security.detail.scripts.refreshAttempts')}
           </Button>
-        </Space>
-        <Typography.Paragraph type="secondary" style={{ marginTop: 4 }}>
+        </div>
+        <Typography.Paragraph type="secondary" className="security-attempts-hint">
           {t('security.detail.scripts.attemptsHint')}
         </Typography.Paragraph>
 
@@ -650,54 +755,55 @@ export default function FindingScripts({
         )}
 
         {attempts.length > 0 && (
-          <div data-testid="security-script-attempts">
+          <div className="security-attempt-list" data-testid="security-script-attempts">
             {attempts.map((attempt) => {
               const version = versionById.get(attempt.scriptVersionId);
               const outcome = outcomeLabel(attempt);
               return (
-                <div
+                <article
                   key={attempt.id}
+                  className="security-attempt"
                   data-testid={`security-script-attempt-${attempt.id}`}
-                  style={{
-                    padding: '10px 0',
-                    borderBottom: '1px solid var(--es-color-border-secondary)',
-                  }}
                 >
-                  <Space size={4} wrap>
-                    <Tag color="cyan">{t('security.detail.scripts.source')}</Tag>
-                    <Tag color={executionStateColor[attempt.executionState]}>
-                      {t(`security.detail.scripts.executionState.${attempt.executionState}`)}
-                    </Tag>
-                    <Tag color={applyStateColor[attempt.applyState]}>
-                      {t(`security.detail.scripts.applyState.${attempt.applyState}`)}
-                    </Tag>
-                    {version && (
-                      <Tag color={kindColor[version.kind]}>
-                        {t(`security.detail.scripts.kind.${version.kind}`)} v{version.version}
+                  <div className="security-attempt-node" data-state={attempt.executionState} />
+                  <div className="security-attempt-body">
+                    <Space size={4} wrap>
+                      <Tag color="cyan">{t('security.detail.scripts.source')}</Tag>
+                      <Tag color={executionStateColor[attempt.executionState]}>
+                        {t(`security.detail.scripts.executionState.${attempt.executionState}`)}
                       </Tag>
-                    )}
-                    <Typography.Text type="secondary">
-                      {formatTime(attempt.createdAt, t('security.detail.never'))}
-                    </Typography.Text>
-                  </Space>
-                  <Typography.Paragraph style={{ margin: '4px 0', whiteSpace: 'pre-wrap' }}>
-                    {attempt.resultSummary || t('security.detail.scripts.noSummary')}
-                  </Typography.Paragraph>
-                  {outcome && <Tag>{outcome}</Tag>}
-                  <div style={{ marginTop: 4 }}>
-                    <Space size={8} wrap>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      <Tag color={applyStateColor[attempt.applyState]}>
+                        {t(`security.detail.scripts.applyState.${attempt.applyState}`)}
+                      </Tag>
+                      {version && (
+                        <Tag color={kindColor[version.kind]}>
+                          {t(`security.detail.scripts.kind.${version.kind}`)} v{version.version}
+                        </Tag>
+                      )}
+                      <Typography.Text type="secondary">
+                        {formatTime(attempt.createdAt, t('security.detail.never'))}
+                      </Typography.Text>
+                    </Space>
+                    <Typography.Paragraph className="security-attempt-summary">
+                      {attempt.resultSummary || t('security.detail.scripts.noSummary')}
+                    </Typography.Paragraph>
+                    <Space size={8} wrap className="security-attempt-meta">
+                      <span>
+                        {t('security.detail.scripts.resultCode')}: {attempt.resultCode ?? '—'}
+                      </span>
+                      <span>
                         {t('security.detail.scripts.references', {
                           task: attempt.taskId ?? '—',
                           job: attempt.jobId ?? '—',
                         })}
-                      </Typography.Text>
+                      </span>
+                      {outcome && <Tag>{outcome}</Tag>}
                       <Button size="small" type="link" onClick={() => void openAttempt(attempt)}>
                         {t('security.detail.scripts.attemptDetail')}
                       </Button>
                     </Space>
                   </div>
-                </div>
+                </article>
               );
             })}
             {attemptTotal > ATTEMPT_PAGE_SIZE && (
@@ -724,17 +830,21 @@ export default function FindingScripts({
         okButtonProps={{ disabled: !form.content.trim() || creating }}
         onOk={() => void submitCreate()}
         onCancel={closeCreate}
-        width={720}
+        width={760}
         destroyOnHidden
       >
-        <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+        <div className="security-script-form" data-testid="security-script-create">
           {createError && <Alert type="error" showIcon title={createError} />}
-          <Space wrap>
-            <label>
-              <div>{t('security.detail.scripts.kindLabel')}</div>
+          <div className="security-script-form-intro">
+            <span className="security-kicker">{t('security.detail.scripts.createKicker')}</span>
+            <Typography.Text>{t('security.detail.scripts.createLead')}</Typography.Text>
+          </div>
+          <Space wrap align="start">
+            <label className="security-field">
+              <span>{t('security.detail.scripts.kindLabel')}</span>
               <Select<SecurityScriptKind>
                 aria-label={t('security.detail.scripts.kindLabel')}
-                style={{ width: 180 }}
+                style={{ width: 200 }}
                 value={form.kind}
                 onChange={(value) => setForm((previous) => ({ ...previous, kind: value }))}
                 options={[
@@ -743,22 +853,20 @@ export default function FindingScripts({
                 ]}
               />
             </label>
-            <label>
-              <div>{t('security.detail.scripts.coverageLabel')}</div>
-              <Select<SecurityScriptCoverage>
-                aria-label={t('security.detail.scripts.coverageLabel')}
-                style={{ width: 220 }}
-                value={form.coverage}
-                onChange={(value) => setForm((previous) => ({ ...previous, coverage: value }))}
-                options={[
-                  { value: 'FINDING', label: t('security.detail.scripts.coverage.FINDING') },
-                  { value: 'SYMPTOM', label: t('security.detail.scripts.coverage.SYMPTOM') },
-                ]}
+            <label className="security-field" style={{ flex: '1 1 320px' }}>
+              <span>{t('security.detail.scripts.purpose')}</span>
+              <Input
+                id="security-script-purpose"
+                aria-label={t('security.detail.scripts.purpose')}
+                maxLength={2000}
+                value={form.purpose}
+                placeholder={t('security.detail.scripts.purposePlaceholder')}
+                onChange={(event) => setForm((previous) => ({ ...previous, purpose: event.target.value }))}
               />
             </label>
           </Space>
 
-          <div>
+          <div className="security-field">
             <label htmlFor="security-script-source-url">
               {t('security.detail.scripts.sourceUrl')}
             </label>
@@ -794,7 +902,7 @@ export default function FindingScripts({
             />
           )}
 
-          <div>
+          <div className="security-field">
             <label htmlFor="security-script-content">
               {t('security.detail.scripts.content')}
             </label>
@@ -808,68 +916,91 @@ export default function FindingScripts({
             />
           </div>
 
-          <div>
-            <label htmlFor="security-script-purpose">
-              {t('security.detail.scripts.purpose')}
-            </label>
-            <Input
-              id="security-script-purpose"
-              aria-label={t('security.detail.scripts.purpose')}
-              maxLength={2000}
-              value={form.purpose}
-              onChange={(event) => setForm((previous) => ({ ...previous, purpose: event.target.value }))}
-            />
-          </div>
-          <div>
-            <label htmlFor="security-script-preconditions">
-              {t('security.detail.scripts.preconditions')}
-            </label>
-            <Input.TextArea
-              id="security-script-preconditions"
-              aria-label={t('security.detail.scripts.preconditions')}
-              rows={2}
-              maxLength={16000}
-              value={form.preconditions}
-              onChange={(event) =>
-                setForm((previous) => ({ ...previous, preconditions: event.target.value }))
-              }
-            />
-          </div>
-          <div>
-            <label htmlFor="security-script-impact">
-              {t('security.detail.scripts.impact')}
-            </label>
-            <Input.TextArea
-              id="security-script-impact"
-              aria-label={t('security.detail.scripts.impact')}
-              rows={2}
-              maxLength={16000}
-              value={form.impact}
-              onChange={(event) => setForm((previous) => ({ ...previous, impact: event.target.value }))}
-            />
-          </div>
-          <div>
-            <label htmlFor="security-script-contract">
-              {t('security.detail.scripts.resultContract')}
-            </label>
-            <Input.TextArea
-              id="security-script-contract"
-              aria-label={t('security.detail.scripts.resultContract')}
-              rows={4}
-              value={form.resultContract}
-              placeholder={t('security.detail.scripts.resultContractPlaceholder')}
-              onChange={(event) =>
-                setForm((previous) => ({ ...previous, resultContract: event.target.value }))
-              }
-            />
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {t('security.detail.scripts.resultContractHint')}
-            </Typography.Text>
-          </div>
+          <Collapse
+            ghost
+            className="security-script-advanced"
+            items={[
+              {
+                key: 'advanced',
+                label: (
+                  <span>
+                    {t('security.detail.scripts.advanced')}
+                    <Typography.Text type="secondary">
+                      {' '}
+                      · {t('security.detail.scripts.advancedHint')}
+                    </Typography.Text>
+                  </span>
+                ),
+                children: (
+                  <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+                    <label className="security-field">
+                      <span>{t('security.detail.scripts.coverageLabel')}</span>
+                      <Select<SecurityScriptCoverage>
+                        aria-label={t('security.detail.scripts.coverageLabel')}
+                        style={{ width: 260 }}
+                        value={form.coverage}
+                        onChange={(value) => setForm((previous) => ({ ...previous, coverage: value }))}
+                        options={[
+                          { value: 'FINDING', label: t('security.detail.scripts.coverage.FINDING') },
+                          { value: 'SYMPTOM', label: t('security.detail.scripts.coverage.SYMPTOM') },
+                        ]}
+                      />
+                    </label>
+                    <div className="security-field">
+                      <label htmlFor="security-script-preconditions">
+                        {t('security.detail.scripts.preconditions')}
+                      </label>
+                      <Input.TextArea
+                        id="security-script-preconditions"
+                        aria-label={t('security.detail.scripts.preconditions')}
+                        rows={2}
+                        maxLength={16000}
+                        value={form.preconditions}
+                        onChange={(event) =>
+                          setForm((previous) => ({ ...previous, preconditions: event.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="security-field">
+                      <label htmlFor="security-script-impact">
+                        {t('security.detail.scripts.impact')}
+                      </label>
+                      <Input.TextArea
+                        id="security-script-impact"
+                        aria-label={t('security.detail.scripts.impact')}
+                        rows={2}
+                        maxLength={16000}
+                        value={form.impact}
+                        onChange={(event) => setForm((previous) => ({ ...previous, impact: event.target.value }))}
+                      />
+                    </div>
+                    <div className="security-field">
+                      <label htmlFor="security-script-contract">
+                        {t('security.detail.scripts.resultContract')}
+                      </label>
+                      <Input.TextArea
+                        id="security-script-contract"
+                        aria-label={t('security.detail.scripts.resultContract')}
+                        rows={4}
+                        value={form.resultContract}
+                        placeholder={t('security.detail.scripts.resultContractPlaceholder')}
+                        onChange={(event) =>
+                          setForm((previous) => ({ ...previous, resultContract: event.target.value }))
+                        }
+                      />
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {t('security.detail.scripts.resultContractHint')}
+                      </Typography.Text>
+                    </div>
+                  </Space>
+                ),
+              },
+            ]}
+          />
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {t('security.detail.scripts.serverHashHint')}
           </Typography.Text>
-        </Space>
+        </div>
       </Modal>
 
       <Modal
@@ -882,25 +1013,38 @@ export default function FindingScripts({
             : t('security.detail.scripts.previewTitle')
         }
         footer={
-          <Button onClick={() => setPreview(null)}>{t('common.close')}</Button>
+          <Space>
+            <Button onClick={() => setPreview(null)}>{t('common.close')}</Button>
+            <Button type="primary" onClick={() => setPreview(null)}>
+              {t('security.detail.scripts.previewConfirm')}
+            </Button>
+          </Space>
         }
         onCancel={() => setPreview(null)}
-        width={720}
+        width={760}
         destroyOnHidden
       >
         {preview && (
-          <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-            <Space size={4} wrap>
-              <Tag color={kindColor[preview.kind]}>
-                {t(`security.detail.scripts.kind.${preview.kind}`)}
-              </Tag>
-              <Tag>{t(`security.detail.scripts.coverage.${preview.coverage}`)}</Tag>
-              {preview.active && <Tag color="green">{t('security.detail.scripts.active')}</Tag>}
-            </Space>
+          <div className="security-preview">
+            <div className="security-preview-head">
+              <Space size={4} wrap>
+                <Tag color={kindColor[preview.kind]}>
+                  {t(`security.detail.scripts.kind.${preview.kind}`)}
+                </Tag>
+                <Tag>{t(`security.detail.scripts.coverage.${preview.coverage}`)}</Tag>
+                {preview.active && <Tag color="green">{t('security.detail.scripts.active')}</Tag>}
+              </Space>
+              <Typography.Text type="secondary">
+                {t('security.detail.scripts.previewConfirmHint')}
+              </Typography.Text>
+            </div>
+            <div className="security-preview-hash">
+              <span>{t('security.detail.scripts.hash')}</span>
+              <Typography.Text code copyable={{ text: preview.sha256 }}>
+                {preview.sha256}
+              </Typography.Text>
+            </div>
             <Descriptions size="small" column={1} bordered>
-              <Descriptions.Item label={t('security.detail.scripts.hash')}>
-                <Typography.Text style={{ wordBreak: 'break-all' }}>{preview.sha256}</Typography.Text>
-              </Descriptions.Item>
               <Descriptions.Item label={t('security.detail.scripts.purpose')}>
                 {preview.purpose || '—'}
               </Descriptions.Item>
@@ -915,20 +1059,7 @@ export default function FindingScripts({
               <Typography.Title level={5}>
                 {t('security.detail.scripts.maskedContent')}
               </Typography.Title>
-              <pre
-                data-testid="security-script-preview"
-                style={{
-                  margin: 0,
-                  padding: 12,
-                  maxHeight: 260,
-                  overflow: 'auto',
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                  background: 'var(--es-color-bg-layout)',
-                  borderRadius: 8,
-                  fontSize: 12,
-                }}
-              >
+              <pre className="security-code" data-testid="security-script-preview">
                 {preview.content}
               </pre>
             </div>
@@ -936,12 +1067,18 @@ export default function FindingScripts({
               <Typography.Title level={5}>
                 {t('security.detail.scripts.resultContract')}
               </Typography.Title>
-              <JsonBlock value={preview.resultContract} />
+              {preview.resultContract == null ? (
+                <Typography.Text type="secondary">
+                  {t('security.detail.scripts.resultContractDefault')}
+                </Typography.Text>
+              ) : (
+                <JsonBlock value={preview.resultContract} />
+              )}
             </div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {t('security.detail.scripts.previewHint')}
             </Typography.Text>
-          </Space>
+          </div>
         )}
       </Modal>
 

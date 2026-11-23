@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Space, Spin, Table, Tag, Typography } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
+import { Alert, Button, Space, Spin, Tag, Typography } from 'antd';
 import { DownloadOutlined, FilePdfOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
@@ -10,7 +9,6 @@ import {
   getSecurityScanReports,
   securityRequestError,
   type SecurityReport,
-  type SecurityReportStatus,
 } from '../../api/security';
 import { securityReportStatusColor } from './securityReportStatus';
 
@@ -177,225 +175,171 @@ export default function SecurityScanReports({ scanId }: SecurityScanReportsProps
           ? t('security.reports.generateSupplement')
           : t('security.reports.generate');
 
-  const columns: ColumnsType<SecurityReport> = [
-    {
-      title: t('security.reports.version'),
-      key: 'version',
-      width: 150,
-      render: (_value, report) => (
-        <Space size={4} wrap>
-          <Typography.Text strong>
-            {t('security.reports.versionLabel', { version: report.reportVersion })}
-          </Typography.Text>
-          {sortedReports.length > 1 && latest?.id === report.id && (
-            <Tag color="blue">{t('security.reports.latest')}</Tag>
-          )}
-          {sortedReports.length > 1 && latest?.id !== report.id && (
-            <Tag>{t('security.reports.historical')}</Tag>
-          )}
-        </Space>
-      ),
-    },
-    {
-      title: t('security.reports.statusLabel'),
-      dataIndex: 'status',
-      key: 'status',
-      width: 150,
-      render: (status: SecurityReportStatus, report) => (
-        <div>
-          <Tag color={securityReportStatusColor[status] ?? 'default'}>
-            {t(`security.reports.status.${status}`)}
-          </Tag>
-          {status === 'FAILED' && (
-            <Typography.Text
-              type="danger"
-              style={{ display: 'block', marginTop: 4, fontSize: 11 }}
-            >
-              {report.lastError || t('security.reports.failedNoReason')}
-            </Typography.Text>
-          )}
-          {status === 'UNKNOWN' && (
-            <Typography.Text
-              type="secondary"
-              style={{ display: 'block', marginTop: 4, fontSize: 11 }}
-            >
-              {t('security.reports.unknownHint')}
-            </Typography.Text>
-          )}
-        </div>
-      ),
-    },
-    {
-      title: t('security.reports.generatedAt'),
-      dataIndex: 'generatedAt',
-      key: 'generatedAt',
-      width: 170,
-      render: (value: string | null) => formatTime(value, t('security.reports.never')),
-    },
-    {
-      title: t('security.reports.hash'),
-      key: 'hashes',
-      width: 300,
-      render: (_value, report) => (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 11 }}>
-          <span>{t('security.reports.pdfHash')}</span>
-          {report.pdfSha256 ? (
-            <Typography.Text code copyable={{ text: report.pdfSha256 }} style={{ fontSize: 11 }}>
-              {report.pdfSha256}
-            </Typography.Text>
-          ) : (
-            <span>{t('security.reports.never')}</span>
-          )}
-          <span style={{ marginTop: 4 }}>{t('security.reports.snapshotHash')}</span>
-          {report.snapshotSha256 ? (
-            <Typography.Text
-              code
-              copyable={{ text: report.snapshotSha256 }}
-              style={{ fontSize: 11 }}
-            >
-              {report.snapshotSha256}
-            </Typography.Text>
-          ) : (
-            <span>{t('security.reports.never')}</span>
-          )}
-        </div>
-      ),
-    },
-    {
-      title: t('security.reports.size'),
-      dataIndex: 'sizeBytes',
-      key: 'sizeBytes',
-      width: 96,
-      align: 'right',
-      render: (value: number | null) => formatSize(value, t('security.reports.never')),
-    },
-    {
-      title: t('security.reports.actions'),
-      key: 'actions',
-      width: 130,
-      render: (_value, report) => {
-        if (report.status === 'READY') {
-          return (
-            <Button
-              size="small"
-              icon={<DownloadOutlined />}
-              loading={downloadingId === report.id}
-              disabled={downloadingId !== null && downloadingId !== report.id}
-              onClick={() => void download(report)}
-            >
-              {downloadingId === report.id
-                ? t('security.reports.downloading')
-                : t('security.reports.download')}
-            </Button>
-          );
-        }
-        if (report.status === 'FAILED') {
-          return (
-            <Button
-              size="small"
-              onClick={() => void generate()}
-              disabled={generating || latestPending}
-            >
-              {t('security.reports.retry')}
-            </Button>
-          );
-        }
-        return null;
-      },
-    },
-  ];
-
   return (
-    <section data-testid="security-scan-reports">
-      <Space orientation="vertical" size="small" style={{ width: '100%' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-          <Typography.Title level={5} style={{ margin: 0 }}>
+    <section className="security-reports" data-testid="security-scan-reports">
+      <div className="security-section-head">
+        <div>
+          <span className="security-kicker">{t('security.reports.kicker')}</span>
+          <Typography.Title level={5} className="security-section-title">
             {t('security.reports.title')}
           </Typography.Title>
-          <Space wrap>
-            <Button
-              size="small"
-              icon={<ReloadOutlined />}
-              onClick={() => void loadReports()}
-              loading={loading}
-              disabled={generating}
-            >
-              {t('security.reports.refresh')}
-            </Button>
-            <Button
-              type="primary"
-              size="small"
-              icon={<FilePdfOutlined />}
-              onClick={() => void generate()}
-              loading={generating || latestPending}
-              disabled={generating || latestPending}
-              data-testid="security-report-generate"
-            >
-              {actionLabel}
-            </Button>
-          </Space>
         </div>
-
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          {t('security.reports.intro')}
-        </Typography.Text>
-
-        {generateError && (
-          <Alert
-            type="error"
-            showIcon
-            title={generateError}
-            action={
-              <Button size="small" onClick={() => void generate()}>
-                {t('security.reports.retry')}
-              </Button>
-            }
-          />
-        )}
-
-        {downloadError && <Alert type="error" showIcon title={downloadError} />}
-
-        {loadError && (
-          <Alert
-            type="error"
-            showIcon
-            title={loadError}
-            action={
-              <Button size="small" onClick={() => void loadReports()}>
-                {t('common.retry')}
-              </Button>
-            }
-          />
-        )}
-
-        {loading && reports.length === 0 ? (
-          <div style={{ display: 'flex', justifyContent: 'center', padding: 24 }}>
-            <Spin size="small" />
-          </div>
-        ) : sortedReports.length === 0 ? (
-          <Typography.Text type="secondary" data-testid="security-reports-empty">
-            {t('security.reports.empty')}
-          </Typography.Text>
-        ) : (
-          <Table<SecurityReport>
+        <Space wrap>
+          <Button
             size="small"
-            rowKey="id"
-            columns={columns}
-            dataSource={sortedReports}
-            pagination={false}
-            scroll={{ x: 900 }}
-          />
-        )}
+            icon={<ReloadOutlined />}
+            onClick={() => void loadReports()}
+            loading={loading}
+            disabled={generating}
+          >
+            {t('security.reports.refresh')}
+          </Button>
+          <Button
+            type="primary"
+            size="small"
+            icon={<FilePdfOutlined />}
+            onClick={() => void generate()}
+            loading={generating || latestPending}
+            disabled={generating || latestPending}
+            data-testid="security-report-generate"
+          >
+            {actionLabel}
+          </Button>
+        </Space>
+      </div>
 
-        {latestPending && (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {t('security.reports.pendingHint')}
-          </Typography.Text>
-        )}
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          {t('security.reports.versionHint')}
+      {generateError && (
+        <Alert
+          type="error"
+          showIcon
+          title={generateError}
+          action={
+            <Button size="small" onClick={() => void generate()}>
+              {t('security.reports.retry')}
+            </Button>
+          }
+        />
+      )}
+
+      {downloadError && <Alert type="error" showIcon title={downloadError} />}
+
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          title={loadError}
+          action={
+            <Button size="small" onClick={() => void loadReports()}>
+              {t('common.retry')}
+            </Button>
+          }
+        />
+      )}
+
+      {loading && reports.length === 0 ? (
+        <div className="security-reports-loading">
+          <Spin size="small" />
+        </div>
+      ) : sortedReports.length === 0 ? (
+        <div className="security-reports-empty" data-testid="security-reports-empty">
+          <Typography.Text type="secondary">{t('security.reports.empty')}</Typography.Text>
+        </div>
+      ) : (
+        <div className="security-report-ledger">
+          {sortedReports.map((report) => (
+            <article
+              key={report.id}
+              className="security-report-version"
+              data-status={report.status}
+              data-testid={`security-report-${report.id}`}
+            >
+              <div className="security-report-head">
+                <div className="security-report-version-label">
+                  <strong>{t('security.reports.versionLabel', { version: report.reportVersion })}</strong>
+                  {sortedReports.length > 1 && latest?.id === report.id && (
+                    <Tag color="blue">{t('security.reports.latest')}</Tag>
+                  )}
+                  {sortedReports.length > 1 && latest?.id !== report.id && (
+                    <Tag>{t('security.reports.historical')}</Tag>
+                  )}
+                </div>
+                <Tag color={securityReportStatusColor[report.status] ?? 'default'}>
+                  {t(`security.reports.status.${report.status}`)}
+                </Tag>
+                <time>{formatTime(report.generatedAt, t('security.reports.never'))}</time>
+              </div>
+              {report.status === 'FAILED' && (
+                <Typography.Text type="danger" className="security-report-error">
+                  {report.lastError || t('security.reports.failedNoReason')}
+                </Typography.Text>
+              )}
+              {report.status === 'UNKNOWN' && (
+                <Typography.Text type="secondary" className="security-report-error">
+                  {t('security.reports.unknownHint')}
+                </Typography.Text>
+              )}
+              <div className="security-report-body">
+                <div className="security-report-hashes">
+                  <span>
+                    {t('security.reports.pdfHash')}
+                    {report.pdfSha256 ? (
+                      <Typography.Text code copyable={{ text: report.pdfSha256 }}>
+                        {report.pdfSha256}
+                      </Typography.Text>
+                    ) : (
+                      <em>{t('security.reports.never')}</em>
+                    )}
+                  </span>
+                  <span>
+                    {t('security.reports.snapshotHash')}
+                    {report.snapshotSha256 ? (
+                      <Typography.Text code copyable={{ text: report.snapshotSha256 }}>
+                        {report.snapshotSha256}
+                      </Typography.Text>
+                    ) : (
+                      <em>{t('security.reports.never')}</em>
+                    )}
+                  </span>
+                </div>
+                <div className="security-report-size">
+                  <span>{t('security.reports.size')}</span>
+                  <strong>{formatSize(report.sizeBytes, t('security.reports.never'))}</strong>
+                </div>
+                <div className="security-report-actions">
+                  {report.status === 'READY' && (
+                    <Button
+                      size="small"
+                      icon={<DownloadOutlined />}
+                      loading={downloadingId === report.id}
+                      disabled={downloadingId !== null && downloadingId !== report.id}
+                      onClick={() => void download(report)}
+                    >
+                      {downloadingId === report.id
+                        ? t('security.reports.downloading')
+                        : t('security.reports.download')}
+                    </Button>
+                  )}
+                  {report.status === 'FAILED' && (
+                    <Button
+                      size="small"
+                      onClick={() => void generate()}
+                      disabled={generating || latestPending}
+                    >
+                      {t('security.reports.retry')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {latestPending && (
+        <Typography.Text type="secondary" className="security-reports-hint">
+          {t('security.reports.pendingHint')}
         </Typography.Text>
-      </Space>
+      )}
     </section>
   );
 }

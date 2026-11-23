@@ -4,6 +4,7 @@ import {
   Button,
   Descriptions,
   Drawer,
+  Pagination,
   Select,
   Space,
   Spin,
@@ -88,6 +89,14 @@ const targetStateColor: Record<SecurityScanTargetState, string> = {
 
 function formatTime(value: string | null, fallback: string): string {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : fallback;
+}
+
+function statusTone(status: SecurityScanStatus): string {
+  if (status === 'FAILED') return 'hot';
+  if (status === 'PARTIAL' || status === 'WAITING') return 'warm';
+  if (status === 'COMPLETED') return 'cool';
+  if (status === 'RUNNING') return 'active';
+  return 'neutral';
 }
 
 export interface SecurityScanHistoryProps {
@@ -462,7 +471,6 @@ export default function SecurityScanHistory({
   refreshToken,
 }: SecurityScanHistoryProps) {
   const { t } = useTranslation();
-  const { token } = theme.useToken();
   const [items, setItems] = useState<SecurityScanSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -569,142 +577,39 @@ export default function SecurityScanHistory({
     onOpenFindingsForScan(scanId);
   };
 
-  const columns: ColumnsType<SecurityScanSummary> = [
-    {
-      title: t('security.scans.scanId'),
-      dataIndex: 'id',
-      key: 'id',
-      width: 92,
-      render: (id: number, record) => (
-        <Button
-          type="link"
-          style={{ height: 'auto', padding: 0 }}
-          onClick={(event) => {
-            event.stopPropagation();
-            setSelectedScanId(record.id);
-          }}
-        >
-          #{id}
-        </Button>
-      ),
-    },
-    {
-      title: t('security.scan.status'),
-      dataIndex: 'status',
-      key: 'status',
-      width: 110,
-      render: (value: SecurityScanStatus) => (
-        <Tag color={scanStatusColor[value]}>{t(`security.scanStatus.${value}`)}</Tag>
-      ),
-    },
-    {
-      title: t('security.scans.scanType'),
-      dataIndex: 'scanType',
-      key: 'scanType',
-      width: 110,
-      render: (value: SecurityScanType) => (
-        <Tag color={scanTypeColor[value]}>{t(`security.scanType.${value}`)}</Tag>
-      ),
-    },
-    ...(showReportStatus
-      ? [
-          {
-            title: t('security.scans.latestReport'),
-            key: 'latestReport',
-            width: 160,
-            render: (_: unknown, record: SecurityScanSummary) => {
-              const latest = reportSummaries[record.id];
-              if (!latest) {
-                return reportSummariesLoading ? <Spin size="small" /> : t('security.scans.never');
-              }
-              return (
-                <Space size={4} wrap>
-                  <Tag color={securityReportStatusColor[latest.status] ?? 'default'}>
-                    {t(`security.reports.status.${latest.status}`)}
-                  </Tag>
-                  <Typography.Text>v{latest.reportVersion}</Typography.Text>
-                </Space>
-              );
-            },
-          },
-        ]
-      : []),
-    {
-      title: t('security.scans.createdAt'),
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      width: 170,
-      render: (value: string | null) => formatTime(value, t('security.scans.never')),
-    },
-    {
-      title: t('security.scans.finishedAt'),
-      dataIndex: 'finishedAt',
-      key: 'finishedAt',
-      width: 170,
-      render: (value: string | null) => formatTime(value, t('security.scans.never')),
-    },
-    {
-      title: t('security.scans.targetCount'),
-      dataIndex: 'targetCount',
-      key: 'targetCount',
-      width: 96,
-      align: 'right',
-    },
-    {
-      title: t('security.scans.findingCount'),
-      dataIndex: 'findingCount',
-      key: 'findingCount',
-      width: 96,
-      align: 'right',
-    },
-    {
-      title: t('security.scans.actions'),
-      key: 'actions',
-      width: 110,
-      render: (_: unknown, record) => (
-        <Button size="small" onClick={() => setSelectedScanId(record.id)}>
-          {t('security.scans.viewDetail')}
-        </Button>
-      ),
-    },
-  ];
+  const openScan = (scanId: number) => setSelectedScanId(scanId);
 
   return (
-    <Space orientation="vertical" size="middle" style={{ width: '100%' }} data-testid="security-scan-history">
-      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <Space wrap>
-          <Select
-            aria-label={t('security.scans.filterStatus')}
-            allowClear
-            style={{ width: 180 }}
-            placeholder={t('security.scans.filterStatus')}
-            value={status}
-            options={SCAN_STATUSES.map((value) => ({
-              value,
-              label: t(`security.scanStatus.${value}`),
-            }))}
-            onChange={(value: SecurityScanStatus | undefined) => {
-              setStatus(value);
-              setPage(0);
-            }}
-          />
-          <Button icon={<ReloadOutlined />} onClick={loadScans} loading={loading}>
-            {t('security.scans.refresh')}
-          </Button>
-          <Button
-            icon={<FilePdfOutlined />}
-            onClick={() => setShowReportStatus((value) => !value)}
-            loading={showReportStatus && reportSummariesLoading}
-            type={showReportStatus ? 'default' : 'dashed'}
-          >
-            {showReportStatus
-              ? t('security.scans.hideReportStatus')
-              : t('security.scans.showReportStatus')}
-          </Button>
-        </Space>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          {t('security.scans.listHint')}
-        </Typography.Text>
+    <div className="security-scan-history" data-testid="security-scan-history">
+      <div className="security-run-toolbar">
+        <Select
+          aria-label={t('security.scans.filterStatus')}
+          allowClear
+          style={{ width: 172 }}
+          placeholder={t('security.scans.filterStatus')}
+          value={status}
+          options={SCAN_STATUSES.map((value) => ({
+            value,
+            label: t(`security.scanStatus.${value}`),
+          }))}
+          onChange={(value: SecurityScanStatus | undefined) => {
+            setStatus(value);
+            setPage(0);
+          }}
+        />
+        <Button icon={<ReloadOutlined />} onClick={loadScans} loading={loading}>
+          {t('security.scans.refresh')}
+        </Button>
+        <Button
+          icon={<FilePdfOutlined />}
+          onClick={() => setShowReportStatus((value) => !value)}
+          loading={showReportStatus && reportSummariesLoading}
+          type={showReportStatus ? 'default' : 'dashed'}
+        >
+          {showReportStatus
+            ? t('security.scans.hideReportStatus')
+            : t('security.scans.showReportStatus')}
+        </Button>
       </div>
 
       {error && (
@@ -720,31 +625,133 @@ export default function SecurityScanHistory({
         />
       )}
 
-      <div style={{ background: token.colorBgContainer, borderRadius: token.borderRadius }}>
-        <Table<SecurityScanSummary>
-          rowKey="id"
-          columns={columns}
-          dataSource={items}
-          loading={loading}
-          scroll={{ x: 1040 }}
-          locale={{ emptyText: t('security.scans.empty') }}
-          onRow={(record) => ({
-            onClick: () => setSelectedScanId(record.id),
-            style: { cursor: 'pointer' },
-          })}
-          pagination={{
-            current: page + 1,
-            pageSize,
-            total,
-            showSizeChanger: true,
-            showTotal: (count) => t('common.total', { count }),
-            onChange: (nextPage, nextSize) => {
-              setPage(nextPage - 1);
-              setPageSize(nextSize);
-            },
-          }}
-        />
-      </div>
+      <section className="security-panel security-run-panel">
+        <header className="security-panel-head">
+          <div>
+            <span className="security-kicker">{t('security.console.runKicker')}</span>
+            <h2 className="security-panel-title">{t('security.console.runHistory')}</h2>
+          </div>
+          <span className="security-panel-count">
+            {t('security.console.records', { count: total })}
+          </span>
+        </header>
+
+        {loading && items.length === 0 ? (
+          <div className="security-run-loading">
+            <Spin size="small" />
+          </div>
+        ) : items.length === 0 ? (
+          <div className="security-run-empty">
+            <Typography.Text type="secondary">{t('security.scans.empty')}</Typography.Text>
+          </div>
+        ) : (
+          <div className="security-timeline" aria-busy={loading}>
+            {items.map((scan) => {
+              const latest = reportSummaries[scan.id];
+              return (
+                <article
+                  key={scan.id}
+                  className="security-run"
+                  data-status={scan.status}
+                  data-testid={`security-scan-row-${scan.id}`}
+                  data-tone={statusTone(scan.status)}
+                  tabIndex={0}
+                  onClick={() => openScan(scan.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      openScan(scan.id);
+                    }
+                  }}
+                >
+                  <div className="security-run-marker" aria-hidden="true">
+                    <i />
+                  </div>
+                  <div className="security-run-card">
+                    <div className="security-run-head">
+                      <button
+                        type="button"
+                        className="security-run-id"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          openScan(scan.id);
+                        }}
+                      >
+                        #{scan.id}
+                      </button>
+                      <Tag color={scanStatusColor[scan.status]}>
+                        {t(`security.scanStatus.${scan.status}`)}
+                      </Tag>
+                      <Tag color={scanTypeColor[scan.scanType]}>
+                        {t(`security.scanType.${scan.scanType}`)}
+                      </Tag>
+                      <time>{formatTime(scan.createdAt, t('security.scans.never'))}</time>
+                      <Button
+                        size="small"
+                        type="link"
+                        className="security-run-detail"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          openScan(scan.id);
+                        }}
+                      >
+                        {t('security.scans.viewDetail')}
+                      </Button>
+                    </div>
+                    <div className="security-run-stats">
+                      <div>
+                        <span>{t('security.scans.targetCount')}</span>
+                        <strong>{scan.targetCount}</strong>
+                      </div>
+                      <div>
+                        <span>{t('security.scans.findingCount')}</span>
+                        <strong>{scan.findingCount}</strong>
+                      </div>
+                      <div>
+                        <span>{t('security.scans.finishedAt')}</span>
+                        <strong>{formatTime(scan.finishedAt, t('security.scans.never'))}</strong>
+                      </div>
+                      {showReportStatus && (
+                        <div className="security-run-report">
+                          <span>{t('security.scans.latestReport')}</span>
+                          {latest ? (
+                            <span className="security-run-report-value">
+                              <Tag color={securityReportStatusColor[latest.status] ?? 'default'}>
+                                {t(`security.reports.status.${latest.status}`)}
+                              </Tag>
+                              <strong>v{latest.reportVersion}</strong>
+                            </span>
+                          ) : reportSummariesLoading ? (
+                            <Spin size="small" />
+                          ) : (
+                            <strong>{t('security.scans.never')}</strong>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {total > 0 && (
+          <div className="security-pagination">
+            <Pagination
+              current={page + 1}
+              pageSize={pageSize}
+              total={total}
+              showSizeChanger
+              showTotal={(count) => t('common.total', { count })}
+              onChange={(nextPage, nextSize) => {
+                setPage(nextPage - 1);
+                setPageSize(nextSize);
+              }}
+            />
+          </div>
+        )}
+      </section>
 
       <SecurityScanDetailDrawer
         key={selectedScanId ?? 'closed'}
@@ -754,6 +761,6 @@ export default function SecurityScanHistory({
         onOpenFinding={openFinding}
         onOpenFindingsForScan={openFindingsForScan}
       />
-    </Space>
+    </div>
   );
 }

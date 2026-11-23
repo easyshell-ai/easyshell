@@ -1,5 +1,4 @@
-import { Button, Table, Tag, Typography } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
+import { Pagination, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import type {
@@ -9,12 +8,6 @@ import type {
   SecurityFindingType,
   SecuritySeverity,
 } from '../../api/security';
-
-const severityColor: Record<SecuritySeverity, string> = {
-  HIGH: 'red',
-  MEDIUM: 'orange',
-  LOW: 'blue',
-};
 
 const dispositionColor: Record<SecurityDisposition, string> = {
   OPEN: 'red',
@@ -65,105 +58,81 @@ export default function FindingList({
 }: FindingListProps) {
   const { t } = useTranslation();
 
-  const columns: ColumnsType<SecurityFindingSummary> = [
-    {
-      title: t('security.list.title'),
-      dataIndex: 'title',
-      key: 'title',
-      width: 300,
-      render: (title: string, record) => (
-        <Button
-          type="link"
-          style={{ height: 'auto', padding: 0, textAlign: 'start', whiteSpace: 'normal' }}
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpen(record);
-          }}
-        >
-          {title}
-        </Button>
-      ),
-    },
-    {
-      title: t('security.filter.severity'),
-      dataIndex: 'severity',
-      key: 'severity',
-      width: 92,
-      render: (severity: SecuritySeverity) => (
-        <Tag color={severityColor[severity]}>{t(severityLabelKey(severity))}</Tag>
-      ),
-    },
-    {
-      title: t('security.list.type'),
-      dataIndex: 'type',
-      key: 'type',
-      width: 150,
-      render: (type: SecurityFindingType) => <Tag>{t(typeLabelKey(type))}</Tag>,
-    },
-    {
-      title: t('security.list.confidence'),
-      dataIndex: 'confidence',
-      key: 'confidence',
-      width: 120,
-      render: (confidence: SecurityConfidence) => (
-        <Tag color={confidenceColor[confidence]}>{t(confidenceLabelKey(confidence))}</Tag>
-      ),
-    },
-    {
-      title: t('security.list.host'),
-      key: 'host',
-      width: 190,
-      render: (_, record) => (
-        <div>
-          <Typography.Text>{record.agentId}</Typography.Text>
-          <div>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {record.generation == null
-                ? t('security.list.generationUnknown')
-                : t('security.list.generation', { generation: record.generation })}
-            </Typography.Text>
-          </div>
-        </div>
-      ),
-    },
-    {
-      title: t('security.filter.disposition'),
-      dataIndex: 'disposition',
-      key: 'disposition',
-      width: 120,
-      render: (disposition: SecurityDisposition) => (
-        <Tag color={dispositionColor[disposition]}>{t(dispositionLabelKey(disposition))}</Tag>
-      ),
-    },
-    {
-      title: t('security.list.lastSeen'),
-      dataIndex: 'lastSeenAt',
-      key: 'lastSeenAt',
-      width: 170,
-      render: (value: string | null) => formatTime(value, t('security.list.never')),
-    },
-  ];
-
   return (
-    <Table<SecurityFindingSummary>
-      rowKey="id"
-      columns={columns}
-      dataSource={findings}
-      loading={loading}
-      scroll={{ x: 1160 }}
-      locale={{ emptyText: t('security.list.empty') }}
-      onRow={(record) => ({
-        onClick: () => onOpen(record),
-        style: { cursor: 'pointer' },
-      })}
-      pagination={{
-        current: page + 1,
-        pageSize,
-        total,
-        showSizeChanger: true,
-        showTotal: (count) => t('common.total', { count }),
-        onChange: (nextPage, nextSize) => onPageChange(nextPage - 1, nextSize),
-      }}
-    />
+    <div className="security-risk-register">
+      <div className="security-risk-list" aria-busy={loading}>
+        {loading && findings.length === 0
+          ? Array.from({ length: 4 }, (_, index) => (
+              <div className="security-risk-skeleton" key={`skeleton-${index}`}>
+                <span />
+                <span />
+                <span />
+              </div>
+            ))
+          : findings.length === 0
+            ? (
+                <div className="security-risk-empty">
+                  <Typography.Text type="secondary">{t('security.list.empty')}</Typography.Text>
+                </div>
+              )
+            : findings.map((finding) => (
+                <button
+                  key={finding.id}
+                  type="button"
+                  className="security-risk-row"
+                  data-severity={finding.severity}
+                  data-testid={`security-finding-row-${finding.id}`}
+                  onClick={() => onOpen(finding)}
+                >
+                  <span className="security-risk-rail" aria-hidden="true" />
+                  <span className="security-risk-main">
+                    <span className="security-risk-title">{finding.title}</span>
+                    <span className="security-risk-chips">
+                      <Tag color={finding.severity === 'HIGH' ? 'red' : finding.severity === 'MEDIUM' ? 'orange' : 'blue'}>
+                        {t(severityLabelKey(finding.severity))}
+                      </Tag>
+                      <Tag>{t(typeLabelKey(finding.type))}</Tag>
+                      <Tag color={confidenceColor[finding.confidence]}>
+                        {t(confidenceLabelKey(finding.confidence))}
+                      </Tag>
+                    </span>
+                  </span>
+                  <span className="security-risk-meta">
+                    <span>
+                      <em>{t('security.list.host')}</em>
+                      <strong>{finding.agentId}</strong>
+                      <small>
+                        {finding.generation == null
+                          ? t('security.list.generationUnknown')
+                          : t('security.list.generation', { generation: finding.generation })}
+                      </small>
+                    </span>
+                    <span>
+                      <em>{t('security.filter.disposition')}</em>
+                      <Tag color={dispositionColor[finding.disposition]}>
+                        {t(dispositionLabelKey(finding.disposition))}
+                      </Tag>
+                    </span>
+                    <span>
+                      <em>{t('security.list.lastSeen')}</em>
+                      <time>{formatTime(finding.lastSeenAt, t('security.list.never'))}</time>
+                    </span>
+                  </span>
+                </button>
+              ))}
+      </div>
+      {total > 0 && (
+        <div className="security-pagination">
+          <Pagination
+            current={page + 1}
+            pageSize={pageSize}
+            total={total}
+            showSizeChanger
+            showTotal={(count) => t('common.total', { count })}
+            onChange={(nextPage, nextSize) => onPageChange(nextPage - 1, nextSize)}
+          />
+        </div>
+      )}
+    </div>
   );
 }

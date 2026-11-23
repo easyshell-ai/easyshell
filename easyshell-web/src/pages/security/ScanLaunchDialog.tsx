@@ -7,14 +7,13 @@ import {
   Modal,
   Select,
   Space,
-  Spin,
   Tag,
   Typography,
 } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getHostList } from '../../api/host';
-import { getChatSessions } from '../../api/ai';
+import { createChatSession } from '../../api/ai';
 import {
   createSecurityScan,
   finishSecurityScan,
@@ -31,14 +30,19 @@ export interface ScanLaunchDialogProps {
   onClose: () => void;
   /** Optional preloaded hosts, otherwise the existing host API is used. */
   hosts?: Agent[];
-  /** Optional preloaded AI sessions, otherwise the existing chat session API is used. */
+  /**
+   * Reserved for host embeddings. The launch flow always creates a dedicated
+   * investigation session, so no session picker is rendered.
+   */
   sessions?: AiChatSession[];
-  /** Session already open in the AI workspace; never invented by this dialog. */
+  /** Reserved for host embeddings; not required by the launch flow. */
   defaultAiSessionId?: string | null;
-  /** Host application callback for "进入对话调查"; falls back to `/ai/chat?session=...`. */
+  /** Host application callback for "进入调查对话"; falls back to `/ai/chat?session=...`. */
   onOpenChat?: (scan: SecurityScan) => void;
   onLaunched?: (scan: SecurityScan) => void;
 }
+
+type SubmitStage = 'SESSION' | 'SCAN' | null;
 
 function hostLabel(host: Agent, offlineText: string): string {
   const name = host.hostname ? `${host.hostname} (${host.id})` : host.id;
@@ -49,28 +53,29 @@ function isFinishedScan(status: SecurityScanStatus): boolean {
   return status === 'COMPLETED' || status === 'PARTIAL' || status === 'FAILED' || status === 'CANCELLED';
 }
 
+function sessionTitle(base: string, objective: string): string {
+  const compact = objective.replace(/\s+/g, ' ').trim();
+  return (compact ? `${base} · ${compact}` : base).slice(0, 128);
+}
+
 export default function ScanLaunchDialog({
   open,
   onClose,
   hosts,
-  sessions,
-  defaultAiSessionId,
   onOpenChat,
   onLaunched,
 }: ScanLaunchDialogProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [loadedHosts, setLoadedHosts] = useState<Agent[]>([]);
-  const [loadedSessions, setLoadedSessions] = useState<AiChatSession[]>([]);
   const [hostsLoading, setHostsLoading] = useState(false);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
   const [hostsError, setHostsError] = useState(false);
-  const [sessionsError, setSessionsError] = useState(false);
   const [targetAgentIds, setTargetAgentIds] = useState<string[]>([]);
   const [objective, setObjective] = useState('');
   const [scope, setScope] = useState('');
-  const [aiSessionId, setAiSessionId] = useState('');
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitErrorDetail, setSubmitErrorDetail] = useState<string | null>(null);
+  const [submitStage, setSubmitStage] = useState<SubmitStage>(null);
   const [submitting, setSubmitting] = useState(false);
   const [launched, setLaunched] = useState<SecurityScan | null>(null);
   const [finishing, setFinishing] = useState(false);
@@ -79,7 +84,9 @@ export default function ScanLaunchDialog({
   const inFlightRef = useRef(false);
   const finishInFlightRef = useRef(false);
   const idempotencyKeyRef = useRef<string | null>(null);
+  const createdSessionIdRef = useRef<string | null>(null);
   const chatOpenedRef = useRef(false);
+  const openRef = useRef(open);
 
   const loadHosts = useCallback(async () => {
     setHostsLoading(true);
@@ -95,27 +102,18 @@ export default function ScanLaunchDialog({
     }
   }, []);
 
-  const loadSessions = useCallback(async () => {
-    setSessionsLoading(true);
-    setSessionsError(false);
-    try {
-      const response = await getChatSessions();
-      if (response.code === 200) setLoadedSessions(response.data ?? []);
-      else setSessionsError(true);
-    } catch {
-      setSessionsError(true);
-    } finally {
-      setSessionsLoading(false);
-    }
-  }, []);
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     setTargetAgentIds([]);
     setObjective('');
     setScope('');
-    setAiSessionId(defaultAiSessionId ?? '');
     setSubmitError(null);
+    setSubmitErrorDetail(null);
+    setSubmitStage(null);
     setLaunched(null);
     setSubmitting(false);
     setFinishing(false);
@@ -124,31 +122,16 @@ export default function ScanLaunchDialog({
     inFlightRef.current = false;
     finishInFlightRef.current = false;
     idempotencyKeyRef.current = null;
+    createdSessionIdRef.current = null;
     chatOpenedRef.current = false;
-  }, [open, defaultAiSessionId]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || hosts) return;
     void loadHosts();
   }, [open, hosts, loadHosts]);
 
-  useEffect(() => {
-    if (!open || sessions) return;
-    void loadSessions();
-  }, [open, sessions, loadSessions]);
-
   const hostChoices = hosts ?? loadedHosts;
-  const sessionChoices = (sessions ?? loadedSessions).filter((session) => !session.archivedAt);
-  const aiSessionOptions = sessionChoices.map((session) => ({
-    value: session.id,
-    label: `${session.title || session.id} · ${session.id}`,
-  }));
-  if (defaultAiSessionId && !aiSessionOptions.some((option) => option.value === defaultAiSessionId)) {
-    aiSessionOptions.unshift({
-      value: defaultAiSessionId,
-      label: `${defaultAiSessionId} · ${t('security.scan.useCurrentSession')}`,
-    });
-  }
 
   const resetKey = () => {
     idempotencyKeyRef.current = null;
@@ -162,50 +145,83 @@ export default function ScanLaunchDialog({
   const submit = async () => {
     if (inFlightRef.current || submitting) return;
     const targets = Array.from(new Set(targetAgentIds));
-    if (targets.length === 0 || !objective.trim() || !aiSessionId) {
+    if (targets.length === 0 || !objective.trim()) {
       setSubmitError(t('security.scan.errors.required'));
+      setSubmitErrorDetail(null);
       return;
     }
     inFlightRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
-    if (!idempotencyKeyRef.current) idempotencyKeyRef.current = newIdempotencyKey();
-    const idempotencyKey = idempotencyKeyRef.current;
+    setSubmitErrorDetail(null);
+
     try {
-      const response = await createSecurityScan(
-        {
-          aiSessionId,
-          objective: objective.trim(),
-          scope: scope.trim() || undefined,
-          targetAgentIds: targets,
-        },
-        idempotencyKey,
-      );
-      if (response.code === 200 && response.data) {
-        setLaunched(response.data);
-        onLaunched?.(response.data);
-        return;
+      // A dedicated transcript is created first. If scan admission fails afterwards,
+      // the same session and idempotency key are reused on retry; no duplicate session
+      // or scan is created by a double click.
+      let sessionId = createdSessionIdRef.current;
+      if (!sessionId) {
+        setSubmitStage('SESSION');
+        try {
+          const sessionResponse = await createChatSession({
+            title: sessionTitle(t('security.scan.sessionTitle'), objective),
+          });
+          if (sessionResponse.code === 200 && sessionResponse.data?.id) {
+            sessionId = sessionResponse.data.id;
+            createdSessionIdRef.current = sessionId;
+          } else {
+            setSubmitError(t('security.scan.errors.sessionCreateFailed'));
+            setSubmitErrorDetail(sessionResponse.message || null);
+            return;
+          }
+        } catch (error) {
+          setSubmitError(t('security.scan.errors.sessionCreateFailed'));
+          setSubmitErrorDetail(securityRequestError(error, ''));
+          return;
+        }
       }
-      const message = response.message || t('security.scan.errors.failed');
-      if (message.includes('SESSION_ALREADY_SCANNING')) {
-        setSubmitError(t('security.scan.errors.sessionAlreadyScanning'));
-      } else if (message.includes('TARGET_NOT_ACTIVE')) {
-        const agentId = /TARGET_NOT_ACTIVE:\s*(\S+)/.exec(message)?.[1];
-        setSubmitError(
-          agentId
-            ? t('security.scan.errors.targetNotActive', { agentId })
-            : t('security.scan.errors.targetNotActiveGeneric'),
+
+      if (!idempotencyKeyRef.current) idempotencyKeyRef.current = newIdempotencyKey();
+      const idempotencyKey = idempotencyKeyRef.current;
+      setSubmitStage('SCAN');
+      try {
+        const response = await createSecurityScan(
+          {
+            aiSessionId: sessionId,
+            objective: objective.trim(),
+            scope: scope.trim() || undefined,
+            targetAgentIds: targets,
+          },
+          idempotencyKey,
         );
-      } else if (message.includes('IDEMPOTENCY_CONFLICT')) {
-        setSubmitError(t('security.scan.errors.idempotencyConflict'));
-      } else {
-        setSubmitError(message);
+        if (response.code === 200 && response.data) {
+          if (!openRef.current) return;
+          setLaunched(response.data);
+          onLaunched?.(response.data);
+          return;
+        }
+        const message = response.message || t('security.scan.errors.failed');
+        if (message.includes('SESSION_ALREADY_SCANNING')) {
+          setSubmitError(t('security.scan.errors.sessionAlreadyScanning'));
+        } else if (message.includes('TARGET_NOT_ACTIVE')) {
+          const agentId = /TARGET_NOT_ACTIVE:\s*(\S+)/.exec(message)?.[1];
+          setSubmitError(
+            agentId
+              ? t('security.scan.errors.targetNotActive', { agentId })
+              : t('security.scan.errors.targetNotActiveGeneric'),
+          );
+        } else if (message.includes('IDEMPOTENCY_CONFLICT')) {
+          setSubmitError(t('security.scan.errors.idempotencyConflict'));
+        } else {
+          setSubmitError(message);
+        }
+      } catch (error) {
+        setSubmitError(securityRequestError(error, t('security.scan.errors.failed')));
       }
-    } catch (error) {
-      setSubmitError(securityRequestError(error, t('security.scan.errors.failed')));
     } finally {
       inFlightRef.current = false;
       setSubmitting(false);
+      setSubmitStage(null);
     }
   };
 
@@ -238,12 +254,13 @@ export default function ScanLaunchDialog({
     else navigate(`/ai/chat?session=${encodeURIComponent(launched.aiSessionId)}`);
   };
 
-  const createSessionPath = () => {
-    handleClose();
-    navigate('/ai/chat');
-  };
-
   const launchedFinished = launched !== null && isFinishedScan(launched.status);
+  const submitStatus =
+    submitStage === 'SESSION'
+      ? t('security.scan.creatingSession')
+      : submitStage === 'SCAN'
+        ? t('security.scan.admittingScan')
+        : null;
 
   return (
     <Modal
@@ -272,7 +289,6 @@ export default function ScanLaunchDialog({
             )}
             {!launchedFinished && (
               <Button
-                type="primary"
                 aria-label={t('security.scan.finish')}
                 loading={finishing && finishStatus === 'COMPLETED'}
                 disabled={finishing}
@@ -283,7 +299,8 @@ export default function ScanLaunchDialog({
             )}
             <Button
               key="open-chat"
-              type={launchedFinished ? 'primary' : 'default'}
+              type="primary"
+              size="large"
               aria-label={t('security.scan.openChat')}
               disabled={finishing}
               onClick={openChat}
@@ -299,7 +316,6 @@ export default function ScanLaunchDialog({
             <Button
               type="primary"
               loading={submitting}
-              disabled={aiSessionOptions.length === 0}
               aria-label={t('security.scan.submit')}
               onClick={() => void submit()}
             >
@@ -311,7 +327,7 @@ export default function ScanLaunchDialog({
       destroyOnHidden
     >
       {launched ? (
-        <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+        <div className="security-launch-result">
           <Alert
             type="success"
             showIcon
@@ -327,6 +343,10 @@ export default function ScanLaunchDialog({
             />
           )}
           {finishError && <Alert type="error" showIcon title={finishError} />}
+          <div className="security-launch-cta">
+            <span className="security-kicker">{t('security.scan.chatKicker')}</span>
+            <Typography.Text strong>{t('security.scan.chatReady')}</Typography.Text>
+          </div>
           <Descriptions size="small" column={1} bordered>
             <Descriptions.Item label={t('security.scan.scanId')}>
               <Typography.Text strong data-testid="security-scan-id">
@@ -342,7 +362,7 @@ export default function ScanLaunchDialog({
           </Descriptions>
           <div>
             <Typography.Text strong>{t('security.scan.frozenTargets')}</Typography.Text>
-            <ul style={{ margin: '8px 0 0', paddingInlineStart: 20 }} data-testid="security-scan-targets">
+            <ul className="security-launch-targets" data-testid="security-scan-targets">
               {launched.targets.map((target) => (
                 <li key={`${target.agentId}:${target.generation ?? 'unknown'}`}>
                   <Space size={4} wrap>
@@ -354,12 +374,29 @@ export default function ScanLaunchDialog({
               ))}
             </ul>
           </div>
-        </Space>
+        </div>
       ) : (
-        <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-          {submitError && <Alert type="error" showIcon title={submitError} />}
+        <div className="security-launch-form">
+          <div className="security-launch-note">
+            <span className="security-kicker">{t('security.scan.autoSessionKicker')}</span>
+            <Typography.Text>{t('security.scan.autoSessionNote')}</Typography.Text>
+          </div>
 
-          <div>
+          {submitError && (
+            <Alert
+              type="error"
+              showIcon
+              title={submitError}
+              description={submitErrorDetail || undefined}
+            />
+          )}
+          {submitStatus && (
+            <Typography.Text type="secondary" role="status">
+              {submitStatus}
+            </Typography.Text>
+          )}
+
+          <div className="security-launch-field">
             <label htmlFor="security-scan-targets">{t('security.scan.targets')}</label>
             <Select
               id="security-scan-targets"
@@ -397,7 +434,7 @@ export default function ScanLaunchDialog({
             />
           )}
 
-          <div>
+          <div className="security-launch-field">
             <label htmlFor="security-scan-objective">{t('security.scan.objective')}</label>
             <Input.TextArea
               id="security-scan-objective"
@@ -413,7 +450,7 @@ export default function ScanLaunchDialog({
             />
           </div>
 
-          <div>
+          <div className="security-launch-field">
             <label htmlFor="security-scan-scope">{t('security.scan.scope')}</label>
             <Input.TextArea
               id="security-scan-scope"
@@ -428,67 +465,7 @@ export default function ScanLaunchDialog({
               }}
             />
           </div>
-
-          <div>
-            <label htmlFor="security-scan-session">{t('security.scan.session')}</label>
-            {aiSessionOptions.length > 0 ? (
-              <>
-                <Select
-                  id="security-scan-session"
-                  aria-label={t('security.scan.session')}
-                  style={{ width: '100%' }}
-                  loading={sessionsLoading}
-                  value={aiSessionId || undefined}
-                  placeholder={t('security.scan.sessionPlaceholder')}
-                  options={aiSessionOptions}
-                  onChange={(value: string) => {
-                    setAiSessionId(value);
-                    resetKey();
-                  }}
-                />
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {t('security.scan.sessionHint')}
-                </Typography.Text>
-              </>
-            ) : sessionsLoading ? (
-              <div role="status" aria-label={t('security.scan.sessionPlaceholder')}>
-                <Spin size="small" />
-              </div>
-            ) : (
-              <Alert
-                type="info"
-                showIcon
-                title={t('security.scan.noSessions')}
-                description={t('security.scan.noSessionsHint')}
-                action={
-                  <Space orientation="vertical">
-                    <Button size="small" type="primary" onClick={createSessionPath}>
-                      {t('security.scan.createSession')}
-                    </Button>
-                    {!sessions && (
-                      <Button size="small" onClick={() => void loadSessions()} loading={sessionsLoading}>
-                        {t('security.scan.refreshSessions')}
-                      </Button>
-                    )}
-                  </Space>
-                }
-              />
-            )}
-            {sessionsError && (
-              <Alert
-                type="error"
-                showIcon
-                style={{ marginTop: 8 }}
-                title={t('security.scan.sessionsLoadFailed')}
-                action={
-                  <Button size="small" onClick={() => void loadSessions()}>
-                    {t('security.scan.retry')}
-                  </Button>
-                }
-              />
-            )}
-          </div>
-        </Space>
+        </div>
       )}
     </Modal>
   );
