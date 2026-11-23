@@ -158,6 +158,8 @@
       "groupQueue": "Queue",
       "steerNextStep": "Applies on the next step",
       "steerAfterTool": "Applies after the current tool finishes",
+      "sending": "Sending",
+      "queuedPending": "Queued",
       "steerAccepted": "Steer accepted; it applies on the next step",
       "steerQueued": "Queued; it will send after the current answer",
       "cancelQuestionTitle": "Cancel the waiting question?",

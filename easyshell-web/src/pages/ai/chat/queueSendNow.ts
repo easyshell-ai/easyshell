@@ -1,4 +1,4 @@
-import { sendChatQueueNow, type AiChatQueueItem } from '../../../api/ai';
+import { sendChatQueueNow, type AiChatQueueItem, type ChatQueueSendNowAction } from '../../../api/ai';
 
 /** Attach-only queue projection refresh after the server consumes a steer. */
 export const CHAT_QUEUE_REFRESH_EVENT = 'easyshell:chat-queue-refresh';
@@ -11,6 +11,8 @@ export interface QueueSendNowDeps {
   messageRejected: (reason: string) => void;
   messageFailed: () => void;
   refreshQueue: () => void | Promise<void>;
+  /** Server decision for the optimistic row: retire it on rejection/failure, relabel otherwise. */
+  onOutcome?: (action: ChatQueueSendNowAction | 'FAILED') => void;
 }
 
 export interface QueueSendNowGate {
@@ -74,22 +76,28 @@ export async function deliverQueueSendNow(item: AiChatQueueItem, deps: QueueSend
     const result = response.data;
     if (result?.action === 'STEER') {
       // The row stays in the queue panel until the server emits STEER_APPLIED.
+      deps.onOutcome?.('STEER');
       deps.messageSteer();
     } else if (result?.action === 'DISPATCHED') {
+      deps.onOutcome?.('DISPATCHED');
       deps.notifyResumed({
         sessionId: result.sessionId || item.sessionId,
         ...(result.runId ? { runId: result.runId } : {}),
       });
     } else if (result?.action === 'QUEUED_AFTER_RUN' || result?.action === 'QUEUED'
         || response.code === 202) {
+      deps.onOutcome?.(result?.action === 'QUEUED' ? 'QUEUED' : 'QUEUED_AFTER_RUN');
       deps.messageAfterRun();
     } else if (result?.action === 'REJECTED' || response.code === 409) {
+      deps.onOutcome?.('REJECTED');
       deps.messageRejected(result?.reason || response.message || '');
     } else {
+      deps.onOutcome?.('REJECTED');
       deps.messageRejected(response.message || '');
     }
     await deps.refreshQueue();
   } catch {
+    deps.onOutcome?.('FAILED');
     deps.messageFailed();
     await deps.refreshQueue();
   }

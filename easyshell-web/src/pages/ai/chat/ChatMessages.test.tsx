@@ -5,7 +5,22 @@ import ChatMessages from './ChatMessages';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../components/MarkdownContent', () => ({ default: ({ content }: { content: string }) => <span data-testid="markdown">{content}</span> }));
-vi.mock('./components', () => ({ ExecutionPlanView: () => null, ToolCallView: ({ toolName }: { toolName: string }) => <div data-testid="tool-call">{toolName}</div>, AgentStatusHeader: () => null, ApprovalCard: () => null }));
+vi.mock('./components', () => ({
+  ExecutionPlanView: () => null,
+  ToolCallView: ({ toolName }: { toolName: string }) => <div data-testid="tool-call">{toolName}</div>,
+  AgentStatusHeader: () => null,
+  ApprovalCard: ({ approval, onApprove, onReject }: {
+    approval: { taskId: string; status: string };
+    onApprove: (taskId: string) => void;
+    onReject: (taskId: string) => void;
+  }) => <div data-testid={`approval-${approval.taskId}`}>
+    <span>{approval.status}</span>
+    {approval.status === 'pending' && <>
+      <button onClick={() => onApprove(approval.taskId)}>approve</button>
+      <button onClick={() => onReject(approval.taskId)}>reject</button>
+    </>}
+  </div>,
+}));
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function props(): React.ComponentProps<typeof ChatMessages> {
@@ -222,4 +237,100 @@ it('shows a hover timestamp for each message', () => {
   const view = render(<ChatMessages {...callbacks} />);
   expect(view.container.querySelectorAll('time')).toHaveLength(1);
   expect(view.container.querySelector('time')?.getAttribute('dateTime')).toBe('2026-11-18T12:35:14');
+});
+
+it('orders questions and approvals inline and keeps each card in place after a decision', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'before turn', createdAt: '2026-11-18T10:00:00' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'answer', createdAt: '2026-11-18T10:02:00' },
+  ];
+  const pendingQuestion = {
+    id: 'q_1', sessionId: 'source', question: 'Need input?', options: ['yes'], multiple: false,
+    allowText: true, allowSkip: true, state: 'PENDING' as const, version: 1,
+    createdAt: '2026-11-18T10:00:30', expiresAt: '2026-11-18T11:00:00',
+  };
+  callbacks.pendingQuestions = [pendingQuestion];
+  callbacks.pendingApprovals = [{
+    taskId: 'task_a', description: 'run it', status: 'pending', createdAt: '2026-11-18T10:01:00',
+  }];
+  const onDecide = vi.fn().mockResolvedValue(true);
+  callbacks.onDecideQuestion = onDecide;
+  const view = render(<ChatMessages {...callbacks} />);
+
+  const before = screen.getByText('before turn');
+  const question = view.container.querySelector('[data-question-id="q_1"]')!;
+  const approval = view.container.querySelector('[data-approval-task-id="task_a"]')!;
+  const answer = screen.getByText('answer');
+  expect(before.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(question.compareDocumentPosition(approval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(approval.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByTestId('approval-task_a').textContent).toContain('pending');
+
+  fireEvent.click(screen.getByRole('button', { name: 'yes' }));
+  fireEvent.click(screen.getByRole('button', { name: 'questions.submit' }));
+  expect(onDecide).toHaveBeenCalledWith('q_1', {
+    action: 'ANSWER', values: ['yes'], text: undefined, expectedVersion: 1,
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'approve' }));
+  expect(callbacks.onApprove).toHaveBeenCalledWith('task_a');
+
+  callbacks.pendingQuestions = [];
+  callbacks.questionHistory = [{ ...pendingQuestion, state: 'ANSWERED', answerValues: ['yes'] }];
+  callbacks.pendingApprovals = [];
+  callbacks.approvalHistory = [{ taskId: 'task_a', name: 'run it', state: 'SUCCESS', approvalStatus: 'approved',
+    createdAt: '2026-11-18T10:01:00' }];
+  view.rerender(<ChatMessages {...callbacks} />);
+
+  expect(view.container.querySelectorAll('[data-question-id="q_1"]')).toHaveLength(1);
+  expect(view.container.querySelectorAll('[data-approval-task-id="task_a"]')).toHaveLength(1);
+  expect(screen.getByText('questions.answered')).toBeTruthy();
+  expect(screen.getByTestId('approval-task_a').textContent).toContain('approved');
+  expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
+  const movedQuestion = view.container.querySelector('[data-question-id="q_1"]')!;
+  const movedApproval = view.container.querySelector('[data-approval-task-id="task_a"]')!;
+  expect(before.compareDocumentPosition(movedQuestion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(movedQuestion.compareDocumentPosition(movedApproval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(movedApproval.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('shows an optimistic send-now turn immediately and removes it after persistence', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'prior user', createdAt: '2026-11-18T10:00:00' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'prior answer', createdAt: '2026-11-18T10:01:00' },
+  ];
+  const pending = {
+    id: -1, sessionId: 'source', role: 'user' as const, content: 'send now',
+    createdAt: '2026-11-18T10:01:30', pendingState: 'sending' as const,
+    submittedAt: Date.parse('2026-11-18T10:01:30'), baselineMessageIds: [1, 2],
+  };
+  callbacks.pendingMessages = [pending];
+  const view = render(<ChatMessages {...callbacks} />);
+
+  expect(screen.getByText('send now')).toBeTruthy();
+  expect(screen.getByText('workspace.queue.sending')).toBeTruthy();
+
+  callbacks.messages = [
+    ...callbacks.messages,
+    { id: 3, sessionId: 'source', role: 'user', content: 'send now', createdAt: '2026-11-18T10:01:31' },
+  ];
+  // Even if both projections are present for one render, the persisted row wins.
+  view.rerender(<ChatMessages {...callbacks} />);
+  expect(screen.getAllByText('send now')).toHaveLength(1);
+  expect(screen.queryByText('workspace.queue.sending')).toBeNull();
+});
+
+it('renders an approved approval only once when pending and history both contain it', () => {
+  const callbacks = props();
+  callbacks.pendingApprovals = [{
+    taskId: 'task_a', description: 'run it', status: 'pending', createdAt: '2026-11-18T10:01:00',
+  }];
+  callbacks.approvalHistory = [{ taskId: 'task_a', name: 'run it', state: 'SUCCESS',
+    approvalStatus: 'approved', createdAt: '2026-11-18T10:01:00' }];
+  const view = render(<ChatMessages {...callbacks} />);
+
+  expect(view.container.querySelectorAll('[data-approval-task-id="task_a"]')).toHaveLength(1);
+  expect(screen.getByTestId('approval-task_a').textContent).toContain('approved');
+  expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
 });

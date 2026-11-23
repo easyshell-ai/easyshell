@@ -15,10 +15,11 @@ import { getClusterList, getClusterDetail } from '../api/cluster';
 import { getHostList } from '../api/host';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import type { AiChatSession, AiChatMessage, AiChatRequest, AiToolCall, ClusterDetailVO, Agent, AgentEvent, ExecutionPlan } from '../types';
-import type { ApprovalRequest, PlatformOperationRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot, StreamSegment } from '../pages/ai/chat/types';
+import type { ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot, StreamSegment } from '../pages/ai/chat/types';
 import type { AiChatQueueItem } from '../api/ai';
 import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
 import { appendSteerApplied } from '../pages/ai/chat/steerTimeline';
+import { filterPendingMessages, sortChatMessages } from '../pages/ai/chat/timeline';
 import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/ai/chat/workflowToolResult';
 
 // Client-written processData is presentation only: explicitly project legacy fields.
@@ -203,6 +204,68 @@ export function useAiChat(options?: {
     messagesRef.current = next;
     setMessagesState(next);
   }, []);
+  const [pendingOutgoing, setPendingOutgoingState] = useState<PendingChatMessage[]>([]);
+  const pendingOutgoingId = useRef(-1_000_000_000);
+  const setPendingOutgoing = useCallback((update: (previous: PendingChatMessage[]) => PendingChatMessage[]) => {
+    setPendingOutgoingState(previous => update(previous));
+  }, []);
+  const addPendingOutgoing = useCallback((
+    content: string,
+    pendingState: PendingChatMessage['pendingState'] = 'sending',
+    queueItemId?: number,
+  ): PendingChatMessage | null => {
+    const value = content.trim();
+    const sessionId = currentSessionIdRef.current;
+    if (!value || !sessionId) return null;
+    const baselineMessageIds = messagesRef.current
+      .map(message => message.id)
+      .filter(id => id > 0);
+    const item: PendingChatMessage = {
+      id: pendingOutgoingId.current--,
+      sessionId,
+      role: 'user',
+      content: value,
+      createdAt: new Date().toISOString(),
+      pendingState,
+      ...(queueItemId != null ? { queueItemId } : {}),
+      submittedAt: Date.now(),
+      baselineMessageIds,
+    };
+    setPendingOutgoing(previous => [...previous, item]);
+    return item;
+  }, [setPendingOutgoing]);
+  const markPendingOutgoing = useCallback((id: number | undefined,
+    patch: { pendingState?: PendingChatMessage['pendingState']; queueItemId?: number }) => {
+    if (id == null) return;
+    setPendingOutgoing(previous => previous.map(item => item.id === id ? { ...item, ...patch } : item));
+  }, [setPendingOutgoing]);
+  const removePendingOutgoing = useCallback((id?: number, content?: string) => {
+    if (id != null) {
+      setPendingOutgoing(previous => previous.filter(item => item.id !== id));
+      return;
+    }
+    if (!content) return;
+    setPendingOutgoing(previous => {
+      const match = [...previous]
+        .filter(item => item.content === content)
+        .sort((left, right) => {
+          const sending = Number(right.pendingState === 'sending') - Number(left.pendingState === 'sending');
+          return sending || left.submittedAt - right.submittedAt || left.id - right.id;
+        })[0];
+      return match ? previous.filter(item => item !== match) : previous;
+    });
+  }, [setPendingOutgoing]);
+  const clearPendingOutgoing = useCallback(() => setPendingOutgoing(() => []), [setPendingOutgoing]);
+  const pendingMessages = useMemo(() => filterPendingMessages(
+    pendingOutgoing.filter(item => item.sessionId === currentSessionId), messages,
+  ), [pendingOutgoing, currentSessionId, messages]);
+  useEffect(() => {
+    if (!pendingOutgoing.length) return;
+    const reconciled = filterPendingMessages(pendingOutgoing, messages);
+    // Persisted rows retire their optimistic copy permanently; they never reappear
+    // if a later context view hides the authoritative row again.
+    if (reconciled.length !== pendingOutgoing.length) setPendingOutgoingState(reconciled);
+  }, [messages, pendingOutgoing]);
   // Restore an unsent composer draft after a refresh. The draft is not tied to one
   // conversation, matching the existing behavior where switching sessions keeps unsent text.
   const [inputValue, setInputValue] = useState(readChatDraft);
@@ -523,6 +586,7 @@ export function useAiChat(options?: {
       currentSessionIdRef.current = null;
       setCurrentSessionId(null);
       setMessages([]);
+      clearPendingOutgoing();
       setInputValue('');
       setSessions([]);
       setProcessDataMap({});
@@ -554,7 +618,7 @@ export function useAiChat(options?: {
       setCheckpointLoading(null);
       clearChatDrafts();
     });
-  }, []);
+  }, [clearPendingOutgoing]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -722,7 +786,7 @@ export function useAiChat(options?: {
       if (recovery && (recovery.code !== 200 || recovery.data?.sessionId !== sessionId)) throw new Error('Recovery unavailable');
       const res = recovery ? { code: 200, data: recovery.data.messages } : await getChatMessages(sessionId);
       if (isCurrentView() && res.code === 200) {
-        const msgs = res.data || [];
+        const msgs = sortChatMessages(res.data || []);
         setMessages(msgs);
         contextRefreshBlocked.current.delete(sessionId);
         const newProcessDataMap: Record<number, ProcessData> = {};
@@ -784,6 +848,7 @@ export function useAiChat(options?: {
     currentSessionIdRef.current = sessionId;
     detachStream();
     setMessages([]);
+    clearPendingOutgoing();
     setProcessDataMap({});
     setApprovalLoading(false);
     setPlanConfirmLoading(false);
@@ -804,7 +869,7 @@ export function useAiChat(options?: {
       loadMessages(sessionId);
     }
     return true;
-  }, [loadMessages, resetStreamingUI, attachToActiveStream]);
+  }, [loadMessages, resetStreamingUI, attachToActiveStream, clearPendingOutgoing]);
 
   /** Context mutations invalidate completed-response caches; refresh remains GET-only. */
   const reloadCurrentSessionHistory = useCallback(async () => {
@@ -835,7 +900,8 @@ export function useAiChat(options?: {
     resetStreamingUI();
     setCurrentSessionId(null);
     setMessages([]);
-  }, [resetStreamingUI]);
+    clearPendingOutgoing();
+  }, [resetStreamingUI, clearPendingOutgoing]);
 
   useEffect(() => {
     const onDelete = (sessionId: string) => {
@@ -853,12 +919,13 @@ export function useAiChat(options?: {
         resetStreamingUI();
         setCurrentSessionId(null);
         setMessages([]);
+        clearPendingOutgoing();
         setProcessDataMap({});
       }
     };
     deleteSubscribers.add(onDelete);
     return () => { deleteSubscribers.delete(onDelete); };
-  }, [detachStream, resetStreamingUI, loadSessions]);
+  }, [detachStream, resetStreamingUI, loadSessions, clearPendingOutgoing]);
 
   const handleDeleteSession = useCallback(async (sessionId: string) => {
     if (activeStream && (!activeStream.sessionId || activeStream.sessionId === sessionId)) {
@@ -1269,12 +1336,16 @@ export function useAiChat(options?: {
                 taskId: event.approvalData.taskId as string,
                 description: (event.approvalData.description as string) || event.content || t('chat.needConfirmation'),
                 status: 'pending',
+                createdAt: new Date().toISOString(),
               };
               singletonState.pendingApprovals = [...singletonState.pendingApprovals, approval];
 
             }
             break;
           case 'STEER_APPLIED': {
+            // The optimistic placeholder has served its purpose; the persisted row
+            // below is the only timeline entry once the server confirms delivery.
+            removePendingOutgoing(undefined, event.content);
             const applied = appendSteerApplied(singletonState.messages, event, singletonState.sessionId);
             if (applied.inserted) {
               singletonState.messages = applied.messages;
@@ -1568,7 +1639,7 @@ export function useAiChat(options?: {
               const res = await getChatMessages(streamSessionId);
               await waitForDeletes();
               if (valid() && res.code === 200) {
-                const msgs = res.data || [];
+                const msgs = sortChatMessages(res.data || []);
                 const newProcessDataMap: Record<number, ProcessData> = {};
                 for (const msg of msgs) {
                   if (msg.role === 'assistant' && msg.sessionId === streamSessionId) {
@@ -1649,7 +1720,7 @@ export function useAiChat(options?: {
 
     singletonState.controller = controller;
     abortRef.current = controller;
-  }, [sessionEpoch, viewVersion, loading, currentSessionId, activeWorkspaceClusterId, provider, model, enableTools, executionMode, selectedTargetIds, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream, messages, t]);
+  }, [sessionEpoch, viewVersion, loading, currentSessionId, activeWorkspaceClusterId, provider, model, enableTools, executionMode, selectedTargetIds, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream, messages, removePendingOutgoing, t]);
 
   useLayoutEffect(() => {
     recoverRunRef.current = (run, history) => {
@@ -1939,7 +2010,8 @@ export function useAiChat(options?: {
     token,
     sessions, currentSessionId, loadingSessions,
     activeWorkspaceClusterId, setActiveWorkspaceClusterId,
-    messages, loading,
+    messages, loading, pendingMessages,
+    addPendingOutgoing, markPendingOutgoing, removePendingOutgoing,
     inputValue, setInputValue,
     attachments, attachmentsUploading: attachments.some(item => item.status === 'uploading'),
     handleAddAttachments, handleRemoveAttachment,

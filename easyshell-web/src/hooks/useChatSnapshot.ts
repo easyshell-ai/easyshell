@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { approveExecution, rejectExecution, type SessionApproval } from '../api/ai';
 import { getChatSnapshot } from '../api/chatSnapshot';
+import { getSessionApprovalHistory, type ApprovalHistoryItem } from '../api/sessionApprovals';
 import { decideChatQuestion, type ChatQuestion, type ChatQuestionDecision } from '../api/questions';
 import { actOnChatWork, getChatWork, type ChatWorkAction, type ChatWorkView } from '../api/work';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
@@ -8,22 +9,26 @@ import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 /**
  * One visibility-aware poll for the chat page: approvals, questions and personal work state.
  * A draft has no session snapshot, so the sidebar keeps reading the all-session work list.
+ * Approval history rides the same poll so timeline cards never issue an N+1 request.
  */
 export function useChatSnapshot(sessionId: string | null, running: boolean) {
   const [approvals, setApprovals] = useState<SessionApproval[]>([]);
   const [questions, setQuestions] = useState<ChatQuestion[]>([]);
   const [history, setHistory] = useState<ChatQuestion[]>([]);
+  const [approvalHistory, setApprovalHistory] = useState<ApprovalHistoryItem[]>([]);
   const [workStates, setWorkStates] = useState<Record<string, ChatWorkView>>({});
   const [answering, setAnswering] = useState<string | null>(null);
   const [runEnded, setRunEnded] = useState(false);
   const [loading, setLoading] = useState(false);
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
 
   const refresh = useCallback(async () => {
     const epoch = getSessionEpoch();
     if (!sessionId) {
       try {
         const response = await getChatWork();
-        if (epoch !== getSessionEpoch() || response.code !== 200) return;
+        if (epoch !== getSessionEpoch() || sessionRef.current !== sessionId || response.code !== 200) return;
         setWorkStates(Object.fromEntries((response.data || []).map(item => [item.sessionId, item])));
       } catch {
         // Keep the last sidebar projection; the next visible poll retries.
@@ -31,20 +36,36 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
       return;
     }
     try {
-      const response = await getChatSnapshot(sessionId);
-      if (epoch !== getSessionEpoch()) return;
-      if (response.code !== 200 || !response.data) {
+      const [snapshotResponse, approvalHistoryResponse] = await Promise.all([
+        getChatSnapshot(sessionId),
+        getSessionApprovalHistory(sessionId).catch(() => null),
+      ]);
+      if (epoch !== getSessionEpoch() || sessionRef.current !== sessionId) return;
+      const snapshot = snapshotResponse.code === 200 ? snapshotResponse.data : null;
+      if (!snapshot) {
         setApprovals([]);
         setQuestions([]);
-        return;
+      } else {
+        setApprovals(snapshot.approvals || []);
+        setQuestions((snapshot.questions || []).filter(item => item.state === 'PENDING'));
+        // Merge instead of replace: a decided card must not disappear between the
+        // decision response and the next authoritative history projection.
+        setHistory(previous => {
+          const byId = new Map(previous.map(item => [item.id, item]));
+          for (const item of snapshot.history || []) byId.set(item.id, item);
+          return [...byId.values()];
+        });
+        setWorkStates(Object.fromEntries((snapshot.workStates || []).map(item => [item.sessionId, item])));
       }
-      const snapshot = response.data;
-      setApprovals(snapshot.approvals || []);
-      setQuestions((snapshot.questions || []).filter(item => item.state === 'PENDING'));
-      setHistory(snapshot.history || []);
-      setWorkStates(Object.fromEntries((snapshot.workStates || []).map(item => [item.sessionId, item])));
+      if (approvalHistoryResponse && approvalHistoryResponse.code === 200) {
+        setApprovalHistory(previous => {
+          const byTask = new Map(previous.map(item => [item.taskId, item]));
+          for (const item of approvalHistoryResponse.data || []) byTask.set(item.taskId, item);
+          return [...byTask.values()];
+        });
+      }
     } catch {
-      if (epoch === getSessionEpoch()) {
+      if (epoch === getSessionEpoch() && sessionRef.current === sessionId) {
         setApprovals([]);
         setQuestions([]);
       }
@@ -55,6 +76,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     setApprovals([]);
     setQuestions([]);
     setHistory([]);
+    setApprovalHistory([]);
     setRunEnded(false);
   }, [sessionId]);
 
@@ -81,6 +103,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     setApprovals([]);
     setQuestions([]);
     setHistory([]);
+    setApprovalHistory([]);
     setRunEnded(false);
     setWorkStates({});
   }), []);
@@ -123,6 +146,11 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
       }
       setRunEnded(false);
       setQuestions(previous => previous.filter(item => item.id !== questionId));
+      const decided = response.data?.question;
+      if (decided) {
+        // Keep the card in its timeline slot immediately, before the poll round-trip.
+        setHistory(previous => [...previous.filter(item => item.id !== decided.id), decided]);
+      }
       const resumed = response.data;
       if (resumed?.suspended && sessionId) window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
         detail: { sessionId, runId: resumed.resumedRunId ?? null },
@@ -147,7 +175,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   }, [refresh]);
 
   return {
-    approvals, questions, history, workStates, answering, runEnded,
+    approvals, questions, history, approvalHistory, workStates, answering, runEnded,
     loading, refresh, approve, reject, decide, act,
   };
 }

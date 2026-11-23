@@ -119,11 +119,14 @@ export interface MessageRowProps {
   onCopy: (messageId: number, content: string) => void;
   onBranch?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
   onRevert?: (messageId: number) => void;
+  /** Compact local delivery state for a user turn the server has not persisted yet. */
+  pendingLabel?: string;
 }
 
 const MessageRow: React.FC<MessageRowProps> = ({
   message, currentSessionId, canBranch, actionsDisabled, copied, storedSegments, draftResults,
   userBubbleBackground, labelColor, childSessions, onViewProcess, onCopy, onBranch, onRevert,
+  pendingLabel,
 }) => {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
@@ -143,11 +146,11 @@ const MessageRow: React.FC<MessageRowProps> = ({
       icon: actionIcon(<BranchesOutlined />), disabled: actionsDisabled,
       onClick: () => onBranch?.(message.id, isUser ? 'BEFORE' : 'THROUGH'),
     }] : []),
-    ...(isUser && onRevert ? [{
+    ...(isUser && onRevert && !pendingLabel ? [{
       key: 'revert', label: t('workspace.context.revert'), icon: actionIcon(<UndoOutlined />),
       disabled: actionsDisabled, onClick: () => onRevert(message.id),
     }] : []),
-  ], [actionsDisabled, canBranch, copied, handleCopy, isUser, message.id, message.role, onBranch, onRevert, onViewProcess, t]);
+  ], [actionsDisabled, canBranch, copied, handleCopy, isUser, message.id, message.role, onBranch, onRevert, onViewProcess, pendingLabel, t]);
   const menu = useMemo<MenuProps>(() => ({ items: menuItems }), [menuItems]);
   const storedResults = useMemo(() => new Map<string, unknown>(
     draftResults.map(result => [result.callId, result])), [draftResults]);
@@ -171,6 +174,7 @@ const MessageRow: React.FC<MessageRowProps> = ({
               attachments={message.attachments} sessionId={message.sourceSessionId || currentSessionId} />}
             {message.sessionId === currentSessionId && <MessageTargetRefs refs={message.refs} />}
             {draftResults.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
+            {pendingLabel && <div className="workspace-message-pending"><Tag color="processing">{pendingLabel}</Tag></div>}
           </div>
         </div>
         {actions}

@@ -4,7 +4,7 @@ import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
-import { ExecutionPlanView, AgentStatusHeader } from './components';
+import { ApprovalCard, ExecutionPlanView, AgentStatusHeader } from './components';
 import PlanCard from './PlanCard';
 import ParallelTaskPanel from './ParallelTaskPanel';
 import ReviewResultCard from './ReviewResultCard';
@@ -13,10 +13,12 @@ import type { AiToolCall, ExecutionPlan } from '../../../types';
 import MessageRow, { StreamingSegments, StreamingToolGroup } from './MessageRow';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
-import type { ApprovalRequest, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
+import type { ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
 import type { ChatContextMessage } from '../../../api/chatContext';
-import type { ChatQuestion } from '../../../api/questions';
-import { ChatQuestionsHistory } from './ChatQuestionsDock';
+import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
+import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
+import { ChatQuestionTimelineCard } from './ChatQuestionsDock';
+import { buildChatTimeline, sortChatMessages } from './timeline';
 import './chat-workspace.css';
 
 const PLATFORM_ACTION_KEYS: Record<string, string> = {
@@ -62,6 +64,8 @@ interface ChatMessagesProps {
   isStreaming: boolean;
   pendingApprovals: ApprovalRequest[];
   approvalLoading: boolean;
+  /** Server-approved/rejected/expired approvals for this session, hydrated with the snapshot. */
+  approvalHistory?: ApprovalHistoryItem[];
   pendingPlatformOperations?: PlatformOperationRequest[];
   onPlatformOperation?: (operationId: string, decision: 'confirm' | 'reject') => void;
   planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
@@ -69,7 +73,13 @@ interface ChatMessagesProps {
   parallelProgress: Array<{ group: number; completed: number; total: number }>;
   planConfirmLoading?: boolean;
   currentSessionId: string;
+  pendingQuestions?: ChatQuestion[];
   questionHistory?: ChatQuestion[];
+  answeringQuestionId?: string | null;
+  onDecideQuestion?: (questionId: string, decision: ChatQuestionDecision) => Promise<boolean>;
+  runEnded?: boolean;
+  /** Optimistic user turns that the server has not persisted yet. */
+  pendingMessages?: PendingChatMessage[];
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
   userScrolledUp: boolean;
   onMessagesScroll: (e: React.UIEvent<HTMLDivElement>) => void;
@@ -120,21 +130,33 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   messages, childSessions, childAnchorAt, loading, streamingContent, streamingPlan, streamingStepIndex,
   streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls, streamingSegments,
   planConfirmationStatus, reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
-  planConfirmLoading, currentSessionId, questionHistory = [], messagesEndRef, userScrolledUp,
+  pendingApprovals, approvalHistory = [], planConfirmLoading, currentSessionId, pendingQuestions = [], questionHistory = [],
+  answeringQuestionId = null, onDecideQuestion, runEnded = false, pendingMessages = [], messagesEndRef, userScrolledUp,
   onMessagesScroll, onForceScrollToBottom, onCopyMessage, onSuggestedPrompt,
-  onViewProcess, onConfirmPlan, onRejectPlan,
+  onViewProcess, onConfirmPlan, onRejectPlan, onApprove, onReject,
   checkpointSteps, onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
+  const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
+  const timelineEntries = useMemo(() => buildChatTimeline({
+    messages: orderedMessages,
+    pendingMessages,
+    pendingQuestions,
+    questionHistory,
+    approvals: pendingApprovals,
+    approvalHistory,
+  }), [orderedMessages, pendingMessages, pendingQuestions, questionHistory, pendingApprovals, approvalHistory]);
+  const messageIndexById = useMemo(() => new Map(orderedMessages.map((message, index) => [message.id, index])), [orderedMessages]);
+  const pendingMessageIds = useMemo(() => new Set(pendingMessages.map(message => message.id)), [pendingMessages]);
   const {
     resultsByMessage, storedSegmentsByMessage, shownCallIds, lastSegmentedDelegateId,
   } = useMemo(() => {
     const shown = new Set<string>();
     const results = new Map<number, WorkflowDraftResultEnvelope[]>();
     const segmentsByMessage = new Map<number, StreamSegment[]>();
-    for (const msg of messages) {
+    for (const msg of orderedMessages) {
       results.set(msg.id, msg.role === 'assistant' && msg.sessionId === currentSessionId
         ? uniqueWorkflowDraftResults(msg.toolResults).filter(result => {
           if (shown.has(result.callId)) return false;
@@ -146,9 +168,9 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       if (segments) segmentsByMessage.set(msg.id, segments);
     }
     let lastDelegateId: number | undefined;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (hasDelegate(segmentsByMessage.get(messages[index].id))) {
-        lastDelegateId = messages[index].id;
+    for (let index = orderedMessages.length - 1; index >= 0; index -= 1) {
+      if (hasDelegate(segmentsByMessage.get(orderedMessages[index].id))) {
+        lastDelegateId = orderedMessages[index].id;
         break;
       }
     }
@@ -156,7 +178,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       resultsByMessage: results, storedSegmentsByMessage: segmentsByMessage,
       shownCallIds: shown, lastSegmentedDelegateId: lastDelegateId,
     };
-  }, [messages, currentSessionId]);
+  }, [orderedMessages, currentSessionId]);
   const streamingResults = useMemo(() => new Map<string, unknown>(
     uniqueWorkflowDraftResults(streamingToolCalls.map(tc => tc.workflowDraftResult))
       .filter(result => !shownCallIds.has(result.callId))
@@ -166,8 +188,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     if (!childAnchorAt) return null;
     const createdAt = timestamp(childAnchorAt);
     if (!Number.isFinite(createdAt)) return null;
-    return messages.find(message => message.role === 'assistant' && timestamp(message.createdAt) >= createdAt)?.id ?? null;
-  }, [messages, childAnchorAt]);
+    return orderedMessages.find(message => message.role === 'assistant' && timestamp(message.createdAt) >= createdAt)?.id ?? null;
+  }, [orderedMessages, childAnchorAt]);
 
   const onCopyMessageRef = useLatestRef(onCopyMessage);
   const handleCopy = useCallback((msgId: number, content: string) => {
@@ -193,7 +215,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   return (
     <div className="workspace-messages-shell" style={{ color: token.colorText }}>
       <div className="ai-chat-messages" onScroll={onMessagesScroll}>
-        {messages.length === 0 && !loading ? (
+        {timelineEntries.length === 0 && !loading ? (
           <div className="workspace-reading-column workspace-empty">
             <div className="workspace-empty-eyebrow" style={{ color: token.colorTextSecondary }}>EasyShell</div>
             <h2>{t('workspace.welcomeTitle')}</h2>
@@ -213,19 +235,37 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 </button>
               ))}
             </div>
+            {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} />}
           </div>
         ) : (
           <div className="workspace-reading-column">
-            {messages.map((msg, index) => {
+            {timelineEntries.map((entry) => {
+              if (entry.kind === 'question') {
+                return <ChatQuestionTimelineCard key={entry.key} question={entry.question}
+                  currentSessionId={currentSessionId || null}
+                  busy={answeringQuestionId === entry.question.id}
+                  onDecide={onDecideQuestion || (async () => false)} />;
+              }
+              if (entry.kind === 'approval') {
+                return <div className="workspace-timeline-card" key={entry.key} data-approval-task-id={entry.approval.taskId}>
+                  <ApprovalCard approval={entry.approval} onApprove={onApprove} onReject={onReject}
+                    loading={approvalLoading} />
+                </div>;
+              }
+              const msg = entry.message;
+              const isPending = pendingMessageIds.has(msg.id) || 'pendingState' in msg;
               const isUser = msg.role === 'user';
-              const canBranch = !!onBranchMessage && (isUser
-                || (msg.role === 'assistant' && (!messages[index + 1] || messages[index + 1].role === 'user')));
-              const storedSegments = storedSegmentsByMessage.get(msg.id);
-              const showHistoricalChildren = !storedSegments && !lastSegmentedDelegateId
+              const messageIndex = messageIndexById.get(msg.id);
+              const nextMessage = messageIndex != null ? orderedMessages[messageIndex + 1] : undefined;
+              const canBranch = !isPending && !!onBranchMessage && (isUser
+                || (msg.role === 'assistant' && (!nextMessage || nextMessage.role === 'user')));
+              const storedSegments = isPending ? undefined : storedSegmentsByMessage.get(msg.id);
+              const showHistoricalChildren = !isPending && !storedSegments && !lastSegmentedDelegateId
                 && (!loading || !streamingHasDelegate) && msg.id === fallbackChildMessageId;
-              const rowChildSessions = storedSegments && msg.id === lastSegmentedDelegateId
+              const rowChildSessions = !isPending && storedSegments && msg.id === lastSegmentedDelegateId
                 && (!loading || !streamingHasDelegate) ? childSessions : undefined;
-              return <React.Fragment key={msg.id}>
+              const pendingState = 'pendingState' in msg ? (msg as PendingChatMessage).pendingState : null;
+              return <React.Fragment key={entry.key}>
                 <MessageRow
                   message={msg}
                   currentSessionId={currentSessionId}
@@ -233,19 +273,19 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   actionsDisabled={actionsDisabled}
                   copied={copiedMsgId === msg.id}
                   storedSegments={storedSegments}
-                  draftResults={resultsByMessage.get(msg.id) ?? EMPTY_DRAFT_RESULTS}
+                  draftResults={isPending ? [] : resultsByMessage.get(msg.id) ?? EMPTY_DRAFT_RESULTS}
                   userBubbleBackground={token.colorFillTertiary}
                   labelColor={token.colorTextTertiary}
                   childSessions={rowChildSessions}
+                  pendingLabel={pendingState ? t(pendingState === 'queued' ? 'workspace.queue.queuedPending' : 'workspace.queue.sending') : undefined}
                   onViewProcess={handleViewProcess}
                   onCopy={handleCopy}
-                  onBranch={onBranchMessage ? handleBranchMessage : undefined}
-                  onRevert={onRevertMessage ? handleRevertMessage : undefined}
+                  onBranch={isPending ? undefined : onBranchMessage ? handleBranchMessage : undefined}
+                  onRevert={isPending ? undefined : onRevertMessage ? handleRevertMessage : undefined}
                 />
                 {showHistoricalChildren && childSessions}
               </React.Fragment>;
             })}
-            {!!questionHistory.length && <ChatQuestionsHistory questions={questionHistory} currentSessionId={currentSessionId} />}
             {!!pendingPlatformOperations.length && <div className="workspace-approval-dock" aria-label={t('workspace.platformOperation.pendingAria')}>
               {pendingPlatformOperations.map(operation => <Alert key={operation.operationId} type="warning" showIcon
                 message={t('workspace.platformOperation.title')} description={<div>
@@ -303,7 +343,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   </>}
               </div>
             )}
-            {!loading && !messages.some(message => message.role === 'assistant') && childSessions}
+            {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} style={{ marginBottom: 16 }} />}
+            {!loading && !orderedMessages.some(message => message.role === 'assistant') && childSessions}
             <div ref={messagesEndRef} />
           </div>
         )}

@@ -8,7 +8,6 @@ import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import WorkspaceSidebar from './WorkspaceSidebar';
 import ChatMessages from './ChatMessages';
-import { ApprovalCard } from './components';
 import ChatInput from './ChatInput';
 import ProcessModal from './ProcessModal';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
@@ -19,7 +18,6 @@ import ProjectKnowledgePanel from './ProjectKnowledgePanel';
 import SessionShellInline from './SessionShellInline';
 import SessionProcessInline from './SessionProcessInline';
 import SessionTodoStrip from './SessionTodoStrip';
-import ChatQuestionsDock from './ChatQuestionsDock';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatTrace } from '../../../api/ai';
@@ -457,12 +455,14 @@ const AiChat: React.FC = () => {
         expiresAt: snapshot.expiresAt,
         canConfirm: snapshot.canConfirm,
         dispatchedTaskId: snapshot.dispatchedTaskId,
+        createdAt: snapshot.createdAt ?? pending.createdAt,
       } : pending;
     }),
     ...chatSnapshot.approvals
       .filter(approval => !chat.pendingApprovals.some(pending => pending.taskId === approval.id))
       .map(approval => ({ taskId: approval.id, description: approval.name,
         status: approval.approvalStatus === 'expired' || approval.confirmationStatus === 'expired' ? 'expired' as const : 'pending' as const,
+        createdAt: approval.createdAt,
         confirmationStatus: approval.confirmationStatus, expiresAt: approval.expiresAt,
         canConfirm: approval.canConfirm, dispatchedTaskId: approval.dispatchedTaskId })),
   ];
@@ -644,29 +644,53 @@ const AiChat: React.FC = () => {
   };
   const sendQueuedNow = async (item: AiChatQueueItem) => {
     if (item.sessionId !== chat.currentSessionId) return;
-    await requestQueueSendNow(item, {
+    const optimistic = chat.addPendingOutgoing(item.message, 'sending', item.id);
+    const outcome = (action: 'STEER' | 'DISPATCHED' | 'QUEUED' | 'QUEUED_AFTER_RUN' | 'REJECTED' | 'FAILED') => {
+      if (!optimistic) return;
+      if (action === 'QUEUED' || action === 'QUEUED_AFTER_RUN') {
+        chat.markPendingOutgoing(optimistic.id, { pendingState: 'queued', queueItemId: item.id });
+      } else if (action === 'STEER' || action === 'DISPATCHED') {
+        chat.markPendingOutgoing(optimistic.id, { pendingState: 'sending', queueItemId: item.id });
+      } else {
+        chat.removePendingOutgoing(optimistic.id);
+      }
+    };
+    const sent = await requestQueueSendNow(item, {
       notifyResumed: detail => window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', { detail })),
       messageSteer: () => message.info(t('workspace.queue.steerAccepted')),
       messageAfterRun: () => message.info(t('workspace.queue.afterRun')),
       messageRejected: reason => message.warning(reason || t('workspace.queue.rejected')),
       messageFailed: () => message.error(t('workspace.queue.sendFailed')),
       refreshQueue: async () => { if (queueSessionId) await refreshQueue(queueSessionId); },
+      onOutcome: outcome,
     }, {
       requiresQuestionCancelConfirm: needsCancelQuestionConfirm(
         currentSessionWorkspaceStatus?.runStatus, chatSnapshot.questions.length),
       confirmQuestionCancel: () => confirmCancelWaitingQuestion(t),
       gate: { inFlight: queueRequestInFlight, confirming: queueConfirmPending },
     });
+    if (!sent && optimistic) chat.removePendingOutgoing(optimistic.id);
   };
   const sendSteer = (text: string) => {
     const value = text.trim();
     if (!value) return;
+    const optimistic = chat.addPendingOutgoing(value, 'sending');
     void chat.handleSteer(buildQueueRequest(value)).then(item => {
-      if (!item) return;
+      if (!item) {
+        if (optimistic) chat.removePendingOutgoing(optimistic.id);
+        return;
+      }
+      chat.markPendingOutgoing(optimistic?.id, {
+        queueItemId: item.id,
+        pendingState: item.delivery === 'steer' ? 'sending' : 'queued',
+      });
       if (queueSessionId) void refreshQueue(queueSessionId);
       // The server falls back to a durable queue row for attachments or a closing run.
       if (item.delivery !== 'steer') message.info(t('workspace.queue.steerQueued'));
-    }).catch(() => message.error(t('common.error')));
+    }).catch(() => {
+      if (optimistic) chat.removePendingOutgoing(optimistic.id);
+      message.error(t('common.error'));
+    });
   };
   const sendOrQueue = () => {
     if (!canSend()) return;
@@ -685,15 +709,18 @@ const AiChat: React.FC = () => {
     }
     void enqueueMessage(text);
   };
-  const previousQueueSize = useRef(0);
+  const previousQueueIds = useRef<{ sessionId: string; ids: Set<number> }>({ sessionId: '', ids: new Set() });
   useEffect(() => {
-    const wasNotEmpty = previousQueueSize.current > 0;
-    previousQueueSize.current = currentQueuedMessages.length;
-    if (wasNotEmpty && !currentQueuedMessages.length && !chat.isStreaming && !chat.loading && chat.currentSessionId) {
-      // The server may have dispatched a background-safe item after the grace window.
-      void chat.reloadCurrentSessionHistory();
-    }
-  }, [currentQueuedMessages.length, chat.isStreaming, chat.loading, chat.currentSessionId]);
+    const sessionId = queueSessionId || '';
+    const ids = new Set(currentQueuedMessages.map(item => item.id));
+    const previous = previousQueueIds.current;
+    const sameSession = previous.sessionId === sessionId;
+    const consumed = sameSession && [...previous.ids].some(id => !ids.has(id));
+    previousQueueIds.current = { sessionId, ids };
+    if (!consumed || !sessionId || chat.isStreaming || chat.loading) return;
+    // A row the server consumed becomes visible through authoritative history.
+    void chat.reloadCurrentSessionHistory();
+  }, [currentQueuedMessages, queueSessionId, chat.isStreaming, chat.loading]);
 
   const canChangeContext = () => canSend() && !!chat.currentSessionId && !chat.loading && !chat.isStreaming && !sessionExecutionActive && !!activeContext;
   const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming
@@ -938,7 +965,13 @@ const AiChat: React.FC = () => {
           parallelProgress={chat.parallelProgress}
           planConfirmLoading={chat.planConfirmLoading}
           currentSessionId={chat.currentSessionId || ''}
+          pendingQuestions={chatSnapshot.questions}
           questionHistory={chatSnapshot.history}
+          approvalHistory={chatSnapshot.approvalHistory || []}
+          answeringQuestionId={chatSnapshot.answering}
+          onDecideQuestion={chatSnapshot.decide}
+          runEnded={chatSnapshot.runEnded}
+          pendingMessages={chat.pendingMessages}
           messagesEndRef={chat.messagesEndRef}
           userScrolledUp={chat.userScrolledUp}
           onMessagesScroll={chat.handleMessagesScroll}
@@ -964,9 +997,6 @@ const AiChat: React.FC = () => {
           onRejectCheckpoint={(...args) => { if (canUseLegacyActions()) chat.handleRejectCheckpoint(...args); }}
           checkpointLoading={chat.checkpointLoading}
         />
-        <ChatQuestionsDock questions={chatSnapshot.questions} currentSessionId={chat.currentSessionId}
-          runEnded={chatSnapshot.runEnded}
-          answering={chatSnapshot.answering} onDecide={chatSnapshot.decide} />
         {childReadOnly ? <div className="workspace-input" style={{ padding: 16 }}>
           <span>{t('workspace.childReadOnly')}</span>
           <Button danger disabled={!chat.isStreaming} onClick={chat.handleStop} style={{ marginInlineStart: 12 }}>
@@ -996,13 +1026,6 @@ const AiChat: React.FC = () => {
                 .catch(() => message.error(t('common.error'))); }}
               onRemove={removeQueuedMessage}
             />
-          )}
-          {!!mergedApprovals.length && (
-            <div className="workspace-approval-dock" aria-label={t('workspace.pendingApprovalsTitle')}>
-              {mergedApprovals.map(approval => <ApprovalCard key={approval.taskId} approval={approval}
-                onApprove={handleApproveTask} onReject={handleRejectTask}
-                loading={chat.approvalLoading || chatSnapshot.loading} />)}
-            </div>
           )}
           <ChatInput
           executionMode={chat.executionMode}

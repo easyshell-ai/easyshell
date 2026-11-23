@@ -433,6 +433,9 @@
 .workspace-question-option { border: 1px solid var(--es-color-border); background: transparent; color: var(--es-color-text-secondary); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 0.8rem; cursor: pointer; }
 .workspace-question-option.is-selected { border-color: var(--es-color-primary); background: var(--es-color-primary-bg, var(--es-color-fill-tertiary)); color: var(--es-color-text); }
 .workspace-question-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.workspace-timeline-card { margin: 0 0 18px; }
+.workspace-message-pending { margin-top: 6px; display: flex; justify-content: flex-end; }
+.workspace-message-pending .ant-tag { margin-inline-end: 0; }
 @media (max-width: 600px) { .workspace-questions-dock { max-width: none; padding-inline: 12px; } }
 
 .workspace-session-select { position: relative; }

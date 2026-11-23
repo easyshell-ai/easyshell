@@ -158,6 +158,8 @@
       "groupQueue": "排队",
       "steerNextStep": "将在下一步生效",
       "steerAfterTool": "将在当前工具结束后生效",
+      "sending": "发送中",
+      "queuedPending": "排队中",
       "steerAccepted": "已插话，将在下一步生效",
       "steerQueued": "已加入排队，将在回答结束后发送",
       "cancelQuestionTitle": "将取消当前提问",

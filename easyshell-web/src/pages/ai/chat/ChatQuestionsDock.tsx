@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
-function QuestionCard({ question, currentSessionId, busy, onDecide }: {
+export function PendingQuestionCard({ question, currentSessionId, busy, onDecide }: {
   question: ChatQuestion;
   currentSessionId: string | null;
   busy: boolean;
@@ -56,6 +56,55 @@ function QuestionCard({ question, currentSessionId, busy, onDecide }: {
   </div>;
 }
 
+export function QuestionHistoryCard({ question, currentSessionId }: {
+  question: ChatQuestion;
+  currentSessionId: string | null;
+}) {
+  const { t } = useTranslation();
+  const answered = question.state === 'ANSWERED';
+  const answer = answered
+    ? [...(question.answerValues || []), question.answerText || ''].filter(Boolean).join(' · ')
+    : question.state === 'SKIPPED' ? t('questions.skipped')
+      : question.state === 'REJECTED' ? t('questions.rejected')
+        : question.state === 'EXPIRED' ? t('questions.expired')
+          : t('questions.cancelled');
+  const icon = answered ? <CheckCircleOutlined /> : question.state === 'SKIPPED' || question.state === 'CANCELLED'
+    ? <StopOutlined /> : question.state === 'EXPIRED' ? <ClockCircleOutlined /> : <CloseCircleOutlined />;
+  return <div className="workspace-question-history-card">
+    <div className="workspace-question-history-q">
+      <QuestionCircleOutlined />
+      <span>{maskChatSecrets(question.question)}</span>
+      {question.sessionId !== currentSessionId && <Tag>{t('questions.fromChild')}</Tag>}
+    </div>
+    <div className="workspace-question-history-a">
+      {icon}
+      <span>{maskChatSecrets(answer || '—')}</span>
+      <Tag color={answered ? 'green' : question.state === 'EXPIRED' ? 'orange' : 'default'}>
+        {question.state === 'ANSWERED' ? t('questions.answered')
+          : question.state === 'SKIPPED' ? t('questions.skippedShort')
+            : question.state === 'REJECTED' ? t('questions.rejectedShort')
+              : question.state === 'EXPIRED' ? t('questions.expiredShort')
+                : t('questions.cancelledShort')}
+      </Tag>
+    </div>
+  </div>;
+}
+
+/** One timeline slot: interactive while pending, compact history after a decision. */
+export function ChatQuestionTimelineCard({ question, currentSessionId, busy, onDecide }: {
+  question: ChatQuestion;
+  currentSessionId: string | null;
+  busy: boolean;
+  onDecide: (questionId: string, decision: ChatQuestionDecision) => Promise<boolean>;
+}) {
+  return <div className="workspace-timeline-card" data-question-id={question.id}>
+    {question.state === 'PENDING'
+      ? <PendingQuestionCard question={question} currentSessionId={currentSessionId}
+        busy={busy} onDecide={onDecide} />
+      : <QuestionHistoryCard question={question} currentSessionId={currentSessionId} />}
+  </div>;
+}
+
 export default function ChatQuestionsDock({ questions, currentSessionId, answering, runEnded, onDecide }: {
   questions: ChatQuestion[];
   currentSessionId: string | null;
@@ -70,7 +119,7 @@ export default function ChatQuestionsDock({ questions, currentSessionId, answeri
     {questions.length > 0 && <div className="workspace-questions-hint">
       {t('questions.newMessageDiscards')}
     </div>}
-    {questions.slice(0, 3).map(question => <QuestionCard key={question.id} question={question}
+    {questions.slice(0, 3).map(question => <PendingQuestionCard key={question.id} question={question}
       currentSessionId={currentSessionId} busy={answering === question.id} onDecide={onDecide} />)}
   </div>;
 }
@@ -83,34 +132,7 @@ export function ChatQuestionsHistory({ questions, currentSessionId }: {
   const { t } = useTranslation();
   if (!questions.length) return null;
   return <div className="workspace-question-history" aria-label={t('questions.history')}>
-    {questions.slice(-20).map(question => {
-      const answered = question.state === 'ANSWERED';
-      const answer = answered
-        ? [...(question.answerValues || []), question.answerText || ''].filter(Boolean).join(' · ')
-        : question.state === 'SKIPPED' ? t('questions.skipped')
-          : question.state === 'REJECTED' ? t('questions.rejected')
-            : question.state === 'EXPIRED' ? t('questions.expired')
-              : t('questions.cancelled');
-      const icon = answered ? <CheckCircleOutlined /> : question.state === 'SKIPPED' || question.state === 'CANCELLED'
-        ? <StopOutlined /> : question.state === 'EXPIRED' ? <ClockCircleOutlined /> : <CloseCircleOutlined />;
-      return <div className="workspace-question-history-card" key={question.id}>
-        <div className="workspace-question-history-q">
-          <QuestionCircleOutlined />
-          <span>{maskChatSecrets(question.question)}</span>
-          {question.sessionId !== currentSessionId && <Tag>{t('questions.fromChild')}</Tag>}
-        </div>
-        <div className="workspace-question-history-a">
-          {icon}
-          <span>{maskChatSecrets(answer || '—')}</span>
-          <Tag color={answered ? 'green' : question.state === 'EXPIRED' ? 'orange' : 'default'}>
-            {question.state === 'ANSWERED' ? t('questions.answered')
-              : question.state === 'SKIPPED' ? t('questions.skippedShort')
-                : question.state === 'REJECTED' ? t('questions.rejectedShort')
-                  : question.state === 'EXPIRED' ? t('questions.expiredShort')
-                    : t('questions.cancelledShort')}
-          </Tag>
-        </div>
-      </div>;
-    })}
+    {questions.slice(-20).map(question => <QuestionHistoryCard key={question.id}
+      question={question} currentSessionId={currentSessionId} />)}
   </div>;
 }

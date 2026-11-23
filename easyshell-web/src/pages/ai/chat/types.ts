@@ -5,10 +5,24 @@ export interface ApprovalRequest {
   taskId: string;
   description: string;
   status: 'pending' | 'approved' | 'rejected' | 'expired';
+  createdAt?: string | null;
   confirmationStatus?: string | null;
   expiresAt?: string | null;
   canConfirm?: boolean;
   dispatchedTaskId?: string | null;
+}
+
+/**
+ * A locally projected user turn that is visible before the server persists it.
+ * Synthetic ids are negative so they can never collide with a persisted message.
+ */
+export interface PendingChatMessage extends AiChatMessage {
+  pendingState: 'sending' | 'queued';
+  /** Queue row this submission came from, when the server created one. */
+  queueItemId?: number;
+  submittedAt: number;
+  /** Persisted ids observed at submission; only rows outside this set can reconcile it. */
+  baselineMessageIds: number[];
 }
 
 export interface PlatformOperationRequest {

@@ -966,6 +966,42 @@ describe('durable steer timeline', () => {
     window.removeEventListener('easyshell:chat-resumed', resumed);
   });
 
+  it('replaces an optimistic steer with the served row on STEER_APPLIED', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { await hook.result.current.handleSelectSession('chat'); });
+    act(() => { hook.result.current.addPendingOutgoing('steer me', 'sending', 12); });
+    expect(hook.result.current.pendingMessages).toHaveLength(1);
+    act(() => hook.result.current.handleSuggestedPrompt('question'));
+    const [, event] = mocks.send.mock.calls[0];
+
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'chat' });
+      event({ type: 'STEER_APPLIED', messageId: 42, content: 'steer me' });
+    });
+
+    expect(hook.result.current.pendingMessages).toEqual([]);
+    expect(hook.result.current.messages.map(message => message.id)).toContain(42);
+  });
+
+  it('keeps an optimistic send-now turn until authoritative history contains it', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { await hook.result.current.handleSelectSession('chat'); });
+    let pending: ReturnType<typeof hook.result.current.addPendingOutgoing> = null;
+    act(() => { pending = hook.result.current.addPendingOutgoing('send now', 'sending', 12); });
+
+    expect(pending).toMatchObject({ content: 'send now', pendingState: 'sending', queueItemId: 12 });
+    expect(hook.result.current.pendingMessages).toHaveLength(1);
+
+    mocks.messages.mockResolvedValue({ code: 200, data: [{
+      id: 7, sessionId: 'chat', role: 'user', content: 'send now', createdAt: '2026-11-18T10:01:31',
+    }] });
+    await act(async () => { await hook.result.current.reloadCurrentSessionHistory(); });
+
+    expect(hook.result.current.messages.map(message => message.id)).toEqual([7]);
+    expect(hook.result.current.pendingMessages).toEqual([]);
+  });
+
   it('ignores unknown event types without touching the timeline', () => {
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());

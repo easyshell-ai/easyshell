@@ -388,7 +388,8 @@ export const ApprovalCard: React.FC<{
         <div style={{
           fontSize: 13,
           fontWeight: 500,
-          color: approval.status === 'approved' ? token.colorSuccess : token.colorError,
+          color: approval.status === 'approved' ? token.colorSuccess
+            : approval.status === 'expired' ? token.colorWarning : token.colorError,
         }}>
           {approval.status === 'approved' ? `✅ ${t('components.approval.approved')}`
             : approval.status === 'expired' ? `⌛ ${t('components.approval.expired')}`

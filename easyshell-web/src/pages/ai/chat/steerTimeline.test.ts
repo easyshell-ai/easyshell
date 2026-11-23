@@ -24,6 +24,30 @@ describe('appendSteerApplied', () => {
     expect(replay.messages).toHaveLength(1);
   });
 
+  it('inserts before a final assistant row that was persisted after the steer', () => {
+    const assistant: AiChatMessage = {
+      id: 43, sessionId: 'chat', role: 'assistant', content: 'final answer',
+      createdAt: '2026-11-18T10:01:00.000Z',
+    };
+    const result = appendSteerApplied([
+      { id: 1, sessionId: 'chat', role: 'user', content: 'initial', createdAt: '2026-11-18T10:00:00.000Z' },
+      assistant,
+    ], { type: 'STEER_APPLIED', messageId: 42, content: 'steer me' }, 'chat', '2026-11-18T10:02:00.000Z');
+
+    expect(result.inserted).toBe(true);
+    expect(result.messages.map(message => message.id)).toEqual([1, 42, 43]);
+    expect(Date.parse(result.messages[1].createdAt)).toBeLessThan(Date.parse(assistant.createdAt));
+  });
+
+  it('appends after a previous assistant turn when the steer is the newest row', () => {
+    const result = appendSteerApplied([
+      { id: 1, sessionId: 'chat', role: 'user', content: 'initial', createdAt: '2026-11-18T10:00:00.000Z' },
+      { id: 2, sessionId: 'chat', role: 'assistant', content: 'previous', createdAt: '2026-11-18T10:01:00.000Z' },
+    ], { type: 'STEER_APPLIED', messageId: 42, content: 'steer me' }, 'chat', '2026-11-18T10:02:00.000Z');
+
+    expect(result.messages.map(message => message.id)).toEqual([1, 2, 42]);
+  });
+
   it('does not duplicate a message already restored by a snapshot or history reload', () => {
     const result = appendSteerApplied([existing], { type: 'STEER_APPLIED', messageId: 7, content: 'hello' }, 'chat');
 

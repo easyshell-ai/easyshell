@@ -17,7 +17,7 @@ const item: AiChatQueueItem = {
 function deps() {
   return {
     notifyResumed: vi.fn(), messageSteer: vi.fn(), messageAfterRun: vi.fn(), messageRejected: vi.fn(),
-    messageFailed: vi.fn(), refreshQueue: vi.fn(),
+    messageFailed: vi.fn(), refreshQueue: vi.fn(), onOutcome: vi.fn(),
   };
 }
 
@@ -106,8 +106,24 @@ describe('deliverQueueSendNow', () => {
     await deliverQueueSendNow(item, handlers);
 
     expect(handlers.messageFailed).toHaveBeenCalledOnce();
+    expect(handlers.onOutcome).toHaveBeenCalledExactlyOnceWith('FAILED');
     expect(handlers.refreshQueue).toHaveBeenCalledOnce();
     expect(handlers.notifyResumed).not.toHaveBeenCalled();
+  });
+
+  it('reports the server outcome so the optimistic row can be kept or retired', async () => {
+    const cases = [
+      [{ id: 12, delivery: 'steer', action: 'STEER', sessionId: 'chat' }, 'STEER'],
+      [{ id: 12, delivery: 'queue', action: 'DISPATCHED', sessionId: 'chat' }, 'DISPATCHED'],
+      [{ id: 12, delivery: 'queue', action: 'QUEUED_AFTER_RUN', sessionId: 'chat' }, 'QUEUED_AFTER_RUN'],
+      [{ id: 12, delivery: 'queue', action: 'REJECTED', sessionId: 'chat' }, 'REJECTED'],
+    ] as const;
+    for (const [data, expected] of cases) {
+      api.sendChatQueueNow.mockResolvedValue({ code: 200, data });
+      const handlers = deps();
+      await deliverQueueSendNow(item, handlers);
+      expect(handlers.onOutcome).toHaveBeenCalledExactlyOnceWith(expected);
+    }
   });
 });
 
