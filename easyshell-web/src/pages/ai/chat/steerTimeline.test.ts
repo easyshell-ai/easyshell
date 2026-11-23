@@ -48,6 +48,16 @@ describe('appendSteerApplied', () => {
     expect(result.messages.map(message => message.id)).toEqual([1, 2, 42]);
   });
 
+  it('keeps steered message after persisted rows even when client UTC clock lags server LocalDateTime', () => {
+    const result = appendSteerApplied([
+      { id: 10, sessionId: 'chat', role: 'user', content: 'initial', createdAt: '2026-11-23T21:40:00' },
+      { id: 11, sessionId: 'chat', role: 'assistant', content: 'working', createdAt: '2026-11-23T21:41:00' },
+    ], { type: 'STEER_APPLIED', messageId: 12, content: 'send now steer' }, 'chat', '2026-11-23T12:41:05.000Z');
+
+    expect(result.messages.map(message => message.id)).toEqual([10, 11, 12]);
+    expect(Date.parse(result.messages[2].createdAt)).toBeGreaterThan(Date.parse('2026-11-23T21:41:00'));
+  });
+
   it('does not duplicate a message already restored by a snapshot or history reload', () => {
     const result = appendSteerApplied([existing], { type: 'STEER_APPLIED', messageId: 7, content: 'hello' }, 'chat');
 

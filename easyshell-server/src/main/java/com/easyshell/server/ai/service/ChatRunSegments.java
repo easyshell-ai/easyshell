@@ -7,9 +7,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Builds the ordered transcript view from durable run events. */
 public final class ChatRunSegments {
+    private static final Pattern CONFIRMATION_TASK_JSON = Pattern.compile("\"confirmationTaskId\"\\s*:\\s*\"(task_[a-f0-9]{16})\"");
+    private static final Pattern PLAIN_CONFIRMATION_TASK = Pattern.compile("待确认记录[\\s\\S]*?(task_[a-f0-9]{16})");
 
     private ChatRunSegments() {}
 
@@ -65,14 +69,32 @@ public final class ChatRunSegments {
                             }
                         }
                     }
-                    if (segment != null) segment.setToolResult(textOrNull(event, "toolResult"));
+                    if (segment != null) {
+                        String toolResult = textOrNull(event, "toolResult");
+                        segment.setToolResult(toolResult);
+                        if (segment.getApprovalTaskId() == null && isRiskApprovalTool(segment.getToolName())) {
+                            String confirmationTaskId = extractApprovalTaskId(toolResult);
+                            if (confirmationTaskId != null) segment.setApprovalTaskId(confirmationTaskId);
+                        }
+                    }
                 }
                 case "AWAITING_INPUT" -> {
                     if ("RISK_CONFIRMATION".equals(event.path("waitKind").asText())) {
                         String waitRef = textOrNull(event, "waitRef");
                         String callId = textOrNull(event, "callId");
-                        if (waitRef != null && callId != null) {
-                            AiChatSegmentVO segment = pendingByCallId.get(callId);
+                        if (waitRef != null) {
+                            AiChatSegmentVO segment = callId == null ? null : pendingByCallId.get(callId);
+                            if (segment == null) {
+                                for (int index = segments.size() - 1; index >= 0; index--) {
+                                    AiChatSegmentVO candidate = segments.get(index);
+                                    if ("tool".equals(candidate.getKind())
+                                            && isRiskApprovalTool(candidate.getToolName())
+                                            && candidate.getApprovalTaskId() == null) {
+                                        segment = candidate;
+                                        break;
+                                    }
+                                }
+                            }
                             if (segment != null) segment.setApprovalTaskId(waitRef);
                         }
                     }
@@ -82,6 +104,18 @@ public final class ChatRunSegments {
         }
         flushText(segments, text);
         return hasTool ? List.copyOf(segments) : List.of();
+    }
+
+    private static boolean isRiskApprovalTool(String toolName) {
+        return "executeScript".equals(toolName) || "createAndRunTask".equals(toolName);
+    }
+
+    private static String extractApprovalTaskId(String toolResult) {
+        if (toolResult == null || toolResult.isBlank()) return null;
+        Matcher jsonMatch = CONFIRMATION_TASK_JSON.matcher(toolResult);
+        if (jsonMatch.find()) return jsonMatch.group(1);
+        Matcher plainMatch = PLAIN_CONFIRMATION_TASK.matcher(toolResult);
+        return plainMatch.find() ? plainMatch.group(1) : null;
     }
 
     private static void flushText(List<AiChatSegmentVO> segments, StringBuilder text) {

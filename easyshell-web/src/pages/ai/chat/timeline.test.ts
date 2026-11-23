@@ -175,6 +175,18 @@ describe('optimistic outgoing messages', () => {
     });
     expect(after.map(entry => entry.id)).toEqual(['1', '2', '3']);
   });
+
+  it('never sorts a pending send-now message above persisted server rows under timezone skew', () => {
+    const skewedPending = pending(-1, 'urgent follow up', Date.parse('2026-11-23T12:45:00.000Z'), [1, 2]);
+    const entries = buildChatTimeline({
+      messages: [
+        message(1, 'user', 'first prompt', '2026-11-23T21:40:00'),
+        message(2, 'assistant', 'first reply', '2026-11-23T21:42:00'),
+      ],
+      pendingMessages: [skewedPending],
+    });
+    expect(entries.map(entry => entry.id)).toEqual(['1', '2', '-1']);
+  });
 });
 
 describe('sortChatMessages', () => {

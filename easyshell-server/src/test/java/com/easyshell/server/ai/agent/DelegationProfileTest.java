@@ -27,7 +27,7 @@ class DelegationProfileTest {
         var environment = new MockEnvironment(); environment.setActiveProfiles(profile);
         var tool = new DelegateTaskTool(repository, mock(BackgroundTaskManager.class), mock(OrchestratorEngine.class), mock(ChatModelFactory.class));
         tool.setEnvironment(environment); tool.setAgentExecutionResolver(resolver(profile)); tool.setDelegatedSessions(service);
-        when(service.delegate(eq(context), any(), eq("private description"), eq("private prompt"), eq(true)))
+        when(service.delegate(eq(context), any(), eq("private description"), eq("private prompt"), eq(false), eq(true)))
                 .thenReturn(new AiDelegatedSessionService.Result("child", "run", "COMPLETED", "done"));
         return tool.forContext(context);
     }
@@ -40,7 +40,7 @@ class DelegationProfileTest {
             assertThat(tool.delegateTask(key, "private description", "private prompt", false)).contains("child");
         }
         var captured = org.mockito.ArgumentCaptor.forClass(AgentDefinition.class);
-        verify(service, times(3)).delegate(same(context), captured.capture(), eq("private description"), eq("private prompt"), eq(true));
+        verify(service, times(3)).delegate(same(context), captured.capture(), eq("private description"), eq("private prompt"), eq(false), eq(true));
         assertThat(captured.getAllValues()).extracting(AgentDefinition::getName).containsExactlyElementsOf(AgentDefinitionCatalog.KEYS);
         verifyNoInteractions(repository);
     }

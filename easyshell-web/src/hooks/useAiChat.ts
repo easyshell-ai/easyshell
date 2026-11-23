@@ -102,6 +102,20 @@ let activeStream: ActiveStreamState | null = null;
 let completedStreamResult: CompletedStreamResult | null = null;
 let completedStreamOwner: ActiveStreamState | null = null;
 let latestStream: ActiveStreamState | null = null;
+const sessionMessageCache = new Map<string, {
+  epoch: number;
+  messages: AiChatMessage[];
+  processDataMap: Record<number, ProcessData>;
+}>();
+function cacheSessionTranscript(sessionId: string, epoch: number, messages: AiChatMessage[], processDataMap: Record<number, ProcessData>) {
+  if (!sessionId || !messages.length) return;
+  if (sessionMessageCache.has(sessionId)) sessionMessageCache.delete(sessionId);
+  sessionMessageCache.set(sessionId, { epoch, messages, processDataMap });
+  if (sessionMessageCache.size > 30) {
+    const oldest = sessionMessageCache.keys().next().value;
+    if (oldest) sessionMessageCache.delete(oldest);
+  }
+}
 const pendingSessionDeletes = new Map<object, { sessionId: string; done: Promise<void> }>();
 const deletedSessions = new Set<string>();
 const deleteSubscribers = new Set<(sessionId: string) => void>();
@@ -288,6 +302,7 @@ subscribeSessionEpoch(() => {
   completedStreamResult = null;
   completedStreamOwner = null;
   latestStream = null;
+  sessionMessageCache.clear();
   pendingSessionDeletes.clear();
   deletedSessions.clear();
   if (previous) {
@@ -398,6 +413,7 @@ export function useAiChat(options?: {
   // conversation, matching the existing behavior where switching sessions keeps unsent text.
   const [inputValue, setInputValue] = useState(readChatDraft);
   const [loading, setLoading] = useState(false);
+  const [loadingMessages, setLoadingMessages] = useState(false);
 
   // Persist typing with a short debounce so every keystroke does not hit localStorage.
   useEffect(() => {
@@ -922,6 +938,7 @@ export function useAiChat(options?: {
             if (parsed) newProcessDataMap[msg.id] = parsed;
           }
         }
+        cacheSessionTranscript(sessionId, epoch, msgs, newProcessDataMap);
         setProcessDataMap(prev => ({ ...prev, ...newProcessDataMap }));
         if (sameTerminal) return true; // History refresh must not reattach a settled reader.
         if (recovery?.data.run && !['INTERRUPTED', 'UNKNOWN'].includes(recovery.data.run.status)) {
@@ -930,7 +947,7 @@ export function useAiChat(options?: {
           const run = recovery.data.run;
           if (!findTerminalAssistant(msgs, sessionId, run.assistantMessageId)) {
             const interrupted: AiChatMessage = { id: run.assistantMessageId ?? -1, sessionId, role: 'assistant',
-              content: `${run.content}\n\n> ${t('workspace.streamInterrupted')}`, createdAt: new Date().toISOString() };
+              content: `${run.content}\n\n> ${t('workspace.streamInterrupted')}`, createdAt: nextOptimisticCreatedAt(msgs) };
             setMessages([...msgs, interrupted]);
             setTerminalReply({ sessionId, runId: run.runId, assistantMessageId: run.assistantMessageId, message: interrupted });
           }
@@ -941,6 +958,8 @@ export function useAiChat(options?: {
     } catch {
       if (isCurrentView()) message.error(t('chat.loadMessagesFailed'));
       return false;
+    } finally {
+      if (isCurrentView()) setLoadingMessages(false);
     }
   }, [setMessages, setTerminalReply, t]);
 
@@ -970,15 +989,14 @@ export function useAiChat(options?: {
 
   const handleSelectSession = useCallback((sessionId: string) => {
     if (deletedSessions.has(sessionId)) return false;
+    const epoch = getSessionEpoch();
     clearAttachments();
     viewVersionRef.current++;
     if (currentSessionIdRef.current !== sessionId) setChatView(view => view + 1);
     currentSessionIdRef.current = sessionId;
     detachStream();
-    setMessages([]);
     setTerminalReply();
     clearPendingOutgoing();
-    setProcessDataMap({});
     setApprovalLoading(false);
     setDecidingApprovalTaskIds(EMPTY_DECIDING_APPROVALS);
     setPlanConfirmLoading(false);
@@ -990,13 +1008,25 @@ export function useAiChat(options?: {
     setCurrentSessionId(sessionId);
 
     if (activeStream && activeStream.sessionId === sessionId) {
+      setLoadingMessages(false);
       attachToActiveStream();
     } else if (completedStreamResult && completedStreamResult.sessionId === sessionId) {
       const result = completedStreamResult;
+      setLoadingMessages(false);
       setMessages(result.messages);
       setTerminalReply(result.terminalReply);
       setProcessDataMap(prev => ({ ...prev, ...result.processDataMap }));
     } else {
+      const cached = sessionMessageCache.get(sessionId);
+      if (cached && cached.epoch === epoch) {
+        setLoadingMessages(false);
+        setMessages(cached.messages);
+        setProcessDataMap(cached.processDataMap);
+      } else {
+        setMessages([]);
+        setProcessDataMap({});
+        setLoadingMessages(true);
+      }
       loadMessages(sessionId);
     }
     return true;
@@ -1034,6 +1064,7 @@ export function useAiChat(options?: {
     setProcessDataMap({});
     resetStreamingUI();
     setCurrentSessionId(null);
+    setLoadingMessages(false);
     setMessages([]);
     setTerminalReply();
     clearPendingOutgoing();
@@ -1041,6 +1072,7 @@ export function useAiChat(options?: {
 
   useEffect(() => {
     const onDelete = (sessionId: string) => {
+      sessionMessageCache.delete(sessionId);
       targetSelections.delete(sessionId);
       notifyTargets();
       sessionsRequestRef.current++;
@@ -1509,7 +1541,12 @@ export function useAiChat(options?: {
           case 'STEER_APPLIED': {
             // The optimistic placeholder has served its purpose; the persisted row
             // below is the only timeline entry once the server confirms delivery.
-            const applied = appendSteerApplied(singletonState.messages, event, singletonState.sessionId);
+            const applied = appendSteerApplied(
+              singletonState.messages,
+              event,
+              singletonState.sessionId,
+              nextOptimisticCreatedAt(singletonState.messages),
+            );
             if (isViewingRun() && (!fromSnapshot || applied.inserted)) removePendingOutgoing(undefined, event.content);
             if (applied.inserted) {
               singletonState.messages = applied.messages;
@@ -1817,6 +1854,7 @@ export function useAiChat(options?: {
                     && terminalReplyRef.current === reply) {
                   if (acceptMessages) {
                     setMessages(msgs);
+                    cacheSessionTranscript(streamSessionId, epoch, msgs, newProcessDataMap);
                     if (legacy) setTerminalReply(); // Legacy stream has no run identity.
                   }
                   if (Object.keys(newProcessDataMap).length > 0) {
@@ -2224,7 +2262,7 @@ export function useAiChat(options?: {
     token,
     sessions, currentSessionId, loadingSessions,
     activeWorkspaceClusterId, setActiveWorkspaceClusterId,
-    messages, loading, pendingMessages,
+    messages, loading, loadingMessages, pendingMessages,
     addPendingOutgoing, markPendingOutgoing, removePendingOutgoing,
     inputValue, setInputValue,
     attachments, attachmentsUploading: attachments.some(item => item.status === 'uploading'),

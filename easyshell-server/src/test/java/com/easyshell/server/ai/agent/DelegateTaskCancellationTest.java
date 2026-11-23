@@ -41,7 +41,7 @@ class DelegateTaskCancellationTest {
         var tool = new DelegateTaskTool(agents, background, engine, models);
         tool.setAgentExecutionResolver(new AgentExecutionResolver(settings));
         tool.setDelegatedSessions(service);
-        when(service.delegate(same(context), any(), eq("task"), eq("prompt"), eq(true))).thenAnswer(call -> {
+        when(service.delegate(same(context), any(), eq("task"), eq("prompt"), eq(false), eq(true))).thenAnswer(call -> {
             assertThat(OrchestrationRun.current()).isSameAs(parent);
             parent.cancel();
             return new AiDelegatedSessionService.Result("child", "accepted", "CANCELLED", "");
@@ -49,7 +49,7 @@ class DelegateTaskCancellationTest {
         assertThat(parent.call(() -> tool.forContext(context).delegateTask("operations", "task", "prompt", async))).contains("accepted");
         assertThat(parent.isCancelled()).isTrue();
         assertThat(OrchestrationRun.current()).isNull();
-        verify(service).delegate(same(context), any(), eq("task"), eq("prompt"), eq(true));
+        verify(service).delegate(same(context), any(), eq("task"), eq("prompt"), eq(false), eq(true));
         verifyNoInteractions(agents, background, engine);
       }
     }

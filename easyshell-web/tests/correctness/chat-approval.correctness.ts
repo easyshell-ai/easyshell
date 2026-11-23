@@ -108,8 +108,13 @@ test('anchors live AWAITING_INPUT risk confirmation to its tool row, deduplicate
     approveRelease.release();
     await expect(card1).toHaveCount(0);
     await expect(card2).toBeVisible();
-    await expect(page.locator('.ai-chat-messages [data-approval-task-id="risk-task-1"]')).toBeAttached();
-    await expect(page.locator('[data-approval-task-state="RUNNING"]')).toBeAttached();
+    // Approved risk-task-1 stays anchored directly under its executeScript tool row (no duplicate floating card)
+    // and can be clicked to expand full approval details.
+    await expect(page.locator('.ai-chat-messages [data-approval-task-id="risk-task-1"]')).toHaveCount(0);
+    await expect(inlineTool).toBeVisible();
+    await expect(inlineTool.locator('[data-approval-task-state="RUNNING"]')).toBeAttached();
+    await inlineTool.locator('button.tool-call-header').click();
+    await expect(inlineTool.locator('.workspace-approval-inline-body')).toContainText('risk-task-1');
 
     // Approving never spawns a synthetic POST /runs follow-up submission.
     expect(fixture.state().submissions).toBe(1);

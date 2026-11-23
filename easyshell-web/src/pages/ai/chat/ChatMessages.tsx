@@ -55,6 +55,8 @@ interface ChatMessagesProps {
   /** Creation time of the earliest visible child session; stable fallback for legacy turns. */
   childAnchorAt?: string | null;
   loading: boolean;
+  /** True while fetching persisted history for an already-selected session. */
+  loadingMessages?: boolean;
   liveReplySelected?: boolean;
   processDataMap: Record<number, ProcessData>;
   liveReply: LiveReplyReader;
@@ -136,7 +138,7 @@ function timestamp(value?: string | null): number {
 
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, trustedContextMessages, onRevertMessage, onBranchMessage, isStreaming,
-  messages, childSessions, childAnchorAt, loading, liveReplySelected = true, liveReply, streamingPlan, streamingStepIndex,
+  messages, childSessions, childAnchorAt, loading, loadingMessages = false, liveReplySelected = true, liveReply, streamingPlan, streamingStepIndex,
   streamingRunId, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
   planConfirmationStatus, reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
   decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY, planConfirmLoading, currentSessionId,
@@ -218,9 +220,11 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     for (const entry of timelineEntries) {
       if (entry.kind === 'approval') {
         const { approval } = entry;
+        let liveAnchoredMatch = false;
         if (approval.sessionId === currentSessionId && streamingRunId && approval.runId === streamingRunId && approval.toolCallId) {
           if (!liveAnchored) liveAnchored = new Map();
           liveAnchored.set(approval.toolCallId, approval);
+          liveAnchoredMatch = true;
         }
         let historicalAnchor: { messageId: number; toolCallId: string } | undefined;
         if (approval.assistantMessageId != null && approval.toolCallId
@@ -239,7 +243,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           byCall.set(historicalAnchor.toolCallId, approval);
         }
         if (approval.status === 'pending') pending.push(approval);
-        else if (!historicalAnchor) history.push(entry);
+        else if (!historicalAnchor && !liveAnchoredMatch) history.push(entry);
       } else {
         history.push(entry);
       }
@@ -282,7 +286,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   }, [onRevertMessageRef]);
 
   const actionsDisabled = contextActionsDisabled || loading || isStreaming;
-  const showWelcome = timelineEntries.length === 0 && !loading;
+  // Never flash the New Chat welcome view while switching/hydrating an existing session.
+  const showWelcome = timelineEntries.length === 0 && !loading && !loadingMessages;
   const liveActive = loading && liveReplySelected;
   const liveOwnsChildren = liveActive && streamingHasDelegate;
   // Only a rendered interactive card tied to this run can replace the status.

@@ -185,6 +185,10 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 if (validSessionLocked(session, agentId, identity)) processMessage(session, message, agentId);
                 return null;
             });
+        } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException dbFailure) {
+            // Transient DB hiccups must not sever an authenticated Agent WebSocket mid-task.
+            log.warn("Transient database error handling message for agent {}: {}",
+                    agentId, dbFailure.getClass().getSimpleName());
         } catch (Exception failure) {
             log.warn("Agent {} message rejected: {}", agentId, failure.getClass().getSimpleName());
             closeRejected(session);

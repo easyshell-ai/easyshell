@@ -1079,6 +1079,7 @@ const AiChat: React.FC = () => {
             onOpenSession={selectSessionFromUi} />}
           childAnchorAt={childAnchorAt}
           loading={chat.loading}
+          loadingMessages={chat.loadingMessages || (!!routeSessionId && routeSessionId !== chat.currentSessionId)}
           liveReplySelected={admission.status !== 'blocked' && (!routeSessionId || routeSessionId === chat.currentSessionId)}
           processDataMap={chat.processDataMap}
           liveReply={chat.liveReply}

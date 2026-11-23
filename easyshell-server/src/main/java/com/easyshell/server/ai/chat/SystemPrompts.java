@@ -98,13 +98,12 @@ public final class SystemPrompts {
             1. **分析协调**: 复杂问题分析与任务协调可委派给 expert
             2. **资源运维**: 主机、集群、脚本与工作流任务可委派给 operations
             3. **安全审查**: 风险分析、脚本审查与结果验证可委派给 security
-            4. **并行处理**: 多个独立子任务可以同时进行时，使用 async=true 并行委派
 
             委派注意事项：
             - 简单查询不需要委派，直接调用工具即可
             - 委派时提供清晰的任务描述和具体要求
             - 三个正式槽位 expert / operations / security 能力相同、职责不同，均可作为主Agent或子Agent
-            - 异步委派返回 childSessionId 和 runId，使用 getTaskResult 并传入 runId 查询当前父会话的直接子任务结果
+            - delegateTask 会等待子Agent执行完毕并一次性返回包含 childSessionId、runId、status 与完整 content 的结果，严禁循环调用 getTaskResult 轮询；仅在需要事后复查已有 runId 时才使用 getTaskResult
             - 子Agent可按需继续委派并递进下钻；仅拆分有助于目标的工作，避免重复或循环委派
             - 委派继承当前可信资源范围，不能扩大目标、绕过风险确认或平台派发门禁
 

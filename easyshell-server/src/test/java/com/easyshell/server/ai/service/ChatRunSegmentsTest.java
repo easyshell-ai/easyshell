@@ -107,4 +107,24 @@ class ChatRunSegmentsTest {
         assertThat(segments.get(1).getToolCallId()).isEqualTo("call-risk-1");
         assertThat(segments.get(1).getApprovalTaskId()).isEqualTo("task_2db013a7858e45e4");
     }
+
+    @Test
+    void fallsBackToLatestRiskToolWhenLegacyAwaitCallIdDiffersAndExtractsFromToolResult() {
+        List<AiChatRuns.Event> events = new ArrayList<>();
+        events.add(event(1, "TOOL_CALL", "toolName", "executeScript"));
+        ((ObjectNode) events.get(0).event()).put("callId", "stream-uuid-1");
+        events.add(event(2, "AWAITING_INPUT", "waitKind", "RISK_CONFIRMATION"));
+        ((ObjectNode) events.get(1).event()).put("callId", "call_llm_99").put("waitRef", "task_0e325e78945645eb");
+        events.add(event(3, "TOOL_CALL", "toolName", "executeScript"));
+        ((ObjectNode) events.get(2).event()).put("callId", "stream-uuid-2");
+        events.add(event(4, "TOOL_RESULT", "toolResult",
+                "{\"status\":\"DISPATCHED\",\"taskId\":\"task_fd6f523e01bf4f87\",\"confirmationTaskId\":\"task_3142597b8c334a6c\"}"));
+        ((ObjectNode) events.get(3).event()).put("callId", "stream-uuid-2").put("toolName", "executeScript");
+
+        List<AiChatSegmentVO> segments = ChatRunSegments.build(snapshot(1, false, events));
+
+        assertThat(segments).hasSize(2);
+        assertThat(segments.get(0).getApprovalTaskId()).isEqualTo("task_0e325e78945645eb");
+        assertThat(segments.get(1).getApprovalTaskId()).isEqualTo("task_3142597b8c334a6c");
+    }
 }

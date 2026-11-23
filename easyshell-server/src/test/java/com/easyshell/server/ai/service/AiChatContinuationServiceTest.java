@@ -105,7 +105,23 @@ class AiChatContinuationServiceTest {
 
         var row = service.find(parent);
         assertThat(row.state()).isEqualTo("READY");
-        assertThat(row.answerJson()).contains("COMPLETED").contains("child answer");
+        assertThat(row.answerJson()).contains("COMPLETED").contains("child answer").contains("\"childSessionId\":\"child\"");
+    }
+
+    @Test void finishedChildWakesToolLoopChildWaitParent() {
+        String child = service.createWaiting("child-2", 1L, "run-child-2", "SUBAGENT", "RISK_CONFIRMATION",
+                "task_2db013a7858e45e4", "call-1", "executeScript", payload(), "child-fp",
+                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+        String parent = service.createWaiting("parent-2", 1L, "run-parent-2", "MAIN", "QUESTION",
+                "child:" + child, "call-delegate", "delegateTask", payload(), "parent-fp",
+                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+        service.linkParent(child, parent);
+
+        assertThat(service.childFinished(child, "COMPLETED", "cpu root cause found")).isEqualTo(parent);
+
+        var row = service.find(parent);
+        assertThat(row.state()).isEqualTo("READY");
+        assertThat(row.answerJson()).contains("child-2").contains("COMPLETED").contains("cpu root cause found");
     }
 
     @Test void planDecisionMovesOnlyTheMatchingWaitingRecordToReady() {

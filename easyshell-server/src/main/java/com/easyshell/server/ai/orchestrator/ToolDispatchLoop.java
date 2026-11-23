@@ -17,7 +17,12 @@ import java.util.Map;
 final class ToolDispatchLoop {
 
     record Suspension(String waitKind, String waitRef, AssistantMessage.ToolCall pendingCall,
-                      List<AssistantMessage.ToolCall> remainingCalls) { }
+                      String invocationId, List<AssistantMessage.ToolCall> remainingCalls) {
+        Suspension(String waitKind, String waitRef, AssistantMessage.ToolCall pendingCall,
+                   List<AssistantMessage.ToolCall> remainingCalls) {
+            this(waitKind, waitRef, pendingCall, pendingCall == null ? null : pendingCall.id(), remainingCalls);
+        }
+    }
 
     record Batch(List<ToolResponseMessage.ToolResponse> responses, int iterationErrors, boolean stopped,
                  Suspension suspension) {
@@ -84,7 +89,7 @@ final class ToolDispatchLoop {
             if (repeated.suspended()) {
                 host.onSuspended(call, invocationId, repeated.waitKind(), repeated.waitRef());
                 return new Batch(responses, errors, false,
-                        new Suspension(repeated.waitKind(), repeated.waitRef(), call,
+                        new Suspension(repeated.waitKind(), repeated.waitRef(), call, invocationId,
                                 List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
             }
             if (repeated.stop()) {
@@ -101,7 +106,7 @@ final class ToolDispatchLoop {
                 if (pendingId != null) {
                     host.onSuspended(call, invocationId, "QUESTION", pendingId);
                     return new Batch(responses, errors, false,
-                            new Suspension("QUESTION", pendingId, call,
+                            new Suspension("QUESTION", pendingId, call, invocationId,
                                     List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
                 }
                 String pendingTaskId = allowSuspension && continuations != null
@@ -109,7 +114,7 @@ final class ToolDispatchLoop {
                 if (pendingTaskId != null) {
                     host.onSuspended(call, invocationId, "RISK_CONFIRMATION", pendingTaskId);
                     return new Batch(responses, errors, false,
-                            new Suspension("RISK_CONFIRMATION", pendingTaskId, call,
+                            new Suspension("RISK_CONFIRMATION", pendingTaskId, call, invocationId,
                                     List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
                 }
                 host.afterSuccess(call, callback, invocationId, result,
@@ -117,6 +122,16 @@ final class ToolDispatchLoop {
                 responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(),
                         result == null ? "" : result));
                 errors = 0;
+            } catch (DelegationWaitException wait) {
+                if (host.cancelled()) break;
+                if (allowSuspension) {
+                    String waitRef = "child:" + wait.childContinuationId();
+                    host.onSuspended(call, invocationId, "QUESTION", waitRef);
+                    return new Batch(responses, errors, false,
+                            new Suspension("QUESTION", waitRef, call, invocationId,
+                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                }
+                throw wait;
             } catch (Exception failure) {
                 if (host.cancelled()) break;
                 String error = host.failureResponse(failure);

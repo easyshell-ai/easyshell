@@ -546,3 +546,14 @@ it('anchors refreshed historical approvals onto their original tool row without 
   expect(view.container.querySelector('[data-approval-task-id="task_legacy_unanchored"]')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
 });
+
+it('never flashes the New Chat welcome screen when an existing session is loading its history', () => {
+  const callbacks = props();
+  callbacks.messages = [];
+  callbacks.currentSessionId = 'parent-session-1';
+  const view = render(<ChatMessages {...callbacks} loadingMessages />);
+  expect(screen.queryByText('workspace.welcomeTitle')).toBeNull();
+
+  view.rerender(<ChatMessages {...callbacks} currentSessionId="" loadingMessages={false} />);
+  expect(screen.getByText('workspace.welcomeTitle')).toBeTruthy();
+});

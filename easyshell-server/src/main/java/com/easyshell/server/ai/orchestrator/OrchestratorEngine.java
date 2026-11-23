@@ -939,7 +939,7 @@ public class OrchestratorEngine {
             };
             ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, toolMap,
                     request.getToolContext(), host,
-                    continuations != null && resume == null);
+                    continuations != null);
             if (batch.suspension() != null) {
                 suspendMainLoop(batch.suspension(), batch.responses(), toolCalls, messages, request, sink,
                         currentIteration, consecutive[0], totalCalls[0], fullResponseText, repeatedCalls);
@@ -1126,12 +1126,20 @@ public class OrchestratorEngine {
                                  StringBuilder fullResponseText, RepeatedToolCallGuard guard) {
         String suspendedRunId = null;
         java.time.LocalDateTime expiresAt = null;
+        String childContId = null;
         if ("RISK_CONFIRMATION".equals(suspension.waitKind())) {
             var pending = continuations == null ? null
                     : continuations.pendingDispatch(request.getToolContext(), suspension.waitRef());
             if (pending != null) {
                 suspendedRunId = pending.runId();
                 expiresAt = pending.expiresAt();
+            }
+        } else if (suspension.waitRef() != null && suspension.waitRef().startsWith("child:")) {
+            childContId = suspension.waitRef().substring("child:".length());
+            var child = continuations == null || childContId.isBlank() ? null : continuations.find(childContId);
+            if (child != null) {
+                suspendedRunId = continuations.activeRunId(request.getSessionId());
+                expiresAt = child.expiresAt();
             }
         } else {
             var pending = questionService == null ? null
@@ -1151,13 +1159,14 @@ public class OrchestratorEngine {
             return;
         }
         try {
-            Map<String, String> completedResults = new LinkedHashMap<>();
-            for (ToolResponseMessage.ToolResponse response : completed) {
-                completedResults.put(response.id(), response.responseData());
-            }
             var loop = new ContinuationPayload.LoopPayload(iteration, consecutiveErrors, totalToolCalls,
                     fullResponseText.toString());
             var guardState = new ContinuationPayload.GuardPayload(guard.counts(), guard.prompted());
+            ContinuationPayload.SubAgentSpec resumedSubAgent = request.getResume() == null
+                    ? null : request.getResume().subAgent();
+            String loopKind = resumedSubAgent != null ? "SUBAGENT" : "MAIN";
+            String parentContId = resumedSubAgent != null
+                    ? continuations.activeParentContinuationId(request.getSessionId()) : null;
             var payload = new ContinuationPayload(ContinuationPayload.CURRENT_VERSION,
                     request.getToolContext().sourceIp(), request.getExecutionMode().name(),
                     request.getAgentKey(), request.getProvider(), request.getModel(),
@@ -1170,14 +1179,23 @@ public class OrchestratorEngine {
                     completed.stream().map(ContinuationPayload::response).toList(),
                     suspension.pendingCall().id(),
                     suspension.remainingCalls().stream().map(ContinuationPayload::call).toList(),
-                    loop, guardState, null, null, -1);
-            continuations.createWaiting(request.getSessionId(), request.getUserId(),
-                    suspendedRunId == null ? "" : suspendedRunId, "MAIN", suspension.waitKind(),
-                    suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
-                    payload, request.getContinuationFingerprint(), expiresAt);
+                    loop, guardState, null, resumedSubAgent, -1);
+            String createdId = parentContId != null
+                    ? continuations.createWaiting(request.getSessionId(), request.getUserId(),
+                            suspendedRunId == null ? "" : suspendedRunId, loopKind, suspension.waitKind(),
+                            suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
+                            payload, request.getContinuationFingerprint(), expiresAt, parentContId)
+                    : continuations.createWaiting(request.getSessionId(), request.getUserId(),
+                            suspendedRunId == null ? "" : suspendedRunId, loopKind, suspension.waitKind(),
+                            suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
+                            payload, request.getContinuationFingerprint(), expiresAt);
+            if (childContId != null && createdId != null) {
+                continuations.linkParent(childContId, createdId);
+            }
+            String eventCallId = suspension.invocationId() != null && !suspension.invocationId().isBlank()
+                    ? suspension.invocationId() : suspension.pendingCall().id();
             request.getRun().markWaitingInput();
-            sink.next(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(),
-                    suspension.pendingCall().id()));
+            sink.next(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(), eventCallId));
             sink.next(AgentEvent.done(request.getSessionId()));
             sink.complete();
         } catch (RuntimeException failure) {
@@ -1199,9 +1217,14 @@ public class OrchestratorEngine {
         if (continuations == null) return;
         String suspendedRunId = continuations.activeRunId(context.sessionId());
         java.time.LocalDateTime expiresAt = null;
+        String childContId = null;
         if ("RISK_CONFIRMATION".equals(suspension.waitKind())) {
             var pending = continuations.pendingDispatch(context, suspension.waitRef());
             if (pending != null) expiresAt = pending.expiresAt();
+        } else if (suspension.waitRef() != null && suspension.waitRef().startsWith("child:")) {
+            childContId = suspension.waitRef().substring("child:".length());
+            var child = childContId.isBlank() ? null : continuations.find(childContId);
+            if (child != null) expiresAt = child.expiresAt();
         } else if (questionService != null) {
             var pending = questionService.pendingQuestion(context, suspension.waitRef());
             if (pending != null) expiresAt = pending.expiresAt();
@@ -1209,10 +1232,6 @@ public class OrchestratorEngine {
         if (expiresAt == null) {
             events.accept(AgentEvent.error("Delegated execution could not persist its wait"));
             return;
-        }
-        Map<String, String> completedResults = new LinkedHashMap<>();
-        for (ToolResponseMessage.ToolResponse response : completed) {
-            completedResults.put(response.id(), response.responseData());
         }
         var spec = new ContinuationPayload.SubAgentSpec(agent.getName(), agent.getSystemPrompt(),
                 agent.getPermissions(), agent.getModelProvider(), agent.getModelName());
@@ -1229,15 +1248,19 @@ public class OrchestratorEngine {
                 new ContinuationPayload.GuardPayload(guard.counts(), guard.prompted()), null, spec, -1);
         String fingerprint = continuations.fingerprint(context, agent.getName(), spec.hash(),
                 names(filteredCallbacks), resolved.provider(), resolved.model());
-        continuations.createWaiting(context.sessionId(), context.userId(),
+        String createdId = continuations.createWaiting(context.sessionId(), context.userId(),
                 suspendedRunId == null ? "" : suspendedRunId, "SUBAGENT", suspension.waitKind(),
                 suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
                 payload, fingerprint, expiresAt,
                 continuations.activeParentContinuationId(context.sessionId()));
+        if (childContId != null && createdId != null) {
+            continuations.linkParent(childContId, createdId);
+        }
+        String eventCallId = suspension.invocationId() != null && !suspension.invocationId().isBlank()
+                ? suspension.invocationId() : suspension.pendingCall().id();
         OrchestrationRun run = OrchestrationRun.current();
         if (run != null) run.markWaitingInput();
-        events.accept(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(),
-                suspension.pendingCall().id()));
+        events.accept(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(), eventCallId));
     }
 
     private String agentHash(AgentDefinition agent) {
@@ -1518,7 +1541,7 @@ public class OrchestratorEngine {
         var resolved = modelFactory.resolveModel(agent.getModelProvider(), agent.getModelName());
         ChatModel chatModel = resolved.chatModel();
 
-        ToolCallback[] allCallbacks = executionCallbacks(context, false);
+        ToolCallback[] allCallbacks = executionCallbacks(context, true);
         ToolCallback[] filteredCallbacks = filterToolsByPermissions(allCallbacks, agent.getPermissions());
         Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
 

@@ -299,6 +299,8 @@
 .workspace-tool-group { margin: 4px 0 8px; }
 .workspace-tool-list { margin: 2px 0 4px 16px; padding-left: 8px; border-left: 1px solid var(--es-color-border-secondary); }
 .tool-call { margin: 1px 0; }
+.workspace-approval-inline { margin-left: 16px; border-left: 2px solid var(--es-color-border-secondary); padding-left: 6px; }
+.workspace-approval-inline-body { padding-top: 4px; }
 .tool-call-header { padding-block: 4px; }
 .tool-call-header code { color: var(--es-color-text); font-family: var(--es-font-mono, monospace); font-size: 0.72rem; font-weight: 500; }
 .tool-call-status { margin-inline-start: auto; color: var(--es-color-text-tertiary); font-size: 0.68rem; white-space: nowrap; }

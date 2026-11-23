@@ -28,18 +28,27 @@ export function appendSteerApplied(
   }
   const laterIndex = messages.findIndex(message => Number.isFinite(message.id) && message.id > event.messageId!);
   const insertionIndex = laterIndex >= 0 ? laterIndex : messages.length;
-  // Keep the synthetic timestamp ordered against the row it was inserted before,
-  // so a createdAt sort cannot move the steer behind that later message.
+  // Keep the synthetic timestamp strictly ordered relative to neighboring server rows,
+  // even when server LocalDateTime strings parse ahead of the browser's UTC clock.
   let insertedAt = createdAt;
+  const fallback = parseChatTimestamp(createdAt);
   if (insertionIndex < messages.length) {
     const target = parseChatTimestamp(messages[insertionIndex].createdAt);
-    const fallback = parseChatTimestamp(createdAt);
     if (Number.isFinite(target)) {
       const before = target - 1;
       insertedAt = new Date(before > 0 ? before : target).toISOString();
     } else if (Number.isFinite(fallback)) {
       insertedAt = new Date(fallback).toISOString();
     }
+  } else {
+    let latest = Number.isFinite(fallback) ? fallback : Date.now();
+    for (const item of messages) {
+      const parsed = parseChatTimestamp(item.createdAt);
+      if (Number.isFinite(parsed) && parsed >= latest) {
+        latest = parsed + 1;
+      }
+    }
+    insertedAt = new Date(latest).toISOString();
   }
   const steerMessage: AiChatMessage = {
     id: event.messageId,

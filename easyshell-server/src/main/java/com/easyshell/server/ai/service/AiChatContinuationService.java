@@ -112,7 +112,7 @@ public class AiChatContinuationService {
                 parentContinuationId, childContinuationId);
     }
 
-    /** A resumed child run finished: hand its result to the waiting parent plan. */
+    /** A resumed child run finished: hand its result to the waiting parent plan or tool loop. */
     public String childFinished(String childContinuationId, String status, String content) {
         if (childContinuationId == null) return null;
         return transaction.execute(tx -> {
@@ -121,9 +121,10 @@ public class AiChatContinuationService {
             Row parent = find(child.parentContinuationId());
             if (parent == null || !WAITING.equals(parent.state())
                     || !"SUBAGENT".equals(child.loopKind())) return null;
-            String answer = "{\"status\":\"" + status + "\",\"content\":"
-                    + writeString(content == null ? "" : content) + "}";
-            Ready ready = markReady(parent.waitRef(), "QUESTION", answer);
+            String answer = "{\"childSessionId\":" + writeString(child.sessionId())
+                    + ",\"status\":" + writeString(status == null ? "COMPLETED" : status)
+                    + ",\"content\":" + writeString(content == null ? "" : content) + "}";
+            Ready ready = markReady(parent.waitRef(), parent.waitKind(), answer);
             return ready == null ? null : ready.id();
         });
     }

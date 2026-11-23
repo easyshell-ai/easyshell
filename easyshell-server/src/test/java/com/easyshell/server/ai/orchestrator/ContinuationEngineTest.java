@@ -211,7 +211,8 @@ class ContinuationEngineTest {
         var request = request();
         var messages = new ArrayList<Message>(List.of(new UserMessage("run it")));
         var suspension = new ToolDispatchLoop.Suspension("RISK_CONFIRMATION", "task_1",
-                new AssistantMessage.ToolCall("call-1", "function", "executeScript", "{}"), List.of());
+                new AssistantMessage.ToolCall("call-1", "function", "executeScript", "{}"),
+                "stream-inv-1", List.of());
         var events = new ArrayList<AgentEvent>();
         Flux.<AgentEvent>create(sink -> engine.suspendMainLoop(suspension, List.of(),
                 List.of(suspension.pendingCall()), messages, request, sink, 1, 0, 1,
@@ -220,10 +221,40 @@ class ContinuationEngineTest {
 
         assertThat(events).extracting(AgentEvent::getType)
                 .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
+        assertThat(events.get(0).getCallId()).isEqualTo("stream-inv-1");
         assertThat(request.getRun().isWaitingInput()).isTrue();
         verify(continuations).createWaiting(eq("chat_1"), eq(1L), eq("run-1"), eq("MAIN"),
                 eq("RISK_CONFIRMATION"), eq("task_1"), eq("call-1"), eq("executeScript"),
                 any(), eq("fingerprint"), any());
+    }
+
+    @Test void toolLoopChildWaitSuspendsParentAndLinksChildContinuation() throws Exception {
+        var engine = engine();
+        when(continuations.activeRunId("chat_1")).thenReturn("run-parent");
+        when(continuations.find("child-c1")).thenReturn(new AiChatContinuationService.Row(
+                "child-c1", "child", 1L, "run-child", "SUBAGENT", "RISK_CONFIRMATION", "task_1", "call-child",
+                "executeScript", "WAITING", 1L, 1, "{}", "fp", null, null,
+                LocalDateTime.now(), LocalDateTime.now().plusMinutes(10)));
+        when(continuations.createWaiting(eq("chat_1"), eq(1L), eq("run-parent"), eq("MAIN"),
+                eq("QUESTION"), eq("child:child-c1"), eq("call-del"), eq("delegateTask"),
+                any(), eq("fingerprint"), any())).thenReturn("parent-c1");
+        var request = request();
+        var messages = new ArrayList<Message>(List.of(new UserMessage("delegate it")));
+        var suspension = new ToolDispatchLoop.Suspension("QUESTION", "child:child-c1",
+                new AssistantMessage.ToolCall("call-del", "function", "delegateTask", "{}"),
+                "stream-del-1", List.of());
+        var events = new ArrayList<AgentEvent>();
+
+        Flux.<AgentEvent>create(sink -> engine.suspendMainLoop(suspension, List.of(),
+                List.of(suspension.pendingCall()), messages, request, sink, 1, 0, 1,
+                new StringBuilder("delegating"), new RepeatedToolCallGuard(0, Set.of())))
+                .doOnNext(events::add).blockLast();
+
+        assertThat(events).extracting(AgentEvent::getType)
+                .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
+        assertThat(events.get(0).getWaitRef()).isEqualTo("child:child-c1");
+        assertThat(events.get(0).getCallId()).isEqualTo("stream-del-1");
+        verify(continuations).linkParent("child-c1", "parent-c1");
     }
 
     @Test void suspensionPersistsPayloadAndCompletesTheStreamAsWaiting() throws Exception {

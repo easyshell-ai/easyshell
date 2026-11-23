@@ -172,13 +172,37 @@ export function buildChatTimeline(input: {
   const pending = filterPendingMessages(input.pendingMessages || [], orderedMessages);
   const entries: ChatTimelineEntry[] = [];
   const seenMessages = new Set<number>();
-  for (const message of [...orderedMessages, ...pending]) {
+  let latestPersistedAt: number | null = null;
+  for (const message of orderedMessages) {
     if (seenMessages.has(message.id)) continue;
     seenMessages.add(message.id);
+    const at = finiteTimestamp(message.createdAt);
+    if (at != null && (latestPersistedAt == null || at > latestPersistedAt)) {
+      latestPersistedAt = at;
+    }
     entries.push({
       kind: 'message',
       key: `message:${message.id}`,
-      at: finiteTimestamp(message.createdAt),
+      at,
+      id: String(message.id),
+      message,
+    });
+  }
+  // Pending / send-now turns have not been persisted yet and must NEVER sort above
+  // already-persisted server messages regardless of timezone or clock skew.
+  let pendingFloor = latestPersistedAt;
+  for (const message of pending) {
+    if (seenMessages.has(message.id)) continue;
+    seenMessages.add(message.id);
+    const rawAt = finiteTimestamp(message.createdAt);
+    const at = pendingFloor != null
+      ? Math.max(rawAt ?? 0, pendingFloor + 1)
+      : rawAt;
+    if (at != null) pendingFloor = at;
+    entries.push({
+      kind: 'message',
+      key: `message:${message.id}`,
+      at,
       id: String(message.id),
       message,
     });

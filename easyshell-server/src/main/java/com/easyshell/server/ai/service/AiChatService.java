@@ -98,6 +98,9 @@ public class AiChatService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AiChatContinuationService continuations;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private ContinuationResumer continuationResumer;
     private final com.easyshell.server.ai.context.AiMessageContextService messageContexts;
     private final com.easyshell.server.ai.context.SessionMutationLease sessionMutationLease;
     private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
@@ -139,7 +142,11 @@ public class AiChatService {
                     }
                     if (request.getResume() != null && continuations != null && !run.isWaitingInput()) {
                         String status = run.isFailed() ? "FAILED" : run.isCancelled() ? "CANCELLED" : "COMPLETED";
-                        continuations.childFinished(request.getResume().continuationId(), status, run.response());
+                        String parentContId = continuations.childFinished(request.getResume().continuationId(), status, run.response());
+                        if (parentContId != null && continuationResumer != null) {
+                            reactor.core.scheduler.Schedulers.boundedElastic()
+                                    .schedule(() -> continuationResumer.tryResume(parentContId));
+                        }
                     }
                 } catch (Exception failure) {
                     run.fail();
@@ -479,12 +486,14 @@ public class AiChatService {
             throw new BusinessException(409, "Session already has an active response");
         String username = liteUsers.requireActive(row.userId()).getUsername();
         var finalized = new java.util.concurrent.CompletableFuture<Void>();
+        finalized.whenComplete((ignored, error) -> recoveryRunIds.remove(finalized));
         sessionMutationLease.reserveUntilFinalized(row.sessionId(), finalized);
         Flux<AgentEvent> source = withSessionActor(row.sessionId(), request, username,
                 () -> orchestratorEngine.process(request, request.getRun()), finalized);
         try {
             return chatRuns.start(row.sessionId(), source, finalized,
-                    () -> request.getRun(), ignored -> { }, deliverySettingsForResume(request)).runId();
+                    () -> request.getRun(), runId -> recoveryRunIds.put(finalized, runId),
+                    deliverySettingsForResume(request)).runId();
         } catch (RuntimeException | Error failure) {
             if (request.getRun() == null) finalized.completeExceptionally(failure);
             throw failure;
@@ -523,6 +532,16 @@ public class AiChatService {
 
     private void stale(AiChatContinuationService.Row row, String notice) {
         continuations.markStale(row.id());
+        try {
+            String parentContId = continuations.childFinished(row.id(), "FAILED", notice);
+            if (parentContId != null && continuationResumer != null) {
+                reactor.core.scheduler.Schedulers.boundedElastic()
+                        .schedule(() -> continuationResumer.tryResume(parentContId));
+            }
+        } catch (RuntimeException failure) {
+            log.warn("CONTINUATION_STALE_PARENT_NOTIFY_FAILED session={} exception={}", row.sessionId(),
+                    failure.getClass().getSimpleName());
+        }
         try {
             legacyWriter.saveMessageWithTrustedResults(row.sessionId(), "assistant", notice,
                     null, null, List.of());
