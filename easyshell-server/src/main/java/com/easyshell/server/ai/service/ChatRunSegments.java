@@ -67,6 +67,16 @@ public final class ChatRunSegments {
                     }
                     if (segment != null) segment.setToolResult(textOrNull(event, "toolResult"));
                 }
+                case "AWAITING_INPUT" -> {
+                    if ("RISK_CONFIRMATION".equals(event.path("waitKind").asText())) {
+                        String waitRef = textOrNull(event, "waitRef");
+                        String callId = textOrNull(event, "callId");
+                        if (waitRef != null && callId != null) {
+                            AiChatSegmentVO segment = pendingByCallId.get(callId);
+                            if (segment != null) segment.setApprovalTaskId(waitRef);
+                        }
+                    }
+                }
                 default -> { }
             }
         }

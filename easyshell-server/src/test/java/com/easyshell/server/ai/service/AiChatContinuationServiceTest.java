@@ -65,6 +65,33 @@ class AiChatContinuationServiceTest {
         assertThat(service.pendingDispatch(context, "task_1")).isNull();
     }
 
+    @Test void waitingDispatchIdSupportsPlainTextAndJsonToolResultsOnlyWhenBackedByOwnedConfirmation() {
+        String pendingId = "task_2db013a7858e45e4";
+        jdbc.update("INSERT INTO dispatch_confirmation(pending_task_id,submitted_by,status,expires_at) "
+                + "VALUES(?,1,'pending',DATEADD('MINUTE',10,CURRENT_TIMESTAMP))", pendingId);
+        var owner = new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ip", "chat_1",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+        var otherUser = new com.easyshell.server.ai.tool.scope.AiToolContext(2L, "ip", "chat_1",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+
+        String plainTextResult = "脚本包含中/高风险命令，已生成待确认记录。任务ID: " + pendingId
+                + "，请在任务中心或对话中确认后再执行。风险说明: 匹配到高危命令";
+        String jsonResult = "{\"status\":\"WAITING_CONFIRMATION\",\"confirmationTaskId\":\"" + pendingId + "\"}";
+
+        assertThat(service.isWaitingConfirmation("executeScript", plainTextResult)).isTrue();
+        assertThat(service.isWaitingConfirmation("createAndRunTask", plainTextResult)).isTrue();
+        assertThat(service.isWaitingConfirmation("executeScript", jsonResult)).isTrue();
+        assertThat(service.isWaitingConfirmation("listHosts", plainTextResult)).isFalse();
+        assertThat(service.isWaitingConfirmation("executeScript", "普通输出包含 " + pendingId)).isFalse();
+
+        assertThat(service.waitingDispatchId(owner, "executeScript", plainTextResult)).isEqualTo(pendingId);
+        assertThat(service.waitingDispatchId(owner, "createAndRunTask", plainTextResult)).isEqualTo(pendingId);
+        assertThat(service.waitingDispatchId(owner, "executeScript", jsonResult)).isEqualTo(pendingId);
+        assertThat(service.waitingDispatchId(otherUser, "executeScript", plainTextResult)).isNull();
+        assertThat(service.waitingDispatchId(owner, "executeScript",
+                "已生成待确认记录。任务ID: task_0000000000000000")).isNull();
+    }
+
     @Test void finishedChildMakesTheWaitingParentReadyWithItsResult() {
         String child = service.createWaiting("child", 1L, "run-child", "SUBAGENT", "QUESTION",
                 "q1", "call-1", "askUser", payload(), "child-fp",

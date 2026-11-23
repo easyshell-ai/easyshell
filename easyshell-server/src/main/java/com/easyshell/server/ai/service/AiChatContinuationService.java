@@ -180,19 +180,41 @@ public class AiChatContinuationService {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    private static final java.util.regex.Pattern PENDING_TASK_ID_PATTERN =
+            java.util.regex.Pattern.compile("task_[a-f0-9]{16}");
+    private static final Set<String> CONFIRMATION_TOOLS = Set.of("executeScript", "createAndRunTask");
+
     public boolean isWaitingConfirmation(String toolName, String result) {
-        if (!"executeScript".equals(toolName) || result == null || result.isBlank()) return false;
-        try {
-            return "WAITING_CONFIRMATION".equals(json.readTree(result).path("status").asText());
-        } catch (Exception invalid) {
-            return false;
+        return extractPendingConfirmationTaskId(toolName, result) != null;
+    }
+
+    private String extractPendingConfirmationTaskId(String toolName, String result) {
+        if (toolName == null || !CONFIRMATION_TOOLS.contains(toolName) || result == null || result.isBlank()) return null;
+        String trimmed = result.trim();
+        if (trimmed.startsWith("{")) {
+            try {
+                var node = json.readTree(trimmed);
+                if ("WAITING_CONFIRMATION".equals(node.path("status").asText())) {
+                    String taskId = node.path("confirmationTaskId").asText(null);
+                    if (taskId != null && !taskId.isBlank()) return taskId;
+                }
+            } catch (Exception ignored) {
+                // Fall through to plain-text confirmation check below.
+            }
         }
+        // Global ScriptExecuteTool / TaskManageTool return plain-text pending-confirmation notices.
+        // Suspension still requires a trusted pending dispatch_confirmation row owned by this user.
+        if (trimmed.contains("待确认记录")) {
+            var matcher = PENDING_TASK_ID_PATTERN.matcher(trimmed);
+            if (matcher.find()) return matcher.group();
+        }
+        return null;
     }
 
     public String waitingDispatchId(AiToolContext context, String toolName, String result) {
-        if (!isWaitingConfirmation(toolName, result)) return null;
+        String pendingTaskId = extractPendingConfirmationTaskId(toolName, result);
+        if (pendingTaskId == null) return null;
         try {
-            String pendingTaskId = json.readTree(result).path("confirmationTaskId").asText(null);
             PendingDispatch pending = pendingDispatch(context, pendingTaskId);
             return pending == null ? null : pending.pendingTaskId();
         } catch (Exception invalid) {
@@ -209,7 +231,8 @@ public class AiChatContinuationService {
                         rs.getTimestamp(4).toLocalDateTime()), pendingTaskId);
         if (rows.isEmpty()) return null;
         PendingDispatch row = rows.get(0);
-        if (row.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) return null;
+        // DispatchConfirmationService persists expires_at using JVM LocalDateTime.now().
+        if (row.expiresAt().isBefore(LocalDateTime.now())) return null;
         Integer owner = jdbc.queryForObject("SELECT submitted_by FROM dispatch_confirmation WHERE pending_task_id=?",
                 Integer.class, pendingTaskId);
         String status = jdbc.queryForObject("SELECT status FROM dispatch_confirmation WHERE pending_task_id=?",

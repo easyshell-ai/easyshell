@@ -51,6 +51,9 @@ public class AiChatController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.easyshell.server.ai.service.ContinuationResumer continuationResumer;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.ai.service.AiChatRuns chatRuns;
+
     @org.springframework.beans.factory.annotation.Autowired
     public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService,
                             PlanConfirmationManager planConfirmationManager,
@@ -276,7 +279,17 @@ public class AiChatController {
         var row = continuations == null ? null : continuations.findByWaitRef(taskId);
         boolean suspended = row != null && "RISK_CONFIRMATION".equals(row.waitKind())
                 && !"WAITING".equals(row.state());
-        return java.util.Map.of("suspended", suspended);
+        if (!suspended) return java.util.Map.of("suspended", false);
+        var payload = new java.util.LinkedHashMap<String, Object>();
+        payload.put("suspended", true);
+        if (row.suspendedRunId() != null && !row.suspendedRunId().isBlank()) {
+            payload.put("suspendedRunId", row.suspendedRunId());
+        }
+        String resumedRunId = chatRuns == null ? null : chatRuns.activeRunId(row.sessionId());
+        if (resumedRunId != null && !resumedRunId.equals(row.suspendedRunId())) {
+            payload.put("resumedRunId", resumedRunId);
+        }
+        return payload;
     }
 
     @PostMapping("/sessions/{sessionId}/process-data")

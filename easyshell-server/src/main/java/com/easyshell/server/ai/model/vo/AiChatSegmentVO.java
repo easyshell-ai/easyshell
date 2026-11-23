@@ -20,4 +20,6 @@ public class AiChatSegmentVO {
     private String toolName;
     private String toolArgs;
     private String toolResult;
+    /** Durable risk-confirmation task id when this tool call suspended for human confirmation. */
+    private String approvalTaskId;
 }

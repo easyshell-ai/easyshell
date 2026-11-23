@@ -13,11 +13,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.FluxSink;
 import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /** Persistent recovery facts. No execution is ever reconstructed from a read request. */
@@ -29,6 +33,7 @@ public class AiChatRuns {
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final int MAX_CONTENT = 1024 * 1024;
     private static final int MAX_RECENT_DELIVERY_SETTINGS = 1_000;
+    private static final Duration WAKEUP_FALLBACK_INTERVAL = Duration.ofSeconds(1);
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final LinkedHashMap<String, Run> runs = new LinkedHashMap<>();
     /** Most recent top-level run settings per session; bounded LRU and aged out after the TTL. */
@@ -124,16 +129,17 @@ public class AiChatRuns {
     }
 
     /** Bind the server-allocated assistant message ID before execution can persist that message. */
-    public synchronized void bindAssistantMessage(String runId, Long messageId) {
-        Run run = require(runId);
+    public void bindAssistantMessage(String runId, Long messageId) {
+        Run run;
+        synchronized (this) { run = require(runId); }
         synchronized (run) {
             if (run.finished || messageId == null) throw new IllegalStateException("Cannot bind assistant message");
             if (run.assistantMessageId != null && !run.assistantMessageId.equals(messageId))
                 throw new IllegalStateException("Assistant message already bound");
             run.assistantMessageId = messageId;
-            run.dirty = true;
-            run.persist();
+            run.markDirty();
         }
+        run.persist();
     }
 
     public Snapshot start(String sessionId, Flux<AgentEvent> source, CompletableFuture<Void> finalized,
@@ -179,15 +185,21 @@ public class AiChatRuns {
         // Keep queued admission owned by this task. Cancelling a subscribeOn task can prevent
         // the service finalizer from ever being installed, leaving finalized unresolved.
         Schedulers.boundedElastic().schedule(() -> {
+            boolean earlyCancelled = false;
             synchronized (run) {
                 if (run.stopping || run.finished) {
                     run.sourceSettled = true;
-                    finalized.complete(null);
-                    return;
+                    earlyCancelled = true;
                 }
+            }
+            if (earlyCancelled) {
+                run.notifyWakeup();
+                finalized.complete(null);
+                return;
             }
             Disposable subscription = source.subscribe(run::append, run::failed, () -> {
                 synchronized (run) { run.sourceSettled = true; }
+                run.notifyWakeup();
             });
             boolean cancel;
             synchronized (run) {
@@ -199,6 +211,7 @@ public class AiChatRuns {
                 if (execution != null) execution.cancel();
                 subscription.dispose();
                 synchronized (run) { run.sourceSettled = true; }
+                run.notifyWakeup();
             }
         });
         return run.snapshot();
@@ -290,10 +303,37 @@ public class AiChatRuns {
         return latest == null ? null : latest.snapshot();
     }
 
-    /** Polling drains the bounded ring: slow consumers cannot accumulate unbounded private queues. */
+    /**
+     * Event-driven wakeup drains the bounded ring without per-subscriber queues:
+     * slow consumers coalesce pending wakeups and never backpressure the execution thread.
+     */
     public Flux<Event> events(String runId, long after) {
-        return events(runId, after, Flux.interval(Duration.ZERO, Duration.ofMillis(50)),
-                Flux.interval(Duration.ofMillis(60)));
+        return eventsWithWakeup(runId, after, WAKEUP_FALLBACK_INTERVAL, null);
+    }
+
+    /** Wakeup-driven drain with optional fallback instrumentation for tests and benchmarks. */
+    Flux<Event> eventsWithWakeup(String runId, long after, Duration fallbackInterval, AtomicLong fallbackRecoveries) {
+        Run run;
+        synchronized (this) { run = require(runId); }
+        synchronized (run) { run.checkCursor(after); }
+        Flux<Long> signals = Flux.<Long>create(sink -> {
+            Runnable listener = () -> sink.next(0L);
+            run.wakeupListeners.add(listener);
+            Disposable fallback = fallbackInterval == null ? null
+                    : Schedulers.parallel().schedulePeriodically(
+                            () -> sink.next(1L),
+                            fallbackInterval.toMillis(),
+                            fallbackInterval.toMillis(),
+                            TimeUnit.MILLISECONDS);
+            sink.onDispose(() -> {
+                run.wakeupListeners.remove(listener);
+                if (fallback != null) fallback.dispose();
+            });
+            // Register listener before triggering the initial drain so concurrent writes are never missed.
+            sink.next(0L);
+        }, FluxSink.OverflowStrategy.LATEST)
+                .publishOn(Schedulers.boundedElastic(), 1);
+        return drainEvents(run, after, signals, fallbackRecoveries, true);
     }
 
     /** Explicit poll signals keep delivery/finalization races controllable in isolated tests. */
@@ -301,17 +341,28 @@ public class AiChatRuns {
         Run run;
         synchronized (this) { run = require(runId); }
         synchronized (run) { run.checkCursor(after); }
+        return drainEvents(run, after, Flux.merge(replayPolls, terminalPolls), null, false);
+    }
+
+    private Flux<Event> drainEvents(Run run, long after, Flux<Long> triggers,
+                                    AtomicLong fallbackRecoveries, boolean coalesceLatest) {
         return Flux.defer(() -> {
             long[] cursor = {after};
             // A private sentinel travels through the same serialized drain as events.
             // No independent completion publisher may cancel a partially delivered batch.
             Event drained = new Event(-1, null);
-            return Flux.merge(replayPolls, terminalPolls)
-                    .onBackpressureDrop()
+            Flux<Long> boundedTriggers = coalesceLatest
+                    ? triggers.onBackpressureLatest()
+                    : triggers.onBackpressureDrop();
+            return boundedTriggers
                     .concatMap(tick -> {
+                        boolean isFallback = tick == 1L;
                         synchronized (run) {
                             run.checkCursor(cursor[0]);
                             List<Event> batch = run.events.stream().filter(e -> e.sequence() > cursor[0]).toList();
+                            if (isFallback && fallbackRecoveries != null && !batch.isEmpty()) {
+                                fallbackRecoveries.incrementAndGet();
+                            }
                             return Flux.fromIterable(batch)
                                     .doOnNext(event -> {
                                         synchronized (run) { cursor[0] = event.sequence(); }
@@ -320,8 +371,11 @@ public class AiChatRuns {
                                     // drained under downstream demand, including DONE.
                                     .concatWith(Flux.defer(() -> {
                                         synchronized (run) {
-                                            return run.finished && run.sourceSettled && cursor[0] == run.sequence
-                                                    ? Flux.just(drained) : Flux.empty();
+                                            boolean done = run.finished && run.sourceSettled && cursor[0] == run.sequence;
+                                            if (done && isFallback && fallbackRecoveries != null && batch.isEmpty()) {
+                                                fallbackRecoveries.incrementAndGet();
+                                            }
+                                            return done ? Flux.just(drained) : Flux.empty();
                                         }
                                     }));
                         }
@@ -344,7 +398,7 @@ public class AiChatRuns {
             if (run.finished) return;
             run.stopping = true;
             if (!"FAILED".equals(run.status)) run.status = "STOPPING";
-            run.dirty = true;
+            run.markDirty();
             subscription = run.execution;
         }
         // Cancel the server-owned subscription, retaining the existing quiescence finalizer.
@@ -352,6 +406,7 @@ public class AiChatRuns {
             subscription.dispose();
             synchronized (run) { run.sourceSettled = true; }
         }
+        run.notifyWakeup();
         OrchestrationRun execution = run.lifetime.get();
         if (execution != null) {
             execution.markStoppedByUser();
@@ -389,6 +444,8 @@ public class AiChatRuns {
         Throwable failure;
         Throwable sourceFailure;
         boolean dirty = true;
+        long dirtyGeneration = 1;
+        final Object persistLock = new Object();
         boolean sourceSettled;
         Long assistantMessageId;
         DeliveryState deliveryState = DeliveryState.OPEN;
@@ -397,7 +454,23 @@ public class AiChatRuns {
         long finishedAtMs;
         long toolTimeMs;
         int steps;
+        int contentChunks;
+        int maxContentChars;
+        long lastContentAtNanos;
+        long maxContentGapMs;
         final java.util.Map<String, Long> toolStarts = new java.util.HashMap<>();
+        final Set<Runnable> wakeupListeners = ConcurrentHashMap.newKeySet();
+
+        void markDirty() {
+            dirty = true;
+            dirtyGeneration++;
+        }
+
+        void notifyWakeup() {
+            for (Runnable listener : wakeupListeners) {
+                try { listener.run(); } catch (RuntimeException ignored) { }
+            }
+        }
 
         Run(String sessionId, Supplier<OrchestrationRun> lifetime, DeliverySettings deliverySettings) {
             this.id = UUID.randomUUID().toString();
@@ -433,109 +506,144 @@ public class AiChatRuns {
             dirty = false;
         }
 
-        synchronized void append(AgentEvent event) {
-            if (finished) return;
-            if (event.getType() == AgentEvent.Type.CONTENT && event.getContent() != null
-                    && !event.getContent().isEmpty() && firstTokenAtMs == null) {
-                firstTokenAtMs = System.currentTimeMillis();
-            }
-            if (event.getType() == AgentEvent.Type.ITERATION_START) steps++;
-            String toolKey = event.getCallId() != null ? event.getCallId() : event.getToolName();
-            if (event.getType() == AgentEvent.Type.TOOL_CALL && toolKey != null) {
-                toolStarts.put(toolKey, System.currentTimeMillis());
-            } else if (event.getType() == AgentEvent.Type.TOOL_RESULT && toolKey != null) {
-                Long start = toolStarts.remove(toolKey);
-                if (start != null) toolTimeMs += Math.max(0, System.currentTimeMillis() - start);
-            }
-            // The applied-steer event carries the original user text for the timeline; the model
-            // copy was already filtered. Do not mask the event itself, or replay cannot restore it.
-            JsonNode frozen = event.getType() == AgentEvent.Type.STEER_APPLIED
-                    ? json.valueToTree(json.convertValue(event, Object.class))
-                    : json.valueToTree(filter.filterJson(json.convertValue(event, Object.class)));
-            int size = frozen.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-            long next = ++sequence;
-            if (event.getType() == AgentEvent.Type.ERROR) {
-                status = "FAILED";
-                error = frozen.path("content").asText("AI chat failed");
-            }
-            if ((event.getType() == AgentEvent.Type.CONTENT || event.getType() == AgentEvent.Type.PLAN_SUMMARY)
-                    && event.getContent() != null) {
-                String text = frozen.path("content").asText("");
-                int remaining = MAX_CONTENT - content.length();
-                content += text.substring(0, Math.min(remaining, text.length()));
-                truncated |= text.length() > remaining;
-            }
-            if (event.getType() != AgentEvent.Type.CONTENT && event.getType() != AgentEvent.Type.DONE) {
-                JsonNode display = frozen.deepCopy();
-                if (event.getType() == AgentEvent.Type.PLAN_SUMMARY)
-                    ((com.fasterxml.jackson.databind.node.ObjectNode) display).remove("content");
-                String displayType = display.path("type").asText();
-                Set<String> diagnostics = Set.of("THINKING", "ITERATION_START", "SUBTASK_PROGRESS", "REFLECTION");
-                // Replace superseded singleton state before applying the display budget.
-                Set<String> singletonTypes = Set.of("PLAN", "STEP_START", "REVIEW_COMPLETE", "ERROR");
-                var iterator = presentation.iterator();
-                while (iterator.hasNext()) {
-                    JsonNode prior = iterator.next();
-                    String priorType = prior.path("type").asText();
-                    if (singletonTypes.contains(displayType) && displayType.equals(priorType)) {
-                        presentationBytes -= prior.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-                        iterator.remove();
+        void append(AgentEvent event) {
+            boolean needsSyncPersist = false;
+            synchronized (this) {
+                if (finished) return;
+                if (event.getType() == AgentEvent.Type.CONTENT && event.getContent() != null
+                        && !event.getContent().isEmpty()) {
+                    long nowMs = System.currentTimeMillis();
+                    long nowNanos = System.nanoTime();
+                    if (firstTokenAtMs == null) firstTokenAtMs = nowMs;
+                    if (lastContentAtNanos != 0L) {
+                        long gapMs = TimeUnit.NANOSECONDS.toMillis(nowNanos - lastContentAtNanos);
+                        if (gapMs > maxContentGapMs) maxContentGapMs = gapMs;
                     }
+                    lastContentAtNanos = nowNanos;
+                    contentChunks++;
+                    int chars = event.getContent().length();
+                    if (chars > maxContentChars) maxContentChars = chars;
                 }
-                int displaySize = display.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-                boolean keep = displaySize <= MAX_BYTES;
-                // Token/thinking traffic must not evict the current plan, approval or tool state.
-                while (keep && !presentation.isEmpty() && (presentation.size() >= MAX_EVENTS || presentationBytes + displaySize > MAX_BYTES)) {
-                    JsonNode candidate = presentation.stream().filter(e -> diagnostics.contains(e.path("type").asText()))
-                            .findFirst().orElse(null);
-                    if (candidate == null && diagnostics.contains(displayType)) { keep = false; break; }
-                    if (candidate == null) candidate = presentation.getFirst();
-                    presentation.remove(candidate);
-                    presentationBytes -= candidate.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                if (event.getType() == AgentEvent.Type.ITERATION_START) steps++;
+                String toolKey = event.getCallId() != null ? event.getCallId() : event.getToolName();
+                if (event.getType() == AgentEvent.Type.TOOL_CALL && toolKey != null) {
+                    toolStarts.put(toolKey, System.currentTimeMillis());
+                } else if (event.getType() == AgentEvent.Type.TOOL_RESULT && toolKey != null) {
+                    Long start = toolStarts.remove(toolKey);
+                    if (start != null) toolTimeMs += Math.max(0, System.currentTimeMillis() - start);
                 }
-                if (keep) { presentation.addLast(display); presentationBytes += displaySize; }
+                // The applied-steer event carries the original user text for the timeline; the model
+                // copy was already filtered. Do not mask the event itself, or replay cannot restore it.
+                JsonNode frozen = event.getType() == AgentEvent.Type.STEER_APPLIED
+                        ? json.valueToTree(json.convertValue(event, Object.class))
+                        : json.valueToTree(filter.filterJson(json.convertValue(event, Object.class)));
+                int size = frozen.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                long next = ++sequence;
+                if (event.getType() == AgentEvent.Type.ERROR) {
+                    status = "FAILED";
+                    error = frozen.path("content").asText("AI chat failed");
+                }
+                if ((event.getType() == AgentEvent.Type.CONTENT || event.getType() == AgentEvent.Type.PLAN_SUMMARY)
+                        && event.getContent() != null) {
+                    String text = frozen.path("content").asText("");
+                    int remaining = MAX_CONTENT - content.length();
+                    content += text.substring(0, Math.min(remaining, text.length()));
+                    truncated |= text.length() > remaining;
+                }
+                if (event.getType() != AgentEvent.Type.CONTENT && event.getType() != AgentEvent.Type.DONE) {
+                    JsonNode display = frozen.deepCopy();
+                    if (event.getType() == AgentEvent.Type.PLAN_SUMMARY)
+                        ((com.fasterxml.jackson.databind.node.ObjectNode) display).remove("content");
+                    String displayType = display.path("type").asText();
+                    Set<String> diagnostics = Set.of("THINKING", "ITERATION_START", "SUBTASK_PROGRESS", "REFLECTION");
+                    // Replace superseded singleton state before applying the display budget.
+                    Set<String> singletonTypes = Set.of("PLAN", "STEP_START", "REVIEW_COMPLETE", "ERROR");
+                    var iterator = presentation.iterator();
+                    while (iterator.hasNext()) {
+                        JsonNode prior = iterator.next();
+                        String priorType = prior.path("type").asText();
+                        if (singletonTypes.contains(displayType) && displayType.equals(priorType)) {
+                            presentationBytes -= prior.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                            iterator.remove();
+                        }
+                    }
+                    int displaySize = display.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                    boolean keep = displaySize <= MAX_BYTES;
+                    // Token/thinking traffic must not evict the current plan, approval or tool state.
+                    while (keep && !presentation.isEmpty() && (presentation.size() >= MAX_EVENTS || presentationBytes + displaySize > MAX_BYTES)) {
+                        JsonNode candidate = presentation.stream().filter(e -> diagnostics.contains(e.path("type").asText()))
+                                .findFirst().orElse(null);
+                        if (candidate == null && diagnostics.contains(displayType)) { keep = false; break; }
+                        if (candidate == null) candidate = presentation.getFirst();
+                        presentation.remove(candidate);
+                        presentationBytes -= candidate.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                    }
+                    if (keep) { presentation.addLast(display); presentationBytes += displaySize; }
+                }
+                while (!events.isEmpty() && (events.size() >= MAX_EVENTS || bytes + size > MAX_BYTES)) {
+                    events.removeFirst();
+                    bytes -= sizes.removeFirst();
+                }
+                // Oversized events advance the watermark and force a snapshot reset; never silently skip.
+                if (size <= MAX_BYTES) {
+                    events.addLast(new Event(next, frozen));
+                    sizes.addLast(size);
+                    bytes += size;
+                }
+                markDirty();
+                needsSyncPersist = event.getType() != AgentEvent.Type.CONTENT && event.getType() != AgentEvent.Type.THINKING;
             }
-            while (!events.isEmpty() && (events.size() >= MAX_EVENTS || bytes + size > MAX_BYTES)) {
-                events.removeFirst();
-                bytes -= sizes.removeFirst();
-            }
-            // Oversized events advance the watermark and force a snapshot reset; never silently skip.
-            if (size <= MAX_BYTES) {
-                events.addLast(new Event(next, frozen));
-                sizes.addLast(size);
-                bytes += size;
-            }
-            dirty = true;
-            if (event.getType() != AgentEvent.Type.CONTENT && event.getType() != AgentEvent.Type.THINKING) persistSafely();
+            if (needsSyncPersist) persistSafely();
+            notifyWakeup();
         }
 
         void end(String terminal) {
             ChatRunEndedEvent ended = null;
+            boolean endedNow = false;
+            String finalStatus = null;
+            int chunks = 0;
+            int maxChars = 0;
+            long maxGap = 0;
+            Long firstTokenDelayMs = null;
+            long totalElapsedMs = 0;
             synchronized (this) {
                 if (finished) return;
+                endedNow = true;
                 status = "FAILED".equals(status) || "UNKNOWN".equals(status) ? status : terminal;
                 if ("FAILED".equals(status) && error == null) error = "AI chat failed";
                 finished = true;
                 deliveryState = DeliveryState.CLOSED;
                 finishedAtMs = System.currentTimeMillis();
-                dirty = true;
+                finalStatus = status;
+                chunks = contentChunks;
+                maxChars = maxContentChars;
+                maxGap = maxContentGapMs;
+                firstTokenDelayMs = firstTokenAtMs == null ? null : firstTokenAtMs - startedAtMs;
+                totalElapsedMs = Math.max(0L, finishedAtMs - startedAtMs);
+                markDirty();
+                if (eventPublisher != null) {
+                    ended = new ChatRunEndedEvent(sessionId, id, status, stopping,
+                            "WAITING_INPUT".equals(status));
+                }
+            }
+            if (endedNow) {
                 persistSafely();
+                notifyWakeup();
+                if (chunks > 0) {
+                    log.info("CHAT_STREAM_CADENCE runId={} status={} elapsedMs={} firstTokenMs={} contentChunks={} maxGapMs={} maxChunkChars={}",
+                            id, finalStatus, totalElapsedMs, firstTokenDelayMs, chunks, maxGap, maxChars);
+                }
                 if (notifications != null) {
-                    try { notifications.runFinished(sessionId, id, status); }
+                    try { notifications.runFinished(sessionId, id, finalStatus); }
                     catch (RuntimeException failure) { reportFailure("chat-run-notification", id, failure); }
                 }
                 if (stats != null) {
                     try {
                         OrchestrationRun execution = lifetime.get();
-                        Long firstTokenMs = firstTokenAtMs == null ? null : firstTokenAtMs - startedAtMs;
                         Long modelTimeMs = execution == null ? null : execution.modelTimeMs();
-                        stats.record(id, sessionId, status, startedAtMs, finishedAtMs, firstTokenMs,
+                        stats.record(id, sessionId, finalStatus, startedAtMs, finishedAtMs, firstTokenDelayMs,
                                 modelTimeMs, toolTimeMs, steps);
                     } catch (RuntimeException failure) { reportFailure("chat-run-stats", id, failure); }
-                }
-                if (eventPublisher != null) {
-                    ended = new ChatRunEndedEvent(sessionId, id, status, stopping,
-                            "WAITING_INPUT".equals(status));
                 }
             }
             // Publish outside the run monitor: consumers take the session row lock, and steer
@@ -547,16 +655,22 @@ public class AiChatRuns {
             }
         }
 
-        synchronized void failed(Throwable error) {
-            // Source failure is not quiescence. Keep ownership/capacity and SSE alive until finalized.
-            sourceFailure = error instanceof BusinessException ? error
-                    : new BusinessException(500, "AI chat failed");
-            sourceSettled = true;
-            if (finished) return;
-            status = "FAILED";
-            this.error = filter.filter(sourceFailure.getMessage());
-            dirty = true;
-            persistSafely();
+        void failed(Throwable error) {
+            boolean needsPersist = false;
+            synchronized (this) {
+                // Source failure is not quiescence. Keep ownership/capacity and SSE alive until finalized.
+                sourceFailure = error instanceof BusinessException ? error
+                        : new BusinessException(500, "AI chat failed");
+                sourceSettled = true;
+                if (!finished) {
+                    status = "FAILED";
+                    this.error = filter.filter(sourceFailure.getMessage());
+                    markDirty();
+                    needsPersist = true;
+                }
+            }
+            if (needsPersist) persistSafely();
+            notifyWakeup();
         }
 
         private void reportFailure(String stage, String runId, Throwable failure) {
@@ -573,20 +687,33 @@ public class AiChatRuns {
                     finished, List.copyOf(presentation), error);
         }
 
-        synchronized void persist() {
-            if (!dirty || store == null) return;
-            // Keep the versioned display projection in the existing atomic events JSON envelope.
-            // Sequence zero is metadata, never a replay event or a cursor.
-            var projection = json.createObjectNode().put("type", "RECOVERY_SNAPSHOT");
-            projection.set("presentationEvents", json.valueToTree(presentation));
-            if (error != null) projection.put("error", error);
-            var persistedEvents = new ArrayList<Event>();
-            persistedEvents.add(new Event(0, projection));
-            persistedEvents.addAll(events);
-            store.save(new ChatRunRecord(new Snapshot(id, sessionId, status, oldest(), sequence, content,
-                    truncated, List.copyOf(persistedEvents), "PERSISTENT", assistantMessageId,
-                    finished, List.copyOf(presentation), error), finished));
-            dirty = false;
+        void persist() {
+            if (store == null) return;
+            // Serialize DB writes per run without holding the run monitor so slow DB I/O
+            // never blocks live token ingress (append) or SSE event drains.
+            synchronized (persistLock) {
+                ChatRunRecord record;
+                long capturedGeneration;
+                synchronized (this) {
+                    if (!dirty) return;
+                    capturedGeneration = dirtyGeneration;
+                    // Keep the versioned display projection in the existing atomic events JSON envelope.
+                    // Sequence zero is metadata, never a replay event or a cursor.
+                    var projection = json.createObjectNode().put("type", "RECOVERY_SNAPSHOT");
+                    projection.set("presentationEvents", json.valueToTree(presentation));
+                    if (error != null) projection.put("error", error);
+                    var persistedEvents = new ArrayList<Event>();
+                    persistedEvents.add(new Event(0, projection));
+                    persistedEvents.addAll(events);
+                    record = new ChatRunRecord(new Snapshot(id, sessionId, status, oldest(), sequence, content,
+                            truncated, List.copyOf(persistedEvents), "PERSISTENT", assistantMessageId,
+                            finished, List.copyOf(presentation), error), finished);
+                }
+                store.save(record);
+                synchronized (this) {
+                    if (dirtyGeneration == capturedGeneration) dirty = false;
+                }
+            }
         }
 
         void persistSafely() {
@@ -600,12 +727,13 @@ public class AiChatRuns {
             synchronized (this) {
                 failure = new BusinessException(503, "Chat recovery storage unavailable");
                 status = "UNKNOWN";
-                dirty = true;
+                markDirty();
                 subscription = execution;
             }
             if (subscription != null) subscription.dispose();
             OrchestrationRun execution = lifetime.get();
             if (execution != null) execution.cancel();
+            notifyWakeup();
         }
 
         long oldest() { return events.isEmpty() ? sequence + 1 : events.getFirst().sequence(); }

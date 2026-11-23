@@ -90,4 +90,21 @@ class ChatRunSegmentsTest {
         assertThat(byMessage).containsOnlyKeys(42L);
         assertThat(byMessage.get(42L)).hasSize(2);
     }
+
+    @Test
+    void attachesApprovalTaskIdFromRiskConfirmationAwaitEvent() {
+        List<AiChatRuns.Event> events = new ArrayList<>();
+        events.add(event(1, "CONTENT", "content", "Running command."));
+        events.add(event(2, "TOOL_CALL", "toolName", "executeScript"));
+        ((ObjectNode) events.get(1).event()).put("callId", "call-risk-1");
+        events.add(event(3, "AWAITING_INPUT", "waitKind", "RISK_CONFIRMATION"));
+        ((ObjectNode) events.get(2).event()).put("callId", "call-risk-1").put("waitRef", "task_2db013a7858e45e4");
+
+        List<AiChatSegmentVO> segments = ChatRunSegments.build(snapshot(1, false, events));
+
+        assertThat(segments).hasSize(2);
+        assertThat(segments.get(1).getKind()).isEqualTo("tool");
+        assertThat(segments.get(1).getToolCallId()).isEqualTo("call-risk-1");
+        assertThat(segments.get(1).getApprovalTaskId()).isEqualTo("task_2db013a7858e45e4");
+    }
 }
