@@ -119,6 +119,6 @@ describe('host list', () => {
     vi.mocked(getAgentTags).mockResolvedValue({ code: 200, data: [] } as never);
     render(<Host />);
     await waitFor(() => expect(screen.getByText('5:agent-2,agent-3')).toBeTruthy());
-    expect(screen.getByText('host.separateIdentity')).toBeTruthy();
+    expect(screen.queryByText('host.separateIdentity')).toBeNull();
   });
 });

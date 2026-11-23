@@ -6,16 +6,16 @@ import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import enUS from '../../i18n/locales/en-US.json';
 
-vi.mock('../../api/task', () => ({ getTaskList: vi.fn(), getTaskDetail: vi.fn(), createTask: vi.fn(), submitTaskForApproval: vi.fn() }));
+vi.mock('../../api/task', () => ({ getTaskPage: vi.fn(), getTaskDetail: vi.fn(), createTask: vi.fn(), submitTaskForApproval: vi.fn() }));
 vi.mock('../../api/script', () => ({ getScriptList: vi.fn(), getScriptParameters: vi.fn() }));
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
 vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn() }));
 vi.mock('../../api/tag', () => ({ getTagList: vi.fn() }));
-vi.mock('../workflow/api', () => ({ getWorkflowPage: vi.fn(), getWorkflowDetail: vi.fn(), getWorkflowVersion: vi.fn(), triggerWorkflowRun: vi.fn() }));
+vi.mock('../workflow/api', () => ({ getWorkflowPage: vi.fn(), getWorkflowDetail: vi.fn(), getWorkflowVersion: vi.fn(), triggerWorkflowRun: vi.fn(), getWorkflowRuns: vi.fn() }));
 vi.mock('@uiw/react-codemirror', () => ({ default: () => null }));
 
 import TaskPage from './index';
-import { getTaskDetail, getTaskList } from '../../api/task';
+import { getTaskDetail, getTaskPage } from '../../api/task';
 import { getScriptList } from '../../api/script';
 import { getHostList } from '../../api/host';
 import { getClusterList } from '../../api/cluster';
@@ -29,10 +29,11 @@ const definition = { schemaVersion: 1, nodes: [], edges: [], variables: { publis
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', { writable: true, value: (media: string) => ({ matches: false, media, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false }) });
   (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  globalThis.ResizeObserver = (window as unknown as { ResizeObserver: typeof ResizeObserver }).ResizeObserver;
 });
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(getTaskList).mockResolvedValue({ code: 200, data: [] } as never);
+  vi.mocked(getTaskPage).mockResolvedValue({ code: 200, data: { content: [], totalElements: 0, totalPages: 0, size: 20, number: 0 } } as never);
   vi.mocked(getScriptList).mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [] } as never);

@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import { getAuditLogList } from '../../api/audit';
 import type { AuditLog } from '../../types';
+import '../../styles/ops-table.css';
 
 const actionColorMap: Record<string, string> = {
   CREATE_CLUSTER: 'green',
@@ -122,24 +123,25 @@ const AuditPage: React.FC = () => {
 
   const columns: ColumnsType<AuditLog> = [
     {
-      title: t('audit.col.username'), dataIndex: 'username', key: 'username', width: 100,
+      title: t('audit.col.username'), dataIndex: 'username', key: 'username', width: 110,
+      render: (username: string) => username || '—',
     },
     {
-      title: t('audit.col.action'), dataIndex: 'action', key: 'action', width: 140,
+      title: t('audit.col.action'), dataIndex: 'action', key: 'action', width: 170,
       render: (action: string) => (
-        <Tag color={actionColorMap[action] || 'default'}>
+        <Tag className="ops-chip" color={actionColorMap[action] || 'default'}>
           {actionLabelMap[action] ? t(actionLabelMap[action]) : action.replaceAll('_', ' ').toLowerCase()}
         </Tag>
       ),
     },
     {
-      title: t('audit.col.resourceType'), dataIndex: 'resourceType', key: 'resourceType', width: 100,
+      title: t('audit.col.resourceType'), dataIndex: 'resourceType', key: 'resourceType', width: 110,
       render: (type: string) => (
-        <Tag>{resourceTypeLabelMap[type] ? t(resourceTypeLabelMap[type]) : type}</Tag>
+        <Tag className="ops-chip">{resourceTypeLabelMap[type] ? t(resourceTypeLabelMap[type]) : type}</Tag>
       ),
     },
     {
-      title: t('audit.col.resourceId'), dataIndex: 'resourceId', key: 'resourceId', width: 120, ellipsis: true,
+      title: t('audit.col.resourceId'), dataIndex: 'resourceId', key: 'resourceId', width: 140, ellipsis: true,
       render: (id: string, record) => !id ? '—' : record.resourceType === 'task' ? <Link to={`/task?taskId=${encodeURIComponent(id)}`}>{id}</Link> : record.resourceType === 'workflow_run' ? <Link to={`/workflow/run/${encodeURIComponent(id)}`}>{id}</Link> : id,
     },
     {
@@ -147,11 +149,12 @@ const AuditPage: React.FC = () => {
     },
     {
       title: t('audit.col.ip'), dataIndex: 'ip', key: 'ip', width: 130,
+      render: (ip: string) => ip || '—',
     },
     {
-      title: t('audit.col.result'), dataIndex: 'result', key: 'result', width: 80,
+      title: t('audit.col.result'), dataIndex: 'result', key: 'result', width: 90,
       render: (result: string) => (
-        <Tag color={result === 'success' ? 'green' : result === 'failed' ? 'red' : 'default'}>
+        <Tag className="ops-chip" color={result === 'success' ? 'success' : result === 'failed' ? 'error' : 'default'}>
           {result === 'success' ? t('audit.result.success') : result === 'failed' ? t('audit.result.failed') : result || '—'}
         </Tag>
       ),
@@ -162,13 +165,16 @@ const AuditPage: React.FC = () => {
     },
   ];
 
+  const showTable = !error || data.length > 0;
+
   return (
     <>
-      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="ops-toolbar">
         <Typography.Title level={4} style={{ margin: 0, color: token.colorText }}>
           <AuditOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('audit.title')}
+          <span className="ops-count" style={{ marginInlineStart: 8 }}>{total}</span>
         </Typography.Title>
-        <Space wrap>
+        <Space className="ops-toolbar-filters" wrap>
           <Input.Search allowClear style={{ width: 240 }} placeholder={t('audit.searchPlaceholder')}
             onSearch={value => { setKeyword(value); setPage(0); }} />
           <Select
@@ -202,24 +208,38 @@ const AuditPage: React.FC = () => {
         </Space>
       </div>
 
-      {error && <Alert type="error" title={t('audit.fetchFailed')} action={<Button onClick={fetchData}>{t('common.retry')}</Button>} />}
-      <Card styles={{ body: { padding: 0 } }}>
-        <Table<AuditLog>
-          columns={columns}
-          dataSource={data}
-          rowKey="id"
-          loading={loading}
-          scroll={{ x: 1100 }}
-          pagination={{
-            current: page + 1,
-            pageSize,
-            total,
-            showSizeChanger: true,
-            showTotal: (total) => t('common.total', { count: total }),
-            onChange: (p, s) => { setPage(p - 1); setPageSize(s); },
-          }}
+      {error && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          title={t('audit.fetchFailed')}
+          action={<Button size="small" onClick={fetchData}>{t('common.retry')}</Button>}
         />
-      </Card>
+      )}
+      {showTable && (
+        <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
+          <Table<AuditLog>
+            className="ops-table"
+            columns={columns}
+            dataSource={data}
+            rowKey="id"
+            size="small"
+            loading={loading}
+            sticky
+            scroll={{ x: 1100 }}
+            locale={{ emptyText: t('common.noData') }}
+            pagination={{
+              current: page + 1,
+              pageSize,
+              total,
+              showSizeChanger: true,
+              showTotal: (value) => t('common.total', { count: value }),
+              onChange: (p, s) => { setPage(p - 1); setPageSize(s); },
+            }}
+          />
+        </Card>
+      )}
     </>
   );
 };

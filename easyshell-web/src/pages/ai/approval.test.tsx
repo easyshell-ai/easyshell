@@ -11,6 +11,7 @@ vi.mock('../../api/auth', () => ({ getMe: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 describe('task risk confirmation eligibility', () => {

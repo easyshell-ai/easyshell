@@ -10,7 +10,7 @@ import {
   message,
   Modal,
   theme,
-  Spin,
+  Alert,
   Select,
 } from 'antd';
 import {
@@ -27,6 +27,7 @@ import type { Task, TaskDetail } from '../../types';
 import type { ColumnsType } from 'antd/es/table';
 import { riskLevelMap, approvalStatusMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
+import '../../styles/ops-table.css';
 
 const { Title } = Typography;
 const submitterId = (detail: TaskDetail | undefined, task: Task | undefined) => detail?.confirmation?.submittedBy ?? (task?.createdBy == null ? undefined : Number(task.createdBy));
@@ -35,6 +36,7 @@ const AiApproval: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'expired'>('all');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [confirmable, setConfirmable] = useState<Record<string, boolean>>({});
@@ -51,6 +53,7 @@ const AiApproval: React.FC = () => {
   const fetchTasks = useCallback(() => {
     const current = ++generation.current;
     setLoading(true);
+    setLoadError(false);
     setConfirmable({});
     getPendingApprovals(statusFilter)
       .then(async (res) => {
@@ -67,9 +70,11 @@ const AiApproval: React.FC = () => {
             setDetails(Object.fromEntries(entries.filter((entry): entry is readonly [string, TaskDetail] => entry[1] !== null)));
             setConfirmable(Object.fromEntries(entries.map(([id, detail]) => [id, detail?.task.riskLevel !== 'BANNED' && detail?.confirmation?.confirmable === true])));
           }
+        } else {
+          setLoadError(true);
         }
       })
-      .catch(() => { if (current === generation.current) { setTasks([]); message.error(t('approval.fetchError')); } })
+      .catch(() => { if (current === generation.current) { setTasks([]); setLoadError(true); message.error(t('approval.fetchError')); } })
       .finally(() => { if (current === generation.current) setLoading(false); });
   }, [statusFilter]);
 
@@ -160,11 +165,11 @@ const AiApproval: React.FC = () => {
       width: 100,
       render: (level: string) =>
         level ? (
-          <Tag color={riskLevelMap[level]?.color || 'default'}>
+          <Tag className="ops-chip" color={riskLevelMap[level]?.color || 'default'}>
             {t(riskLevelMap[level]?.text || level)}
           </Tag>
         ) : (
-          <Tag>{t('common.unknown')}</Tag>
+          <Tag className="ops-chip">{t('common.unknown')}</Tag>
         ),
     },
     {
@@ -174,11 +179,11 @@ const AiApproval: React.FC = () => {
       width: 100,
       render: (status: string) =>
         status ? (
-          <Tag color={approvalStatusMap[status]?.color || 'default'}>
+          <Tag className="ops-chip" color={approvalStatusMap[status]?.color || 'default'}>
             {t(approvalStatusMap[status]?.text || status)}
           </Tag>
         ) : (
-          <Tag>-</Tag>
+          <Tag className="ops-chip">-</Tag>
         ),
     },
     {
@@ -194,7 +199,7 @@ const AiApproval: React.FC = () => {
       width: 200,
       render: (_: unknown, record: Task) => {
         if (record.approvalStatus !== 'pending') {
-          return <Tag>{t(approvalStatusMap[record.approvalStatus || '']?.text || 'approval.processed')}</Tag>;
+          return <Tag className="ops-chip">{t(approvalStatusMap[record.approvalStatus || '']?.text || 'approval.processed')}</Tag>;
         }
         return (
           <Space>
@@ -232,11 +237,12 @@ const AiApproval: React.FC = () => {
 
   return (
     <div>
-      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="ops-toolbar">
         <Title level={4} style={{ margin: 0, color: token.colorText }}>
           {t('approval.title')}
+          {!loading && <span className="ops-count" style={{ marginInlineStart: 8 }}>{tasks.length}</span>}
         </Title>
-        <Space>
+        <Space className="ops-toolbar-filters">
           <Select size="small" value={statusFilter} style={{ width: 130 }}
             onChange={value => setStatusFilter(value)}
             options={[
@@ -252,26 +258,34 @@ const AiApproval: React.FC = () => {
         </Space>
       </div>
 
-      {loading && tasks.length === 0 ? (
-        <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 120 }}>
-          <Spin size="large" />
-        </div>
-      ) : (
-        <Card styles={{ body: { padding: 0 } }}>
-          <Table
-            dataSource={tasks}
-            columns={columns}
-            rowKey="id"
-            loading={loading && tasks.length === 0}
-            pagination={{
-              pageSize: 20,
-              showSizeChanger: true,
-              showTotal: (total) => t('common.totalItems', { count: total }),
-            }}
-            locale={{ emptyText: t('approval.noPending') }}
-          />
-        </Card>
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          title={t('approval.fetchError')}
+          action={<Button size="small" onClick={fetchTasks}>{t('common.retry')}</Button>}
+        />
       )}
+
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
+        <Table
+          className="ops-table"
+          dataSource={tasks}
+          columns={columns}
+          rowKey="id"
+          size="small"
+          loading={loading && tasks.length === 0}
+          sticky
+          scroll={{ x: 1100 }}
+          pagination={{
+            pageSize: 20,
+            showSizeChanger: true,
+            showTotal: (total) => t('common.totalItems', { count: total }),
+          }}
+          locale={{ emptyText: t('approval.noPending') }}
+        />
+      </Card>
 
       <Modal
         title={`${t('approval.col.scriptContent')} - ${scriptModal.name}`}

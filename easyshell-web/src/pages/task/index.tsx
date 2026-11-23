@@ -1,25 +1,28 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Table, Button, Tag, Space, Drawer, Card,
-  message, Divider, Descriptions, theme, Modal, Alert, Spin, Tooltip, Typography,
+  Table, Button, Tag, Space, Drawer, Card, Tabs,
+  message, Divider, Descriptions, theme, Modal, Alert, Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { PlayCircleOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { getWorkflowPage, getWorkflowDetail, getWorkflowVersion, triggerWorkflowRun } from '../workflow/api';
-import { getRecentWorkflowRuns } from '../../api/taskHistory';
+import {
+  getWorkflowPage, getWorkflowDetail, getWorkflowVersion, triggerWorkflowRun, getWorkflowRuns,
+} from '../workflow/api';
+import { runStatusMap } from '../workflow/status';
 import { TriggerModal } from '../workflow/editor/modals';
 import type { WorkflowDefinition, WorkflowSummary, WorkflowRunControlSummary } from '../workflow/types';
-import { getTaskList, getTaskDetail } from '../../api/task';
+import { getTaskPage, getTaskDetail } from '../../api/task';
 import { useReconnectingWebSocket } from '../../hooks/useReconnectingWebSocket';
 import { usePoller } from '../../hooks/usePolling';
 import { buildTaskLogWsUrl } from '../../utils/ws';
 import { formatTaskLogLines } from '../../utils/taskLog';
-import type { Task, TaskDetail, Job } from '../../types';
+import type { Task, TaskDetail, Job, PageResponse } from '../../types';
 import { taskStatusMap, jobStatusMap } from '../../utils/status';
 import TaskComposer from './TaskComposer';
+import '../../styles/ops-table.css';
 
 /**
  * Cap on the real-time log buffer: a long-running task can stream tens of thousands
@@ -27,6 +30,12 @@ import TaskComposer from './TaskComposer';
  * tail is kept, which is also the only part the log pane ever shows.
  */
 const MAX_TASK_LOG_LINES = 5000;
+const TASK_PAGE_SIZE = 20;
+const RUN_PAGE_SIZE = 20;
+
+const emptyPage = <T,>(size: number, page: number): PageResponse<T> => ({
+  content: [], totalElements: 0, totalPages: 0, size, number: page,
+});
 
 const TaskPage: React.FC = () => {
   const { t } = useTranslation();
@@ -52,10 +61,20 @@ const TaskPage: React.FC = () => {
   const workflowRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
   const taskListRequestRef = useRef(0);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunControlSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const runListRequestRef = useRef(0);
+
+  const [historyTab, setHistoryTab] = useState<'tasks' | 'runs'>('tasks');
+  const [taskPage, setTaskPage] = useState<PageResponse<Task> | null>(null);
+  const [taskPageIndex, setTaskPageIndex] = useState(0);
+  const [taskReloadToken, setTaskReloadToken] = useState(0);
+  const [taskLoading, setTaskLoading] = useState(true);
   const [taskListError, setTaskListError] = useState<'identity' | 'fetch' | null>(null);
+
+  const [runPage, setRunPage] = useState<PageResponse<WorkflowRunControlSummary> | null>(null);
+  const [runPageIndex, setRunPageIndex] = useState(0);
+  const [runLoading, setRunLoading] = useState(true);
+  const [runError, setRunError] = useState(false);
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [taskDetail, setTaskDetail] = useState<TaskDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -104,14 +123,14 @@ const TaskPage: React.FC = () => {
     enabled: drawerOpen && !!wsTaskId && !taskTerminal,
   });
 
-  const fetchTasks = useCallback(() => {
+  const loadTaskPage = useCallback((page: number) => {
     const requestId = ++taskListRequestRef.current;
-    setLoading(true);
+    setTaskLoading(true);
     setTaskListError(null);
-    getTaskList()
+    getTaskPage({ page, size: TASK_PAGE_SIZE })
       .then((res) => {
         if (requestId !== taskListRequestRef.current) return;
-        if (res.code === 200) setTasks(res.data || []);
+        if (res.code === 200) setTaskPage(res.data ?? emptyPage<Task>(TASK_PAGE_SIZE, page));
         else setTaskListError(res.code === 503 ? 'identity' : 'fetch');
       })
       .catch((error: unknown) => {
@@ -119,13 +138,30 @@ const TaskPage: React.FC = () => {
         const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
         setTaskListError(code === 503 ? 'identity' : 'fetch');
       })
-      .finally(() => { if (requestId === taskListRequestRef.current) setLoading(false); });
-    getRecentWorkflowRuns()
-      .then((res) => { if (requestId === taskListRequestRef.current && res.code === 200) setWorkflowRuns(res.data?.content || []); })
-      .catch(() => { /* Workflow history remains independently unavailable; script history is still truthful. */ });
+      .finally(() => { if (requestId === taskListRequestRef.current) setTaskLoading(false); });
   }, []);
 
-  useEffect(() => { fetchTasks(); }, [fetchTasks]);
+  const loadRunPage = useCallback((page: number) => {
+    const requestId = ++runListRequestRef.current;
+    setRunLoading(true);
+    setRunError(false);
+    getWorkflowRuns({ page, size: RUN_PAGE_SIZE })
+      .then((res) => {
+        if (requestId !== runListRequestRef.current) return;
+        if (res.code === 200) setRunPage(res.data ?? emptyPage<WorkflowRunControlSummary>(RUN_PAGE_SIZE, page));
+        else setRunError(true);
+      })
+      .catch(() => { if (requestId === runListRequestRef.current) setRunError(true); })
+      .finally(() => { if (requestId === runListRequestRef.current) setRunLoading(false); });
+  }, []);
+
+  useEffect(() => { loadTaskPage(taskPageIndex); }, [loadTaskPage, taskPageIndex, taskReloadToken]);
+
+  // Workflow history is loaded the first time its tab is opened, so mounting the
+  // task centre never pays for two full list requests.
+  useEffect(() => {
+    if (historyTab === 'runs') loadRunPage(runPageIndex);
+  }, [historyTab, loadRunPage, runPageIndex]);
 
   useEffect(() => {
     if (logContainerRef.current) {
@@ -138,6 +174,7 @@ const TaskPage: React.FC = () => {
       ++detailRequestRef.current;
       ++workflowRequestRef.current;
       ++taskListRequestRef.current;
+      ++runListRequestRef.current;
     };
   }, []);
 
@@ -241,34 +278,43 @@ const TaskPage: React.FC = () => {
     finally { setTriggerLoading(false); }
   };
 
-  /* Kept as a reference for the task detail contract; the unified history table below is the list view. */
   const taskColumns: ColumnsType<Task> = [
-    { title: t('task.col.name'), dataIndex: 'name', key: 'name', width: 200 },
     {
-      title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 100,
-      render: (status: number) => {
-        const s = taskStatusMap[status] || { color: 'warning', text: 'common.unknown' };
-        return <Tag color={s.color}>{t(s.text)}</Tag>;
+      title: t('task.col.name'), dataIndex: 'name', key: 'name', ellipsis: true,
+      render: (name: string, record) => {
+        const preview = (record.scriptPreview || (record.scriptContent || '').split('\n')[0] || '').slice(0, 80);
+        return (
+          <div className="ops-cell-primary">
+            <span className="ops-cell-name" title={name}>{name}</span>
+            <span className="ops-cell-sub" title={preview}>{preview || '—'}</span>
+          </div>
+        );
       },
     },
     {
-      title: t('task.col.progress'), key: 'progress', width: 140,
+      title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 110,
+      render: (status: number) => {
+        const s = taskStatusMap[status] || { color: 'warning', text: 'common.unknown' };
+        return <Tag className="ops-chip" color={s.color}>{t(s.text)}</Tag>;
+      },
+    },
+    {
+      title: t('task.col.progress'), key: 'progress', width: 120,
       render: (_, record) => (
-        <span>
-          <Tag color="green">{record.successCount}</Tag>
-          {record.failedCount > 0 && <Tag color="red">{record.failedCount}</Tag>}
-          <span style={{ color: token.colorTextTertiary }}>/ {record.totalCount}</span>
+        <span className="ops-progress" title={t('task.successFailedTotal', { success: record.successCount, failed: record.failedCount, total: record.totalCount })}>
+          <span className="ops-progress-ok">{record.successCount}</span>
+          {record.failedCount > 0 && <span className="ops-progress-fail">/ {record.failedCount}</span>}
+          <span className="ops-progress-total">/ {record.totalCount}</span>
         </span>
       ),
     },
-    { title: t('task.col.timeout'), dataIndex: 'timeoutSeconds', key: 'timeoutSeconds', width: 100 },
-    { title: t('task.col.createdBy'), dataIndex: 'createdBy', key: 'createdBy', width: 100 },
+    { title: t('task.col.createdBy'), dataIndex: 'createdBy', key: 'createdBy', width: 110, ellipsis: true, render: (value: string) => value || '—' },
     {
       title: t('task.col.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 170,
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
     {
-      title: t('task.col.actions'), key: 'action', width: 100, fixed: 'right',
+      title: t('task.col.actions'), key: 'action', width: 96, fixed: 'right',
       render: (_, record) => (
         <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record.id)}>
           {t('task.detail')}
@@ -276,7 +322,41 @@ const TaskPage: React.FC = () => {
       ),
     },
   ];
-  void taskColumns;
+
+  const runColumns: ColumnsType<WorkflowRunControlSummary> = [
+    {
+      title: t('taskCenter.runId'), dataIndex: 'id', key: 'id', width: 190,
+      render: (id: string, run) => (
+        <div className="ops-cell-primary">
+          <span className="ops-cell-name"><code>{id.slice(0, 8)}</code></span>
+          <span className="ops-cell-sub">#{run.workflowId}</span>
+        </div>
+      ),
+    },
+    {
+      title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 120,
+      render: (status: string) => {
+        const s = runStatusMap[status] || { color: 'default', text: 'workflow.nodeStatus.pending' };
+        return <Tag className="ops-chip" color={s.color}>{t(s.text, { defaultValue: status })}</Tag>;
+      },
+    },
+    {
+      title: t('workflow.list.col.version'), dataIndex: 'versionNo', key: 'versionNo', width: 90,
+      render: (version: number | null) => version != null ? `v${version}` : '—',
+    },
+    {
+      title: t('task.col.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 170,
+      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
+    },
+    {
+      title: t('task.col.actions'), key: 'action', width: 96, fixed: 'right',
+      render: (_, run) => (
+        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/workflow/run/${run.id}`)}>
+          {t('common.view')}
+        </Button>
+      ),
+    },
+  ];
 
   const jobColumns: ColumnsType<Job> = [
     { title: t('task.job.agentId'), dataIndex: 'agentId', key: 'agentId', width: 200, ellipsis: true },
@@ -284,7 +364,7 @@ const TaskPage: React.FC = () => {
       title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 100,
       render: (status: number) => {
         const s = jobStatusMap[status] || { color: 'warning', text: 'common.unknown' };
-        return <Tag color={s.color}>{t(s.text)}</Tag>;
+        return <Tag className="ops-chip" color={s.color}>{t(s.text)}</Tag>;
       },
     },
     {
@@ -305,46 +385,114 @@ const TaskPage: React.FC = () => {
     },
   ];
 
-  const historyRows = [
-    ...tasks.map(task => ({ kind: 'task' as const, createdAt: task.createdAt || '', id: task.id, name: task.name, status: task.status, task })),
-    ...workflowRuns.map(run => ({ kind: 'workflow' as const, createdAt: run.createdAt || '', id: run.id, name: `#${run.workflowId} · ${run.id.slice(0, 8)}`, status: run.status, run })),
-  ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const refreshActive = () => {
+    if (historyTab === 'tasks') loadTaskPage(taskPageIndex);
+    else loadRunPage(runPageIndex);
+  };
 
   return (
     <>
-      <Space wrap style={{ marginBottom: 20 }}>
+      <Space wrap style={{ marginBottom: 16 }}>
         <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => setComposerOpen(true)}>{t('task.composer.newTask')}</Button>
         <Button icon={<PlayCircleOutlined />} onClick={() => { setWorkflowPickerOpen(true); void loadWorkflows(0); }}>{t('task.runWorkflow')}</Button>
       </Space>
-      {composerOpen && !taskIdFromUrl && <TaskComposer scriptId={searchParams.get('scriptId')} onClose={closeComposer} onCreated={id => { closeComposer(); fetchTasks(); if (id) handleViewDetail(id); }} />}
-       <Card title={<span style={{ color: token.colorText }}>{t('taskCenter.allHistory')}</span>} size="small">
-        {loading ? <Spin /> : taskListError ? (
-          <Alert type="error" showIcon message={t('task.composer.listFailed')}
-          action={<Button onClick={fetchTasks}>{t('common.refresh')}</Button>} />
-        ) : <>
-        <Table
-           columns={[
-             { title: t('task.col.name'), key: 'name', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? row.name : <><Tag color="blue">{t('taskCenter.workflowRun')}</Tag> {row.name}</> },
-             { title: t('taskCenter.scriptOrWorkflow'), key: 'script',
-               render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task'
-                 ? <Tooltip title={row.task.scriptPreview || row.task.scriptContent}><code style={{ fontSize: 12 }}>{(row.task.scriptPreview || (row.task.scriptContent || '').split('\n')[0]).slice(0, 48) || '—'}</code></Tooltip>
-                 : <span>{t('taskCenter.workflowRun')} · #{row.run.workflowId}</span> },
-             { title: t('taskCenter.executionNodes'), key: 'nodes',
-               render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task'
-                 ? `${row.task.totalCount} ${t('taskCenter.nodes')}`
-                 : (row.run.versionNo ? `v${row.run.versionNo}` : '—') },
-             { title: t('task.col.status'), key: 'status', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <Tag color={taskStatusMap[row.status]?.color ?? 'warning'}>{t(taskStatusMap[row.status]?.text ?? 'common.unknown')}</Tag> : <Tag>{t(`workflow.nodeStatus.${row.status}`, { defaultValue: row.status })}</Tag> },
-             { title: t('task.col.progress'), key: 'progress', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <span><Tag color="green">{row.task.successCount}</Tag>{row.task.failedCount > 0 && <Tag color="red">{row.task.failedCount}</Tag>}<span style={{ color: token.colorTextTertiary }}>/ {row.task.totalCount}</span></span> : <span style={{ color: token.colorTextTertiary }}>—</span> },
-             { title: t('task.col.createdAt'), key: 'createdAt', render: (_: unknown, row: typeof historyRows[number]) => row.createdAt ? dayjs(row.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-' },
-             { title: t('task.col.actions'), key: 'action', render: (_: unknown, row: typeof historyRows[number]) => row.kind === 'task' ? <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(row.id)}>{t('task.detail')}</Button> : <Button type="link" size="small" onClick={() => navigate(`/workflow/run/${row.id}`)}>{t('common.view')}</Button> },
-           ]}
-           dataSource={historyRows}
-           rowKey={row => `${row.kind}-${row.id}`}
-          loading={loading}
-          scroll={{ x: 1000 }}
-          pagination={{ pageSize: 15 }}
+      {composerOpen && !taskIdFromUrl && <TaskComposer scriptId={searchParams.get('scriptId')} onClose={closeComposer} onCreated={id => {
+        closeComposer();
+        setHistoryTab('tasks');
+        setTaskPageIndex(0);
+        setTaskReloadToken(token => token + 1);
+        if (id) handleViewDetail(id);
+      }} />}
+
+      <Card
+        className="ops-table-shell"
+        size="small"
+        title={<span>{t('taskCenter.allHistory')}</span>}
+        extra={(
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={historyTab === 'tasks' ? taskLoading : runLoading}
+            onClick={refreshActive}
+          >
+            {t('common.refreshList')}
+          </Button>
+        )}
+      >
+        <Tabs
+          activeKey={historyTab}
+          onChange={key => setHistoryTab(key as 'tasks' | 'runs')}
+          items={[
+            {
+              key: 'tasks',
+              label: <span>{t('taskCenter.tasks')}{taskPage && <span className="ops-count">{taskPage.totalElements}</span>}</span>,
+              children: historyTab !== 'tasks' ? null : taskListError ? (
+                <div style={{ padding: 16 }}>
+                  <Alert
+                    type="error"
+                    showIcon
+                    message={t('task.composer.listFailed')}
+                    action={<Button size="small" onClick={() => loadTaskPage(taskPageIndex)}>{t('common.refresh')}</Button>}
+                  />
+                </div>
+              ) : (
+                <Table<Task>
+                  className="ops-table"
+                  columns={taskColumns}
+                  dataSource={taskPage?.content ?? []}
+                  rowKey="id"
+                  size="small"
+                  loading={taskLoading}
+                  sticky
+                  scroll={{ x: 820 }}
+                  locale={{ emptyText: t('taskCenter.empty') }}
+                  pagination={{
+                    current: taskPageIndex + 1,
+                    pageSize: TASK_PAGE_SIZE,
+                    total: taskPage?.totalElements ?? 0,
+                    showSizeChanger: false,
+                    showTotal: total => t('common.totalItems', { count: total }),
+                    onChange: page => setTaskPageIndex(page - 1),
+                  }}
+                />
+              ),
+            },
+            {
+              key: 'runs',
+              label: <span>{t('taskCenter.workflowRuns')}{runPage && <span className="ops-count">{runPage.totalElements}</span>}</span>,
+              children: historyTab !== 'runs' ? null : runError ? (
+                <div style={{ padding: 16 }}>
+                  <Alert
+                    type="error"
+                    showIcon
+                    message={t('workflow.list.fetchFailed')}
+                    action={<Button size="small" onClick={() => loadRunPage(runPageIndex)}>{t('common.refresh')}</Button>}
+                  />
+                </div>
+              ) : (
+                <Table<WorkflowRunControlSummary>
+                  className="ops-table"
+                  columns={runColumns}
+                  dataSource={runPage?.content ?? []}
+                  rowKey="id"
+                  size="small"
+                  loading={runLoading}
+                  sticky
+                  scroll={{ x: 700 }}
+                  locale={{ emptyText: t('taskCenter.noRuns') }}
+                  pagination={{
+                    current: runPageIndex + 1,
+                    pageSize: RUN_PAGE_SIZE,
+                    total: runPage?.totalElements ?? 0,
+                    showSizeChanger: false,
+                    showTotal: total => t('common.totalItems', { count: total }),
+                    onChange: page => setRunPageIndex(page - 1),
+                  }}
+                />
+              ),
+            },
+          ]}
         />
-        </>}
       </Card>
 
       <Modal title={t('task.runWorkflow')} open={workflowPickerOpen} footer={null} onCancel={() => { ++workflowRequestRef.current; setWorkflowPickerOpen(false); setWorkflowLoading(false); }}>
@@ -381,7 +529,7 @@ const TaskPage: React.FC = () => {
             <Descriptions bordered size="small" column={2}>
               <Descriptions.Item label={t('task.col.name')}>{taskDetail.task.name}</Descriptions.Item>
               <Descriptions.Item label={t('task.col.status')}>
-                <Tag color={taskStatusMap[taskDetail.task.status]?.color}>
+                <Tag className="ops-chip" color={taskStatusMap[taskDetail.task.status]?.color}>
                   {t(taskStatusMap[taskDetail.task.status]?.text || 'common.unknown')}
                 </Tag>
               </Descriptions.Item>
@@ -427,6 +575,7 @@ const TaskPage: React.FC = () => {
 
             <Divider style={{ marginTop: 16 }}>{t('task.executionNodes')}</Divider>
             <Table<Job>
+              className="ops-table"
               columns={jobColumns}
               dataSource={taskDetail.jobs || []}
               rowKey="id"

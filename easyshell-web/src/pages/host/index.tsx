@@ -737,7 +737,6 @@ const Host: React.FC = () => {
 
   return (
     <>
-      <Alert type="info" showIcon style={{ marginBottom: 16 }} message={t('host.separateIdentity')} />
       <Tabs activeKey={dataset} onChange={key => { setDataset(key); if (key === 'provision') void loadProvisionHistory(); }} items={[{ key: 'agents', label: t('host.registeredAgents') }, { key: 'provision', label: t('host.connectionRecords') }]} />
       <Space wrap style={{ marginBottom: 12 }}><Input value={hostSearch} onChange={event => setHostSearch(event.target.value)} placeholder={t('host.searchRecords')} /><Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')} options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} /></Space>
       {dataset === 'agents' && agentState === 'error' && <Alert type="error" title={t('host.agentsLoadFailed')} action={<Button onClick={() => { void fetchHostData({ current: 1, pageSize: 20 }); }}>{t('common.refresh')}</Button>} />}
