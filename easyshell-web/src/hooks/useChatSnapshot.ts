@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { approveExecution, rejectExecution, type SessionApproval } from '../api/ai';
 import { getChatSnapshot } from '../api/chatSnapshot';
 import { getSessionApprovalHistory, type ApprovalHistoryItem } from '../api/sessionApprovals';
@@ -21,7 +21,9 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   const [runEnded, setRunEnded] = useState(false);
   const [loading, setLoading] = useState(false);
   const sessionRef = useRef(sessionId);
-  sessionRef.current = sessionId;
+  useLayoutEffect(() => {
+    sessionRef.current = sessionId;
+  }, [sessionId]);
 
   const refresh = useCallback(async () => {
     const epoch = getSessionEpoch();
