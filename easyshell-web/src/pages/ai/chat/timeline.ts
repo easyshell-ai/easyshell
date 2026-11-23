@@ -165,7 +165,22 @@ export function buildChatTimeline(input: {
       message,
     });
   }
-  for (const question of mergeTimelineQuestions(input.pendingQuestions || [], input.questionHistory || [])) {
+  // Repaired sessions can reference tasks/questions from older forks through their
+  // tool trace. Keep those records out of this conversation's timeline; a five-minute
+  // grace covers clock rounding between the session row and its first message.
+  const firstMessageAt = orderedMessages
+    .map(message => finiteTimestamp(message.createdAt))
+    .filter((value): value is number => value != null)
+    .sort((left, right) => left - right)[0] ?? null;
+  const conversationStart = firstMessageAt == null ? null : firstMessageAt - 5 * 60_000;
+  const historyIsCurrent = (createdAt?: string | null): boolean => {
+    if (conversationStart == null) return true;
+    const at = finiteTimestamp(createdAt);
+    return at == null || at >= conversationStart;
+  };
+  const visibleQuestionHistory = (input.questionHistory || []).filter(question => historyIsCurrent(question.createdAt));
+  const visibleApprovalHistory = (input.approvalHistory || []).filter(approval => historyIsCurrent(approval.createdAt));
+  for (const question of mergeTimelineQuestions(input.pendingQuestions || [], visibleQuestionHistory)) {
     entries.push({
       kind: 'question',
       key: `question:${question.id}`,
@@ -174,7 +189,7 @@ export function buildChatTimeline(input: {
       question,
     });
   }
-  for (const approval of mergeTimelineApprovals(input.approvals || [], input.approvalHistory || [])) {
+  for (const approval of mergeTimelineApprovals(input.approvals || [], visibleApprovalHistory)) {
     entries.push({
       kind: 'approval',
       key: `approval:${approval.taskId}`,

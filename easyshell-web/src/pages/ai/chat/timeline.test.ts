@@ -104,6 +104,25 @@ describe('chronological chat timeline', () => {
     })).toMatchObject({ status: 'rejected' });
   });
 
+  it('drops stale fork records that predate this conversation', () => {
+    const entries = buildChatTimeline({
+      messages: [
+        message(1, 'user', 'current user', '2026-11-18T10:00:00'),
+        message(2, 'assistant', 'current answer', '2026-11-18T10:02:00'),
+      ],
+      questionHistory: [
+        question('q_old', '2026-11-18T08:00:00', 'ANSWERED'),
+        question('q_current', '2026-11-18T10:01:00', 'ANSWERED'),
+      ],
+      approvalHistory: [
+        { taskId: 'task_old', state: 'SUCCESS', approvalStatus: 'approved', createdAt: '2026-11-18T08:00:00' },
+        { taskId: 'task_current', state: 'SUCCESS', approvalStatus: 'approved', createdAt: '2026-11-18T10:01:00' },
+      ],
+    });
+
+    expect(entries.map(entry => entry.id)).toEqual(['1', 'q_current', 'task_current', '2']);
+  });
+
   it('collapses answered and pending copies of one question', () => {
     expect(mergeTimelineQuestions(
       [question('q_1', '2026-11-18T10:00:00')],
