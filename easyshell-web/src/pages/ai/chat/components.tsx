@@ -341,17 +341,33 @@ export const ApprovalCard: React.FC<{
   // Confirmation state comes from the page-level chat snapshot poll; a card must not
   // start its own getTaskDetail loop (N cards would mean N polling streams).
   const confirmable = approval.canConfirm === true;
+  const tone = approval.status === 'approved' ? token.colorSuccess
+    : approval.status === 'expired' ? token.colorWarning
+      : approval.status === 'rejected' ? token.colorError : token.colorWarning;
+  const toneBg = approval.status === 'approved' ? token.colorSuccessBg
+    : approval.status === 'expired' ? token.colorWarningBg
+      : approval.status === 'rejected' ? token.colorErrorBg : token.colorWarningBg;
+  const toneBorder = approval.status === 'approved' ? token.colorSuccessBorder
+    : approval.status === 'expired' ? token.colorWarningBorder
+      : approval.status === 'rejected' ? token.colorErrorBorder : token.colorWarningBorder;
+  const title = approval.status === 'approved' ? t('components.approval.approved')
+    : approval.status === 'expired' ? t('components.approval.expired')
+      : approval.status === 'rejected' ? t('components.approval.rejected')
+        : t('components.approval.needConfirm');
+  const StatusIcon = approval.status === 'approved' ? CheckCircleOutlined
+    : approval.status === 'expired' ? ClockCircleOutlined
+      : approval.status === 'rejected' ? StopOutlined : ExclamationCircleOutlined;
   return (
     <div style={{
-      border: `1px solid ${token.colorWarningBorder}`,
+      border: `1px solid ${toneBorder}`,
       borderRadius: 8,
       padding: 12,
       marginBottom: 12,
-      background: token.colorWarningBg,
+      background: toneBg,
     }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-        <ExclamationCircleOutlined style={{ color: token.colorWarning, fontSize: 18 }} />
-        <span style={{ fontWeight: 600, fontSize: 14, color: token.colorText }}>{t('components.approval.needConfirm')}</span>
+        <StatusIcon style={{ color: tone, fontSize: 18 }} />
+        <span style={{ fontWeight: 600, fontSize: 14, color: token.colorText }}>{title}</span>
       </div>
       <div style={{ fontSize: 13, color: token.colorTextSecondary, marginBottom: 12 }}>
         {maskChatSecrets(approval.description || '')}
@@ -384,18 +400,7 @@ export const ApprovalCard: React.FC<{
             {t('components.approval.cancelExecute')}
           </Button>
         </div>
-      ) : (
-        <div style={{
-          fontSize: 13,
-          fontWeight: 500,
-          color: approval.status === 'approved' ? token.colorSuccess
-            : approval.status === 'expired' ? token.colorWarning : token.colorError,
-        }}>
-          {approval.status === 'approved' ? `✅ ${t('components.approval.approved')}`
-            : approval.status === 'expired' ? `⌛ ${t('components.approval.expired')}`
-              : `❌ ${t('components.approval.rejected')}`}
-        </div>
-      )}
+      ) : null}
     </div>
   );
 };
