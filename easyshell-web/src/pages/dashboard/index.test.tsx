@@ -103,7 +103,29 @@ describe('office dashboard', () => {
     expect(screen.getByTestId('office-zone-ungrouped')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Real task' }).getAttribute('href')).toBe('/task?taskId=t%2Fa');
     expect(screen.getByText('office.taskFailed')).toBeTruthy();
-    expect(screen.getByText('office.taskFailed').parentElement?.previousElementSibling?.getAttribute('data-failed')).toBe('true');
+    expect(screen.getByText('office.taskFailed').closest('li')?.getAttribute('data-failed')).toBe('true');
+  });
+  it('retries task activity after a stats failure and renders the live mission feed', async () => {
+    vi.mocked(getDashboardStats)
+      .mockRejectedValueOnce(new Error('Stats unavailable'))
+      .mockResolvedValueOnce(response({ tasksAvailable: true, todayTasks: 3, taskSuccessRate: 67.5, recentTasks: [{ id: 't1', name: 'Restored mission', status: 1, createdAt: new Date().toISOString() }] }) as never);
+    mount();
+    const card = await screen.findByTestId('recent-tasks-card');
+    await waitFor(() => expect(within(card).getByText('office.eventsFailed')).toBeTruthy());
+    fireEvent.click(within(card).getByTestId('task-activity-retry'));
+    expect(await screen.findByRole('link', { name: 'Restored mission' })).toBeTruthy();
+    expect(within(card).getByText('office.taskRunning')).toBeTruthy();
+    expect(within(card).getByText('67.5%')).toBeTruthy();
+    expect(within(card).queryByText('office.eventsFailed')).toBeNull();
+    expect(getDashboardStats).toHaveBeenCalledTimes(2);
+  });
+  it('shows an empty mission log when stats are available without task records', async () => {
+    vi.mocked(getDashboardStats).mockResolvedValue(response({ tasksAvailable: true, todayTasks: 0, taskSuccessRate: 0, recentTasks: [] }) as never);
+    mount();
+    const card = await screen.findByTestId('recent-tasks-card');
+    expect(await within(card).findByText('office.noEvents')).toBeTruthy();
+    expect(within(card).queryByText('office.eventsUnavailable')).toBeNull();
+    expect(within(card).queryByTestId('task-activity-retry')).toBeNull();
   });
   it('clears account data and ignores old responses without requesting for an unverified epoch', async () => {
     let resolve!: (value: ReturnType<typeof response<Agent[]>>) => void;
