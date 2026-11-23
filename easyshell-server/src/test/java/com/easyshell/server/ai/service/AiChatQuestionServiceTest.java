@@ -50,6 +50,16 @@ class AiChatQuestionServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(service, "continuations", continuations);
     }
 
+    @Test void questionCreationTimestampUsesTheJvmClockForTimelineOrdering() {
+        service.ask(new AiToolContext(1L, "ip", "chat_1", new AiToolContext.Global()),
+                "Which host?", List.of("a", "b"), false, true, false, 30);
+        var createdAt = jdbc.query("SELECT created_at FROM ai_chat_question WHERE session_id='chat_1'",
+                rs -> rs.next() ? rs.getTimestamp(1).toLocalDateTime() : null);
+        assertThat(createdAt).isNotNull();
+        assertThat(java.time.Duration.between(createdAt, java.time.LocalDateTime.now()).abs())
+                .isLessThan(java.time.Duration.ofMinutes(2));
+    }
+
     @Test void questionIsDurableAndTheAnswerIsAtomic() {
         var context = new AiToolContext(1L, "ip", "chat_1", new AiToolContext.Global());
         String waiting = service.ask(context, "Which host?", List.of("a", "b"), false, true, true, 30);

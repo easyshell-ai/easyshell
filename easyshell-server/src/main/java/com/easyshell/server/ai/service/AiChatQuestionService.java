@@ -99,10 +99,13 @@ public class AiChatQuestionService {
         schema.put("allowText", allowText == null || allowText);
         schema.put("allowSkip", Boolean.TRUE.equals(allowSkip));
         LocalDateTime expiresAt = LocalDateTime.now(ZoneOffset.UTC).plusSeconds(timeout);
+        // created_at is a display/order column and must share the JVM-local convention used by
+        // ai_chat_message. expires_at stays in the existing UTC comparison domain.
+        LocalDateTime createdAt = LocalDateTime.now();
         transaction.executeWithoutResult(status -> {
             jdbc.update("INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,"
-                            + "state,request_version,created_at,expires_at) VALUES(?,?,?,?,?,?,'PENDING',1,NOW(6),?)",
-                    id, context.sessionId(), runId, "ASK", text, schema.toString(), expiresAt);
+                            + "state,request_version,created_at,expires_at) VALUES(?,?,?,?,?,?,'PENDING',1,?,?)",
+                    id, context.sessionId(), runId, "ASK", text, schema.toString(), createdAt, expiresAt);
             audit.logSync(context.userId(), users.requireActive(context.userId()).getUsername(),
                     "AI_CHAT_QUESTION_ASK", "ai_chat_question", id, "session=" + context.sessionId(),
                     context.sourceIp(), "success");
