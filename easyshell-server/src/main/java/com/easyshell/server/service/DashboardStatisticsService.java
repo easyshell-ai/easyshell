@@ -30,7 +30,7 @@ public class DashboardStatisticsService {
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public DashboardStatsVO dashboard(Long actor) {
-        Object[] aggregate = agents.dashboardAggregate();
+        Object[] aggregate = aggregateRow(agents.dashboardAggregate());
         long total = number(aggregate[0]);
         long online = number(aggregate[1]);
         long unstable = number(aggregate[2]);
@@ -106,6 +106,16 @@ public class DashboardStatisticsService {
         return agents.findAllById(ids).stream()
                 .filter(agent -> ids.contains(agent.getId()))
                 .toList();
+    }
+
+    /**
+     * Spring Data may hand back the aggregate row either flat or wrapped in a one-element
+     * row array, depending on the native-query projection. Normalize both shapes here so
+     * a healthy dashboard never turns into a 500.
+     */
+    private static Object[] aggregateRow(Object[] raw) {
+        if (raw != null && raw.length == 1 && raw[0] instanceof Object[] row) return row;
+        return raw == null ? new Object[0] : raw;
     }
 
     private static long number(Object value) {

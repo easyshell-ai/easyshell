@@ -36,6 +36,29 @@ class DashboardStatisticsServiceTest {
     }
 
     @Test
+    void acceptsNativeAggregateWrappedInOneRowArray() {
+        var tasks = mock(TaskAccessQueryRepository.class);
+        var scripts = mock(ScriptRepository.class);
+        var agents = mock(AgentRepository.class);
+        var hosts = mock(HostAclService.class);
+        when(hosts.activeAgentIds(7L)).thenReturn(Set.of());
+        when(agents.dashboardAggregate()).thenReturn(new Object[]{
+                new Object[]{2L, 1L, 1L, 50.0, null, null, 0L, 0L, 0L}
+        });
+        when(scripts.count()).thenReturn(0L);
+        when(tasks.dashboard(eq(7L), any()))
+                .thenReturn(new TaskAccessQueryRepository.Dashboard(0, 0, 0, 0, 0, List.of()));
+
+        DashboardStatsVO stats = new DashboardStatisticsService(tasks, scripts, agents, hosts).dashboard(7L);
+
+        assertEquals(2, stats.getTotalAgents());
+        assertEquals(1, stats.getOnlineAgents());
+        assertEquals(0, stats.getOfflineAgents());
+        assertEquals(1, stats.getUnstableAgents());
+        assertEquals(50.0, stats.getAvgCpuUsage());
+    }
+
+    @Test
     void aggregatesOnlyVisibleAgentsAndKeepsOfflineArithmetic() {
         var tasks = mock(TaskAccessQueryRepository.class);
         var scripts = mock(ScriptRepository.class);

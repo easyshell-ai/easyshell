@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.controller;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
+import com.easyshell.server.ai.model.dto.AiChatSessionCreateRequest;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.model.vo.AiChatMessageVO;
 import com.easyshell.server.ai.model.vo.AiChatResponseVO;
@@ -182,6 +183,15 @@ public class AiChatController {
     public R<List<AiChatSessionVO>> listSessions(Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
         return R.ok(aiChatService.listSessions(userId));
+    }
+
+    /** Create an empty conversation shell for workflows that need a transcript first. */
+    @PostMapping("/sessions")
+    public R<AiChatSessionVO> createSession(
+            @Valid @RequestBody(required = false) AiChatSessionCreateRequest request,
+            Authentication auth) {
+        Long userId = (Long) auth.getPrincipal();
+        return R.ok(aiChatService.createEmptySession(userId, request));
     }
 
     @PostMapping("/sessions/{sessionId}/steer")

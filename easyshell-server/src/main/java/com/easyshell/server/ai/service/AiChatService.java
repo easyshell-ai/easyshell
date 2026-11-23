@@ -649,6 +649,27 @@ public class AiChatService {
                 .toList();
     }
 
+    /**
+     * Empty conversation shell for workflows that need a durable AI transcript before the
+     * first user message (for example a host-security investigation). No run, message,
+     * tool call or dispatch is created here.
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public AiChatSessionVO createEmptySession(Long userId,
+            com.easyshell.server.ai.model.dto.AiChatSessionCreateRequest request) {
+        liteUsers.requireActive(userId);
+        Long workspaceClusterId = request == null ? null : request.getWorkspaceClusterId();
+        AiChatSession session = createSession(userId, "", null, workspaceClusterId);
+        String title = request == null || request.getTitle() == null ? null : request.getTitle().trim();
+        if (title != null && !title.isBlank()) {
+            if (title.length() > 128) {
+                throw new BusinessException(400, "Session title is too long");
+            }
+            session.setTitle(title);
+        }
+        return toSessionVO(sessionRepository.saveAndFlush(session));
+    }
+
     /** User roots may rename or archive/restore; delegated children stay user read-only. */
     @org.springframework.transaction.annotation.Transactional
     public AiChatSessionVO updateSession(String sessionId,

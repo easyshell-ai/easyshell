@@ -200,6 +200,11 @@ export function getChatSessions(): Promise<ApiResponse<AiChatSession[]>> {
   return request.get('/v1/ai/chat/sessions');
 }
 
+/** Creates an empty transcript shell without starting a model run. */
+export function createChatSession(data?: { title?: string; workspaceClusterId?: number | null }): Promise<ApiResponse<AiChatSession>> {
+  return request.post('/v1/ai/chat/sessions', data ?? {});
+}
+
 /** Reads the existing session list; child discovery never starts a run. */
 export async function getChildChatSessions(parentSessionId: string): Promise<ApiResponse<AiChatSession[]>> {
   const response = await getChatSessions();

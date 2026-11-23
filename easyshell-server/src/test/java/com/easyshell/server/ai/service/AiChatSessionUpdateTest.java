@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.model.dto.AiChatSessionCreateRequest;
 import com.easyshell.server.ai.model.dto.AiChatSessionUpdateRequest;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
@@ -26,6 +27,7 @@ class AiChatSessionUpdateTest {
     private AiChatRuns runs;
     private LiteUserAccess users;
     private AuditLogService audit;
+    private AiSessionWorkspaceService sessionWorkspaces;
     private final AiChatSession session = new AiChatSession();
 
     @BeforeEach void setup() {
@@ -34,10 +36,12 @@ class AiChatSessionUpdateTest {
         runs = mock(AiChatRuns.class);
         users = mock(LiteUserAccess.class);
         audit = mock(AuditLogService.class);
+        sessionWorkspaces = mock(AiSessionWorkspaceService.class);
         ReflectionTestUtils.setField(service, "sessionRepository", sessions);
         ReflectionTestUtils.setField(service, "chatRuns", runs);
         ReflectionTestUtils.setField(service, "liteUsers", users);
         ReflectionTestUtils.setField(service, "auditLogService", audit);
+        ReflectionTestUtils.setField(service, "sessionWorkspaces", sessionWorkspaces);
         var user = new User();
         user.setId(1L);
         user.setUsername("operator");
@@ -55,6 +59,26 @@ class AiChatSessionUpdateTest {
         request.setTitle(title);
         request.setArchived(archived);
         return request;
+    }
+
+    @Test void createsEmptySessionWithoutStartingARun() {
+        when(sessions.save(any())).thenAnswer(call -> call.getArgument(0));
+        doAnswer(call -> {
+            ((AiChatSession) call.getArgument(0)).setWorkspaceClusterId(3L);
+            return null;
+        }).when(sessionWorkspaces).initializeRoot(any(), eq(3L), eq(1L));
+        var request = new AiChatSessionCreateRequest();
+        request.setTitle("  安全调查  ");
+        request.setWorkspaceClusterId(3L);
+
+        var result = service.createEmptySession(1L, request);
+
+        assertThat(result.getId()).startsWith("chat_");
+        assertThat(result.getTitle()).isEqualTo("安全调查");
+        assertThat(result.getWorkspaceClusterId()).isEqualTo(3L);
+        assertThat(result.getMessageCount()).isZero();
+        verify(sessionWorkspaces).initializeRoot(any(), eq(3L), eq(1L));
+        verifyNoInteractions(runs);
     }
 
     @Test void renameUpdatesTitleAndAuditsWithoutChangingContext() {
