@@ -329,6 +329,59 @@ describe('trusted workflow draft results', () => {
 });
 
 describe('stream segment order', () => {
+  it('only replaces the live arrays changed by an event', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    const [, event] = mocks.send.mock.calls[0];
+    await act(async () => {
+      event({ type: 'SESSION', sessionId: 'stable-live-arrays' });
+      event({ type: 'THINKING', content: 'a diagnostic' });
+      event({ type: 'PARALLEL_START', parallelGroup: 1, totalTasks: 2 });
+      event({ type: 'APPROVAL', approvalData: { taskId: 'task' } });
+      event({ type: 'PLATFORM_OPERATION_CONFIRMATION', platformOperationData: {
+        operationId: 'op', action: 'ADD_CLUSTER_MEMBERS', target: 'cluster',
+      } });
+      event({ type: 'TOOL_CALL', callId: 'read', toolName: 'listHosts' });
+      event({ type: 'STEP_CHECKPOINT', stepIndex: 3 });
+    });
+    const before = hook.result.current;
+    const beforeReply = before.liveReply.getSnapshot();
+    const publish = vi.fn();
+    const unsubscribe = before.liveReply.subscribe(publish);
+    act(() => event({ type: 'CONTENT', content: 'reply' }));
+    const after = hook.result.current;
+    expect(after).toBe(before);
+    const afterReply = after.liveReply.getSnapshot();
+    expect(afterReply.content).toBe('reply');
+    expect(afterReply.segments).not.toBe(beforeReply.segments);
+    expect(beforeReply.content).toBe('');
+    expect(beforeReply.segments).toHaveLength(1);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(after.checkpointSteps).toBe(before.checkpointSteps);
+    expect(after.streamingThinkingLog).toBe(before.streamingThinkingLog);
+    expect(after.streamingToolCalls).toBe(before.streamingToolCalls);
+    expect(after.pendingApprovals).toBe(before.pendingApprovals);
+    expect(after.pendingPlatformOperations).toBe(before.pendingPlatformOperations);
+    expect(after.parallelProgress).toBe(before.parallelProgress);
+
+    act(() => event({ type: 'THINKING', content: 'new diagnostic' }));
+    expect(hook.result.current.liveReply).toBe(after.liveReply);
+    expect(hook.result.current.liveReply.getSnapshot()).toBe(afterReply);
+    expect(hook.result.current.checkpointSteps).toBe(before.checkpointSteps);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(hook.result.current.streamingThinkingLog).not.toBe(after.streamingThinkingLog);
+    act(() => event({ type: 'TOOL_RESULT', callId: 'read', toolName: 'listHosts', toolResult: 'hosts' }));
+    expect(hook.result.current.streamingToolCalls[0].toolResult).toBe('hosts');
+    expect(before.streamingToolCalls[0].toolResult).toBeUndefined();
+    const originalTool = afterReply.segments[0];
+    expect(originalTool.kind === 'tool' && originalTool.call.toolResult).toBeUndefined();
+    unsubscribe();
+    act(() => event({ type: 'CONTENT', content: ' tail' }));
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps assistant text and tool calls in event order', async () => {
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
@@ -341,10 +394,11 @@ describe('stream segment order', () => {
       event({ type: 'TOOL_RESULT', callId: 'tool-1', toolName: 'listHosts', toolResult: 'hosts' });
       event({ type: 'CONTENT', content: 'second words' });
     });
-    expect(hook.result.current.streamingSegments.map(segment => segment.kind)).toEqual(['text', 'tool', 'text']);
-    expect(hook.result.current.streamingSegments[0]).toEqual({ kind: 'text', text: 'first words' });
-    expect(hook.result.current.streamingSegments[1]).toMatchObject({ kind: 'tool', call: { toolName: 'listHosts', toolResult: 'hosts' } });
-    expect(hook.result.current.streamingSegments[2]).toEqual({ kind: 'text', text: 'second words' });
+    const { segments } = hook.result.current.liveReply.getSnapshot();
+    expect(segments.map(segment => segment.kind)).toEqual(['text', 'tool', 'text']);
+    expect(segments[0]).toEqual({ kind: 'text', text: 'first words' });
+    expect(segments[1]).toMatchObject({ kind: 'tool', call: { toolName: 'listHosts', toolResult: 'hosts' } });
+    expect(segments[2]).toEqual({ kind: 'text', text: 'second words' });
     await act(async () => {});
   });
 });
@@ -490,15 +544,21 @@ describe('decision isolation', () => {
       event({ type: 'STEP_CHECKPOINT', stepIndex: 3 });
       event({ type: 'PLAN_AWAIT_CONFIRMATION', planId: 'plan' });
     });
+    const checkpointBefore = hook.result.current.checkpointSteps;
     act(() => { if (kind === 'approval') (hook.result.current[handler] as (id: string) => void)('task'); else if (kind === 'checkpoint') (hook.result.current[handler] as (id: number) => void)(3); else (hook.result.current[handler] as () => void)(); });
     act(() => hook.result.current.handleSelectSession('b'));
+    if (kind === 'checkpoint') act(() => event({ type: 'STEP_CHECKPOINT', stepIndex: 4 }));
     await act(async () => resolve({ code: 200 }));
     expect(hook.result.current.currentSessionId).toBe('b');
     expect(hook.result.current.pendingApprovals).toEqual([]);
     act(() => hook.result.current.handleSelectSession('a'));
     act(() => event({ type: 'CONTENT', content: 'later' }));
     if (kind === 'approval') expect(hook.result.current.pendingApprovals[0].status).toBe(status);
-    if (kind === 'checkpoint') expect(hook.result.current.checkpointSteps.has(3)).toBe(false);
+    if (kind === 'checkpoint') {
+      expect(hook.result.current.checkpointSteps).toEqual(new Set([4]));
+      expect(checkpointBefore).toEqual(new Set([3]));
+      expect(hook.result.current.checkpointLoading).toBeNull();
+    }
     if (kind === 'plan') expect(hook.result.current.planConfirmationStatus).toBe(status);
   });
 
@@ -869,7 +929,7 @@ describe('chat authentication epoch isolation', () => {
     act(changeEpoch);
     expect(controller.signal.aborted).toBe(true);
     const next = renderHook(() => useAiChat());
-    expect(next.result.current.streamingContent).toBe('');
+    expect(next.result.current.liveReply.getSnapshot().content).toBe('');
     expect(next.result.current.messages).toEqual([]);
     await act(async () => {});
   });
@@ -1194,10 +1254,10 @@ describe('chat stream view lifecycle', () => {
       event({ type: 'SESSION', sessionId: 'a' });
     });
     expect(hook.result.current.currentSessionId).toBe('b');
-    expect(hook.result.current.streamingContent).toBe('');
+    expect(hook.result.current.liveReply.getSnapshot().content).toBe('');
     expect(hook.result.current.checkpointSteps.size).toBe(0);
     act(() => hook.result.current.handleSelectSession('a'));
-    expect(hook.result.current.streamingContent).toBe('background');
+    expect(hook.result.current.liveReply.getSnapshot().content).toBe('background');
     expect(hook.result.current.streamingThinkingLog).toContain('thought');
     expect(hook.result.current.checkpointSteps.has(3)).toBe(true);
     act(() => hook.result.current.handleNewChat());
@@ -1206,6 +1266,44 @@ describe('chat stream view lifecycle', () => {
     act(() => hook.result.current.handleSelectSession('a'));
     expect(hook.result.current.messages.map(m => m.content)).toContain('background');
     await act(async () => {});
+  });
+
+  it.each(['switch session', 'change account'])('fences a scheduled reply publication after %s', async boundary => {
+    vi.stubEnv('MODE', 'production');
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      mocks.send.mockReturnValue(new AbortController());
+      const hook = renderHook(() => useAiChat());
+      act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+      const [, event] = mocks.send.mock.calls[0];
+      const reply = hook.result.current.liveReply;
+      const empty = reply.getSnapshot();
+      const publish = vi.fn();
+      const unsubscribe = reply.subscribe(publish);
+      act(() => {
+        event({ type: 'SESSION', sessionId: 'a' });
+        event({ type: 'CONTENT', sessionId: 'a', content: 'pending' });
+      });
+      expect(publish).not.toHaveBeenCalled();
+      if (boundary === 'switch session') act(() => hook.result.current.handleSelectSession('b'));
+      else act(changeEpoch);
+      await act(async () => { vi.advanceTimersByTime(50); });
+      expect(hook.result.current.liveReply).toBe(reply);
+      expect(reply.getSnapshot()).toBe(empty);
+      expect(publish).not.toHaveBeenCalled();
+      if (boundary === 'switch session') {
+        act(() => hook.result.current.handleSelectSession('a'));
+        expect(publish).toHaveBeenCalledOnce();
+        expect(reply.getSnapshot().content).toBe('pending');
+      }
+      unsubscribe();
+    } finally {
+      act(() => { vi.advanceTimersByTime(50); });
+      hidden.mockRestore();
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
   });
 
   it('delivers completion to a remounted subscriber', async () => {
@@ -1291,7 +1389,7 @@ describe('concurrent subscribers and request ordering', () => {
     act(() => second.result.current.handleNewChat());
     third.unmount();
     act(() => event({ type: 'CONTENT', content: 'partial' }));
-    expect(first.result.current.streamingContent).toBe('partial');
+    expect(first.result.current.liveReply.getSnapshot().content).toBe('partial');
     act(() => second.result.current.handleSelectSession('a'));
     act(() => first.result.current.handleStop());
     for (const hook of [first, second]) {

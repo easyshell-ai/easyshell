@@ -1,10 +1,25 @@
 /* Scoped overrides retain legacy layout dimensions, not its chat bubbles. */
-.workspace-messages-shell { flex: 1; position: relative; overflow: hidden; min-height: 0; }
-.workspace-messages-shell .ai-chat-messages { height: 100%; padding: 32px 28px; box-sizing: border-box; }
-.workspace-reading-column { width: 100%; max-width: 800px; margin: 0 auto; }
+.workspace-messages-shell { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+.workspace-message-viewport { flex: 1; position: relative; overflow: hidden; min-height: 0; }
+.workspace-messages-shell .ai-chat-messages { height: 100%; display: flex; flex-direction: column; padding: 32px 28px; box-sizing: border-box; }
+.workspace-messages-shell .ai-chat-messages[data-following='true'] { overflow-anchor: none; }
+.workspace-reading-column { flex: none; width: 100%; max-width: 800px; margin: auto auto 0; }
 .workspace-message { margin-bottom: 24px; min-width: 0; }
 .workspace-message-label { font-size: 0.75rem; font-weight: 600; margin-bottom: 10px; }
 .workspace-message-body { font-size: 1rem; line-height: 1.7; overflow-wrap: anywhere; min-width: 0; }
+.workspace-message.workspace-live-reply { margin-bottom: 0; }
+.workspace-reply-wait { display: flex; align-items: center; gap: 8px; }
+/* Check only direct output from live Markdown. Empty headings/paragraphs don't
+   count; painted textless blocks (e.g. hr) do. The second selector covers escaped
+   HTML that renders as bare text. CSS can't distinguish bare text from separators
+   when mixed with only empty elements, or measure whether glyphs were painted. */
+.workspace-live-reply:has(> .markdown-container > :not(:is(h1, h2, h3, h4, h5, h6, p):empty))
+  + .workspace-reply-status > .workspace-reply-wait,
+.workspace-live-reply:has(> .markdown-container:not(:empty)):not(:has(> .markdown-container > *))
+  + .workspace-reply-status > .workspace-reply-wait { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .workspace-reply-wait .typing-dots span { animation: none; }
+}
 .workspace-assistant-message .workspace-message-body { font-size: 0.9rem; line-height: 1.58; color: var(--es-color-text-secondary); }
 .workspace-assistant-message .workspace-message-body .markdown-container { font-size: inherit; line-height: inherit; }
 .workspace-assistant-message .workspace-message-body li { margin-bottom: 1px; }
@@ -365,7 +380,7 @@
   .workspace-message:hover .workspace-message-actions, .workspace-message:focus-within .workspace-message-actions { opacity: 1; }
 }
 .workspace-message-label { font-size: 0.7rem; letter-spacing: 0.02em; margin-bottom: 8px; }
-.workspace-message { margin-bottom: 20px; }
+.workspace-message, .workspace-live-reply + .workspace-reply-status { margin-bottom: 20px; }
 .workspace-shell-meta { justify-content: flex-start; gap: 6px; }
 .workspace-shell-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--es-color-text-tertiary); font-size: 0.68rem; }
 .workspace-shell-tool-list { display: flex; flex-direction: column; gap: 4px; }
@@ -411,6 +426,7 @@
 
 /* Pinned approvals sit above the composer, never in the transcript. */
 .workspace-approval-dock { width: 100%; max-width: 856px; margin: 0 auto; padding: 0 28px 8px; box-sizing: border-box; max-height: 42vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.workspace-shell-approval-dock { flex: 0 0 auto; max-height: min(30vh, 260px); }
 @media (max-width: 600px) { .workspace-approval-dock { max-width: none; padding-inline: 12px; } }
 
 /* Shell execution section disclosure. */

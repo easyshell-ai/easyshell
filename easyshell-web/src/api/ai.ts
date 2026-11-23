@@ -291,6 +291,7 @@ export function updateChatSession(sessionId: string, data: AiChatSessionUpdate):
 
 export interface ChatDecisionResult {
   suspended?: boolean;
+  suspendedRunId?: string | null;
   resumedRunId?: string | null;
 }
 
@@ -366,8 +367,9 @@ export function getChatRecovery(sessionId: string): Promise<ApiResponse<ChatReco
   return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/recovery`);
 }
 
-export function getChatRun(runId: string): Promise<ApiResponse<ChatRunSnapshot>> {
-  return request.get(`/v1/ai/chat/runs/${encodeURIComponent(runId)}`);
+export function getChatRun(runId: string, signal?: AbortSignal): Promise<ApiResponse<ChatRunSnapshot>> {
+  const path = `/v1/ai/chat/runs/${encodeURIComponent(runId)}`;
+  return signal ? request.get(path, { signal }) : request.get(path);
 }
 
 export function stopChatRun(runId: string): Promise<ApiResponse<null>> {

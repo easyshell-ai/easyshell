@@ -16,7 +16,7 @@ import { computeDepthMap, groupByDepth } from '../../../utils/dagDepth';
 interface DagPlanViewProps {
   plan: ExecutionPlan;
   currentStepIndex: number;
-  checkpointSteps: Set<number>;
+  checkpointSteps: ReadonlySet<number>;
   onApproveCheckpoint: (stepIndex: number) => void;
   onRejectCheckpoint: (stepIndex: number) => void;
   checkpointLoading?: number | null;

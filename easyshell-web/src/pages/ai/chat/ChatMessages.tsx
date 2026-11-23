@@ -2,15 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import MarkdownContent from '../../../components/MarkdownContent';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
-import { ApprovalCard, ExecutionPlanView, AgentStatusHeader } from './components';
-import PlanCard from './PlanCard';
-import ParallelTaskPanel from './ParallelTaskPanel';
-import ReviewResultCard from './ReviewResultCard';
+import { ApprovalCard } from './components';
+import LiveReply from './LiveReply';
+import type { LiveReplyReader } from './liveReplyStore';
 import { SUGGESTED_PROMPTS } from './constants';
 import type { AiToolCall, ExecutionPlan } from '../../../types';
-import MessageRow, { StreamingSegments, StreamingToolGroup } from './MessageRow';
+import MessageRow from './MessageRow';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 import type { ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
@@ -19,6 +17,7 @@ import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions'
 import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
 import { ChatQuestionTimelineCard } from './ChatQuestionsDock';
 import { buildChatTimeline, sortChatMessages } from './timeline';
+import { useChatScroll } from './useChatScroll';
 import './chat-workspace.css';
 
 const PLATFORM_ACTION_KEYS: Record<string, string> = {
@@ -35,6 +34,9 @@ const PLATFORM_ACTION_KEYS: Record<string, string> = {
 };
 
 const EMPTY_DRAFT_RESULTS: WorkflowDraftResultEnvelope[] = [];
+const EMPTY_APPROVAL_HISTORY: ApprovalHistoryItem[] = [];
+const EMPTY_QUESTIONS: ChatQuestion[] = [];
+const EMPTY_PENDING_MESSAGES: PendingChatMessage[] = [];
 
 /** Keeps an always-stable callback that still invokes the latest prop value. */
 function useLatestRef<T>(value: T) {
@@ -45,6 +47,7 @@ function useLatestRef<T>(value: T) {
 
 interface ChatMessagesProps {
   contextActionsDisabled?: boolean;
+  trustedContextMessages?: ReadonlySet<ChatContextMessage>;
   onRevertMessage?: (messageId: number) => void;
   onBranchMessage?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
   messages: ChatContextMessage[];
@@ -52,18 +55,23 @@ interface ChatMessagesProps {
   /** Creation time of the earliest visible child session; stable fallback for legacy turns. */
   childAnchorAt?: string | null;
   loading: boolean;
+  liveReplySelected?: boolean;
   processDataMap: Record<number, ProcessData>;
-  streamingContent: string;
+  liveReply: LiveReplyReader;
   streamingPlan: ExecutionPlan | null;
   streamingStepIndex: number;
-  streamingThinkingLog: string[];
+  streamingRunId?: string;
   streamingAgent: string;
   streamingStepDescription: string;
   streamingToolCalls: AiToolCall[];
-  streamingSegments: StreamSegment[];
+  streamingHasDelegate: boolean;
   isStreaming: boolean;
   pendingApprovals: ApprovalRequest[];
+  /** Run-owned approvals, before the page merges in persisted snapshot cards. */
+  liveApprovals?: ApprovalRequest[];
   approvalLoading: boolean;
+  /** Per-task in-flight approval ids so cards in a multi-card dock disable independently. */
+  decidingApprovalTaskIds?: ReadonlySet<string>;
   /** Server-approved/rejected/expired approvals for this session, hydrated with the snapshot. */
   approvalHistory?: ApprovalHistoryItem[];
   pendingPlatformOperations?: PlatformOperationRequest[];
@@ -80,10 +88,7 @@ interface ChatMessagesProps {
   runEnded?: boolean;
   /** Optimistic user turns that the server has not persisted yet. */
   pendingMessages?: PendingChatMessage[];
-  messagesEndRef: React.RefObject<HTMLDivElement | null>;
-  userScrolledUp: boolean;
-  onMessagesScroll: (e: React.UIEvent<HTMLDivElement>) => void;
-  onForceScrollToBottom: () => void;
+  chatView?: number;
   onCopyMessage: (content: string) => void;
   /** Retained for caller compatibility; deliberately not exposed as an action. */
   onRetry: () => void;
@@ -93,7 +98,7 @@ interface ChatMessagesProps {
   onReject: (taskId: string) => void;
   onConfirmPlan: () => void;
   onRejectPlan: () => void;
-  checkpointSteps: Set<number>;
+  checkpointSteps: ReadonlySet<number>;
   onApproveCheckpoint: (stepIndex: number) => void;
   onRejectCheckpoint: (stepIndex: number) => void;
   checkpointLoading?: number | null;
@@ -106,10 +111,14 @@ function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null 
     if (segment.kind === 'text') {
       if (segment.text?.trim()) segments.push({ kind: 'text', text: segment.text });
     } else if (segment.kind === 'tool' && segment.toolName) {
-      segments.push({ kind: 'tool', call: {
-        toolCallId: segment.toolCallId, toolName: segment.toolName,
-        toolArgs: segment.toolArgs || '', toolResult: segment.toolResult,
-      } });
+      segments.push({
+        kind: 'tool',
+        call: {
+          toolCallId: segment.toolCallId, toolName: segment.toolName,
+          toolArgs: segment.toolArgs || '', toolResult: segment.toolResult,
+        },
+        ...(segment.approvalTaskId ? { approvalTaskId: segment.approvalTaskId } : {}),
+      });
     }
   }
   return segments.some(segment => segment.kind === 'tool') ? segments : null;
@@ -126,18 +135,20 @@ function timestamp(value?: string | null): number {
 }
 
 const ChatMessages: React.FC<ChatMessagesProps> = ({
-  contextActionsDisabled = false, onRevertMessage, onBranchMessage, isStreaming,
-  messages, childSessions, childAnchorAt, loading, streamingContent, streamingPlan, streamingStepIndex,
-  streamingThinkingLog, streamingAgent, streamingStepDescription, streamingToolCalls, streamingSegments,
+  contextActionsDisabled = false, trustedContextMessages, onRevertMessage, onBranchMessage, isStreaming,
+  messages, childSessions, childAnchorAt, loading, liveReplySelected = true, liveReply, streamingPlan, streamingStepIndex,
+  streamingRunId, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
   planConfirmationStatus, reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
-  pendingApprovals, approvalHistory = [], planConfirmLoading, currentSessionId, pendingQuestions = [], questionHistory = [],
-  answeringQuestionId = null, onDecideQuestion, runEnded = false, pendingMessages = [], messagesEndRef, userScrolledUp,
-  onMessagesScroll, onForceScrollToBottom, onCopyMessage, onSuggestedPrompt,
+  decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY, planConfirmLoading, currentSessionId,
+  pendingQuestions = EMPTY_QUESTIONS, questionHistory = EMPTY_QUESTIONS,
+  answeringQuestionId = null, onDecideQuestion, runEnded = false, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
+  onCopyMessage, onSuggestedPrompt,
   onViewProcess, onConfirmPlan, onRejectPlan, onApprove, onReject,
   checkpointSteps, onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
+  const { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest } = useChatScroll(chatView ?? currentSessionId);
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
   const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
   const timelineEntries = useMemo(() => buildChatTimeline({
@@ -152,10 +163,13 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const pendingMessageIds = useMemo(() => new Set(pendingMessages.map(message => message.id)), [pendingMessages]);
   const {
     resultsByMessage, storedSegmentsByMessage, shownCallIds, lastSegmentedDelegateId,
+    storedToolCallIdsByMessage, storedAnchorByApprovalTaskId,
   } = useMemo(() => {
     const shown = new Set<string>();
     const results = new Map<number, WorkflowDraftResultEnvelope[]>();
     const segmentsByMessage = new Map<number, StreamSegment[]>();
+    const callIdsByMessage = new Map<number, Set<string>>();
+    const anchorByTaskId = new Map<string, { messageId: number; toolCallId: string }>();
     for (const msg of orderedMessages) {
       results.set(msg.id, msg.role === 'assistant' && msg.sessionId === currentSessionId
         ? uniqueWorkflowDraftResults(msg.toolResults).filter(result => {
@@ -165,7 +179,23 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
         })
         : []);
       const segments = messageStreamSegments(msg);
-      if (segments) segmentsByMessage.set(msg.id, segments);
+      if (segments) {
+        segmentsByMessage.set(msg.id, segments);
+        if (msg.role === 'assistant') {
+          let callIds: Set<string> | undefined;
+          for (const segment of segments) {
+            if (segment.kind !== 'tool' || !segment.call.toolCallId) continue;
+            if (!callIds) {
+              callIds = new Set();
+              callIdsByMessage.set(msg.id, callIds);
+            }
+            callIds.add(segment.call.toolCallId);
+            if (segment.approvalTaskId && !anchorByTaskId.has(segment.approvalTaskId)) {
+              anchorByTaskId.set(segment.approvalTaskId, { messageId: msg.id, toolCallId: segment.call.toolCallId });
+            }
+          }
+        }
+      }
     }
     let lastDelegateId: number | undefined;
     for (let index = orderedMessages.length - 1; index >= 0; index -= 1) {
@@ -177,13 +207,54 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     return {
       resultsByMessage: results, storedSegmentsByMessage: segmentsByMessage,
       shownCallIds: shown, lastSegmentedDelegateId: lastDelegateId,
+      storedToolCallIdsByMessage: callIdsByMessage, storedAnchorByApprovalTaskId: anchorByTaskId,
     };
   }, [orderedMessages, currentSessionId]);
+  const { historyEntries, approvalDock, liveApprovalsByCallId, historicalApprovalsByMessage } = useMemo(() => {
+    const history: typeof timelineEntries = [];
+    const pending: ApprovalRequest[] = [];
+    let liveAnchored: Map<string, ApprovalRequest> | undefined;
+    let historicalAnchored: Map<number, Map<string, ApprovalRequest>> | undefined;
+    for (const entry of timelineEntries) {
+      if (entry.kind === 'approval') {
+        const { approval } = entry;
+        if (approval.sessionId === currentSessionId && streamingRunId && approval.runId === streamingRunId && approval.toolCallId) {
+          if (!liveAnchored) liveAnchored = new Map();
+          liveAnchored.set(approval.toolCallId, approval);
+        }
+        let historicalAnchor: { messageId: number; toolCallId: string } | undefined;
+        if (approval.assistantMessageId != null && approval.toolCallId
+            && storedToolCallIdsByMessage.get(approval.assistantMessageId)?.has(approval.toolCallId)) {
+          historicalAnchor = { messageId: approval.assistantMessageId, toolCallId: approval.toolCallId };
+        } else {
+          historicalAnchor = storedAnchorByApprovalTaskId.get(approval.taskId);
+        }
+        if (historicalAnchor) {
+          if (!historicalAnchored) historicalAnchored = new Map();
+          let byCall = historicalAnchored.get(historicalAnchor.messageId);
+          if (!byCall) {
+            byCall = new Map();
+            historicalAnchored.set(historicalAnchor.messageId, byCall);
+          }
+          byCall.set(historicalAnchor.toolCallId, approval);
+        }
+        if (approval.status === 'pending') pending.push(approval);
+        else if (!historicalAnchor) history.push(entry);
+      } else {
+        history.push(entry);
+      }
+    }
+    return {
+      historyEntries: history,
+      approvalDock: pending,
+      liveApprovalsByCallId: liveAnchored,
+      historicalApprovalsByMessage: historicalAnchored,
+    };
+  }, [currentSessionId, storedAnchorByApprovalTaskId, storedToolCallIdsByMessage, streamingRunId, timelineEntries]);
   const streamingResults = useMemo(() => new Map<string, unknown>(
     uniqueWorkflowDraftResults(streamingToolCalls.map(tc => tc.workflowDraftResult))
       .filter(result => !shownCallIds.has(result.callId))
       .map(result => [result.callId, result] as const)), [streamingToolCalls, shownCallIds]);
-  const streamingHasDelegate = useMemo(() => hasDelegate(streamingSegments), [streamingSegments]);
   const fallbackChildMessageId = useMemo(() => {
     if (!childAnchorAt) return null;
     const createdAt = timestamp(childAnchorAt);
@@ -211,12 +282,33 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   }, [onRevertMessageRef]);
 
   const actionsDisabled = contextActionsDisabled || loading || isStreaming;
+  const showWelcome = timelineEntries.length === 0 && !loading;
+  const liveActive = loading && liveReplySelected;
+  const liveOwnsChildren = liveActive && streamingHasDelegate;
+  // Only a rendered interactive card tied to this run can replace the status.
+  // Neither session-level WAITING_INPUT nor snapshot-only approvals prove that.
+  const canMatchQuestion = !!streamingRunId && !!onDecideQuestion;
+  const hasCurrentRunWait = useMemo(() => {
+    if (!canMatchQuestion && !liveApprovals?.length) return false;
+    return timelineEntries.some(entry => {
+      if (entry.kind === 'question') {
+        const { state, sessionId, runId } = entry.question;
+        return canMatchQuestion && state === 'PENDING' && sessionId === currentSessionId && runId === streamingRunId;
+      }
+      return entry.kind === 'approval' && entry.approval.status === 'pending'
+        && liveApprovals?.some(approval => approval.taskId === entry.approval.taskId && approval.status === 'pending');
+    });
+  }, [canMatchQuestion, currentSessionId, liveApprovals, streamingRunId, timelineEntries]);
+  const waitingForInput = !!(onPlatformOperation && pendingPlatformOperations.length > 0) || hasCurrentRunWait;
 
   return (
     <div className="workspace-messages-shell" style={{ color: token.colorText }}>
-      <div className="ai-chat-messages" onScroll={onMessagesScroll}>
-        {timelineEntries.length === 0 && !loading ? (
-          <div className="workspace-reading-column workspace-empty">
+      <div className="workspace-message-viewport">
+      <div className="ai-chat-messages" ref={viewportRef} tabIndex={0}
+        data-following={!detached} onScroll={onScroll} onWheel={onWheel}
+        onKeyDown={onKeyDown} onTouchStart={onTouchStart} onTouchMove={onTouchMove}>
+        <div ref={columnRef} className={`workspace-reading-column${showWelcome ? ' workspace-empty' : ''}`}>
+          {showWelcome ? <>
             <div className="workspace-empty-eyebrow" style={{ color: token.colorTextSecondary }}>EasyShell</div>
             <h2>{t('workspace.welcomeTitle')}</h2>
             <p className="workspace-empty-description" style={{ color: token.colorTextSecondary }}>
@@ -235,11 +327,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 </button>
               ))}
             </div>
-            {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} />}
-          </div>
-        ) : (
-          <div className="workspace-reading-column">
-            {timelineEntries.map((entry) => {
+          </> : <>
+            {historyEntries.map((entry) => {
               if (entry.kind === 'question') {
                 return <ChatQuestionTimelineCard key={entry.key} question={entry.question}
                   currentSessionId={currentSessionId || null}
@@ -249,7 +338,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               if (entry.kind === 'approval') {
                 return <div className="workspace-timeline-card" key={entry.key} data-approval-task-id={entry.approval.taskId}>
                   <ApprovalCard approval={entry.approval} onApprove={onApprove} onReject={onReject}
-                    loading={approvalLoading} />
+                    loading={decidingApprovalTaskIds ? decidingApprovalTaskIds.has(entry.approval.taskId) : approvalLoading} />
                 </div>;
               }
               const msg = entry.message;
@@ -257,13 +346,17 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               const isUser = msg.role === 'user';
               const messageIndex = messageIndexById.get(msg.id);
               const nextMessage = messageIndex != null ? orderedMessages[messageIndex + 1] : undefined;
-              const canBranch = !isPending && !!onBranchMessage && (isUser
-                || (msg.role === 'assistant' && (!nextMessage || nextMessage.role === 'user')));
+               const trusted = !isPending && (!trustedContextMessages || trustedContextMessages.has(msg));
+               // A display-only assistant row doesn't make the last persisted
+               // assistant ineligible as a branch boundary.
+               const nextIsTrusted = nextMessage && (!trustedContextMessages || trustedContextMessages.has(nextMessage));
+               const canBranch = trusted && !!onBranchMessage && (isUser
+                 || (msg.role === 'assistant' && (!nextIsTrusted || nextMessage.role === 'user')));
               const storedSegments = isPending ? undefined : storedSegmentsByMessage.get(msg.id);
               const showHistoricalChildren = !isPending && !storedSegments && !lastSegmentedDelegateId
-                && (!loading || !streamingHasDelegate) && msg.id === fallbackChildMessageId;
+                 && !liveOwnsChildren && msg.id === fallbackChildMessageId;
               const rowChildSessions = !isPending && storedSegments && msg.id === lastSegmentedDelegateId
-                && (!loading || !streamingHasDelegate) ? childSessions : undefined;
+                 && !liveOwnsChildren ? childSessions : undefined;
               const pendingState = 'pendingState' in msg ? (msg as PendingChatMessage).pendingState : null;
               return <React.Fragment key={entry.key}>
                 <MessageRow
@@ -273,6 +366,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   actionsDisabled={actionsDisabled}
                   copied={copiedMsgId === msg.id}
                   storedSegments={storedSegments}
+                  approvalsByCallId={isPending ? undefined : historicalApprovalsByMessage?.get(msg.id)}
                   draftResults={isPending ? [] : resultsByMessage.get(msg.id) ?? EMPTY_DRAFT_RESULTS}
                   userBubbleBackground={token.colorFillTertiary}
                   labelColor={token.colorTextTertiary}
@@ -280,8 +374,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   pendingLabel={pendingState ? t(pendingState === 'queued' ? 'workspace.queue.queuedPending' : 'workspace.queue.sending') : undefined}
                   onViewProcess={handleViewProcess}
                   onCopy={handleCopy}
-                  onBranch={isPending ? undefined : onBranchMessage ? handleBranchMessage : undefined}
-                  onRevert={isPending ? undefined : onRevertMessage ? handleRevertMessage : undefined}
+                   onBranch={trusted && onBranchMessage ? handleBranchMessage : undefined}
+                   onRevert={trusted && onRevertMessage ? handleRevertMessage : undefined}
                 />
                 {showHistoricalChildren && childSessions}
               </React.Fragment>;
@@ -319,37 +413,32 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   </div>
                 </div>} />)}
             </div>}
-            {loading && (
-              <div className="workspace-message workspace-message-body" aria-busy="true">
-                <div className="workspace-message-label" style={{ color: token.colorTextTertiary }}>EasyShell</div>
-                {streamingPlan && (streamingPlan.requiresConfirmation ? (
-                  <PlanCard plan={streamingPlan} currentStepIndex={streamingStepIndex} sessionId={currentSessionId} confirmationStatus={planConfirmationStatus} onConfirm={onConfirmPlan} onReject={onRejectPlan} confirmLoading={planConfirmLoading} checkpointSteps={checkpointSteps} onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint} checkpointLoading={checkpointLoading} />
-                ) : <ExecutionPlanView plan={streamingPlan} currentStepIndex={streamingStepIndex} />)}
-                <AgentStatusHeader agent={streamingAgent} stepDescription={maskChatSecrets(streamingStepDescription)} />
-                {parallelProgress.length > 0 && <ParallelTaskPanel groups={parallelProgress} />}
-                {reviewResult && <ReviewResultCard content={maskChatSecrets(reviewResult)} />}
-                {streamingSegments.length > 0
-                  ? <StreamingSegments segments={streamingSegments} results={streamingResults} childSessions={childSessions} />
-                  : <>
-                    <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} />
-                    {streamingContent ? <MarkdownContent content={maskChatSecrets(streamingContent)} /> : (
-                      !streamingPlan && streamingThinkingLog.length === 0 && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: token.colorTextSecondary }}>
-                          <span>{t('ai.chat.thinking')}</span>
-                          <div className="typing-dots" aria-hidden="true"><span /><span /><span /></div>
-                        </div>
-                      )
-                    )}
-                  </>}
-              </div>
-            )}
-            {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} style={{ marginBottom: 16 }} />}
+          </>}
+          <LiveReply active={liveActive} reply={liveReply} waitingForInput={waitingForInput}
+            childSessions={liveOwnsChildren ? childSessions : undefined} currentSessionId={currentSessionId}
+            streamingPlan={streamingPlan} streamingStepIndex={streamingStepIndex}
+            streamingAgent={streamingAgent} streamingStepDescription={streamingStepDescription}
+            streamingToolCalls={streamingToolCalls} streamingResults={streamingResults}
+            approvalsByCallId={liveApprovalsByCallId}
+            planConfirmationStatus={planConfirmationStatus} reviewResult={reviewResult}
+            parallelProgress={parallelProgress} planConfirmLoading={planConfirmLoading}
+            onConfirmPlan={onConfirmPlan} onRejectPlan={onRejectPlan} checkpointSteps={checkpointSteps}
+            onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint}
+            checkpointLoading={checkpointLoading} />
+          {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} style={showWelcome ? undefined : { marginBottom: 16 }} />}
+          {!showWelcome && <>
             {!loading && !orderedMessages.some(message => message.role === 'assistant') && childSessions}
-            <div ref={messagesEndRef} />
-          </div>
-        )}
+          </>}
+        </div>
       </div>
-      {userScrolledUp && <Button aria-label={t('workspace.jumpToLatest')} shape="circle" icon={<ArrowDownOutlined />} onClick={onForceScrollToBottom} style={{ position: 'absolute', bottom: 16, right: 24, zIndex: 10, boxShadow: 'none' }} />}
+      {detached && <Button aria-label={t('workspace.jumpToLatest')} shape="circle" icon={<ArrowDownOutlined />} onClick={jumpToLatest} style={{ position: 'absolute', bottom: 16, right: 24, zIndex: 10, boxShadow: 'none' }} />}
+      </div>
+      {approvalDock.length > 0 && <section className="workspace-approval-dock workspace-shell-approval-dock" aria-label={t('workspace.pendingApprovalsTitle')}>
+        {approvalDock.map(approval => <div key={approval.taskId} data-approval-task-id={approval.taskId}>
+          <ApprovalCard approval={approval} onApprove={onApprove} onReject={onReject}
+            loading={decidingApprovalTaskIds ? decidingApprovalTaskIds.has(approval.taskId) : approvalLoading} />
+        </div>)}
+      </section>}
     </div>
   );
 };

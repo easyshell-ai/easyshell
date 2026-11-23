@@ -19,7 +19,7 @@ interface PlanCardProps {
   onConfirm: () => void;
   onReject: () => void;
   confirmLoading?: boolean;
-  checkpointSteps?: Set<number>;
+  checkpointSteps?: ReadonlySet<number>;
   onApproveCheckpoint?: (stepIndex: number) => void;
   onRejectCheckpoint?: (stepIndex: number) => void;
   checkpointLoading?: number | null;

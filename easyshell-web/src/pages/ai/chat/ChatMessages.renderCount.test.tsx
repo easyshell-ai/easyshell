@@ -1,7 +1,8 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ChatMessages from './ChatMessages';
+import { createLiveReplyStore } from './liveReplyStore';
 import type { AiChatAttachment, ChatTargetRef } from '../../../types';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
@@ -107,13 +108,12 @@ const historyMarkdown = () => Object.fromEntries(
   HISTORY_MARKDOWN.map(content => [content, counters.markdownByContent.get(content) ?? 0]),
 );
 
-function props(): React.ComponentProps<typeof ChatMessages> {
+function props(liveReply = createLiveReplyStore().reader): React.ComponentProps<typeof ChatMessages> {
   return {
-    messages: history(), loading: true, processDataMap: {}, streamingContent: 'token-0 ', streamingPlan: null,
-    streamingStepIndex: 0, streamingThinkingLog: [], streamingAgent: '', streamingStepDescription: '',
-    streamingToolCalls: [], streamingSegments: [], isStreaming: true, pendingApprovals: [], approvalLoading: false,
-    parallelProgress: [], currentSessionId: 's1', messagesEndRef: React.createRef(), userScrolledUp: false,
-    onMessagesScroll: vi.fn(), onForceScrollToBottom: vi.fn(), onCopyMessage: vi.fn(), onRetry: vi.fn(),
+    messages: history(), loading: true, processDataMap: {}, liveReply, streamingPlan: null,
+    streamingStepIndex: 0, streamingAgent: '', streamingStepDescription: '',
+    streamingToolCalls: [], streamingHasDelegate: false, isStreaming: true, pendingApprovals: [], approvalLoading: false,
+    parallelProgress: [], currentSessionId: 's1', onCopyMessage: vi.fn(), onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),
     onConfirmPlan: vi.fn(), onRejectPlan: vi.fn(), checkpointSteps: new Set(),
     onApproveCheckpoint: vi.fn(), onRejectCheckpoint: vi.fn(), onRevertMessage: vi.fn(), onBranchMessage: vi.fn(),
@@ -131,7 +131,10 @@ function props(): React.ComponentProps<typeof ChatMessages> {
  * After WEB-03 each historical row renders once and stays at 1 for the whole 2000-token stream.
  */
 it('keeps 8 historical rows at 1 render each through a 2000-token stream (before: 2000, after: 1)', () => {
-  const input = props();
+  const reply = createLiveReplyStore();
+  const input = props(reply.reader);
+  let content = 'token-0 ';
+  reply.publish(content, []);
   const view = render(<ChatMessages {...input} />);
 
   const markdownBefore = historyMarkdown();
@@ -146,10 +149,9 @@ it('keeps 8 historical rows at 1 render each through a 2000-token stream (before
   expect(screen.getAllByTestId('target-refs')).toHaveLength(4);
   expect(screen.getByText('pick a target')).toBeTruthy();
 
-  let content = input.streamingContent;
   for (let token = 1; token < 2000; token += 1) {
     content += `token-${token} `;
-    view.rerender(<ChatMessages {...input} streamingContent={content} />);
+    act(() => reply.publish(content, []));
   }
 
   // Historical rows must not re-render once per token; all counters stay at their first-render values.
@@ -161,6 +163,30 @@ it('keeps 8 historical rows at 1 render each through a 2000-token stream (before
   // The streaming tail still receives the newest content and renders it as Markdown.
   expect(view.container.textContent).toContain('token-1999');
   expect(counters.markdownByContent.get(content)).toBe(1);
+});
+
+it('does not recheck live approval provenance on text-only updates', () => {
+  const reply = createLiveReplyStore();
+  const input = props(reply.reader);
+  const approval = { taskId: 'live', description: 'Awaiting confirmation', status: 'pending' as const };
+  const liveApprovals = [approval];
+  const matchApproval = vi.spyOn(liveApprovals, 'some');
+  const active = { ...input, liveApprovals, pendingApprovals: [approval], streamingRunId: 'run', onDecideQuestion: vi.fn() };
+  const view = render(<ChatMessages {...active} />);
+  expect(matchApproval).toHaveBeenCalledOnce();
+  expect(screen.queryByText('ai.chat.thinking')).toBeNull();
+
+  for (const text of ['Hi', 'Hi there']) {
+    act(() => reply.publish(text, []));
+  }
+  expect(matchApproval).toHaveBeenCalledOnce();
+  expect(screen.getByText('Hi there')).toBeTruthy();
+
+  act(() => reply.publish('', []));
+  view.rerender(<ChatMessages {...active}
+    pendingApprovals={[{ ...approval, taskId: 'snapshot-only' }]} />);
+  expect(matchApproval).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('ai.chat.thinking')).toBeTruthy();
 });
 
 it('keeps rows stable when only callback identity changes and re-renders only the copied row', async () => {

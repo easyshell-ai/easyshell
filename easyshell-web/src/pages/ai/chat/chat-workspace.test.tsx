@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import ChatMessages from './ChatMessages';
+import { createLiveReplyStore } from './liveReplyStore';
 import ChatInput from './ChatInput';
 import ChatSidebar from './ChatSidebar';
 import { searchChatSessions } from '../../../api/sessionSearch';
@@ -46,11 +47,10 @@ async function chooseMessageAction(index: number, name: string) {
 
 function messageProps(): React.ComponentProps<typeof ChatMessages> {
   return {
-    messages: [], loading: false, processDataMap: {}, streamingContent: '', streamingPlan: null,
-    streamingStepIndex: 0, streamingThinkingLog: [], streamingAgent: '', streamingStepDescription: '',
-    streamingToolCalls: [], streamingSegments: [], isStreaming: false, pendingApprovals: [], approvalLoading: false,
-    parallelProgress: [], currentSessionId: 'session', messagesEndRef: React.createRef(), userScrolledUp: false,
-    onMessagesScroll: vi.fn(), onForceScrollToBottom: vi.fn(), onCopyMessage: vi.fn(), onRetry: vi.fn(),
+    messages: [], loading: false, processDataMap: {}, liveReply: createLiveReplyStore().reader, streamingPlan: null,
+    streamingStepIndex: 0, streamingAgent: '', streamingStepDescription: '',
+    streamingToolCalls: [], streamingHasDelegate: false, isStreaming: false, pendingApprovals: [], approvalLoading: false,
+    parallelProgress: [], currentSessionId: 'session', onCopyMessage: vi.fn(), onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),
     onConfirmPlan: vi.fn(), onRejectPlan: vi.fn(), checkpointSteps: new Set(),
     onApproveCheckpoint: vi.fn(), onRejectCheckpoint: vi.fn(),
@@ -101,10 +101,18 @@ it('masks user and assistant Markdown, copies displayed text, and exposes no reg
 
 it('masks streaming Markdown and retains the jump-to-latest control', () => {
   const props = messageProps();
-  render(<ChatMessages {...props} loading streamingContent="password=stream-secret" userScrolledUp />);
+  const reply = createLiveReplyStore();
+  reply.publish('password=stream-secret', []);
+  const { container } = render(<ChatMessages {...props} loading liveReply={reply.reader} />);
   expect(screen.getByText('password=***')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '回到最新消息' }));
-  expect(props.onForceScrollToBottom).toHaveBeenCalledOnce();
+  const viewport = container.querySelector<HTMLDivElement>('.ai-chat-messages')!;
+  viewport.scrollTop = 100;
+  fireEvent.wheel(viewport, { deltaY: -20 });
+  const jump = screen.getByRole('button', { name: '回到最新消息' });
+  jump.focus();
+  fireEvent.click(jump);
+  expect(document.activeElement).toBe(viewport);
+  expect(screen.queryByRole('button', { name: '回到最新消息' })).toBeNull();
 });
 
 it('preserves the historical process action without retrying', async () => {

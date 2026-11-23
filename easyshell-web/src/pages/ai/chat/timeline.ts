@@ -107,6 +107,13 @@ export function approvalRequestFromHistory(item: ApprovalHistoryItem): ApprovalR
     taskId: item.taskId,
     description: item.name || item.taskId,
     status,
+    taskState: item.state || null,
+    riskLevel: item.riskLevel ?? null,
+    runId: item.runId ?? null,
+    toolCallId: item.toolCallId ?? null,
+    assistantMessageId: item.assistantMessageId ?? null,
+    dispatchedTaskId: item.dispatchedTaskId ?? null,
+    confirmationStatus: item.confirmationStatus ?? null,
     createdAt: item.createdAt ?? null,
   };
 }
@@ -130,9 +137,20 @@ export function mergeTimelineApprovals(
     byTask.set(approval.taskId, {
       ...existing,
       ...approval,
-      description: approval.description || existing?.description || approval.taskId,
+      description: approval.awaitingDetails && existing?.description
+        ? existing.description
+        : approval.description || existing?.description || approval.taskId,
       status,
       canConfirm: status === 'pending' ? approval.canConfirm ?? existing?.canConfirm : false,
+      taskState: existing?.taskState ?? approval.taskState ?? null,
+      riskLevel: approval.riskLevel ?? existing?.riskLevel ?? null,
+      sessionId: approval.sessionId ?? existing?.sessionId ?? null,
+      runId: approval.runId ?? existing?.runId ?? null,
+      toolCallId: approval.toolCallId ?? existing?.toolCallId ?? null,
+      assistantMessageId: approval.assistantMessageId ?? existing?.assistantMessageId ?? null,
+      dispatchedTaskId: approval.dispatchedTaskId ?? existing?.dispatchedTaskId ?? null,
+      confirmationStatus: approval.confirmationStatus ?? existing?.confirmationStatus ?? null,
+      awaitingDetails: status === 'pending' ? approval.awaitingDetails : false,
       createdAt: approval.createdAt ?? existing?.createdAt ?? null,
     });
   }

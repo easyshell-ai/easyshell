@@ -11,7 +11,7 @@ import { ToolCallView } from './components';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import type { AiToolCall } from '../../../types';
 import type { ChatContextMessage } from '../../../api/chatContext';
-import type { StreamSegment } from './types';
+import type { ApprovalRequest, StreamSegment } from './types';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 
 function formatMessageTime(value?: string | null): string {
@@ -27,12 +27,14 @@ function formatMessageTime(value?: string | null): string {
 export const StreamingToolGroup: React.FC<{
   calls: AiToolCall[];
   results: Map<string, unknown>;
-}> = ({ calls, results }) => {
+  approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
+}> = ({ calls, results, approvalsByCallId }) => {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   if (calls.length === 0) return null;
   const seen = new Set<string>();
-  const pending = calls.some(call => call.toolResult === undefined);
+  const pending = calls.some(call => call.toolResult === undefined
+    && (!call.toolCallId || approvalsByCallId?.get(call.toolCallId)?.status !== 'pending'));
   return <div className="workspace-tool-group">
     <button type="button" className="workspace-disclosure" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
@@ -50,7 +52,8 @@ export const StreamingToolGroup: React.FC<{
         return <ToolCallView key={`${call.toolCallId || index}`} active={call.toolResult === undefined}
           toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
           toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
-          trustedWorkflowDraftResult={result} />;
+          trustedWorkflowDraftResult={result}
+          approval={call.toolCallId ? approvalsByCallId?.get(call.toolCallId) : undefined} />;
       })}
     </div>}
   </div>;
@@ -63,7 +66,7 @@ type SegmentGroup =
   | { kind: 'tools'; calls: AiToolCall[] }
   | { kind: 'delegate' };
 
-function groupStreamSegments(segments: StreamSegment[]): SegmentGroup[] {
+function groupStreamSegments(segments: readonly StreamSegment[]): SegmentGroup[] {
   const groups: SegmentGroup[] = [];
   for (const segment of segments) {
     if (segment.kind === 'text') {
@@ -83,21 +86,24 @@ function groupStreamSegments(segments: StreamSegment[]): SegmentGroup[] {
 
 /** Renders ordered text/tool groups. Shared by historical rows and the live streaming tail. */
 export const StreamingSegments: React.FC<{
-  segments: StreamSegment[];
+  segments: readonly StreamSegment[];
   results: Map<string, unknown>;
   childSessions?: React.ReactNode;
-}> = ({ segments, results, childSessions }) => {
+  live?: boolean;
+  approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
+}> = ({ segments, results, childSessions, live, approvalsByCallId }) => {
   const groups = groupStreamSegments(segments);
   const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
   return <>
     {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
-      {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} />
+      {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} deferHighlight={live && index === groups.length - 1} />
         : group.kind === 'tools' ? (group.calls.length === 1
           ? <ToolCallView active={group.calls[0].toolResult === undefined}
               toolName={group.calls[0].toolName} toolArgs={maskChatSecrets(group.calls[0].toolArgs)}
               toolResult={group.calls[0].toolResult === undefined ? undefined : maskChatSecrets(group.calls[0].toolResult)}
-              trustedWorkflowDraftResult={group.calls[0].toolCallId ? results.get(group.calls[0].toolCallId) : undefined} />
-          : <StreamingToolGroup calls={group.calls} results={results} />)
+              trustedWorkflowDraftResult={group.calls[0].toolCallId ? results.get(group.calls[0].toolCallId) : undefined}
+              approval={group.calls[0].toolCallId ? approvalsByCallId?.get(group.calls[0].toolCallId) : undefined} />
+          : <StreamingToolGroup calls={group.calls} results={results} approvalsByCallId={approvalsByCallId} />)
         : null}
       {index === lastDelegate && childSessions}
     </React.Fragment>)}
@@ -111,6 +117,7 @@ export interface MessageRowProps {
   actionsDisabled: boolean;
   copied: boolean;
   storedSegments?: StreamSegment[];
+  approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
   draftResults: WorkflowDraftResultEnvelope[];
   userBubbleBackground: string;
   labelColor: string;
@@ -124,7 +131,7 @@ export interface MessageRowProps {
 }
 
 const MessageRow: React.FC<MessageRowProps> = ({
-  message, currentSessionId, canBranch, actionsDisabled, copied, storedSegments, draftResults,
+  message, currentSessionId, canBranch, actionsDisabled, copied, storedSegments, approvalsByCallId, draftResults,
   userBubbleBackground, labelColor, childSessions, onViewProcess, onCopy, onBranch, onRevert,
   pendingLabel,
 }) => {
@@ -183,7 +190,7 @@ const MessageRow: React.FC<MessageRowProps> = ({
         <div className="workspace-message-label" style={{ color: labelColor }}>EasyShell</div>
         <div className="workspace-message-body">
           {storedSegments
-            ? <StreamingSegments segments={storedSegments} results={storedResults} childSessions={childSessions} />
+            ? <StreamingSegments segments={storedSegments} results={storedResults} childSessions={childSessions} approvalsByCallId={approvalsByCallId} />
             : <MarkdownContent content={maskChatSecrets(message.content)} />}
         </div>
         {!storedSegments && draftResults.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}

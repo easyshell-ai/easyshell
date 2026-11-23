@@ -105,22 +105,56 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
   );
 };
 
-export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolResult?: string; active?: boolean; trustedWorkflowDraftResult?: unknown }> = ({ toolName, toolArgs, toolResult, active = false, trustedWorkflowDraftResult }) => {
+export const ToolCallView: React.FC<{
+  toolName: string;
+  toolArgs: string;
+  toolResult?: string;
+  active?: boolean;
+  trustedWorkflowDraftResult?: unknown;
+  approval?: ApprovalRequest;
+}> = ({ toolName, toolArgs, toolResult, active = false, trustedWorkflowDraftResult, approval }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
   const isComplete = toolResult !== undefined;
-  const status = isComplete ? t('components.toolCall.received') : active ? t('workspace.toolRunning') : t('components.toolCall.noResult');
+  const approvalLabel = approval
+    ? approval.status === 'approved' ? t('components.approval.approved')
+      : approval.status === 'rejected' ? t('components.approval.rejected')
+        : approval.status === 'expired' ? t('components.approval.expired')
+          : t('components.approval.needConfirm')
+    : null;
+  const approvalTone = approval
+    ? approval.status === 'approved' ? 'green'
+      : approval.status === 'rejected' ? 'red'
+        : 'orange'
+    : undefined;
+  const waitingForDecision = approval?.status === 'pending';
+  const status = isComplete ? t('components.toolCall.received')
+    : waitingForDecision ? approvalLabel
+      : active ? t('workspace.toolRunning') : t('components.toolCall.noResult');
   return <>
     {trustedWorkflowDraftResult !== undefined && <WorkflowDraftResultCard trustedWorkflowDraftResult={trustedWorkflowDraftResult} />}
-    <div className="tool-call">
+    <div className="tool-call" data-approval-inline-task-id={approval?.taskId}>
       <button type="button" className="workspace-disclosure tool-call-header" aria-expanded={open} onClick={() => setOpen(value => !value)}>
         <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
         <ThunderboltOutlined style={{ color: token.colorTextTertiary }} />
         <code>{toolName}</code>
-        <span className="tool-call-status">{active && !isComplete ? <SyncOutlined spin style={{ color: token.colorPrimary }} /> : status}</span>
+        {approvalLabel && (
+          <Tag color={approvalTone} style={{ margin: 0, fontSize: 11 }}>
+            {approvalLabel}
+          </Tag>
+        )}
+        {approval?.taskState && approval.status !== 'pending' && (
+          <Tag style={{ margin: 0, fontSize: 11 }}>{approval.taskState}</Tag>
+        )}
+        {!waitingForDecision && (
+          <span className="tool-call-status">{active && !isComplete ? <SyncOutlined spin style={{ color: token.colorPrimary }} /> : status}</span>
+        )}
       </button>
       {open && <div className="tool-call-body">
+        {approval?.dispatchedTaskId && <div style={{ marginBottom: 8, fontSize: 12, color: token.colorTextSecondary }}>
+          {t('components.approval.taskId')} <code>{approval.dispatchedTaskId}</code>
+        </div>}
         {toolArgs && <div style={{ marginBottom: toolResult ? 8 : 0 }}>
           <div className="tool-call-label">{t('components.toolCall.params')}</div>
           <pre>{maskChatSecrets(toolArgs)}</pre>
@@ -372,8 +406,28 @@ export const ApprovalCard: React.FC<{
       <div style={{ fontSize: 13, color: token.colorTextSecondary, marginBottom: 12 }}>
         {maskChatSecrets(approval.description || '')}
       </div>
-      <div style={{ fontSize: 12, color: token.colorTextTertiary, marginBottom: 12 }}>
-        {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
+      <div style={{ fontSize: 12, color: token.colorTextTertiary, marginBottom: 12, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+        <span>
+          {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
+        </span>
+        {approval.confirmationStatus && approval.confirmationStatus.toLowerCase() !== approval.status && (
+          <Tag style={{ margin: 0 }}>{approval.confirmationStatus}</Tag>
+        )}
+        {approval.dispatchedTaskId && (
+          <Tag color="blue" style={{ margin: 0 }} data-dispatched-task-id={approval.dispatchedTaskId}>
+            {approval.dispatchedTaskId}
+          </Tag>
+        )}
+        {approval.taskState && approval.taskState.toLowerCase() !== approval.status && (
+          <Tag
+            color={approval.taskState === 'SUCCESS' || approval.taskState === 'COMPLETED' ? 'green'
+              : approval.taskState === 'FAILED' ? 'red' : 'default'}
+            style={{ margin: 0 }}
+            data-approval-task-state={approval.taskState}
+          >
+            {approval.taskState}
+          </Tag>
+        )}
       </div>
       {approval.expiresAt && <div style={{ marginBottom: 12, fontSize: 13 }}>
         <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</div>

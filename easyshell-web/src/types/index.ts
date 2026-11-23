@@ -553,6 +553,7 @@ export interface AiChatSegment {
   toolName?: string;
   toolArgs?: string;
   toolResult?: string;
+  approvalTaskId?: string | null;
 }
 
 export interface AiChatMessage {

@@ -20,7 +20,9 @@ import SessionProcessInline from './SessionProcessInline';
 import SessionTodoStrip from './SessionTodoStrip';
 import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
-import { getChatTrace } from '../../../api/ai';
+import { getChatRun, getChatTrace } from '../../../api/ai';
+import { contextContainsTerminalAssistant, exactRunAssistantId } from './terminalReply';
+import type { TerminalChatReply } from './types';
 import {
   deleteChatQueue, editChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue,
 } from '../../../api/ai';
@@ -32,13 +34,17 @@ import { useFindingPrefill } from './findingPrefill';
 import { confirmCancelWaitingQuestion } from './waitingQuestionConfirm';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
-import type { ProcessData } from './types';
+import type { ApprovalRequest, ProcessData } from './types';
 import { getWorkspaceStatus } from '../../../api/workspaceStatus';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 
-type ContextAction = { sessionId: string; epoch: number; revision: number; kind: 'revert' | 'restore' | 'commit' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
+type ContextAction = { sessionId: string; epoch: number; chatView: number; revision: number; kind: 'revert' | 'restore' | 'commit' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+const EMPTY_APPROVALS: ApprovalRequest[] = [];
+const EMPTY_DECIDING_TASKS: ReadonlySet<string> = new Set();
+const TERMINAL_READ_DELAYS = [250, 750, 1_500, 2_500];
+const TERMINAL_READ_BUDGET = 8_000;
 
 const AiChat: React.FC = () => {
   const { t } = useTranslation();
@@ -158,38 +164,117 @@ const AiChat: React.FC = () => {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [renderEpoch]);
-  const [contextState, setContextState] = useState<{ epoch: number; view: ChatContextView } | null>(null);
+  const [contextState, setContextState] = useState<{ epoch: number; chatView: number; terminal?: TerminalChatReply; view: ChatContextView } | null>(null);
   const [contextError, setContextError] = useState<{ epoch: number; sessionId: string; code: 'conflict' | 'unavailable' | 'failed' } | null>(null);
   const [contextAction, setContextAction] = useState<ContextAction | null>(null);
   const [contextBusy, setContextBusy] = useState(false);
   const contextMutation = useRef(false);
   const contextReadVersion = useRef(0);
+  const contextReadController = useRef<AbortController | null>(null);
+  const reconciledContext = useRef<{ epoch: number; chatView: number; view: ChatContextView } | null>(null);
   const visibleSession = useRef(chat.currentSessionId);
+  const visibleChatView = useRef(chat.chatView);
   useLayoutEffect(() => { visibleSession.current = chat.currentSessionId; }, [chat.currentSessionId]);
-  const activeContext = contextState?.epoch === renderEpoch && contextState.view.sessionId === chat.currentSessionId
+  useLayoutEffect(() => { visibleChatView.current = chat.chatView; }, [chat.chatView]);
+  const knownContext = contextState?.epoch === renderEpoch && contextState.view.sessionId === chat.currentSessionId
     ? contextState.view : null;
+  const activeContext = contextState?.chatView === chat.chatView && contextState?.terminal === chat.terminalReply ? knownContext : null;
+  const provisionalReply = chat.terminalReply?.message;
+  const trustedContextMessages = useMemo(() => new Set(activeContext?.activeMessages), [activeContext]);
+  const transcriptMessages = useMemo(() => !chat.loading && !chat.isStreaming && activeContext
+    ? provisionalReply ? [...activeContext.activeMessages, provisionalReply] : activeContext.activeMessages
+    : chat.messages, [activeContext, chat.loading, chat.isStreaming, chat.messages, provisionalReply]);
   const activeContextError = contextError?.epoch === renderEpoch && contextError.sessionId === chat.currentSessionId
     ? contextError.code : null;
-  const activeContextAction = contextAction?.epoch === renderEpoch && contextAction.sessionId === chat.currentSessionId ? contextAction : null;
+  const activeContextAction = contextAction?.epoch === renderEpoch && contextAction.sessionId === chat.currentSessionId
+    && contextAction.chatView === chat.chatView ? contextAction : null;
+  const { terminalReply, acceptTerminalContext } = chat;
+  // A terminal reply owns one retry budget; incidental history updates must not restart it.
+  const contextReadKey = terminalReply ?? chat.messages;
+  const terminalContextBusy = !!terminalReply && contextBusy;
 
   useEffect(() => {
     const sessionId = chat.currentSessionId;
-    if (!sessionId || chat.loading || chat.isStreaming || contextMutation.current) return;
+    if (!sessionId || (routeSessionId && routeSessionId !== sessionId) || chat.loading || chat.isStreaming
+      || terminalContextBusy || contextMutation.current) return;
+    const reconciled = reconciledContext.current;
+    reconciledContext.current = null;
+    if (reconciled?.view.sessionId === sessionId && reconciled.epoch === renderEpoch && reconciled.chatView === chat.chatView
+      && reconciled.view.activeMessages === contextReadKey) return;
+
     const controller = new AbortController();
+    contextReadController.current = controller;
+    const unsubscribeEpoch = subscribeSessionEpoch(() => controller.abort());
     const version = ++contextReadVersion.current;
-    void Promise.resolve().then(() => getChatContext(sessionId, controller.signal)).then(response => {
-      if (controller.signal.aborted || version !== contextReadVersion.current || renderEpoch !== getSessionEpoch()) return;
-      if (response.code !== 200 || response.data?.sessionId !== sessionId) {
-        setContextError({ epoch: renderEpoch, sessionId, code: 'unavailable' });
-        return;
-      }
-      setContextState({ epoch: renderEpoch, view: response.data });
+    const current = () => !controller.signal.aborted && version === contextReadVersion.current && renderEpoch === getSessionEpoch()
+      && visibleSession.current === sessionId && visibleChatView.current === chat.chatView;
+    const terminal = terminalReply?.sessionId === sessionId ? terminalReply : undefined;
+    let assistantId = terminal?.assistantMessageId;
+    const needsReconciliation = !!terminal?.message && (assistantId != null || !!terminal.runId);
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = needsReconciliation ? setTimeout(() => controller.abort(), TERMINAL_READ_BUDGET) : undefined;
+    let attempt = 0;
+    const clearTimers = () => { clearTimeout(retryTimer); clearTimeout(deadline); };
+    controller.signal.addEventListener('abort', clearTimers, { once: true });
+    const read = async () => {
+      const response = await getChatContext(sessionId, controller.signal);
+      if (response.code !== 200 || response.data?.sessionId !== sessionId) throw new Error('Context unavailable');
+      return response.data;
+    };
+    const publish = (view: ChatContextView, terminal?: TerminalChatReply) => {
+      setContextState({ epoch: renderEpoch, chatView: chat.chatView, terminal, view });
       setContextError(null);
+    };
+    const settle = (view: ChatContextView) => {
+      clearTimers();
+      if (!terminal || !acceptTerminalContext(terminal, view.activeMessages)) return;
+      reconciledContext.current = { epoch: renderEpoch, chatView: chat.chatView, view };
+      publish(view);
+    };
+    function schedule() {
+      if (!current() || attempt >= TERMINAL_READ_DELAYS.length) { clearTimers(); return; }
+      retryTimer = setTimeout(() => void recheck(), TERMINAL_READ_DELAYS[attempt++]);
+    }
+    async function recheck() {
+      if (!terminal || !current()) return;
+      try {
+        if (assistantId == null && terminal.runId) {
+          const run = await getChatRun(terminal.runId, controller.signal);
+          if (!current()) return;
+          assistantId = exactRunAssistantId(terminal, run.code === 200 ? run.data : undefined);
+        }
+        if (assistantId != null) {
+          const view = await read();
+          if (!current()) return;
+          if (contextContainsTerminalAssistant(view, assistantId)) {
+            settle(view);
+            return;
+          }
+        }
+      } catch { /* A failed read is not proof that the reply was excluded. */ }
+      // Schedule after the last request settled: never overlap attempts.
+      schedule();
+    }
+    void Promise.resolve().then(async () => {
+      if (!current()) return;
+      const view = await read();
+      if (!current()) return;
+      if (terminal && (!terminal.message || contextContainsTerminalAssistant(view, assistantId))) settle(view);
+      else {
+        publish(view, terminal);
+        if (needsReconciliation) schedule();
+      }
     }).catch(() => {
-      if (!controller.signal.aborted && renderEpoch === getSessionEpoch()) setContextError({ epoch: renderEpoch, sessionId, code: 'unavailable' });
+      if (current()) setContextError({ epoch: renderEpoch, sessionId, code: 'unavailable' });
+      if (needsReconciliation) schedule();
     });
-    return () => controller.abort();
-  }, [chat.currentSessionId, chat.messages, chat.loading, chat.isStreaming, renderEpoch]);
+    return () => {
+      controller.abort();
+      unsubscribeEpoch();
+      if (contextReadController.current === controller) contextReadController.current = null;
+    };
+  }, [chat.currentSessionId, chat.chatView, routeSessionId, contextReadKey, chat.loading, chat.isStreaming,
+    terminalReply, terminalContextBusy, acceptTerminalContext, renderEpoch]);
   const resourceScopeLocked = admission.status !== 'legacy';
   const resourceBlocked = !admission.conversationAvailable;
   const resource = admission.detail?.resourceAgent;
@@ -428,44 +513,75 @@ const AiChat: React.FC = () => {
   const handleApproveTask = (taskId: string) => {
     if (!canUseLegacyActions()) return;
     if (chat.pendingApprovals.some(approval => approval.taskId === taskId)) {
-      void chat.handleApprove(taskId);
-      void chatSnapshot.refresh();
+      void Promise.resolve(chat.handleApprove(taskId)).finally(() => { void chatSnapshot.refresh(); });
       return;
     }
-    void chatSnapshot.approve(taskId).then(approved => {
-      if (approved) chat.handleContinueAfterApproval();
+    void chatSnapshot.approve(taskId).then(result => {
+      if (result.duplicate) return;
+      if (result.ok) message.success(t('chat.executionConfirmed'));
+      else message.error(result.message || t('common.error'));
     }).catch(() => message.error(t('common.error')));
   };
   const handleRejectTask = (taskId: string) => {
     if (!canUseLegacyActions()) return;
     if (chat.pendingApprovals.some(approval => approval.taskId === taskId)) {
-      void chat.handleReject(taskId);
-      void chatSnapshot.refresh();
+      void Promise.resolve(chat.handleReject(taskId)).finally(() => { void chatSnapshot.refresh(); });
       return;
     }
-    void chatSnapshot.reject(taskId);
+    void chatSnapshot.reject(taskId).then(result => {
+      if (result.duplicate) return;
+      if (result.ok) message.success(t('chat.executionCancelled'));
+      else message.error(result.message || t('common.error'));
+    }).catch(() => message.error(t('common.error')));
   };
-  const snapshotApprovals = new Map(chatSnapshot.approvals.map(approval => [approval.id, approval]));
-  const mergedApprovals = [
-    ...chat.pendingApprovals.map(pending => {
-      const snapshot = snapshotApprovals.get(pending.taskId);
-      return snapshot ? {
+  const liveApprovals = chat.pendingApprovals;
+  const snapshotApprovals = chatSnapshot.approvals;
+  const mergedApprovals = useMemo(() => {
+    if (snapshotApprovals.length === 0) return liveApprovals.length ? liveApprovals : EMPTY_APPROVALS;
+
+    const snapshotByTaskId = new Map(snapshotApprovals.map(approval => [approval.id, approval]));
+    const liveTaskIds = new Set<string>();
+    // Keep live status and anchor; snapshot augments confirmation facts and fills placeholder descriptions.
+    const merged: ApprovalRequest[] = liveApprovals.map(pending => {
+      liveTaskIds.add(pending.taskId);
+      const snapshot = snapshotByTaskId.get(pending.taskId);
+      if (!snapshot) return pending;
+      const status = pending.status !== 'pending'
+        ? pending.status
+        : snapshot.approvalStatus === 'expired' || snapshot.confirmationStatus === 'expired' ? 'expired' : 'pending';
+      return {
         ...pending,
+        description: pending.awaitingDetails && snapshot.name ? snapshot.name : pending.description,
+        status,
+        riskLevel: snapshot.riskLevel ?? pending.riskLevel,
         confirmationStatus: snapshot.confirmationStatus,
         expiresAt: snapshot.expiresAt,
-        canConfirm: snapshot.canConfirm,
+        canConfirm: status === 'pending' ? snapshot.canConfirm : false,
         dispatchedTaskId: snapshot.dispatchedTaskId,
+        awaitingDetails: false,
         createdAt: snapshot.createdAt ?? pending.createdAt,
-      } : pending;
-    }),
-    ...chatSnapshot.approvals
-      .filter(approval => !chat.pendingApprovals.some(pending => pending.taskId === approval.id))
-      .map(approval => ({ taskId: approval.id, description: approval.name,
-        status: approval.approvalStatus === 'expired' || approval.confirmationStatus === 'expired' ? 'expired' as const : 'pending' as const,
+      };
+    });
+    for (const approval of snapshotApprovals) {
+      if (liveTaskIds.has(approval.id)) continue;
+      merged.push({ taskId: approval.id, description: approval.name,
+        status: approval.approvalStatus === 'expired' || approval.confirmationStatus === 'expired' ? 'expired' : 'pending',
+        riskLevel: approval.riskLevel,
+        sessionId: approval.sessionId,
         createdAt: approval.createdAt,
         confirmationStatus: approval.confirmationStatus, expiresAt: approval.expiresAt,
-        canConfirm: approval.canConfirm, dispatchedTaskId: approval.dispatchedTaskId })),
-  ];
+        canConfirm: approval.canConfirm, dispatchedTaskId: approval.dispatchedTaskId });
+    }
+    return merged;
+  }, [liveApprovals, snapshotApprovals]);
+  const liveDecidingTasks = chat.decidingApprovalTaskIds;
+  const snapshotDecidingTasks = chatSnapshot.decidingTaskIds;
+  const decidingApprovalTaskIds = useMemo(() => {
+    if (!liveDecidingTasks?.size && !snapshotDecidingTasks?.size) return snapshotDecidingTasks ?? EMPTY_DECIDING_TASKS;
+    if (!liveDecidingTasks?.size) return snapshotDecidingTasks!;
+    if (!snapshotDecidingTasks?.size) return liveDecidingTasks;
+    return new Set([...liveDecidingTasks, ...snapshotDecidingTasks]);
+  }, [liveDecidingTasks, snapshotDecidingTasks]);
   const handleSelectCluster = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
     const search = new URLSearchParams(location.search);
@@ -515,7 +631,7 @@ const AiChat: React.FC = () => {
   const childReadOnly = !!currentSession?.parentSessionId;
   const canSend = () => !contextMutation.current && !childReadOnly && renderEpoch === getSessionEpoch() && !synced.current.resetting && !targetBlocked
     && !resourceBlocked && (!routeSessionId || chat.currentSessionId === routeSessionId);
-  const canUseLegacyActions = () => !contextMutation.current && !activeContext?.canRestore && !activeContext?.branchSourceSessionId
+  const canUseLegacyActions = () => !contextMutation.current && !knownContext?.canRestore && !knownContext?.branchSourceSessionId
     && !resourceScopeLocked && renderEpoch === getSessionEpoch()
     && !synced.current.resetting && (!routeSessionId || chat.currentSessionId === routeSessionId);
   const handleTargetChange = (ids: string[]) => {
@@ -719,13 +835,19 @@ const AiChat: React.FC = () => {
     previousQueueIds.current = { sessionId, ids };
     if (!consumed || !sessionId || chat.isStreaming || chat.loading) return;
     // A row the server consumed becomes visible through authoritative history.
-    void chat.reloadCurrentSessionHistory();
+    void chat.reloadCurrentSessionHistory(true);
   }, [currentQueuedMessages, queueSessionId, chat.isStreaming, chat.loading]);
 
-  const canChangeContext = () => canSend() && !!chat.currentSessionId && !chat.loading && !chat.isStreaming && !sessionExecutionActive && !!activeContext;
   const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming
     || sessionExecutionActive || targetBlocked || resourceBlocked || !activeContext || activeContextError === 'unavailable'
     || (!!routeSessionId && routeSessionId !== chat.currentSessionId);
+  const isContextActionAvailable = (kind: ContextAction['kind'], messageId?: number, boundary?: ChatBranchBoundary) => {
+    if (contextActionsDisabled || !activeContext) return false;
+    if (kind === 'commit' || kind === 'restore') return !provisionalReply && activeContext.canRestore;
+    const target = activeContext.activeMessages.find(message => message.id === messageId);
+    if (!target || messageId === provisionalReply?.id) return false;
+    return kind === 'revert' || boundary === 'BEFORE' ? target.role === 'user' : boundary === 'THROUGH' && target.role === 'assistant';
+  };
   const revertedComposerText = (messageId?: number) => {
     if (messageId == null) return null;
     // The active context view is the rendered source once it is loaded; chat.messages is
@@ -742,12 +864,14 @@ const AiChat: React.FC = () => {
     return null;
   };
   const runContextAction = async (action: ContextAction) => {
-    if (!canChangeContext() || contextMutation.current) return;
+    if (!canSend() || !isContextActionAvailable(action.kind, action.messageId, action.boundary) || contextMutation.current
+      || chat.chatView !== action.chatView || activeContext?.sessionId !== action.sessionId || activeContext.revision !== action.revision) return;
     const revertText = action.kind === 'revert' ? revertedComposerText(action.messageId) : null;
     contextMutation.current = true;
     contextReadVersion.current++;
+    contextReadController.current?.abort();
     setContextBusy(true);
-    const stillCurrent = () => action.epoch === getSessionEpoch() && visibleSession.current === action.sessionId;
+    const stillCurrent = () => action.epoch === getSessionEpoch() && visibleSession.current === action.sessionId && visibleChatView.current === action.chatView;
     try {
       const response = action.kind === 'fork'
         ? await forkChatContext(action.sessionId, action.messageId!, action.boundary!, action.revision, action.key!)
@@ -761,8 +885,15 @@ const AiChat: React.FC = () => {
         setContextError({ epoch: action.epoch, sessionId: action.sessionId, code: response.code === 409 ? 'conflict' : 'failed' });
         if (response.code === 409) {
           setContextAction(null);
-          const latest = await getChatContext(action.sessionId);
-          if (stillCurrent() && latest.code === 200 && latest.data?.sessionId === action.sessionId) setContextState({ epoch: action.epoch, view: latest.data });
+          if (terminalReply) {
+            setContextState(null);
+            void chat.reloadCurrentSessionHistory(true);
+          } else {
+            const latest = await getChatContext(action.sessionId);
+            if (stillCurrent() && latest.code === 200 && latest.data?.sessionId === action.sessionId) {
+              setContextState({ epoch: action.epoch, chatView: chat.chatView, view: latest.data });
+            }
+          }
         }
         return;
       }
@@ -774,7 +905,8 @@ const AiChat: React.FC = () => {
       } else {
         const view = response.data as ChatContextView;
         if (view.sessionId !== action.sessionId) throw new Error('Unexpected context session');
-        setContextState({ epoch: action.epoch, view });
+        if (terminalReply) acceptTerminalContext(terminalReply, view.activeMessages);
+        setContextState({ epoch: action.epoch, chatView: chat.chatView, view });
         if (action.kind === 'revert' && revertText != null && revertText !== '') {
           chat.setInputValue(revertText);
           requestAnimationFrame(() => chat.inputRef?.current?.focus());
@@ -792,9 +924,9 @@ const AiChat: React.FC = () => {
     }
   };
   const prepareContextAction = (kind: ContextAction['kind'], messageId?: number, boundary?: ChatBranchBoundary) => {
-    if (!canChangeContext() || !activeContext) return;
+    if (!canSend() || !isContextActionAvailable(kind, messageId, boundary) || !activeContext) return;
     setContextError(null);
-    const action: ContextAction = { sessionId: activeContext.sessionId, epoch: renderEpoch, revision: activeContext.revision,
+    const action: ContextAction = { sessionId: activeContext.sessionId, epoch: renderEpoch, chatView: chat.chatView, revision: activeContext.revision,
       kind, messageId, boundary, key: kind === 'fork' ? newIdempotencyKey() : undefined };
     // Revert is an inline, reversible edit: run it directly instead of interrupting with a dialog.
     if (kind === 'revert') {
@@ -938,26 +1070,30 @@ const AiChat: React.FC = () => {
         )}
         <ChatMessages
           contextActionsDisabled={contextActionsDisabled}
+          trustedContextMessages={trustedContextMessages}
           onRevertMessage={messageId => prepareContextAction('revert', messageId)}
           onBranchMessage={(messageId, boundary) => prepareContextAction('fork', messageId, boundary)}
-          messages={!chat.loading && !chat.isStreaming && activeContext ? activeContext.activeMessages : chat.messages}
+          messages={transcriptMessages}
           childSessions={<ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId}
             running={chat.isStreaming} workspaceStatus={currentWorkspaceStatus?.snapshot}
             onOpenSession={selectSessionFromUi} />}
           childAnchorAt={childAnchorAt}
           loading={chat.loading}
+          liveReplySelected={admission.status !== 'blocked' && (!routeSessionId || routeSessionId === chat.currentSessionId)}
           processDataMap={chat.processDataMap}
-          streamingContent={chat.streamingContent}
+          liveReply={chat.liveReply}
           streamingPlan={chat.streamingPlan}
           streamingStepIndex={chat.streamingStepIndex}
-          streamingThinkingLog={chat.streamingThinkingLog}
+          streamingRunId={chat.streamingRunId}
           streamingAgent={chat.streamingAgent}
           streamingStepDescription={chat.streamingStepDescription}
           streamingToolCalls={chat.streamingToolCalls}
-          streamingSegments={chat.streamingSegments}
+          streamingHasDelegate={chat.streamingHasDelegate}
           isStreaming={chat.isStreaming}
           pendingApprovals={mergedApprovals}
+          liveApprovals={liveApprovals}
           approvalLoading={chat.approvalLoading || chatSnapshot.loading}
+          decidingApprovalTaskIds={decidingApprovalTaskIds}
           pendingPlatformOperations={chat.pendingPlatformOperations}
           onPlatformOperation={(...args) => { if (canUseLegacyActions() && !childReadOnly) void chat.handlePlatformOperation(...args); }}
           planConfirmationStatus={chat.planConfirmationStatus}
@@ -967,15 +1103,12 @@ const AiChat: React.FC = () => {
           currentSessionId={chat.currentSessionId || ''}
           pendingQuestions={chatSnapshot.questions}
           questionHistory={chatSnapshot.history}
-          approvalHistory={chatSnapshot.approvalHistory || []}
+          approvalHistory={chatSnapshot.approvalHistory}
           answeringQuestionId={chatSnapshot.answering}
           onDecideQuestion={chatSnapshot.decide}
           runEnded={chatSnapshot.runEnded}
           pendingMessages={chat.pendingMessages}
-          messagesEndRef={chat.messagesEndRef}
-          userScrolledUp={chat.userScrolledUp}
-          onMessagesScroll={chat.handleMessagesScroll}
-          onForceScrollToBottom={chat.forceScrollToBottom}
+          chatView={chat.chatView}
           onCopyMessage={chat.handleCopyMessage}
           onRetry={(...args) => { if (canSend()) chat.handleRetry(...args); }}
           onSuggestedPrompt={(...args) => { if (canSend()) chat.handleSuggestedPrompt(...args); }}
@@ -1008,10 +1141,10 @@ const AiChat: React.FC = () => {
             className={`workspace-context-inline${activeContextError ? ' is-error' : ''}`} role="status">
             <span>{t(activeContextError ? `workspace.context.${activeContextError}` : 'workspace.context.reverted')}</span>
             {activeContext?.canRestore && <span className="workspace-context-inline-actions">
-              <Button type="link" size="small" disabled={contextActionsDisabled} onClick={() => prepareContextAction('restore')}>
+              <Button type="link" size="small" disabled={!isContextActionAvailable('restore')} onClick={() => prepareContextAction('restore')}>
                 {t('workspace.context.restore')}
               </Button>
-              <Button type="link" size="small" disabled={contextActionsDisabled} onClick={() => prepareContextAction('commit')}>
+              <Button type="link" size="small" disabled={!isContextActionAvailable('commit')} onClick={() => prepareContextAction('commit')}>
                 {t('workspace.context.commit')}
               </Button>
             </span>}
@@ -1103,6 +1236,7 @@ const AiChat: React.FC = () => {
             sessionId={chat.currentSessionId}
             approvals={chatSnapshot.approvals}
             approvalLoading={chatSnapshot.loading}
+            decidingTaskIds={decidingApprovalTaskIds}
             onApprove={handleApproveTask}
             onReject={handleRejectTask}
           />}
@@ -1154,7 +1288,8 @@ const AiChat: React.FC = () => {
       <Modal open={!!activeContextAction} title={t(`workspace.context.${activeContextAction?.kind || 'revert'}Title`)}
         onCancel={() => { if (!contextBusy) setContextAction(null); }} onOk={confirmContextAction}
         confirmLoading={contextBusy} cancelButtonProps={{ disabled: contextBusy }}
-        okButtonProps={{ disabled: contextActionsDisabled }} okText={t('workspace.context.confirm')} cancelText={t('common.cancel')}
+        okButtonProps={{ disabled: !activeContextAction || !isContextActionAvailable(activeContextAction.kind, activeContextAction.messageId, activeContextAction.boundary)
+          || activeContext?.revision !== activeContextAction.revision }} okText={t('workspace.context.confirm')} cancelText={t('common.cancel')}
         closable={!contextBusy} maskClosable={!contextBusy}>
         <p>{t(`workspace.context.${activeContextAction?.kind || 'revert'}Description`)}</p>
         <p>{t('workspace.context.externalNotice')}</p>

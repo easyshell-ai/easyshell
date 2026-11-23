@@ -8,6 +8,11 @@ export interface ApprovalHistoryItem {
   approvalStatus?: string | null;
   riskLevel?: string | null;
   createdAt?: string | null;
+  runId?: string | null;
+  toolCallId?: string | null;
+  assistantMessageId?: number | null;
+  dispatchedTaskId?: string | null;
+  confirmationStatus?: string | null;
 }
 
 export function getSessionApprovalHistory(sessionId: string): Promise<ApiResponse<ApprovalHistoryItem[]>> {

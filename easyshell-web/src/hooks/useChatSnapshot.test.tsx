@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
-import { useChatSnapshot } from './useChatSnapshot';
+import { CHAT_SNAPSHOT_REFRESH_EVENT, useChatSnapshot } from './useChatSnapshot';
 
 const mocks = vi.hoisted(() => ({
   epoch: 0,
@@ -101,5 +101,135 @@ describe('useChatSnapshot question decisions', () => {
     expect(ok).toBe(true);
     expect(hook.result.current.questions).toEqual([]);
     expect(hook.result.current.history.map(item => [item.id, item.state])).toEqual([['q_1', 'ANSWERED']]);
+  });
+});
+
+describe('useChatSnapshot stability, generation guard, and shell approval decisions', () => {
+  it('preserves state references when consecutive polls return identical data', async () => {
+    const hook = renderHook(() => useChatSnapshot('chat', true));
+    await act(async () => {});
+    const initial = {
+      approvals: hook.result.current.approvals,
+      questions: hook.result.current.questions,
+      history: hook.result.current.history,
+      approvalHistory: hook.result.current.approvalHistory,
+      workStates: hook.result.current.workStates,
+    };
+
+    await act(async () => { await hook.result.current.refresh(); });
+
+    expect(hook.result.current.approvals).toBe(initial.approvals);
+    expect(hook.result.current.questions).toBe(initial.questions);
+    expect(hook.result.current.history).toBe(initial.history);
+    expect(hook.result.current.approvalHistory).toBe(initial.approvalHistory);
+    expect(hook.result.current.workStates).toBe(initial.workStates);
+  });
+
+  it('ignores out-of-order stale poll responses and preserves state on transient errors', async () => {
+    let resolveSlow!: (value: unknown) => void;
+    const slowPoll = new Promise(resolve => { resolveSlow = resolve; });
+    mocks.snapshot
+      .mockResolvedValueOnce({ code: 200, data: {
+        approvals: [{ id: 'task_1', sessionId: 'chat', name: 'first', canConfirm: true }],
+        questions: [pendingQuestion], history: [], workStates: [],
+      } })
+      .mockReturnValueOnce(slowPoll)
+      .mockResolvedValueOnce({ code: 200, data: {
+        approvals: [{ id: 'task_2', sessionId: 'chat', name: 'newer', canConfirm: true }],
+        questions: [], history: [], workStates: [],
+      } })
+      .mockRejectedValueOnce(new Error('network blip'));
+
+    const hook = renderHook(() => useChatSnapshot('chat', true));
+    await act(async () => {});
+    expect(hook.result.current.approvals.map(item => item.id)).toEqual(['task_1']);
+
+    let slowPromise!: Promise<void>;
+    act(() => { slowPromise = hook.result.current.refresh(); });
+    await act(async () => { await hook.result.current.refresh(); });
+    expect(hook.result.current.approvals.map(item => item.id)).toEqual(['task_2']);
+
+    // Stale slow poll resolves after the newer poll: must be discarded.
+    await act(async () => {
+      resolveSlow({ code: 200, data: {
+        approvals: [{ id: 'task_stale', sessionId: 'chat', name: 'stale', canConfirm: true }],
+        questions: [pendingQuestion], history: [], workStates: [],
+      } });
+      await slowPromise;
+    });
+    expect(hook.result.current.approvals.map(item => item.id)).toEqual(['task_2']);
+
+    // Transient poll failure keeps the last known approvals instead of clearing them.
+    await act(async () => { await hook.result.current.refresh(); });
+    expect(hook.result.current.approvals.map(item => item.id)).toEqual(['task_2']);
+  });
+
+  it('deduplicates per-task approval decisions, emits chat-resumed on suspended, and blocks stale polls from reverting', async () => {
+    let resolveApprove!: (value: unknown) => void;
+    mocks.approve.mockReturnValueOnce(new Promise(resolve => { resolveApprove = resolve; }));
+    mocks.snapshot.mockResolvedValue({ code: 200, data: {
+      approvals: [
+        { id: 'task_a', sessionId: 'chat', name: 'restart nginx', canConfirm: true },
+        { id: 'task_b', sessionId: 'chat', name: 'reload haproxy', canConfirm: true },
+      ],
+      questions: [], history: [], workStates: [],
+    } });
+    const resumed = vi.fn();
+    window.addEventListener('easyshell:chat-resumed', resumed);
+
+    try {
+      const hook = renderHook(() => useChatSnapshot('chat', true));
+      await act(async () => {});
+
+      let firstCall!: Promise<unknown>;
+      let duplicateCall!: Promise<unknown>;
+      act(() => {
+        firstCall = hook.result.current.approve('task_a');
+        duplicateCall = hook.result.current.approve('task_a');
+      });
+      expect(mocks.approve).toHaveBeenCalledTimes(1);
+      expect(hook.result.current.decidingTaskIds.has('task_a')).toBe(true);
+      expect(hook.result.current.decidingTaskIds.has('task_b')).toBe(false);
+      await expect(duplicateCall).resolves.toMatchObject({ ok: false, duplicate: true });
+
+      // Even if the next poll still reports task_a pending, the local terminal decision wins.
+      await act(async () => {
+        resolveApprove({ code: 200, data: { suspended: true, suspendedRunId: 'run-suspended', resumedRunId: 'run-resumed' } });
+        await firstCall;
+      });
+      expect(hook.result.current.decidingTaskIds.size).toBe(0);
+      expect(hook.result.current.approvals.map(item => item.id)).toEqual(['task_b']);
+      expect(hook.result.current.approvalHistory.find(item => item.taskId === 'task_a')?.approvalStatus).toBe('approved');
+      expect(resumed).toHaveBeenCalledOnce();
+      expect((resumed.mock.calls[0][0] as CustomEvent).detail).toEqual({
+        sessionId: 'chat', runId: 'run-resumed', afterRunId: 'run-suspended',
+      });
+    } finally {
+      window.removeEventListener('easyshell:chat-resumed', resumed);
+    }
+  });
+
+  it('reconciles via read-only refresh on network error without retrying POST and refreshes on event hint', async () => {
+    mocks.approve.mockRejectedValueOnce(new Error('connection reset'));
+    const hook = renderHook(() => useChatSnapshot('chat', true));
+    await act(async () => {});
+    const initialReads = mocks.snapshot.mock.calls.length;
+
+    let outcome: unknown;
+    await act(async () => { outcome = await hook.result.current.approve('task_err'); });
+    expect(outcome).toEqual({ ok: false });
+    expect(mocks.approve).toHaveBeenCalledTimes(1);
+    expect(mocks.snapshot.mock.calls.length).toBeGreaterThan(initialReads);
+
+    const beforeHint = mocks.snapshot.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_SNAPSHOT_REFRESH_EVENT, { detail: { sessionId: 'other' } }));
+    });
+    expect(mocks.snapshot.mock.calls.length).toBe(beforeHint);
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_SNAPSHOT_REFRESH_EVENT, { detail: { sessionId: 'chat' } }));
+    });
+    expect(mocks.snapshot.mock.calls.length).toBe(beforeHint + 1);
   });
 });

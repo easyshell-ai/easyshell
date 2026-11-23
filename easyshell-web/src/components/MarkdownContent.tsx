@@ -9,6 +9,7 @@ import './MarkdownContent.css';
 
 interface MarkdownContentProps {
   content: string;
+  deferHighlight?: boolean;
 }
 
 interface CodeBlockProps {
@@ -83,11 +84,15 @@ const markdownComponents: Components = {
   p: ({ children }) => <p style={{ margin: '3px 0' }}>{children}</p>,
 };
 
-const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content }) => (
+const remarkPlugins = [remarkGfm];
+const highlightPlugins = [rehypeHighlight];
+const noHighlightPlugins: [] = [];
+
+const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content, deferHighlight }) => (
   <div className="markdown-container" style={{ userSelect: 'text', cursor: 'text' }}>
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      rehypePlugins={[rehypeHighlight]}
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={deferHighlight ? noHighlightPlugins : highlightPlugins}
       components={markdownComponents}
     >
       {content}

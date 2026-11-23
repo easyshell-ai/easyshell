@@ -1,19 +1,21 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import ChatMessages from './ChatMessages';
+import Transcript from './ChatMessages';
+import type { StreamSegment } from './types';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('../../../components/MarkdownContent', () => ({ default: ({ content }: { content: string }) => <span data-testid="markdown">{content}</span> }));
-vi.mock('./components', () => ({
-  ExecutionPlanView: () => null,
-  ToolCallView: ({ toolName }: { toolName: string }) => <div data-testid="tool-call">{toolName}</div>,
-  AgentStatusHeader: () => null,
-  ApprovalCard: ({ approval, onApprove, onReject }: {
+vi.mock('./components', async importOriginal => ({
+  ...(await importOriginal<typeof import('./components')>()),
+  ToolCallView: ({ toolName, approval }: { toolName: string; approval?: { taskId: string; status: string } }) => (
+    <div data-testid="tool-call" data-inline-approval={approval ? `${approval.taskId}:${approval.status}` : ''}>{toolName}</div>
+  ),
+  ApprovalCard: ({ approval, onApprove, onReject, loading }: {
     approval: { taskId: string; status: string };
     onApprove: (taskId: string) => void;
     onReject: (taskId: string) => void;
-  }) => <div data-testid={`approval-${approval.taskId}`}>
+    loading?: boolean;
+  }) => <div data-testid={`approval-${approval.taskId}`} data-loading={String(!!loading)}>
     <span>{approval.status}</span>
     {approval.status === 'pending' && <>
       <button onClick={() => onApprove(approval.taskId)}>approve</button>
@@ -23,21 +25,150 @@ vi.mock('./components', () => ({
 }));
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+type TestProps = Omit<React.ComponentProps<typeof Transcript>, 'liveReply' | 'streamingHasDelegate'> & {
+  streamingContent: string;
+  streamingSegments: StreamSegment[];
+};
+function ChatMessages({ streamingContent, streamingSegments, ...props }: TestProps) {
+  const snapshot = { content: streamingContent, segments: streamingSegments };
+  return <Transcript {...props} liveReply={{ getSnapshot: () => snapshot, subscribe: () => () => {} }}
+    streamingHasDelegate={streamingSegments.some(segment => segment.kind === 'tool' && segment.call.toolName === 'delegateTask')} />;
+}
+
 function props(): React.ComponentProps<typeof ChatMessages> {
   return {
     messages: [
       { id: 1, sessionId: 'source', role: 'user', content: 'password=secret', createdAt: '' },
       { id: 2, sessionId: 'source', role: 'assistant', content: 'done', createdAt: '' },
     ], loading: false, processDataMap: {}, streamingContent: '', streamingPlan: null,
-    streamingStepIndex: 0, streamingThinkingLog: [], streamingAgent: '', streamingStepDescription: '',
+    streamingStepIndex: 0, streamingAgent: '', streamingStepDescription: '',
     streamingToolCalls: [], streamingSegments: [], isStreaming: false, pendingApprovals: [], approvalLoading: false,
-    parallelProgress: [], currentSessionId: 'source', messagesEndRef: React.createRef(), userScrolledUp: false,
-    onMessagesScroll: vi.fn(), onForceScrollToBottom: vi.fn(), onCopyMessage: vi.fn(), onRetry: vi.fn(),
+    parallelProgress: [], currentSessionId: 'source', onCopyMessage: vi.fn(), onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),
     onConfirmPlan: vi.fn(), onRejectPlan: vi.fn(), checkpointSteps: new Set(),
     onApproveCheckpoint: vi.fn(), onRejectCheckpoint: vi.fn(), onRevertMessage: vi.fn(), onBranchMessage: vi.fn(),
   };
 }
+
+const thinking = 'ai.chat.thinking';
+
+it('announces the initial wait outside the busy reply, then clears it when the run is no longer loading', () => {
+  const input = { ...props(), messages: [] };
+  const view = render(<ChatMessages {...input} />);
+  const status = screen.getByRole('status');
+  expect(status.textContent).toBe('');
+  view.rerender(<ChatMessages {...input} loading />);
+  expect(screen.getByRole('status')).toBe(status);
+  expect(within(status).getByText(thinking)).toBeTruthy();
+  expect(status.closest('[aria-busy="true"]')).toBeNull();
+  expect(status.querySelector('.typing-dots')?.getAttribute('aria-hidden')).toBe('true');
+  expect(view.container.querySelector('.workspace-message[aria-busy="true"]')).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading liveReplySelected={false} />);
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} />);
+  expect(screen.queryByText(thinking)).toBeNull();
+  expect(view.container.querySelector('.workspace-message[aria-busy="true"]')).toBeNull();
+});
+
+it('uses only progress from the rendered content path, not whitespace or a bare delegation marker', () => {
+  const input = props();
+  const delegate = { kind: 'tool' as const, call: { toolName: 'delegateTask', toolArgs: '{}' } };
+  const fallbackTool = { toolName: 'listHosts', toolArgs: '{}' };
+  const blank = { kind: 'text' as const, text: ' \n\t' };
+  const view = render(<ChatMessages {...input} loading streamingContent={blank.text} />);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading streamingContent="unused answer" streamingToolCalls={[fallbackTool]}
+    streamingSegments={[blank, delegate]} />);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  expect(screen.queryByText('unused answer')).toBeNull();
+  expect(screen.queryByText('listHosts')).toBeNull();
+  view.rerender(<ChatMessages {...input} loading streamingSegments={[{ kind: 'text', text: 'live answer' }]} />);
+  expect(screen.getByText('live answer')).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading streamingSegments={[{ kind: 'tool', call: fallbackTool }]} />);
+  expect(screen.getByTestId('tool-call').textContent).toBe('listHosts');
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} loading streamingToolCalls={[fallbackTool]} />);
+  expect(screen.getByText('listHosts')).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+});
+
+it.each(['fallback', 'segments'] as const)('uses actual Markdown output in the %s wait slot', path => {
+  const input = props();
+  function reply(content: string) {
+    return <ChatMessages {...input} loading streamingContent={content}
+      streamingSegments={path === 'segments' ? [{ kind: 'text', text: content }] : []} />;
+  }
+  const view = render(reply('[ref]: /docs'));
+  const output = () => view.container.querySelector('.workspace-live-reply > .markdown-container');
+  expect(output()).not.toBeNull();
+  expect(output()?.matches(':empty')).toBe(true);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  expect(view.container.querySelector('.workspace-live-reply + .workspace-reply-status')).toBe(screen.getByRole('status'));
+
+  // Verify what the real renderer emits; Chromium covers the cue's CSS visibility.
+  view.rerender(reply('#'));
+  expect(output()?.querySelector('h2:empty')).toBeTruthy();
+  expect(output()?.matches(':empty')).toBe(false);
+  view.rerender(reply('# Heading text'));
+  expect(output()?.querySelector('h2')?.textContent).toBe('Heading text');
+  // A rule still counts with no text, even alongside an empty heading.
+  view.rerender(reply('#\n\n***'));
+  expect(output()?.querySelector('h2:empty + hr')).toBeTruthy();
+  expect(output()?.textContent?.trim()).toBe('');
+  view.rerender(reply('<div>escaped content</div>'));
+  expect(output()?.childElementCount).toBe(0);
+  expect(output()?.textContent).toBe('<div>escaped content</div>');
+  expect(output()?.matches(':empty')).toBe(false);
+});
+
+it('replaces the initial wait with an actual plan or agent header, not a hidden step description', () => {
+  const input = props();
+  const view = render(<ChatMessages {...input} loading streamingStepDescription="hidden step" />);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  expect(screen.queryByText('hidden step')).toBeNull();
+  view.rerender(<ChatMessages {...input} loading streamingAgent="executor" />);
+  expect(screen.getByText('executor')).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} loading streamingPlan={{ summary: 'live plan', steps: [] }} />);
+  expect(screen.getByText('live plan')).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+});
+
+it('ignores snapshot-only approval cards and questions from older runs of the same session', () => {
+  const input = props();
+  const approval = { taskId: 'approval', description: 'Approve?', status: 'pending' as const, canConfirm: true };
+  const question = {
+    id: 'question', sessionId: input.currentSessionId, runId: 'prior', question: 'Need input?', options: ['yes'],
+    multiple: false, allowText: false, allowSkip: true, state: 'PENDING' as const, version: 1, createdAt: '', expiresAt: '',
+  };
+  const onDecideQuestion = vi.fn();
+  const view = render(<ChatMessages {...input} loading pendingQuestions={[question]} pendingApprovals={[approval]}
+    onDecideQuestion={onDecideQuestion} />);
+  expect(screen.getByText('Need input?')).toBeTruthy();
+  expect(screen.getByTestId('approval-approval')).toBeTruthy();
+  expect(screen.getByText(thinking)).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading streamingRunId="current" pendingQuestions={[question]}
+    pendingApprovals={[approval]} onDecideQuestion={onDecideQuestion} />);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading streamingRunId="current" pendingQuestions={[{ ...question, runId: 'current' }]}
+    pendingApprovals={[approval]} onDecideQuestion={onDecideQuestion} />);
+  expect(screen.getByRole('button', { name: 'questions.skip' })).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} loading liveApprovals={[approval]} pendingApprovals={[approval]} />);
+  expect(screen.getByRole('button', { name: 'approve' })).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} loading liveApprovals={[approval]} pendingApprovals={[approval]}
+    approvalHistory={[{ taskId: 'approval', name: 'Approve?', approvalStatus: 'approved', state: 'SUCCESS' }]} />);
+  expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
+  expect(screen.getByText(thinking)).toBeTruthy();
+});
+
+it('replaces the wait with the live platform operation card', () => {
+  render(<ChatMessages {...props()} loading onPlatformOperation={vi.fn()}
+    pendingPlatformOperations={[{ operationId: 'op', action: 'CREATE_CLUSTER', target: 'edge', name: 'edge' }]} />);
+  expect(screen.getByRole('button', { name: 'workspace.platformOperation.confirm' })).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+});
 it('offers BEFORE for user messages and THROUGH for completed assistant replies without mutating history', async () => {
   const callbacks = props();
   render(<ChatMessages {...callbacks} />);
@@ -159,13 +290,15 @@ it('renders plain, segmented and streaming assistant text through MarkdownConten
     { id: 1, sessionId: 'source', role: 'user', content: 'question', createdAt: '' },
     { id: 2, sessionId: 'source', role: 'assistant', content: 'plain **answer**', createdAt: '' },
     { id: 3, sessionId: 'source', role: 'assistant', content: 'segmented', createdAt: '', segments: [
-      { kind: 'text', text: 'segment **token=segment-secret**' },
+      { kind: 'text', text: 'segment `token=segment-secret`' },
       { kind: 'tool', toolCallId: 't1', toolName: 'listHosts', toolArgs: '{}', toolResult: 'ok' },
     ] },
   ];
-  render(<ChatMessages {...callbacks} loading streamingContent="stream **tail**" />);
-  const markdown = screen.getAllByTestId('markdown').map(node => node.textContent);
-  expect(markdown).toEqual(expect.arrayContaining(['plain **answer**', 'segment **token=***', 'stream **tail**']));
+  const view = render(<ChatMessages {...callbacks} loading streamingContent="stream **tail**" />);
+  expect(Array.from(view.container.querySelectorAll('.markdown-container p')).map(node => node.textContent))
+    .toEqual(['plain answer', 'segment token=***', 'stream tail']);
+  expect(screen.getByText('token=***').tagName).toBe('CODE');
+  expect(screen.getByText('tail').tagName).toBe('STRONG');
   expect(document.body.textContent).not.toContain('segment-secret');
 });
 
@@ -239,7 +372,7 @@ it('shows a hover timestamp for each message', () => {
   expect(view.container.querySelector('time')?.getAttribute('dateTime')).toBe('2026-11-18T12:35:14');
 });
 
-it('orders questions and approvals inline and keeps each card in place after a decision', () => {
+it('keeps questions inline and moves the Shell decision from the bottom dock to its timeline slot', () => {
   const callbacks = props();
   callbacks.messages = [
     { id: 1, sessionId: 'source', role: 'user', content: 'before turn', createdAt: '2026-11-18T10:00:00' },
@@ -263,8 +396,9 @@ it('orders questions and approvals inline and keeps each card in place after a d
   const approval = view.container.querySelector('[data-approval-task-id="task_a"]')!;
   const answer = screen.getByText('answer');
   expect(before.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(question.compareDocumentPosition(approval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(approval.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(approval.closest('.workspace-shell-approval-dock')).toBeTruthy();
+  expect(approval.closest('.ai-chat-messages')).toBeNull();
+  expect(answer.compareDocumentPosition(approval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByTestId('approval-task_a').textContent).toContain('pending');
 
   fireEvent.click(screen.getByRole('button', { name: 'yes' }));
@@ -289,6 +423,8 @@ it('orders questions and approvals inline and keeps each card in place after a d
   expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
   const movedQuestion = view.container.querySelector('[data-question-id="q_1"]')!;
   const movedApproval = view.container.querySelector('[data-approval-task-id="task_a"]')!;
+  expect(movedApproval.closest('.ai-chat-messages')).toBeTruthy();
+  expect(view.container.querySelector('.workspace-shell-approval-dock')).toBeNull();
   expect(before.compareDocumentPosition(movedQuestion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(movedQuestion.compareDocumentPosition(movedApproval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(movedApproval.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -332,5 +468,81 @@ it('renders an approved approval only once when pending and history both contain
 
   expect(view.container.querySelectorAll('[data-approval-task-id="task_a"]')).toHaveLength(1);
   expect(screen.getByTestId('approval-task_a').textContent).toContain('approved');
+  expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
+});
+
+it('anchors inline tool approval status only to matching (sessionId, runId, toolCallId) and isolates per-card loading', () => {
+  const callbacks = props();
+  const matchingTool = { kind: 'tool' as const, call: { toolCallId: 'call-1', toolName: 'executeScript', toolArgs: '{}' } };
+  const otherCall = { kind: 'tool' as const, call: { toolCallId: 'call-2', toolName: 'executeScript', toolArgs: '{}' } };
+  render(<ChatMessages
+    {...callbacks}
+    loading
+    streamingRunId="run-current"
+    streamingSegments={[matchingTool, { kind: 'text', text: 'between' }, otherCall]}
+    decidingApprovalTaskIds={new Set(['task_1'])}
+    pendingApprovals={[
+      {
+        taskId: 'task_1', description: 'restart', status: 'pending', canConfirm: true,
+        sessionId: 'source', runId: 'run-current', toolCallId: 'call-1',
+      },
+      {
+        taskId: 'task_stale_run', description: 'old run same callId', status: 'pending', canConfirm: true,
+        sessionId: 'source', runId: 'run-previous', toolCallId: 'call-2',
+      },
+    ]}
+  />);
+
+  const tools = screen.getAllByTestId('tool-call');
+  expect(tools[0].getAttribute('data-inline-approval')).toBe('task_1:pending');
+  expect(tools[1].getAttribute('data-inline-approval')).toBe('');
+  // Per-task loading only marks task_1 while task_stale_run remains independent.
+  expect(screen.getByTestId('approval-task_1').getAttribute('data-loading')).toBe('true');
+  expect(screen.getByTestId('approval-task_stale_run').getAttribute('data-loading')).toBe('false');
+  // Action buttons live only in the bottom dock, never duplicated inside the tool row.
+  expect(within(tools[0]).queryByRole('button', { name: 'approve' })).toBeNull();
+});
+
+it('anchors refreshed historical approvals onto their original tool row without duplicating floating cards', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'restart nginx', createdAt: '2026-11-23T10:00:00' },
+    {
+      id: 2, sessionId: 'source', role: 'assistant', content: 'Done', createdAt: '2026-11-23T10:01:00',
+      segments: [
+        { kind: 'text', text: 'Checking service' },
+        { kind: 'tool', toolCallId: 'call-hist-1', toolName: 'executeScript', toolArgs: '{"script":"systemctl restart nginx"}', toolResult: 'ok' },
+        { kind: 'text', text: 'Second command' },
+        { kind: 'tool', toolCallId: 'call-hist-2', toolName: 'executeScript', toolArgs: '{"script":"df -h"}', toolResult: 'ok', approvalTaskId: 'task_seg_anchor' },
+      ],
+    },
+  ];
+  callbacks.approvalHistory = [
+    {
+      taskId: 'task_msg_anchor', name: 'Restart nginx', state: 'SUCCESS', approvalStatus: 'approved',
+      riskLevel: 'HIGH', createdAt: '2026-11-23T10:00:30',
+      runId: 'run-1', toolCallId: 'call-hist-1', assistantMessageId: 2, dispatchedTaskId: 'task_exec_1',
+    },
+    {
+      taskId: 'task_seg_anchor', name: 'Check disk', state: 'CANCELLED', approvalStatus: 'rejected',
+      riskLevel: 'MEDIUM', createdAt: '2026-11-23T10:00:40',
+    },
+    {
+      taskId: 'task_legacy_unanchored', name: 'Legacy command', state: 'SUCCESS', approvalStatus: 'approved',
+      riskLevel: 'HIGH', createdAt: '2026-11-23T10:00:50',
+    },
+  ];
+
+  const view = render(<ChatMessages {...callbacks} />);
+  const tools = screen.getAllByTestId('tool-call');
+  expect(tools).toHaveLength(2);
+  expect(tools[0].getAttribute('data-inline-approval')).toBe('task_msg_anchor:approved');
+  expect(tools[1].getAttribute('data-inline-approval')).toBe('task_seg_anchor:rejected');
+
+  // Anchored historical approvals must NOT render duplicate standalone timeline cards.
+  expect(view.container.querySelector('[data-approval-task-id="task_msg_anchor"]')).toBeNull();
+  expect(view.container.querySelector('[data-approval-task-id="task_seg_anchor"]')).toBeNull();
+  // Legacy unanchored historical approvals still render as non-interactive fallback cards.
+  expect(view.container.querySelector('[data-approval-task-id="task_legacy_unanchored"]')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
 });

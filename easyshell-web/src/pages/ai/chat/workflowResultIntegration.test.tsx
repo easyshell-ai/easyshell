@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ChatMessages from './ChatMessages';
+import { createLiveReplyStore } from './liveReplyStore';
 import ProcessModal from './ProcessModal';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
@@ -20,11 +21,10 @@ const trusted: WorkflowDraftResultEnvelope = { schemaVersion: 1, callId: 'c1', t
 
 function props(): React.ComponentProps<typeof ChatMessages> {
   return {
-    messages: [], loading: false, processDataMap: {}, streamingContent: '', streamingPlan: null,
-    streamingStepIndex: 0, streamingThinkingLog: [], streamingAgent: '', streamingStepDescription: '',
-    streamingToolCalls: [], streamingSegments: [], isStreaming: false, pendingApprovals: [], approvalLoading: false,
-    parallelProgress: [], currentSessionId: 's', messagesEndRef: React.createRef(), userScrolledUp: false,
-    onMessagesScroll: vi.fn(), onForceScrollToBottom: vi.fn(), onCopyMessage: vi.fn(), onRetry: vi.fn(),
+    messages: [], loading: false, processDataMap: {}, liveReply: createLiveReplyStore().reader, streamingPlan: null,
+    streamingStepIndex: 0, streamingAgent: '', streamingStepDescription: '',
+    streamingToolCalls: [], streamingHasDelegate: false, isStreaming: false, pendingApprovals: [], approvalLoading: false,
+    parallelProgress: [], currentSessionId: 's', onCopyMessage: vi.fn(), onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),
     onConfirmPlan: vi.fn(), onRejectPlan: vi.fn(), checkpointSteps: new Set(),
     onApproveCheckpoint: vi.fn(), onRejectCheckpoint: vi.fn(),

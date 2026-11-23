@@ -10,6 +10,16 @@ export interface ApprovalRequest {
   expiresAt?: string | null;
   canConfirm?: boolean;
   dispatchedTaskId?: string | null;
+  /** Execution state from approval history, kept distinct from approval decision. */
+  taskState?: string | null;
+  riskLevel?: string | null;
+  /** Originating anchor used only for non-interactive status on the matching tool row. */
+  sessionId?: string | null;
+  runId?: string | null;
+  toolCallId?: string | null;
+  assistantMessageId?: number | null;
+  /** True when projected early from SSE AWAITING_INPUT before snapshot confirms details. */
+  awaitingDetails?: boolean;
 }
 
 /**
@@ -61,7 +71,7 @@ export interface ProcessData {
 
 export type StreamSegment =
   | { kind: 'text'; text: string }
-  | { kind: 'tool'; call: AiToolCall };
+  | { kind: 'tool'; call: AiToolCall; approvalTaskId?: string | null };
 
 export interface ActiveStreamState {
   runId?: string;
@@ -108,10 +118,19 @@ export interface ChatRecoverySnapshot {
   messages: AiChatMessage[];
 }
 
+export interface TerminalChatReply {
+  sessionId: string;
+  runId?: string;
+  assistantMessageId?: number | null;
+  /** Display-only until a context read contains the exact persisted ID. */
+  message?: AiChatMessage;
+}
+
 export interface CompletedStreamResult {
   sessionId: string;
   messages: AiChatMessage[];
   processDataMap: Record<number, ProcessData>;
+  terminalReply?: TerminalChatReply;
 }
 
 export interface TreeNode {

@@ -40,10 +40,11 @@ function stateTone(state?: string | null) {
   return 'default';
 }
 
-export default function SessionShellInline({ sessionId, approvals, approvalLoading, onApprove, onReject }: {
+export default function SessionShellInline({ sessionId, approvals, approvalLoading, decidingTaskIds, onApprove, onReject }: {
   sessionId: string | null;
   approvals: SessionApproval[];
   approvalLoading: boolean;
+  decidingTaskIds?: ReadonlySet<string>;
   onApprove: (taskId: string) => void;
   onReject: (taskId: string) => void;
 }) {
@@ -134,10 +135,16 @@ export default function SessionShellInline({ sessionId, approvals, approvalLoadi
           <span className="workspace-shell-status" data-state="pending" />
         </div>
         <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-          <Button size="small" type="primary" loading={approvalLoading} onClick={() => onApprove(approval.id)}>
+          <Button size="small" type="primary"
+            loading={decidingTaskIds ? decidingTaskIds.has(approval.id) : approvalLoading}
+            disabled={approval.canConfirm !== true}
+            title={approval.canConfirm !== true ? t('task.confirmation.unavailable') : undefined}
+            onClick={() => onApprove(approval.id)}>
             {t('workspace.approveAndContinue')}
           </Button>
-          <Button size="small" danger loading={approvalLoading} onClick={() => onReject(approval.id)}>
+          <Button size="small" danger
+            loading={decidingTaskIds ? decidingTaskIds.has(approval.id) : approvalLoading}
+            onClick={() => onReject(approval.id)}>
             {t('workspace.reject')}
           </Button>
         </div>

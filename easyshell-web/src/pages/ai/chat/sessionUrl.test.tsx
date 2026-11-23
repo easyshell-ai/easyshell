@@ -248,7 +248,10 @@ beforeEach(() => {
   state.status = 'ready';
   state.reloadContext.mockResolvedValue(true);
   state.contextRead.mockImplementation((sessionId: string) => Promise.resolve({ code: 200, data: {
-    sessionId, revision: 7, canRestore: false, activeMessages: [], revertedMessages: [], externalOperationsReverted: false,
+    sessionId, revision: 7, canRestore: false, activeMessages: [
+      { id: 21, sessionId, role: 'user', content: 'Reverted user question' },
+      { id: 22, sessionId, role: 'assistant', content: 'Earlier reply' },
+    ], revertedMessages: [], externalOperationsReverted: false,
   } }));
   state.detail.mockImplementation((id: string) => Promise.resolve({ code: 200, data: {
     session: { id, resourceAgentId: null }, resourceAgent: null,
