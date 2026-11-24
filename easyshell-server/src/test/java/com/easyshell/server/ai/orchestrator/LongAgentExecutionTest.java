@@ -332,6 +332,12 @@ class LongAgentExecutionTest {
             return List.of(item);
         }
 
+        @Override public ClaimResult claimPending(
+                String sessionId,
+                java.util.function.Supplier<OrchestrationRun.SegmentSnapshot> preSteerSegment) {
+            return new ClaimResult(null, claimPending(sessionId));
+        }
+
         @Override public List<SteerItem> confirmDelivered(List<SteerItem> items) {
             applied = List.copyOf(items);
             return List.copyOf(items);
@@ -339,6 +345,12 @@ class LongAgentExecutionTest {
 
         @Override public List<SteerItem> closeAndClaim(String sessionId) {
             return List.of();
+        }
+
+        @Override public ClaimResult closeAndClaim(
+                String sessionId,
+                java.util.function.Supplier<OrchestrationRun.SegmentSnapshot> preSteerSegment) {
+            return new ClaimResult(null, closeAndClaim(sessionId));
         }
     }
 }

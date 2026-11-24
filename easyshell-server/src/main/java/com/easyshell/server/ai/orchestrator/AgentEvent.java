@@ -190,11 +190,13 @@ public class AgentEvent {
         return AgentEvent.builder().type(Type.TOOL_RESULT).toolName(toolName).toolResult(result).agent(agent).build();
     }
 
+    private static final int MAX_TOOL_RESULT_DISPLAY_CHARS = 16_000;
+
     public static AgentEvent toolResult(org.springframework.ai.tool.ToolCallback callback,
                                        String fullResult, String callId, String agent) {
         TrustedWorkflowDraftResult trusted = TrustedWorkflowDraftResult.fromInvocation(callback, fullResult, callId);
-        String display = fullResult != null && fullResult.length() > 2000
-                ? fullResult.substring(0, 2000) + "... (" + fullResult.length() + " chars total)" : fullResult;
+        String display = fullResult != null && fullResult.length() > MAX_TOOL_RESULT_DISPLAY_CHARS
+                ? fullResult.substring(0, MAX_TOOL_RESULT_DISPLAY_CHARS) + "... (" + fullResult.length() + " chars total)" : fullResult;
         return AgentEvent.builder().type(Type.TOOL_RESULT).toolName(callback.getToolDefinition().name())
                 .toolResult(display).agent(agent).callId(callId).workflowDraftResult(trusted).build();
     }

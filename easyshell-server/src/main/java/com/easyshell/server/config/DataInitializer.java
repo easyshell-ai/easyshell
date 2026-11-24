@@ -225,7 +225,7 @@ public class DataInitializer {
         createConfigIfAbsent("ai.github-copilot.context-window", "128000",
                 "config.desc.ai_github_copilot_context_window", "ai_context");
 
-        createConfigIfAbsent("ai.tool.output-max-lines", "50",
+        createConfigIfAbsent("ai.tool.output-max-lines", "200",
                 "config.desc.ai_tool_output_max_lines", "ai_tool");
 
         log.info("Agentic defaults initialized");

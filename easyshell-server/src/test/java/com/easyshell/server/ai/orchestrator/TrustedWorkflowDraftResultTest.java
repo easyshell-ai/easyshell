@@ -29,7 +29,7 @@ class TrustedWorkflowDraftResultTest {
                  "resourceRef":{"type":"workflow","id":"123","versionId":"456"},
                  "data":{"id":456,"draftId":456,"baseVersion":2,"definitionSha256":"%s",
                  "definition":{"huge":"%s"}}}
-                """.formatted("a".repeat(64), "x".repeat(3000));
+                """.formatted("a".repeat(64), "x".repeat(17_000));
     }
 
     @Test void onlyFactoryProvenanceCanProjectEvenWithIdenticalToolNameAndJson() {

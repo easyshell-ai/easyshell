@@ -24,6 +24,7 @@ import java.lang.reflect.InvocationTargetException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -58,7 +59,7 @@ class AiChatServiceOrchestratorEngineBindingTest {
             verify((MonitoringTool) dependencies.get(MonitoringTool.class)).forUser(userId, ip);
             verify((ScheduledTaskTool) dependencies.get(ScheduledTaskTool.class)).forUser(userId, ip);
             var context = userId == 11L ? firstContext : secondContext;
-            verify((GetTaskResultTool) dependencies.get(GetTaskResultTool.class)).forContext(context);
+            verify((GetTaskResultTool) dependencies.get(GetTaskResultTool.class), never()).forContext(context);
             verify((DelegateTaskTool) dependencies.get(DelegateTaskTool.class)).forContext(context);
             verify((ClusterManageTool) dependencies.get(ClusterManageTool.class)).forUser(userId, ip);
             verify((AuditQueryTool) dependencies.get(AuditQueryTool.class)).forUser(userId, ip);

@@ -131,4 +131,46 @@ class JobLogBufferTest {
         buffer.flushAll();
         verifyNoInteractions(jobs);
     }
+
+    @Test
+    void flushUsesRequiresNewTransactionWhenTransactionManagerIsConfigured() {
+        var jobs = mock(JobRepository.class);
+        var txManager = mock(org.springframework.transaction.PlatformTransactionManager.class);
+        var txStatus = mock(org.springframework.transaction.TransactionStatus.class);
+        when(txManager.getTransaction(any())).thenReturn(txStatus);
+
+        var buffer = new JobLogBuffer(jobs, true, 262144);
+        buffer.setTransactionManager(txManager);
+        buffer.append("job", "line-1");
+        buffer.flushAll();
+
+        ArgumentCaptor<org.springframework.transaction.TransactionDefinition> def =
+                ArgumentCaptor.forClass(org.springframework.transaction.TransactionDefinition.class);
+        verify(txManager).getTransaction(def.capture());
+        assertThat(def.getValue().getPropagationBehavior())
+                .isEqualTo(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        verify(jobs).appendOutputAtomically(eq("job"), eq("line-1"), eq("\n"), eq(262144));
+        verify(txManager).commit(txStatus);
+    }
+
+    @Test
+    void oversizeAppendInsideActiveTransactionDefersFlushUntilAfterCommit() {
+        var jobs = mock(JobRepository.class);
+        var buffer = new JobLogBuffer(jobs, true, 262144);
+        org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+        org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            String bigLine = "x".repeat(70 * 1024);
+            buffer.append("job", bigLine);
+            // Must NOT flush synchronously while outer transaction is active (prevents job FOR UPDATE self-deadlock).
+            verifyNoInteractions(jobs);
+            for (var sync : org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCommit();
+            }
+            verify(jobs).appendOutputAtomically(eq("job"), eq(bigLine), eq("\n"), eq(262144));
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(false);
+            org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
 }

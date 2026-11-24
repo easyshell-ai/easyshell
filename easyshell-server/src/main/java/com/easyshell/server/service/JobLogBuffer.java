@@ -3,9 +3,15 @@ package com.easyshell.server.service;
 import com.easyshell.server.repository.JobRepository;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,13 +28,26 @@ public class JobLogBuffer {
     private final boolean enabled;
     private final int maxOutputLength;
     private final Map<String, Buffer> buffers = new ConcurrentHashMap<>();
+    private volatile TransactionTemplate requiresNew;
 
+    @Autowired
     public JobLogBuffer(JobRepository jobs,
                         @Value("${easyshell.task-log.batch.enabled:true}") boolean enabled,
                         @Value("${easyshell.task-log.batch.max-output-length:262144}") int maxOutputLength) {
         this.jobs = jobs;
         this.enabled = enabled;
         this.maxOutputLength = maxOutputLength;
+    }
+
+    @Autowired(required = false)
+    void setTransactionManager(PlatformTransactionManager transactionManager) {
+        if (transactionManager == null) {
+            this.requiresNew = null;
+            return;
+        }
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.requiresNew = template;
     }
 
     private static final class Buffer {
@@ -52,7 +71,23 @@ public class JobLogBuffer {
             }
             return buffer;
         });
-        if (flushNow.get()) flush(jobId);
+        if (flushNow.get()) {
+            // Never open a REQUIRES_NEW update against the job row while an outer transaction
+            // (e.g. HTTP log ingestion holding job FOR UPDATE) is still active — flush after commit
+            // or on the next 200ms scheduled cycle to avoid self-deadlock.
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            JobLogBuffer.this.flush(jobId);
+                        }
+                    });
+                }
+            } else {
+                flush(jobId);
+            }
+        }
     }
 
     public void flush(String jobId) {
@@ -87,13 +122,22 @@ public class JobLogBuffer {
             String text = drained.get();
             if (text == null || text.isEmpty()) return;
             try {
-                jobs.appendOutputAtomically(jobId, text, "\n", maxOutputLength);
+                persistAppend(jobId, text);
             } catch (RuntimeException failure) {
                 log.warn("Failed to flush buffered log for job {}: {}", jobId, failure.getClass().getSimpleName());
                 requeue(jobId, text);
             }
         } finally {
             current.flushLock.unlock();
+        }
+    }
+
+    private void persistAppend(String jobId, String text) {
+        TransactionTemplate tx = this.requiresNew;
+        if (tx != null) {
+            tx.executeWithoutResult(status -> jobs.appendOutputAtomically(jobId, text, "\n", maxOutputLength));
+        } else {
+            jobs.appendOutputAtomically(jobId, text, "\n", maxOutputLength);
         }
     }
 

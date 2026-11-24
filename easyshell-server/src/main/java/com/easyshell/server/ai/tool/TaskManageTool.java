@@ -23,8 +23,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 @Slf4j
 @Component
@@ -80,10 +78,17 @@ public class TaskManageTool {
         return bound;
     }
 
-    /** Track poll attempts per taskId for exponential backoff: 5s, 10s, 20s, 40s... cap at 60s */
-    private final ConcurrentHashMap<String, AtomicInteger> pollCounts = new ConcurrentHashMap<>();
-    private static final long BASE_DELAY_MS = 5_000L;
-    private static final long MAX_DELAY_MS = 60_000L;
+    private static final int DEFAULT_MAX_OUTPUT_LINES = 200;
+    private static final int MAX_OUTPUT_CHARS_PER_JOB = 16_000;
+    private static final long[] POLL_INTERVALS_MS = {500L, 1_000L, 1_000L, 2_000L};
+    private static final long MAX_WAIT_MS = 20_000L;
+    private long maxWaitMs = MAX_WAIT_MS;
+    private long[] pollIntervalsMs = POLL_INTERVALS_MS;
+
+    void configurePollingForTest(long maxWaitMs, long... pollIntervalsMs) {
+        this.maxWaitMs = maxWaitMs;
+        this.pollIntervalsMs = pollIntervalsMs.length > 0 ? pollIntervalsMs : POLL_INTERVALS_MS;
+    }
 
     @Tool(description = "查询最近的任务列表，包括任务名称、状态、创建时间等信息")
     public String listRecentTasks() {
@@ -118,7 +123,7 @@ public class TaskManageTool {
         return sb.toString();
     }
 
-    @Tool(description = "查询指定任务的详细信息，包括任务下发到各主机的执行结果和输出")
+    @Tool(description = "查询指定任务的详细信息，包括任务下发到各主机的执行结果和输出。如果任务仍在执行中，工具会自动短轮询等待最多约 20 秒并在任务完成时立即返回最新输出。")
     public String getTaskDetail(@ToolParam(description = "任务 ID") String taskId) {
         try {
             if (currentUserId == null || currentUserId <= 0) {
@@ -129,24 +134,32 @@ public class TaskManageTool {
             Task task = detail.getTask();
 
             // 归属校验（与 GET /task/{taskId} 的 requireAccess 同标准）：
-            // 只能查看自己创建的任务，防止遍历 taskId 读取他人作业输出。
             if (!canViewTask(task)) return "错误：无权查看该任务。";
 
-            // Exponential backoff when task is still running or pending
-            if (task.getStatus() != null && (task.getStatus() == 0 || task.getStatus() == 1)) {
-                AtomicInteger counter = pollCounts.computeIfAbsent(taskId, k -> new AtomicInteger(0));
-                int attempt = counter.incrementAndGet();
-                long delayMs = Math.min(BASE_DELAY_MS * (1L << (attempt - 1)), MAX_DELAY_MS);
-                log.info("Task {} still running/pending, backoff attempt={}, delay={}ms", taskId, attempt, delayMs);
-                try {
-                    Thread.sleep(delayMs);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    log.warn("Backoff sleep interrupted for task {}", taskId);
+            // Wait briefly for in-flight tasks with short polling intervals and re-read fresh state
+            // so fast commands complete within a single tool call instead of returning stale output.
+            if (isInFlightStatus(task.getStatus()) && maxWaitMs > 0) {
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(maxWaitMs);
+                int pollIndex = 0;
+                while (isInFlightStatus(task.getStatus())) {
+                    long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                    if (remainingMs <= 0) break;
+                    long stepMs = pollIntervalsMs[Math.min(pollIndex++, pollIntervalsMs.length - 1)];
+                    long sleepMs = Math.min(stepMs, remainingMs);
+                    if (sleepMs > 0) {
+                        try {
+                            Thread.sleep(sleepMs);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            log.warn("Task detail wait interrupted for task {}", taskId);
+                            break;
+                        }
+                    }
+                    users.requireActive(currentUserId);
+                    detail = taskService.getTaskDetail(taskId);
+                    task = detail.getTask();
+                    if (!canViewTask(task)) return "错误：无权查看该任务。";
                 }
-            } else {
-                // Task completed/failed — clean up tracking
-                pollCounts.remove(taskId);
             }
 
             StringBuilder sb = new StringBuilder();
@@ -158,14 +171,14 @@ public class TaskManageTool {
             List<Job> jobs = detail.getJobs();
             if (jobs != null && !jobs.isEmpty()) {
                 sb.append("执行结果:\n");
+                int maxLines = getConfigMaxOutputLines();
                 for (Job job : jobs) {
                     sb.append(String.format("  Agent %s: 状态=%s, 退出码=%s\n",
                             job.getAgentId(),
                             formatJobStatus(job.getStatus()),
                             job.getExitCode()));
                     if (job.getOutput() != null && !job.getOutput().isBlank()) {
-                        int maxLines = getConfigMaxOutputLines();
-                        String output = tailLines(job.getOutput(), maxLines);
+                        String output = tailOutput(job.getOutput(), maxLines, MAX_OUTPUT_CHARS_PER_JOB);
                         sb.append("    输出:\n").append(output).append("\n");
                     }
                 }
@@ -176,6 +189,10 @@ public class TaskManageTool {
         } catch (Exception e) {
             return "查询任务详情失败";
         }
+    }
+
+    private static boolean isInFlightStatus(Integer status) {
+        return status != null && (status == 0 || status == 1);
     }
 
     private boolean canViewTask(Task task) {
@@ -262,7 +279,11 @@ public class TaskManageTool {
             case 0 -> "待执行";
             case 1 -> "执行中";
             case 2 -> "已完成";
-            case 3 -> "失败";
+            case 3 -> "部分成功";
+            case 4 -> "失败";
+            case 5 -> "已取消";
+            case 6 -> "待确认";
+            case 7 -> "状态未知(UNKNOWN)";
             default -> "未知(" + status + ")";
         };
     }
@@ -275,6 +296,8 @@ public class TaskManageTool {
             case 2 -> "成功";
             case 3 -> "失败";
             case 4 -> "超时";
+            case 5 -> "已取消";
+            case 6 -> "状态未知(UNKNOWN)";
             default -> "未知(" + status + ")";
         };
     }
@@ -283,10 +306,20 @@ public class TaskManageTool {
         try {
             SystemConfig config = systemConfigRepository.findByConfigKey("ai.tool.output-max-lines").orElse(null);
             if (config != null && config.getConfigValue() != null && !config.getConfigValue().isBlank()) {
-                return Integer.parseInt(config.getConfigValue());
+                int parsed = Integer.parseInt(config.getConfigValue().trim());
+                if (parsed > 0) return parsed;
             }
         } catch (Exception ignored) {}
-        return 50;
+        return DEFAULT_MAX_OUTPUT_LINES;
+    }
+
+    private String tailOutput(String text, int maxLines, int maxChars) {
+        String tailed = tailLines(text, maxLines);
+        if (tailed.length() <= maxChars) {
+            return tailed;
+        }
+        int omitted = tailed.length() - maxChars;
+        return "...(省略前 " + omitted + " 字符)\n" + tailed.substring(omitted);
     }
 
     private String tailLines(String text, int maxLines) {

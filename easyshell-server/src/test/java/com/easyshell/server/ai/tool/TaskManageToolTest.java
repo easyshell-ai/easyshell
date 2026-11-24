@@ -267,4 +267,55 @@ class TaskManageToolTest {
         assertThat(bound.getTaskDetail("foreign")).contains("失败");
         verifyNoInteractions(taskService);
     }
+
+    @Test
+    @DisplayName("getTaskDetail 等待执行中任务完成并重新读取最新输出，而不是返回旧快照")
+    void getTaskDetail_pollsRunningTaskAndReturnsFreshCompletedOutput() {
+        Task running = task("task_poll", 42L);
+        running.setStatus(1);
+        Task completed = task("task_poll", 42L);
+        completed.setStatus(2);
+        Job doneJob = new Job();
+        doneJob.setAgentId("ag_1");
+        doneJob.setStatus(2);
+        doneJob.setExitCode(0);
+        doneJob.setOutput("fresh completed output");
+
+        when(taskService.getTaskDetail("task_poll"))
+                .thenReturn(TaskDetailVO.builder().task(running).jobs(List.of()).build())
+                .thenReturn(TaskDetailVO.builder().task(completed).jobs(List.of(doneJob)).build());
+
+        var bound = tool.forUser(42L, "10.0.0.1");
+        bound.configurePollingForTest(500L, 10L);
+        String result = bound.getTaskDetail("task_poll");
+
+        assertThat(result).contains("状态: 已完成");
+        assertThat(result).contains("fresh completed output");
+        verify(taskService, org.mockito.Mockito.times(2)).getTaskDetail("task_poll");
+    }
+
+    @Test
+    @DisplayName("getTaskDetail 默认保留最多 200 行且按放大上限返回，不再在 50 行处截断")
+    void getTaskDetail_defaultOutputLimitPreserves200Lines() {
+        Task completed = task("task_lines", 42L);
+        completed.setStatus(2);
+        StringBuilder lines = new StringBuilder();
+        for (int i = 1; i <= 120; i++) {
+            lines.append("line-").append(i).append("\n");
+        }
+        Job job = new Job();
+        job.setAgentId("ag_1");
+        job.setStatus(2);
+        job.setExitCode(0);
+        job.setOutput(lines.toString());
+        when(taskService.getTaskDetail("task_lines"))
+                .thenReturn(TaskDetailVO.builder().task(completed).jobs(List.of(job)).build());
+
+        var bound = tool.forUser(42L, "10.0.0.1");
+        String result = bound.getTaskDetail("task_lines");
+
+        assertThat(result).contains("line-1");
+        assertThat(result).contains("line-120");
+        assertThat(result).doesNotContain("省略前");
+    }
 }

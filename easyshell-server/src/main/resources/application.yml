@@ -29,6 +29,7 @@ spring:
     password: ${MYSQL_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:30}
       keepalive-time: 30000
       max-lifetime: 600000
       connection-timeout: 15000
