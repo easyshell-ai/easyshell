@@ -33,6 +33,14 @@ describe('attachment composer', () => {
     expect(screen.getByRole('button', { name: 'workspace.chooseTargets' }).textContent).toContain('workspace.targetScope.selected');
     expect(screen.queryByText(/workspace.targetScope.once|workspace.targetScope.session/)).toBeNull();
   });
+  it('keeps the host selector mounted without flicker while session admission is loading', () => {
+    const callbacks = props();
+    const view = render(<ChatInput {...callbacks} resourceScopeLocked resourceScopeLoading />);
+    const btn = screen.getByRole('button', { name: 'workspace.chooseTargets' }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    view.rerender(<ChatInput {...callbacks} resourceScopeLocked={false} resourceScopeLoading={false} />);
+    expect((screen.getByRole('button', { name: 'workspace.chooseTargets' }) as HTMLButtonElement).disabled).toBe(false);
+  });
   it('shows chat-only selection and exposes clear and default without a persistence switch', () => {
     const callbacks = props();
     const reset = vi.fn();
@@ -103,6 +111,35 @@ describe('configured model composer', () => {
     expect(screen.getByTestId('model-pair').textContent).toBe('["default",""]');
     expect(callbacks.onProviderChange).toHaveBeenLastCalledWith('default');
     expect(callbacks.onModelChange).toHaveBeenLastCalledWith('');
+  });
+
+  it('omits the unused display mask hint button and exposes unified Model+Effort and Auto-Approve popovers', async () => {
+    const onEffort = vi.fn();
+    const onAutoApprove = vi.fn();
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    render(
+      <ChatInput
+        {...props()}
+        reasoningEffort=""
+        onReasoningEffortChange={onEffort}
+        autoApprove={{ enabled: false, levels: ['LOW', 'MEDIUM'] }}
+        onAutoApproveChange={onAutoApprove}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'workspace.displayMaskHint' })).toBeNull();
+    const modelCombo = screen.getByRole('combobox', { name: 'workspaceModels.label' });
+    fireEvent.mouseDown(modelCombo);
+    fireEvent.click(await screen.findByRole('radio', { name: 'workspace.reasoningEffort.high' }));
+    expect(onEffort).toHaveBeenCalledWith('high');
+
+    const autoApproveTrigger = screen.getByRole('button', { name: 'workspace.autoApprove.title' });
+    fireEvent.click(autoApproveTrigger);
+    const toggle = await screen.findByRole('switch', { name: 'workspace.autoApprove.toggle' });
+    fireEvent.click(toggle);
+    expect(onAutoApprove).toHaveBeenCalledWith({ enabled: true, levels: ['LOW', 'MEDIUM'] });
+    fireEvent.click(screen.getByRole('button', { name: /workspace\.autoApprove\.openRiskSettings/ }));
+    expect(openSpy).toHaveBeenCalledWith('/system/risk', '_blank', 'noopener,noreferrer');
+    openSpy.mockRestore();
   });
 });
 

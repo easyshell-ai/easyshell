@@ -41,7 +41,7 @@ describe('workspace model configuration', () => {
 
   it('adds catalog connections as independent provider groups', async () => {
     mocks.catalog.mockResolvedValue({ code: 200, data: [{
-      connection: { id: 'conn_a', displayName: 'Company gateway' },
+      connection: { id: 'conn_a', displayName: 'Company gateway', enabled: true },
       models: [
         { id: 1, connectionId: 'conn_a', modelId: 'model-a', displayName: 'Model A', enabled: true, missing: false },
         { id: 2, connectionId: 'conn_a', modelId: 'model-b', displayName: null, enabled: false, missing: false },
@@ -49,11 +49,13 @@ describe('workspace model configuration', () => {
     }] });
     const { result } = renderHook(useWorkspaceModels);
     await act(async () => {});
-    expect(result.current.groups).toContainEqual({
+    expect(result.current.groups).toEqual([{
       provider: 'conn_a', label: 'Company gateway', models: [
         { provider: 'conn_a', model: 'model-a', label: 'Model A' },
       ],
-    });
+    }]);
+    // Legacy raw provider discovery must not re-introduce disabled models when catalog is active.
+    expect(mocks.models).not.toHaveBeenCalled();
   });
 
   it.each(['network', 'business', 'invalid'])('keeps a real configured model with explicit %s discovery failure', async failure => {

@@ -58,6 +58,31 @@ export function useWorkspaceModels(enabled = true) {
         ? configResult.value.data : undefined;
       const catalog = catalogResult.status === 'fulfilled' && catalogResult.value.code === 200
         && Array.isArray(catalogResult.value.data) ? catalogResult.value.data : undefined;
+      const connectionGroups: WorkspaceModelGroup[] = (catalog || [])
+        .filter(entry => entry.connection?.enabled !== false && !entry.connection?.archived)
+        .map(entry => {
+          const connection = entry.connection;
+          return {
+            provider: connection.id,
+            label: connection.displayName,
+            models: (entry.models || []).filter(model => model.enabled && !model.missing)
+              .map(model => ({ provider: connection.id, model: model.modelId,
+                label: model.displayName || model.modelId })),
+          };
+        }).filter(group => group.models.length > 0);
+      // When the provider registry catalog has active connections, it is the authoritative source
+      // of enabled connections and enabled models — do not re-expose raw legacy discovery lists
+      // that include models the user explicitly disabled.
+      if (catalog && catalog.length > 0) {
+        const hasModels = connectionGroups.length > 0;
+        setState({
+          groups: connectionGroups,
+          failedProviders: [],
+          configurationUnavailable: false,
+          status: hasModels ? 'ready' : 'empty',
+        });
+        return;
+      }
       const configurationUnavailable = !available || !config;
       if (!available && !config) {
         setState({ ...initialState, status: 'error', configurationUnavailable: true });
@@ -116,17 +141,7 @@ export function useWorkspaceModels(enabled = true) {
         return { provider, models: [...models.values()] };
       }));
       if (!current()) return;
-      const connectionGroups: WorkspaceModelGroup[] = (catalog || []).map(entry => {
-        const connection = entry.connection;
-        return {
-          provider: connection.id,
-          label: connection.displayName,
-          models: (entry.models || []).filter(model => model.enabled && !model.missing)
-            .map(model => ({ provider: connection.id, model: model.modelId,
-              label: model.displayName || model.modelId })),
-        };
-      }).filter(group => group.models.length > 0);
-      const visibleGroups = [...groups, ...connectionGroups].filter(group => group.models.length > 0);
+      const visibleGroups = groups.filter(group => group.models.length > 0);
       const hasModels = visibleGroups.length > 0;
       setState({ groups: visibleGroups, failedProviders: failedProviders.sort(), configurationUnavailable,
         status: configurationUnavailable || failedProviders.length ? 'partial' : hasModels ? 'ready' : 'empty' });

@@ -139,7 +139,7 @@ it('keeps credentials editable and sends without transforming the input', () => 
   expect(screen.queryByRole('combobox', { name: 'chat.selectTargets' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '选择主机' }));
   expect(screen.getByRole('combobox', { name: '选择目标主机/集群' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: '消息展示时隐藏可识别的凭据，不影响你正常输入和发送。' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '消息展示时隐藏可识别的凭据，不影响你正常输入和发送。' })).toBeNull();
   expect(document.querySelector('.workspace-input-note')).toBeNull();
 });
 

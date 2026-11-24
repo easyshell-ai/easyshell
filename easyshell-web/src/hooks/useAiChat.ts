@@ -99,6 +99,30 @@ function nextOptimisticCreatedAt(existing: ReadonlyArray<{ createdAt?: string | 
   return new Date(latest).toISOString();
 }
 
+const CHAT_MODEL_STORAGE_KEY = 'easyshell-chat-model-selection';
+export type ReasoningEffort = '' | 'low' | 'medium' | 'high';
+
+function readSavedModelSelection(): { provider: string; model: string; reasoningEffort: ReasoningEffort } {
+  try {
+    const raw = window.localStorage.getItem(CHAT_MODEL_STORAGE_KEY);
+    if (!raw) return { provider: 'default', model: '', reasoningEffort: '' };
+    const parsed = JSON.parse(raw) as { provider?: unknown; model?: unknown; reasoningEffort?: unknown };
+    const provider = typeof parsed?.provider === 'string' && parsed.provider.trim() ? parsed.provider.trim() : 'default';
+    const model = typeof parsed?.model === 'string' ? parsed.model.trim() : '';
+    const effort = parsed?.reasoningEffort === 'low' || parsed?.reasoningEffort === 'medium' || parsed?.reasoningEffort === 'high'
+      ? parsed.reasoningEffort : '';
+    return { provider, model, reasoningEffort: effort };
+  } catch {
+    return { provider: 'default', model: '', reasoningEffort: '' };
+  }
+}
+
+function writeSavedModelSelection(provider: string, model: string, reasoningEffort: ReasoningEffort) {
+  try {
+    window.localStorage.setItem(CHAT_MODEL_STORAGE_KEY, JSON.stringify({ provider, model, reasoningEffort }));
+  } catch { /* storage preference remains optional */ }
+}
+
 // Module-level mutable state — survives React navigation (unmount/remount).
 // These are intentionally NOT React state.
 let activeStream: ActiveStreamState | null = null;
@@ -424,8 +448,12 @@ export function useAiChat(options?: {
     const timer = window.setTimeout(() => writeChatDraft(inputValue), 250);
     return () => window.clearTimeout(timer);
   }, [inputValue]);
-  const [provider, setProvider] = useState('default');
-  const [model, setModel] = useState('');
+  const [provider, setProvider] = useState(() => readSavedModelSelection().provider);
+  const [model, setModel] = useState(() => readSavedModelSelection().model);
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => readSavedModelSelection().reasoningEffort);
+  useEffect(() => {
+    writeSavedModelSelection(provider, model, reasoningEffort);
+  }, [provider, model, reasoningEffort]);
   const [enableTools, setEnableTools] = useState(true);
   const [executionMode, setExecutionMode] = useState<'PLAN' | 'BUILD'>('BUILD');
   const contextRefreshBlocked = useRef(new Set<string>());
@@ -1341,6 +1369,7 @@ export function useAiChat(options?: {
       ...(sentAttachments.length ? { attachmentIds: sentAttachments.map(item => item.id) } : {}),
       provider: provider === 'default' ? undefined : provider,
       model: model || undefined,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       enableTools: executionMode === 'PLAN' ? true : enableTools,
       ...(resourceSession?.status === 'bound' ? {} : {
         targetAgentIds: actualTargetIds,
@@ -1568,7 +1597,10 @@ export function useAiChat(options?: {
               singletonState.toolCalls = [];
             }
             if (!fromSnapshot) window.dispatchEvent(new CustomEvent(CHAT_QUEUE_REFRESH_EVENT, {
-              detail: { sessionId: singletonState.sessionId },
+              detail: {
+                sessionId: singletonState.sessionId,
+                consumedContents: (event.admittedSteers ?? []).map(s => s?.content).filter((c): c is string => Boolean(c)),
+              },
             }));
             break;
           }
@@ -1587,7 +1619,10 @@ export function useAiChat(options?: {
               if (isViewingRun()) setMessages([...singletonState.messages]);
             }
             if (!fromSnapshot) window.dispatchEvent(new CustomEvent(CHAT_QUEUE_REFRESH_EVENT, {
-              detail: { sessionId: singletonState.sessionId },
+              detail: {
+                sessionId: singletonState.sessionId,
+                consumedContents: event.content ? [event.content] : [],
+              },
             }));
             break;
           }
@@ -1988,7 +2023,7 @@ export function useAiChat(options?: {
 
     singletonState.controller = controller;
     abortRef.current = controller;
-  }, [sessionEpoch, viewVersion, loading, currentSessionId, activeWorkspaceClusterId, provider, model, enableTools, executionMode, selectedTargetIds, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream, messages, removePendingOutgoing, setTerminalReply, t]);
+  }, [sessionEpoch, viewVersion, loading, currentSessionId, activeWorkspaceClusterId, provider, model, reasoningEffort, enableTools, executionMode, selectedTargetIds, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream, messages, removePendingOutgoing, setTerminalReply, t]);
 
   useLayoutEffect(() => {
     recoverRunRef.current = (run, history) => {
@@ -2314,7 +2349,7 @@ export function useAiChat(options?: {
     inputValue, setInputValue,
     attachments, attachmentsUploading: attachments.some(item => item.status === 'uploading'),
     handleAddAttachments, handleRemoveAttachment,
-    provider, model, setModel, enableTools, setEnableTools,
+    provider, model, setModel, reasoningEffort, setReasoningEffort, enableTools, setEnableTools,
     executionMode, setExecutionMode,
     agentKey, setAgentKey, agentOptions, defaultAgentKey, agentSettingsStatus,
     selectedTargetIds, setSelectedTargetIds, targetTreeData, loadingTargets, hosts, targetsStatus,

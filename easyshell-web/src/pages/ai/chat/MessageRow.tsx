@@ -13,11 +13,12 @@ import type { AiToolCall } from '../../../types';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ApprovalRequest, StreamSegment } from './types';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
+import { parseChatTimestamp } from './timeline';
 
 function formatMessageTime(value?: string | null): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
+  const ms = parseChatTimestamp(value);
+  if (!Number.isFinite(ms)) return '';
+  const date = new Date(ms);
   const sameDay = date.toDateString() === new Date().toDateString();
   return sameDay
     ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })

@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Alert, Drawer, Button, Input, Modal, Tooltip, message } from 'antd';
-import { AppstoreOutlined, ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, EyeOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
+import { Alert, Drawer, Button, Input, Modal, Tag, Tooltip, message } from 'antd';
+import { AppstoreOutlined, ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import WorkspaceSidebar from './WorkspaceSidebar';
 import ChatMessages from './ChatMessages';
-import ChatInput from './ChatInput';
+import ChatInput, { type AutoApprovePolicy, type AutoApproveRiskLevel } from './ChatInput';
 import ProcessModal from './ProcessModal';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { useResourceSessionAdmission } from './useResourceSessionAdmission';
@@ -16,12 +16,14 @@ import { useChatSnapshot } from '../../../hooks/useChatSnapshot';
 import SessionInfoPanel from './SessionInfoPanel';
 import ProjectKnowledgePanel from './ProjectKnowledgePanel';
 import SessionShellInline from './SessionShellInline';
-import SessionProcessInline from './SessionProcessInline';
 import SessionTodoStrip from './SessionTodoStrip';
 import ChildSessionsPanel, { RunningSubagentsStrip } from '../../../components/conversation/ChildSessionsPanel';
+import { getClusterDetail } from '../../../api/cluster';
+import type { ClusterDetailVO } from '../../../types';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatRun, getChatTrace } from '../../../api/ai';
 import { contextContainsTerminalAssistant, exactRunAssistantId } from './terminalReply';
+import { parseChatTimestamp } from './timeline';
 import type { TerminalChatReply } from './types';
 import {
   deleteChatQueue, editChatQueue, enqueueChatQueue, getChatQueue, retryChatQueue,
@@ -45,6 +47,32 @@ const EMPTY_APPROVALS: ApprovalRequest[] = [];
 const EMPTY_DECIDING_TASKS: ReadonlySet<string> = new Set();
 const TERMINAL_READ_DELAYS = [250, 750, 1_500, 2_500];
 const TERMINAL_READ_BUDGET = 8_000;
+const clusterDetailCache = new Map<number, ClusterDetailVO>();
+const AUTO_APPROVE_STORAGE_KEY = 'easyshell-chat-auto-approve';
+const VALID_AUTO_APPROVE_LEVELS = new Set<AutoApproveRiskLevel>(['LOW', 'MEDIUM', 'HIGH']);
+
+function readAutoApprovePolicy(): AutoApprovePolicy {
+  try {
+    const raw = window.localStorage.getItem(AUTO_APPROVE_STORAGE_KEY);
+    if (!raw) return { enabled: false, levels: ['LOW', 'MEDIUM'] };
+    const parsed = JSON.parse(raw) as { enabled?: unknown; levels?: unknown };
+    const levels: AutoApproveRiskLevel[] = Array.isArray(parsed?.levels)
+      ? parsed.levels.filter((item): item is AutoApproveRiskLevel => typeof item === 'string' && VALID_AUTO_APPROVE_LEVELS.has(item as AutoApproveRiskLevel))
+      : ['LOW', 'MEDIUM'];
+    return { enabled: parsed?.enabled === true, levels };
+  } catch {
+    return { enabled: false, levels: ['LOW', 'MEDIUM'] };
+  }
+}
+
+function writeAutoApprovePolicy(policy: AutoApprovePolicy): void {
+  try {
+    const levels = policy.levels.filter(level => VALID_AUTO_APPROVE_LEVELS.has(level));
+    window.localStorage.setItem(AUTO_APPROVE_STORAGE_KEY, JSON.stringify({ enabled: policy.enabled, levels }));
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
 
 const AiChat: React.FC = () => {
   const { t } = useTranslation();
@@ -181,9 +209,21 @@ const AiChat: React.FC = () => {
   const activeContext = contextState?.chatView === chat.chatView && contextState?.terminal === chat.terminalReply ? knownContext : null;
   const provisionalReply = chat.terminalReply?.message;
   const trustedContextMessages = useMemo(() => new Set(activeContext?.activeMessages), [activeContext]);
-  const transcriptMessages = useMemo(() => !chat.loading && !chat.isStreaming && activeContext
-    ? provisionalReply ? [...activeContext.activeMessages, provisionalReply] : activeContext.activeMessages
-    : chat.messages, [activeContext, chat.loading, chat.isStreaming, chat.messages, provisionalReply]);
+  const transcriptMessages = useMemo(() => {
+    if (chat.loading || chat.isStreaming || !activeContext) return chat.messages;
+    if (!provisionalReply) return activeContext.activeMessages;
+    let latestContextMs = Number.NEGATIVE_INFINITY;
+    for (const item of activeContext.activeMessages) {
+      const parsed = parseChatTimestamp(item.createdAt);
+      if (Number.isFinite(parsed) && parsed > latestContextMs) latestContextMs = parsed;
+    }
+    const provisionalMs = parseChatTimestamp(provisionalReply.createdAt);
+    const anchoredProvisional = Number.isFinite(latestContextMs)
+      && (!Number.isFinite(provisionalMs) || provisionalMs <= latestContextMs)
+      ? { ...provisionalReply, createdAt: new Date(latestContextMs + 1).toISOString() }
+      : provisionalReply;
+    return [...activeContext.activeMessages, anchoredProvisional];
+  }, [activeContext, chat.loading, chat.isStreaming, chat.messages, provisionalReply]);
   const activeContextError = contextError?.epoch === renderEpoch && contextError.sessionId === chat.currentSessionId
     ? contextError.code : null;
   const activeContextAction = contextAction?.epoch === renderEpoch && contextAction.sessionId === chat.currentSessionId
@@ -292,7 +332,22 @@ const AiChat: React.FC = () => {
   const queueRequestInFlight = useRef(false);
   const queueConfirmPending = useRef(false);
 
-  const [rightMode, setRightMode] = useState<'info' | 'shell' | 'knowledge' | 'process'>('info');
+  const [rightMode, setRightMode] = useState<'info' | 'shell' | 'knowledge'>('info');
+  const [clusterDetailState, setClusterDetailState] = useState<{ clusterId: number; detail: ClusterDetailVO | null } | null>(null);
+  useEffect(() => {
+    const clusterId = chat.activeWorkspaceClusterId;
+    if (clusterId == null) return;
+    if (clusterDetailCache.has(clusterId)) return;
+    let disposed = false;
+    try {
+      void Promise.resolve(getClusterDetail(clusterId)).then(res => {
+        if (disposed || res?.code !== 200 || !res.data) return;
+        clusterDetailCache.set(clusterId, res.data);
+        setClusterDetailState({ clusterId, detail: res.data });
+      }).catch(() => { /* keep host-tree fallback when detail request fails */ });
+    } catch { /* keep host-tree fallback when cluster client is unavailable in isolated tests */ }
+    return () => { disposed = true; };
+  }, [chat.activeWorkspaceClusterId]);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [targetContext, setTargetContext] = useState<{
     epoch: number; status: 'loading' | 'ready' | 'invalid' | 'error'; label: string;
@@ -593,6 +648,31 @@ const AiChat: React.FC = () => {
     if (!snapshotDecidingTasks?.size) return liveDecidingTasks;
     return new Set([...liveDecidingTasks, ...snapshotDecidingTasks]);
   }, [liveDecidingTasks, snapshotDecidingTasks]);
+
+  const [autoApprove, setAutoApproveState] = useState<AutoApprovePolicy>(readAutoApprovePolicy);
+  const setAutoApprove = useCallback((next: AutoApprovePolicy) => {
+    const sanitized: AutoApprovePolicy = {
+      enabled: next.enabled,
+      levels: next.levels.filter(level => VALID_AUTO_APPROVE_LEVELS.has(level)),
+    };
+    setAutoApproveState(sanitized);
+    writeAutoApprovePolicy(sanitized);
+  }, []);
+  const autoApprovedTaskIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!autoApprove.enabled || autoApprove.levels.length === 0 || !chat.currentSessionId) return;
+    if (!approvalActionRef.current?.canUseLegacyActions()) return;
+    const allowed = new Set<string>(autoApprove.levels);
+    for (const approval of mergedApprovals) {
+      if (approval.status !== 'pending' || approval.canConfirm !== true) continue;
+      const risk = (approval.riskLevel || '').toUpperCase();
+      if (!VALID_AUTO_APPROVE_LEVELS.has(risk as AutoApproveRiskLevel) || !allowed.has(risk)) continue;
+      if (decidingApprovalTaskIds.has(approval.taskId) || autoApprovedTaskIdsRef.current.has(approval.taskId)) continue;
+      autoApprovedTaskIdsRef.current.add(approval.taskId);
+      handleApproveTask(approval.taskId);
+    }
+  }, [autoApprove, mergedApprovals, decidingApprovalTaskIds, chat.currentSessionId, handleApproveTask]);
   const handleSelectCluster = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
     const search = new URLSearchParams(location.search);
@@ -632,6 +712,18 @@ const AiChat: React.FC = () => {
     || chat.sessions.find(session => session.id === chat.currentSessionId)?.title || t('ai.chat.new_chat'));
 
   const workspaceCluster = chat.targetTreeData.find(node => node.value === `cluster_${chat.activeWorkspaceClusterId}`);
+  const activeClusterDetail = chat.activeWorkspaceClusterId != null
+    ? (clusterDetailState?.clusterId === chat.activeWorkspaceClusterId
+      ? clusterDetailState.detail
+      : clusterDetailCache.get(chat.activeWorkspaceClusterId) ?? null)
+    : null;
+  const clusterHosts = useMemo(() => {
+    if (chat.activeWorkspaceClusterId == null) return [];
+    const ids = new Set<string>(workspaceCluster?.children?.map(child => child.value) || []);
+    const fromChatHosts = chat.hosts.filter(host => ids.has(host.id));
+    if (fromChatHosts.length > 0) return fromChatHosts;
+    return activeClusterDetail?.agents || [];
+  }, [activeClusterDetail, chat.activeWorkspaceClusterId, chat.hosts, workspaceCluster]);
   const workspaceTitle = resource ? maskChatSecrets(resource.displayName)
     : workspaceCluster ? maskChatSecrets(workspaceCluster.title)
     : activeTargetContext?.status === 'ready' && !targetBlocked
@@ -676,10 +768,13 @@ const AiChat: React.FC = () => {
       || chatSnapshot.questions.length > 0,
     workspaceStatus: currentSessionWorkspaceStatus,
   });
+  const queueRefreshSeqRef = useRef(0);
   const refreshQueue = useCallback(async (sessionId: string) => {
     if (!sessionId) { setQueuedMessages([]); return; }
+    const seq = ++queueRefreshSeqRef.current;
     try {
       const response = await getChatQueue(sessionId);
+      if (seq !== queueRefreshSeqRef.current) return;
       if (response.code === 200 && Array.isArray(response.data)) {
         setQueuedMessages(previous => [
           ...previous.filter(item => item.sessionId !== sessionId),
@@ -700,8 +795,15 @@ const AiChat: React.FC = () => {
   }, [queueSessionId, refreshQueue]);
   useEffect(() => {
     const handler = (native: Event) => {
-      const detail = (native as CustomEvent<{ sessionId?: string }>).detail;
+      const detail = (native as CustomEvent<{ sessionId?: string; consumedContents?: string[] }>).detail;
       if (!detail?.sessionId || detail.sessionId !== queueSessionId) return;
+      const consumed = detail.consumedContents?.filter(Boolean) ?? [];
+      if (consumed.length > 0) {
+        const consumedSet = new Set(consumed);
+        setQueuedMessages(previous => previous.filter(item =>
+          !(item.sessionId === detail.sessionId && item.delivery === 'steer' && consumedSet.has(item.message)),
+        ));
+      }
       void refreshQueue(detail.sessionId);
     };
     window.addEventListener(CHAT_QUEUE_REFRESH_EVENT, handler);
@@ -726,6 +828,7 @@ const AiChat: React.FC = () => {
       ...(chat.agentKey ? { agentKey: chat.agentKey } : {}),
       provider: chat.provider === 'default' ? undefined : chat.provider,
       model: chat.model || undefined,
+      ...(chat.reasoningEffort ? { reasoningEffort: chat.reasoningEffort } : {}),
       enableTools: chat.executionMode === 'PLAN' ? true : chat.enableTools,
       ...(admission.status === 'bound' ? {} : { targetAgentIds: actualTargetIds }),
     };
@@ -784,6 +887,13 @@ const AiChat: React.FC = () => {
     if (item.sessionId !== chat.currentSessionId) return;
     const optimistic = chat.addPendingOutgoing(item.message, 'sending', item.id);
     const outcome = (action: 'STEER' | 'DISPATCHED' | 'QUEUED' | 'QUEUED_AFTER_RUN' | 'REJECTED' | 'FAILED') => {
+      if (action === 'DISPATCHED') {
+        setQueuedMessages(previous => previous.filter(queued => queued.id !== item.id));
+      } else if (action === 'STEER') {
+        setQueuedMessages(previous => previous.map(queued =>
+          queued.id === item.id ? { ...queued, delivery: 'steer' } : queued,
+        ));
+      }
       if (!optimistic) return;
       if (action === 'QUEUED' || action === 'QUEUED_AFTER_RUN') {
         chat.markPendingOutgoing(optimistic.id, { pendingState: 'queued', queueItemId: item.id });
@@ -822,6 +932,7 @@ const AiChat: React.FC = () => {
         queueItemId: item.id,
         pendingState: item.delivery === 'steer' ? 'sending' : 'queued',
       });
+      setQueuedMessages(previous => [...previous.filter(queued => queued.id !== item.id), item]);
       if (queueSessionId) void refreshQueue(queueSessionId);
       // The server falls back to a durable queue row for attachments or a closing run.
       if (item.delivery !== 'steer') message.info(t('workspace.queue.steerQueued'));
@@ -1053,6 +1164,50 @@ const AiChat: React.FC = () => {
               aria-label={t('workspace.togglePanel')}
               onClick={() => setMobilePanelOpen(true)} />
           </header>
+        {chat.activeWorkspaceClusterId != null && !currentSession?.parentSessionId && (
+          <div className="workspace-cluster-summary" aria-label={workspaceCluster?.title || activeClusterDetail?.name || t('workspace.projects')}>
+            <div className="workspace-cluster-summary-head">
+              <DesktopOutlined />
+              <span className="workspace-cluster-summary-name">
+                {maskChatSecrets(activeClusterDetail?.name || workspaceCluster?.title || `#${chat.activeWorkspaceClusterId}`)}
+              </span>
+              <Tag style={{ margin: 0, fontSize: 11 }}>
+                {clusterHosts.filter(host => host.status === 1).length}/{clusterHosts.length}
+              </Tag>
+              {activeClusterDetail?.description && (
+                <span className="workspace-cluster-summary-desc" title={maskChatSecrets(activeClusterDetail.description)}>
+                  {maskChatSecrets(activeClusterDetail.description)}
+                </span>
+              )}
+            </div>
+            {clusterHosts.length > 0 && (
+              <div className="workspace-cluster-hosts">
+                {clusterHosts.slice(0, 12).map(host => {
+                  const online = host.status === 1;
+                  const meta = [
+                    host.ip,
+                    host.os,
+                    host.cpuUsage != null ? `CPU ${Math.round(host.cpuUsage)}%` : null,
+                    host.memUsage != null ? `MEM ${Math.round(host.memUsage)}%` : null,
+                    host.diskUsage != null ? `DISK ${Math.round(host.diskUsage)}%` : null,
+                  ].filter(Boolean).join(' · ');
+                  return (
+                    <Tooltip key={host.id} title={meta || host.hostname}>
+                      <span className="workspace-cluster-host-chip" data-online={online ? 'true' : 'false'}>
+                        <span className="workspace-cluster-host-dot" aria-hidden="true" />
+                        <span>{maskChatSecrets(host.hostname || host.id)}</span>
+                        {host.ip && <span className="workspace-cluster-host-ip">{host.ip}</span>}
+                      </span>
+                    </Tooltip>
+                  );
+                })}
+                {clusterHosts.length > 12 && (
+                  <span className="workspace-cluster-host-more">+{clusterHosts.length - 12}</span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {currentSession?.parentSessionId && (
           <div className="workspace-child-context">
             <span>{t('workspace.childContextTitle')}</span>
@@ -1205,8 +1360,13 @@ const AiChat: React.FC = () => {
             if (key === 'expert' || key === 'operations' || key === 'security') chat.setAgentKey(key);
           }}
           resourceScopeLocked={resourceScopeLocked}
+          resourceScopeLoading={admission.status === 'loading'}
           provider={chat.provider}
           model={chat.model}
+          reasoningEffort={chat.reasoningEffort}
+          onReasoningEffortChange={chat.setReasoningEffort}
+          autoApprove={autoApprove}
+          onAutoApproveChange={setAutoApprove}
           enableTools={chat.enableTools}
           inputValue={chat.inputValue}
           loading={(!chat.isStreaming && chat.loading) || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked}
@@ -1273,9 +1433,6 @@ const AiChat: React.FC = () => {
           {rightMode === 'knowledge' && <ProjectKnowledgePanel active
             sessionId={chat.currentSessionId}
             clusterId={chat.activeWorkspaceClusterId} />}
-          {rightMode === 'process' && <SessionProcessInline active
-            sessionId={chat.currentSessionId}
-            isStreaming={chat.isStreaming} />}
         </div>
         <div className="workspace-right-rail" role="toolbar" aria-orientation="vertical"
           aria-label={t('workspace.panelTools')}>
@@ -1296,12 +1453,6 @@ const AiChat: React.FC = () => {
             <Button type="text" icon={<BookOutlined />} aria-pressed={rightMode === 'knowledge'}
               aria-label={t('workspace.knowledge.title')}
               disabled={!chat.currentSessionId} onClick={() => setRightMode('knowledge')} />
-          </Tooltip>
-          <Tooltip title={t('workspace.viewSessionProcess')} placement="left">
-            <Button type="text" icon={<EyeOutlined />} aria-pressed={rightMode === 'process'}
-              aria-label={t('workspace.viewSessionProcess')}
-              disabled={!chat.currentSessionId || traceLoading}
-              onClick={() => setRightMode('process')} />
           </Tooltip>
         </div>
       </div>

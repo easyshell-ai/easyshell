@@ -1,6 +1,7 @@
 import React, { useId, useRef, useState } from 'react';
-import { Input, Select, TreeSelect, Button, Tooltip, Modal, Dropdown, Popover, Segmented, theme } from 'antd';
-import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, InfoCircleOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { Input, Select, TreeSelect, Button, Tooltip, Dropdown, Popover, Segmented, Switch, Checkbox, Tag, theme } from 'antd';
+import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, QuestionCircleOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons';
+import type { ReasoningEffort } from '../../../hooks/useAiChat';
 import { CHAT_ATTACHMENT_ACCEPT } from '../../../api/chatAttachments';
 import type { PendingChatAttachment } from '../../../api/chatAttachments';
 import type { AiChatAttachment } from '../../../types';
@@ -14,6 +15,15 @@ import './chat-workspace.css';
 
 const { TextArea } = Input;
 
+export type AutoApproveRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
+
+export interface AutoApprovePolicy {
+  enabled: boolean;
+  levels: AutoApproveRiskLevel[];
+}
+
+const ALL_AUTO_APPROVE_LEVELS: AutoApproveRiskLevel[] = ['LOW', 'MEDIUM', 'HIGH'];
+
 interface ChatInputProps {
   attachments?: PendingChatAttachment[];
   attachmentsUploading?: boolean;
@@ -25,8 +35,13 @@ interface ChatInputProps {
   executionMode?: 'PLAN' | 'BUILD';
   onExecutionModeChange?: (mode: 'PLAN' | 'BUILD') => void;
   resourceScopeLocked?: boolean;
+  resourceScopeLoading?: boolean;
   provider: string;
   model: string;
+  reasoningEffort?: ReasoningEffort;
+  onReasoningEffortChange?: (val: ReasoningEffort) => void;
+  autoApprove?: AutoApprovePolicy;
+  onAutoApproveChange?: (next: AutoApprovePolicy) => void;
   enableTools: boolean;
   inputValue: string;
   loading: boolean;
@@ -54,8 +69,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
   attachments = [], attachmentsUploading = false, onAddAttachments, onRemoveAttachment,
   agentKey, agentOptions, onAgentChange,
   executionMode = 'BUILD', onExecutionModeChange,
-  resourceScopeLocked = false,
-  provider, model, inputValue, loading, isStreaming,
+  resourceScopeLocked = false, resourceScopeLoading = false,
+  provider, model, reasoningEffort = '', onReasoningEffortChange,
+  autoApprove, onAutoApproveChange,
+  inputValue, loading, isStreaming,
   targetTreeData, selectedTargetIds, loadingTargets, inputRef,
   targetSelectionMode = selectedTargetIds.length ? 'selected' : 'default', defaultTargetScope = 'global',
   onResetTargetSelection,
@@ -64,10 +81,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
   followUpMode = 'queue', onFollowUpModeChange,
 }) => {
   const { token } = theme.useToken();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = (i18n?.language || 'zh-CN').toLowerCase().startsWith('zh');
   const { isMobile } = useResponsive();
   const modeHelpId = useId();
   const [targetsOpen, setTargetsOpen] = useState(false);
+  const [autoApproveOpen, setAutoApproveOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<AiChatAttachment | null>(null);
   const previewAttachment = preview && attachments.some(item => item.attachment?.id === preview.id) ? preview : null;
@@ -75,6 +94,50 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const sendDisabled = (!inputValue.trim() && !hasReadyAttachment) || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
   const hasImageAttachment = attachments.some(item => item.attachment?.mediaType?.startsWith('image/'));
   const workspaceModels = useWorkspaceModels();
+
+  const riskLevelItems: Array<{ level: AutoApproveRiskLevel; label: string; short: string; desc: string; tagColor: string }> = [
+    {
+      level: 'LOW',
+      label: isZh ? '低风险' : 'Low risk',
+      short: isZh ? '低' : 'L',
+      desc: isZh ? '只读查询类命令（后台默认直接执行）' : 'Read-only checks (auto-run by default)',
+      tagColor: 'success',
+    },
+    {
+      level: 'MEDIUM',
+      label: isZh ? '中风险' : 'Medium risk',
+      short: isZh ? '中' : 'M',
+      desc: isZh ? '常规变更或未归类命令' : 'State changes or unclassified commands',
+      tagColor: 'warning',
+    },
+    {
+      level: 'HIGH',
+      label: isZh ? '高风险' : 'High risk',
+      short: isZh ? '高' : 'H',
+      desc: isZh ? '破坏性或敏感系统操作，请谨慎开启' : 'Destructive or sensitive operations',
+      tagColor: 'error',
+    },
+  ];
+
+  const autoApproveLevels = autoApprove?.levels ?? [];
+  const autoApproveTone = !autoApprove?.enabled || autoApproveLevels.length === 0
+    ? 'off'
+    : autoApproveLevels.includes('HIGH')
+      ? 'high'
+      : autoApproveLevels.includes('MEDIUM')
+        ? 'medium'
+        : 'low';
+  const autoApproveSummary = autoApprove?.enabled && autoApproveLevels.length > 0
+    ? `${isZh ? '自动' : 'Auto'}·${riskLevelItems.filter(i => autoApproveLevels.includes(i.level)).map(i => i.short).join('/')}`
+    : (isZh ? '手动审批' : 'Manual');
+
+  const toggleRiskLevel = (level: AutoApproveRiskLevel, checked: boolean) => {
+    if (!onAutoApproveChange || !autoApprove) return;
+    const nextLevels = checked
+      ? ALL_AUTO_APPROVE_LEVELS.filter(item => item === level || autoApprove.levels.includes(item))
+      : autoApprove.levels.filter(item => item !== level);
+    onAutoApproveChange({ ...autoApprove, levels: nextLevels });
+  };
 
   return (
     <div className="ai-chat-input-wrapper workspace-input" style={{ color: token.colorText }}>
@@ -173,18 +236,66 @@ const ChatInput: React.FC<ChatInputProps> = ({
               : <Select
                 aria-label={t('workspace.agent', { defaultValue: 'Agent' })}
                 value={agentKey} options={agentOptions} onChange={onAgentChange}
-                size="small" variant="borderless" style={{ minWidth: 100, maxWidth: 160 }}
+                size="small" variant="borderless" popupMatchSelectWidth={false}
+                className="workspace-agent-select"
               />)}
-            {!resourceScopeLocked && <Tooltip title={t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}>
-              <Button type="text" size="small" icon={<ApartmentOutlined />} className="workspace-scope-summary"
-                aria-label={t('workspace.chooseTargets')} onClick={() => setTargetsOpen(true)}>
-                <span className="workspace-scope-label">{targetSelectionMode === 'default'
-                  ? t(`workspace.targetScope.${defaultTargetScope}`)
-                  : t(`workspace.targetScope.${targetSelectionMode}`, { count: selectedTargetIds.length })}</span>
-              </Button>
-            </Tooltip>}
+            {(!resourceScopeLocked || resourceScopeLoading) && (
+              <Popover
+                trigger="click"
+                placement="topLeft"
+                arrow={false}
+                open={!resourceScopeLocked && targetsOpen}
+                onOpenChange={nextOpen => { if (!resourceScopeLocked) setTargetsOpen(nextOpen); }}
+                content={
+                  <div className="workspace-targets-popover">
+                    <div className="workspace-targets-popover-title">{t('workspace.chooseTargets')}</div>
+                    <TreeSelect
+                      aria-label={t('chat.selectTargets')}
+                      treeData={targetTreeData} value={selectedTargetIds} onChange={onSelectedTargetIdsChange}
+                      treeCheckable showCheckedStrategy={TreeSelect.SHOW_CHILD}
+                      placeholder={t('chat.selectTargets')} style={{ width: '100%' }}
+                      allowClear loading={loadingTargets} treeDefaultExpandAll
+                      showSearch treeNodeFilterProp="title"
+                    />
+                    <p className="workspace-targets-popover-note">
+                      {t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}
+                    </p>
+                    <div className="workspace-targets-popover-actions">
+                      <Button size="small" onClick={() => onSelectedTargetIdsChange([])}>
+                        {t('workspace.targetScope.clear')}
+                      </Button>
+                      {onResetTargetSelection && (
+                        <Button size="small" type="link" onClick={onResetTargetSelection}>
+                          {t('workspace.targetScope.reset')}
+                        </Button>
+                      )}
+                      <Button size="small" type="primary" style={{ marginLeft: 'auto' }} onClick={() => setTargetsOpen(false)}>
+                        {t('common.confirm')}
+                      </Button>
+                    </div>
+                  </div>
+                }
+              >
+                <button
+                  type="button"
+                  className="workspace-codex-trigger workspace-scope-summary"
+                  aria-label={t('workspace.chooseTargets')}
+                  aria-expanded={!resourceScopeLocked && targetsOpen}
+                  disabled={resourceScopeLocked}
+                  title={t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}
+                >
+                  <ApartmentOutlined />
+                  <span className="workspace-scope-label">{targetSelectionMode === 'default'
+                    ? t(`workspace.targetScope.${defaultTargetScope}`)
+                    : t(`workspace.targetScope.${targetSelectionMode}`, { count: selectedTargetIds.length })}</span>
+                  <DownOutlined className="workspace-codex-chevron" />
+                </button>
+              </Popover>
+            )}
             <WorkspaceModelSelect {...workspaceModels}
               provider={provider === 'default' ? '' : provider} model={model}
+              reasoningEffort={reasoningEffort}
+              onReasoningEffortChange={onReasoningEffortChange}
               onChange={(nextProvider, nextModel) => {
                 // The chat hook uses "default" as its inheritance sentinel and clears
                 // the model when changing provider. Set the exact model afterwards.
@@ -192,9 +303,84 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 onModelChange(nextModel);
               }}
             />
-            <Tooltip title={t('workspace.displayMaskHint')}>
-              <Button type="text" size="small" className="workspace-info-button" icon={<InfoCircleOutlined />} aria-label={t('workspace.displayMaskHint')} />
-            </Tooltip>
+            {autoApprove && onAutoApproveChange && (
+              <Popover
+                trigger="click"
+                placement="topLeft"
+                arrow={false}
+                open={autoApproveOpen}
+                onOpenChange={setAutoApproveOpen}
+                content={
+                  <div className="workspace-auto-approve-popover">
+                    <div className="workspace-auto-approve-header">
+                      <span className="workspace-auto-approve-title">
+                        <SafetyCertificateOutlined />
+                        <span>{t('workspace.autoApprove.title', { defaultValue: isZh ? '自动审批' : 'Auto-approve' })}</span>
+                      </span>
+                      <Switch
+                        size="small"
+                        aria-label={t('workspace.autoApprove.toggle', { defaultValue: isZh ? '开启自动审批' : 'Enable auto-approve' })}
+                        checked={autoApprove.enabled}
+                        onChange={enabled => onAutoApproveChange({ ...autoApprove, enabled })}
+                      />
+                    </div>
+                    <p className="workspace-auto-approve-hint">
+                      {isZh
+                        ? '命中已勾选风险等级的待确认脚本将由当前账号自动确认放行。离开或关闭本页面后，自动审批会立即停止。'
+                        : 'Pending scripts matching checked levels are auto-confirmed by your account. Leaving or closing this page stops auto-approval immediately.'}
+                    </p>
+                    <div className={`workspace-auto-approve-levels${autoApprove.enabled ? '' : ' is-disabled'}`}>
+                      {riskLevelItems.map(item => (
+                        <label key={item.level} className="workspace-auto-approve-row">
+                          <Checkbox
+                            checked={autoApprove.levels.includes(item.level)}
+                            disabled={!autoApprove.enabled}
+                            onChange={e => toggleRiskLevel(item.level, e.target.checked)}
+                          />
+                          <span className="workspace-auto-approve-row-text">
+                            <span className="workspace-auto-approve-row-head">
+                              <span>{item.label}</span>
+                              <Tag color={item.tagColor} style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>
+                                {item.level}
+                              </Tag>
+                            </span>
+                            <span className="workspace-auto-approve-row-desc">{item.desc}</span>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                    <div className="workspace-auto-approve-footer">
+                      <span className="workspace-auto-approve-banned-note">
+                        {isZh
+                          ? '封禁命令 (BANNED) 始终硬拦截，不可自动审批。'
+                          : 'BANNED commands are always blocked.'}
+                      </span>
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<SettingOutlined />}
+                        className="workspace-auto-approve-settings-btn"
+                        onClick={() => window.open('/system/risk', '_blank', 'noopener,noreferrer')}
+                      >
+                        {t('workspace.autoApprove.openRiskSettings', { defaultValue: isZh ? '风险规则设置' : 'Risk rules' })}
+                      </Button>
+                    </div>
+                  </div>
+                }
+              >
+                <button
+                  type="button"
+                  className="workspace-codex-trigger workspace-auto-approve-trigger"
+                  aria-label={t('workspace.autoApprove.title', { defaultValue: isZh ? '自动审批' : 'Auto-approve' })}
+                  aria-expanded={autoApproveOpen}
+                  data-tone={autoApproveTone}
+                >
+                  <SafetyCertificateOutlined />
+                  <span>{autoApproveSummary}</span>
+                  <DownOutlined className="workspace-codex-chevron" />
+                </button>
+              </Popover>
+            )}
           </div>
           <div className="workspace-composer-actions">
             {isStreaming && onFollowUpModeChange && (
@@ -235,26 +421,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
         </div>
       </div>
       <AttachmentPreview attachment={previewAttachment} onClose={() => setPreview(null)} />
-      {!resourceScopeLocked && <Modal
-        title={t('workspace.chooseTargets')}
-        open={targetsOpen} onCancel={() => setTargetsOpen(false)}
-        onOk={() => setTargetsOpen(false)}
-        cancelButtonProps={{ style: { display: 'none' } }}
-      >
-        <TreeSelect
-          aria-label={t('chat.selectTargets')}
-          treeData={targetTreeData} value={selectedTargetIds} onChange={onSelectedTargetIdsChange}
-          treeCheckable showCheckedStrategy={TreeSelect.SHOW_CHILD}
-          placeholder={t('chat.selectTargets')} style={{ width: '100%' }}
-          allowClear loading={loadingTargets} treeDefaultExpandAll
-          showSearch treeNodeFilterProp="title"
-        />
-        <p>{t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}</p>
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-          <Button onClick={() => onSelectedTargetIdsChange([])}>{t('workspace.targetScope.clear')}</Button>
-          <Button onClick={onResetTargetSelection}>{t('workspace.targetScope.reset')}</Button>
-        </div>
-      </Modal>}
     </div>
   );
 };

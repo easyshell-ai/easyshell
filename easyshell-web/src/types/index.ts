@@ -583,6 +583,7 @@ export interface AiChatRequest {
   message: string;
   provider?: string;
   model?: string;
+  reasoningEffort?: 'low' | 'medium' | 'high';
   enableTools?: boolean;
   targetAgentIds?: string[];
 }
