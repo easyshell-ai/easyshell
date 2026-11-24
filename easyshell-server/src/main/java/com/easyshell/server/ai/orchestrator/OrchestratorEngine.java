@@ -786,7 +786,8 @@ public class OrchestratorEngine {
             repeatedStop = replaySuspendedTurn(resume, toolMap, messages, request, sink, repeatedCalls);
         }
 
-        ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, List.of(toolCallbacks));
+        ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, List.of(toolCallbacks),
+                request.getReasoningEffort());
 
         List<ChatSteerService.SteerItem> pendingSteers = new ArrayList<>();
         agentLoop: while (!repeatedStop && !request.getRun().isCancelled()) {
@@ -938,6 +939,8 @@ public class OrchestratorEngine {
                 }
                 @Override public void onSuspended(AssistantMessage.ToolCall call, String invocationId,
                                                   String waitKind, String waitRef) {
+                    persistIterationMessage(request.getSessionId(), currentIteration, "tool_call",
+                            null, call.name(), call.arguments(), null, "assistant", null);
                     sink.next(AgentEvent.thinking("Waiting for user input: " + waitKind, "assistant"));
                 }
                 @Override public String unknownResponse(String toolName) {

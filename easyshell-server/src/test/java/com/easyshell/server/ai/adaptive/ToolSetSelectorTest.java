@@ -125,11 +125,18 @@ class ToolSetSelectorTest {
     void queryTask_filtersToWhitelist() {
         when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
         ToolCallback[] result = selector.selectTools(TaskType.QUERY, allTools());
-        assertThat(result.length).isLessThan(5);
-        for (ToolCallback cb : result) {
-            assertThat(cb.getToolDefinition().name()).isNotEqualTo("executeScript");
-            assertThat(cb.getToolDefinition().name()).isNotEqualTo("customTool");
-        }
+        assertThat(result).extracting(cb -> cb.getToolDefinition().name())
+                .contains("listHosts", "executeScript", "getDashboardStats", "getTaskDetail")
+                .doesNotContain("customTool");
+    }
+
+    @Test
+    void monitorTask_retainsExecuteScriptWhenWiredInBuildMode() {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        ToolCallback[] result = selector.selectTools(TaskType.MONITOR, allTools());
+        assertThat(result).extracting(cb -> cb.getToolDefinition().name())
+                .contains("listHosts", "executeScript", "getDashboardStats", "getTaskDetail")
+                .doesNotContain("customTool");
     }
 
     @Test

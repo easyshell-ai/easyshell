@@ -529,12 +529,35 @@ public class ChatModelFactory {
      * configuration and never hands a generic options instance to a provider model.
      */
     public static ChatOptions toolChatOptions(ChatModel model, List<ToolCallback> callbacks) {
+        return toolChatOptions(model, callbacks, null);
+    }
+
+    public static ChatOptions toolChatOptions(ChatModel model, List<ToolCallback> callbacks,
+                                              @Nullable String reasoningEffort) {
         ChatOptions toolOptions = ToolCallingChatOptions.builder().toolCallbacks(callbacks).build();
         ChatOptions defaults = model.getDefaultOptions();
         if (defaults == null) {
             return toolOptions;
         }
-        return defaults.mutate().combineWith(toolOptions.mutate()).build();
+        String normalizedEffort = normalizeReasoningEffort(reasoningEffort);
+        ChatOptions.Builder builder = defaults.mutate().combineWith(toolOptions.mutate());
+        if (normalizedEffort != null) {
+            if (builder instanceof OpenAiChatOptions.Builder openAiBuilder) {
+                openAiBuilder.reasoningEffort(normalizedEffort);
+            } else if (builder instanceof AnthropicChatOptions.Builder anthropicBuilder) {
+                anthropicBuilder.effort(com.anthropic.models.messages.OutputConfig.Effort.of(normalizedEffort));
+            }
+        }
+        return builder.build();
+    }
+
+    public static @Nullable String normalizeReasoningEffort(@Nullable String value) {
+        if (value == null) return null;
+        String normalized = value.trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (normalized) {
+            case "low", "medium", "high" -> normalized;
+            default -> null;
+        };
     }
 
     /**

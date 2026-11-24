@@ -318,4 +318,19 @@ class TaskManageToolTest {
         assertThat(result).contains("line-120");
         assertThat(result).doesNotContain("省略前");
     }
+
+    @Test
+    @DisplayName("getTaskDetail 默认等待预算随任务超时动态延长（上限 15 分钟），不再在 20 秒提前返回")
+    void getTaskDetail_waitBudgetScalesWithTaskTimeoutUpToFifteenMinutes() {
+        Task normal = task("task_600", 42L);
+        normal.setTimeoutSeconds(600);
+        Task huge = task("task_3600", 42L);
+        huge.setTimeoutSeconds(3600);
+        Task quick = task("task_10", 42L);
+        quick.setTimeoutSeconds(10);
+
+        assertThat(tool.resolveWaitBudgetMs(normal)).isEqualTo(615_000L);
+        assertThat(tool.resolveWaitBudgetMs(huge)).isEqualTo(900_000L);
+        assertThat(tool.resolveWaitBudgetMs(quick)).isEqualTo(60_000L);
+    }
 }

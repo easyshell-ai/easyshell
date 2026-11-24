@@ -189,7 +189,7 @@ public class ChatSteerService {
                 AiChatMessage assistant = writer.saveRunMessageWithTrustedResults(
                         sessionId, "assistant", snapshot.content() == null ? "" : snapshot.content(),
                         null, null, snapshot.trustedResults(), processData);
-                String createdAt = assistant.getCreatedAt() == null ? null : assistant.getCreatedAt().toString();
+                String createdAt = ChatTimestamps.toOffsetIso(assistant.getCreatedAt());
                 sealed = new SealedAssistant(assistant.getId(), snapshot.content() == null ? "" : snapshot.content(),
                         snapshot.segments(), createdAt);
             }
@@ -201,7 +201,7 @@ public class ChatSteerService {
             // active message context. History keeps the original text.
             AiChatMessage message = writer.saveUserMessage(sessionId, entry.text(), List.of(), entry.row().userId(), null);
             if (queue.markSteerSending(entry.row().id()) == 1) {
-                String createdAt = message.getCreatedAt() == null ? null : message.getCreatedAt().toString();
+                String createdAt = ChatTimestamps.toOffsetIso(message.getCreatedAt());
                 items.add(new SteerItem(entry.row().id(), message.getId(), entry.text(), createdAt));
             }
         }

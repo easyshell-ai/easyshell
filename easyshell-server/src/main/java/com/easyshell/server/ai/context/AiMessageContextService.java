@@ -356,7 +356,7 @@ public class AiMessageContextService {
         result.setServerToolResultsJson(message.getServerToolResultsJson());
         result.setServerTargetRefsJson(message.getServerTargetRefsJson());
         result.setAttachments(metadata);
-        result.setCreatedAt(message.getCreatedAt() == null ? null : message.getCreatedAt().toString());
+        result.setCreatedAt(com.easyshell.server.ai.service.ChatTimestamps.toOffsetIso(message.getCreatedAt()));
         return result;
     }
 

@@ -18,6 +18,8 @@ public class AiChatRequest {
     private String message;
     private String provider;
     private String model;
+    /** Optional reasoning/thinking effort override: low, medium, high (null/blank = provider default). */
+    private String reasoningEffort;
     private Boolean enableTools;
     private List<String> targetAgentIds;
     private Boolean skipPlanning;

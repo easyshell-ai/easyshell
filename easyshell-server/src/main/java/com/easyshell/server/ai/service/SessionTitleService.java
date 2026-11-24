@@ -25,12 +25,22 @@ import java.util.Objects;
 public class SessionTitleService {
     public static final String DEFAULT_TITLE = "新会话";
     private static final int FALLBACK_CHARS = 30;
-    private static final int MAX_TITLE_CHARS = 60;
+    private static final int MAX_TITLE_CHARS = 30;
+    private static final int MAX_RAW_MODEL_TITLE_CHARS = 45;
+
+    private static final java.util.Set<String> TRIVIAL_GREETINGS = java.util.Set.of(
+            "你好", "您好", "嗨", "哈喽", "在吗", "在不在", "你是谁", "你能做啥", "你能做什么", "你能干嘛",
+            "hi", "hello", "hey", "who are you", "what can you do"
+    );
 
     private static final String PROMPT = """
-            Create a concise title for this conversation. Use the same language as the user.
-            Return only the title, with no quotes, markdown or "Title:" prefix.
-            Use 2 to 8 words and at most 50 characters.
+            You are a conversation title generator.
+            Generate ONE concise title summarizing the main user request inside <conversation_excerpt>.
+            Rules:
+            - Do NOT answer, reply to, or continue the conversation.
+            - Use the same language as the user.
+            - Plain text only: NO markdown (no **, ##, `, -, *), NO quotes, NO "Title:" prefix, NO trailing period.
+            - 2 to 10 words, strictly at most 30 characters, single line.
             """;
 
     private final AiChatSessionRepository sessions;
@@ -67,15 +77,16 @@ public class SessionTitleService {
                             && !message.getContent().isBlank())
                     .map(AiChatMessage::getContent).findFirst().orElse(null);
             if (firstUser == null || !isAutoTitle(session.getTitle(), firstUser)) return;
+            String topicSeed = selectTopicUserMessage(history, firstUser);
 
             String generated = null;
             try {
-                generated = cleanTitle(askModel(session, history));
+                generated = cleanTitle(askModel(session, history, topicSeed));
             } catch (RuntimeException failure) {
                 log.info("SESSION_TITLE_GENERATION_FAILED session={} exceptionClass={}",
                         sessionId, failure.getClass().getSimpleName());
             }
-            String title = generated == null ? fallback(firstUser) : generated;
+            String title = generated == null ? fallback(topicSeed) : generated;
             if (title == null || title.isBlank()) return;
             String finalTitle = filter.filter(title);
             transaction.executeWithoutResult(status -> {
@@ -96,30 +107,70 @@ public class SessionTitleService {
                 && session.getArchivedAt() == null && session.getParentSessionId() == null;
     }
 
-    private String askModel(AiChatSession session, List<AiChatMessage> history) {
+    private String askModel(AiChatSession session, List<AiChatMessage> history, String topicSeed) {
         StringBuilder transcript = new StringBuilder();
-        history.stream().filter(message -> "user".equals(message.getRole()) || "assistant".equals(message.getRole()))
-                .limit(6).forEach(message -> {
-                    String content = message.getContent() == null ? "" : message.getContent().trim();
-                    if (content.isEmpty()) return;
-                    if (content.length() > 1200) content = content.substring(0, 1200);
-                    transcript.append(message.getRole().toUpperCase()).append(":\n")
-                            .append(content).append("\n\n");
+        transcript.append("<conversation_excerpt>\n");
+        history.stream()
+                .filter(message -> "user".equals(message.getRole()) && message.getContent() != null && !message.getContent().isBlank())
+                .limit(3)
+                .forEach(message -> {
+                    String content = message.getContent().trim().replaceAll("\\s+", " ");
+                    if (content.length() > 300) content = content.substring(0, 300);
+                    transcript.append("USER: ").append(content).append("\n");
                 });
+        if (transcript.indexOf("USER: ") < 0 && topicSeed != null) {
+            String content = topicSeed.trim().replaceAll("\\s+", " ");
+            if (content.length() > 300) content = content.substring(0, 300);
+            transcript.append("USER: ").append(content).append("\n");
+        }
+        transcript.append("</conversation_excerpt>\n\nReturn ONLY the plain-text title (<= 30 chars).");
         ChatResponse response = models.getChatModel(session.getProvider()).call(new Prompt(List.of(
                 new SystemMessage(PROMPT),
-                new UserMessage("Conversation excerpt:\n\n" + transcript))));
+                new UserMessage(transcript.toString()))));
         return response.getResult() == null || response.getResult().getOutput() == null
                 ? null : response.getResult().getOutput().getText();
     }
 
-    private static String cleanTitle(String value) {
+    static String selectTopicUserMessage(List<AiChatMessage> history, String firstUser) {
+        if (!isTrivialGreeting(firstUser)) return firstUser;
+        return history.stream()
+                .filter(message -> "user".equals(message.getRole()) && message.getContent() != null
+                        && !message.getContent().isBlank())
+                .map(AiChatMessage::getContent)
+                .filter(content -> !isTrivialGreeting(content))
+                .findFirst()
+                .orElse(firstUser);
+    }
+
+    private static boolean isTrivialGreeting(String value) {
+        if (value == null) return true;
+        String normalized = value.trim()
+                .replaceAll("[\\s,.!?;:，。！？；：~～]+", "")
+                .toLowerCase(java.util.Locale.ROOT);
+        return normalized.isEmpty() || TRIVIAL_GREETINGS.contains(normalized);
+    }
+
+    static String cleanTitle(String value) {
         if (value == null) return null;
-        String title = value.trim()
-                .replaceAll("^[\"'`“”‘’]+|[\"'`“”‘’]+$", "")
-                .replaceFirst("(?i)^(title|标题)\\s*[:：]\\s*", "")
+        String raw = value.trim();
+        if (raw.isEmpty()) return null;
+        // Reject conversational / markdown replies when a model ignores the title instruction
+        // and tries to answer the user directly (e.g. "好，这个操作属于**只读低风险**... ## ...").
+        if (raw.contains("##") || raw.contains("```") || raw.contains("**")
+                || raw.contains("|---") || raw.contains("\n- ") || raw.contains("\n1.")) {
+            return null;
+        }
+        String firstLine = raw.split("\\R", 2)[0].trim();
+        String title = firstLine
+                .replaceAll("^[\"'`“”‘’#*>\\-\\s]+|[\"'`“”‘’。！!？?；;：:]+$", "")
+                .replaceFirst("(?i)^(title|标题|会话标题)\\s*[:：]\\s*", "")
                 .replaceAll("\\s+", " ").trim();
         if (title.isEmpty()) return null;
+        // Reject multi-sentence conversational replies instead of truncating mid-sentence.
+        if (title.indexOf('。') >= 0 || title.indexOf('：') >= 0
+                || title.codePointCount(0, title.length()) > MAX_RAW_MODEL_TITLE_CHARS) {
+            return null;
+        }
         if (title.codePointCount(0, title.length()) > MAX_TITLE_CHARS) {
             int end = title.offsetByCodePoints(0, MAX_TITLE_CHARS);
             title = title.substring(0, end).trim();

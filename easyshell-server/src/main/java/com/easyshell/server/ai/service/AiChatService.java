@@ -369,6 +369,7 @@ public class AiChatService {
         orchRequest.setSourceIp(sourceIp);
         orchRequest.setProvider(providerKey);
         orchRequest.setModel(request.getModel());
+        orchRequest.setReasoningEffort(request.getReasoningEffort());
         orchRequest.setAgentKey(request.getAgentKey());
         orchRequest.setEnableTools(enableTools);
         if (workspaceCapture != null) {
@@ -637,6 +638,7 @@ public class AiChatService {
             lifetime.setAgentKey(agentKey);
             lifetime.setProvider(provider);
             lifetime.setModel(model);
+            lifetime.setReasoningEffort(request.getReasoningEffort());
             lifetime.setEnableTools(enableTools);
             lifetime.setSkipPlanning(Boolean.TRUE.equals(request.getSkipPlanning()));
             lifetime.setPlanConfirmed(Boolean.TRUE.equals(request.getPlanConfirmed()));
@@ -922,7 +924,7 @@ public class AiChatService {
                 .processData(msg.getProcessData())
                 .serverToolResultsJson(msg.getServerToolResultsJson())
                 .serverTargetRefsJson(msg.getServerTargetRefsJson())
-                .createdAt(msg.getCreatedAt() != null ? msg.getCreatedAt().format(FMT) : null)
+                .createdAt(ChatTimestamps.toOffsetIso(msg.getCreatedAt()))
                 .build();
     }
 

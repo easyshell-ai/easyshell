@@ -27,6 +27,8 @@ public class OrchestratorRequest {
     private String agentKey;
     private String provider;
     private String model;
+    /** Optional reasoning/thinking effort override: low, medium, high (null/blank = provider default). */
+    private String reasoningEffort;
     private boolean enableTools = true;
     private List<String> targetAgentIds;
     private List<Message> history = new ArrayList<>();

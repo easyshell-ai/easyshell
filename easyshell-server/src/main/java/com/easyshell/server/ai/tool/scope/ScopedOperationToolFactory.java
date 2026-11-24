@@ -100,7 +100,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
         public String executeScript(@ToolParam(description = "Shell script") String scriptContent,
                 @ToolParam(description = "Exact host IDs from the bound inventory") List<String> agentIds,
                 @ToolParam(description = "Task description", required = false) String description,
-                 @ToolParam(description = "Timeout seconds, 1 to 3600", required = false) Integer timeoutSeconds) {
+                 @ToolParam(description = "Timeout seconds, 1 to 3600 (default 600)", required = false) Integer timeoutSeconds) {
             if (context.executionMode() != com.easyshell.server.ai.context.ChatExecutionMode.BUILD) {
                 throw new BusinessException(403, "PLAN mode does not permit dispatch");
             }
@@ -116,7 +116,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
             request.setName("[AI] " + (description == null ? "Resource operation" : description));
             request.setScriptContent(scriptContent);
             request.setAgentIds(agentIds.stream().sorted().toList());
-            request.setTimeoutSeconds(timeoutSeconds == null ? 60 : timeoutSeconds);
+            request.setTimeoutSeconds(timeoutSeconds == null ? 600 : timeoutSeconds);
             String digest = digest(context, request);
             try {
                 String result = calls.execute(id, digest, () -> dispatch(request, source), denied -> {

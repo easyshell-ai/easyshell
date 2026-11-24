@@ -80,14 +80,29 @@ public class TaskManageTool {
 
     private static final int DEFAULT_MAX_OUTPUT_LINES = 200;
     private static final int MAX_OUTPUT_CHARS_PER_JOB = 16_000;
-    private static final long[] POLL_INTERVALS_MS = {500L, 1_000L, 1_000L, 2_000L};
-    private static final long MAX_WAIT_MS = 20_000L;
-    private long maxWaitMs = MAX_WAIT_MS;
+    private static final long[] POLL_INTERVALS_MS = {500L, 1_000L, 1_000L, 2_000L, 2_000L, 3_000L};
+    private static final long MIN_AUTO_WAIT_MS = 60_000L;
+    private static final long DEFAULT_AUTO_WAIT_MS = 615_000L;
+    private static final long MAX_AUTO_WAIT_MS = 900_000L;
+    private static final long WAIT_GRACE_MS = 15_000L;
+    private long configuredMaxWaitMs = -1L;
     private long[] pollIntervalsMs = POLL_INTERVALS_MS;
 
     void configurePollingForTest(long maxWaitMs, long... pollIntervalsMs) {
-        this.maxWaitMs = maxWaitMs;
+        this.configuredMaxWaitMs = maxWaitMs;
         this.pollIntervalsMs = pollIntervalsMs.length > 0 ? pollIntervalsMs : POLL_INTERVALS_MS;
+    }
+
+    long resolveWaitBudgetMs(Task task) {
+        if (configuredMaxWaitMs >= 0) {
+            return configuredMaxWaitMs;
+        }
+        Integer timeoutSec = task == null ? null : task.getTimeoutSeconds();
+        if (timeoutSec == null || timeoutSec <= 0) {
+            return DEFAULT_AUTO_WAIT_MS;
+        }
+        long desired = timeoutSec * 1_000L + WAIT_GRACE_MS;
+        return Math.max(MIN_AUTO_WAIT_MS, Math.min(MAX_AUTO_WAIT_MS, desired));
     }
 
     @Tool(description = "查询最近的任务列表，包括任务名称、状态、创建时间等信息")
@@ -123,7 +138,7 @@ public class TaskManageTool {
         return sb.toString();
     }
 
-    @Tool(description = "查询指定任务的详细信息，包括任务下发到各主机的执行结果和输出。如果任务仍在执行中，工具会自动短轮询等待最多约 20 秒并在任务完成时立即返回最新输出。")
+    @Tool(description = "查询指定任务的详细信息，包括任务下发到各主机的执行结果和输出。如果任务仍在执行中，工具会自动等待任务执行完成（最长等待任务超时时间，上限 15 分钟）后一次性返回最终输出，无需反复轮询。")
     public String getTaskDetail(@ToolParam(description = "任务 ID") String taskId) {
         try {
             if (currentUserId == null || currentUserId <= 0) {
@@ -136,12 +151,17 @@ public class TaskManageTool {
             // 归属校验（与 GET /task/{taskId} 的 requireAccess 同标准）：
             if (!canViewTask(task)) return "错误：无权查看该任务。";
 
-            // Wait briefly for in-flight tasks with short polling intervals and re-read fresh state
-            // so fast commands complete within a single tool call instead of returning stale output.
-            if (isInFlightStatus(task.getStatus()) && maxWaitMs > 0) {
-                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(maxWaitMs);
+            // Wait until in-flight tasks reach a terminal status (bounded by task timeout + grace)
+            // so the LLM does not burn repeated tool-call turns polling the same running task.
+            long waitBudgetMs = resolveWaitBudgetMs(task);
+            if (isInFlightStatus(task.getStatus()) && waitBudgetMs > 0) {
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(waitBudgetMs);
                 int pollIndex = 0;
                 while (isInFlightStatus(task.getStatus())) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        log.warn("Task detail wait cancelled for task {}", taskId);
+                        break;
+                    }
                     long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                     if (remainingMs <= 0) break;
                     long stepMs = pollIntervalsMs[Math.min(pollIndex++, pollIntervalsMs.length - 1)];

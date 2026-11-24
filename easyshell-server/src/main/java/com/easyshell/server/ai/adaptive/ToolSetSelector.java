@@ -44,14 +44,17 @@ public class ToolSetSelector {
             "base64", "urlEncode", "hash"
     );
 
-    // Read-only tool whitelists by task type.
+    // Tool whitelists by task type.
     // Names MUST match the actual @Tool annotated method names in tool classes.
+    // Read-only restriction is enforced by PlanToolPolicy in PLAN mode; BUILD-mode queries
+    // still retain executeScript/createTask so host inspection commands remain available.
     // EXECUTE, TROUBLESHOOT, DEPLOY → null → all tools allowed.
     private static final Map<TaskType, Set<String>> TOOL_WHITELIST = Map.ofEntries(
             Map.entry(TaskType.QUERY, Set.of(
                     "listHosts", "listHostsByStatus", "getHostTags",
                     "listRecentTasks", "getTaskDetail",
                     "getTaskStatus", "getTaskOutput",
+                    "executeScript", "createTask",
                     "listSecurityFindings", "getSecurityFinding", "createOrUpdateSecurityFinding",
                     "listScripts", "getScriptDetail",
                     "listClusters", "getClusterDetail",
@@ -62,6 +65,8 @@ public class ToolSetSelector {
             Map.entry(TaskType.MONITOR, Set.of(
                     "listHosts", "listHostsByStatus",
                     "getDashboardStats", "getHostMetrics",
+                    "executeScript", "createTask", "getTaskDetail",
+                    "getTaskStatus", "getTaskOutput",
                     "queryAuditLogs", "listScheduledTasks", "getInspectReports",
                     "triggerScheduledTask"
             )),
