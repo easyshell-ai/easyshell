@@ -26,12 +26,18 @@ public class AiDelegatedSessionService {
     private final ChatModelFactory models;
     private com.easyshell.server.ai.repository.AiChatSessionRepository sessions;
     private com.easyshell.server.security.LiteUserAccess users;
+    private SubagentTerminalNotificationService terminalNotifications;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setResultAccess(com.easyshell.server.ai.repository.AiChatSessionRepository sessions,
                                 com.easyshell.server.security.LiteUserAccess users) {
         this.sessions = sessions;
         this.users = users;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTerminalNotifications(SubagentTerminalNotificationService terminalNotifications) {
+        this.terminalNotifications = terminalNotifications;
     }
 
     public AiDelegatedSessionService(AiDelegatedSessionWriter writer, AiChatRuns runs,
@@ -115,10 +121,24 @@ public class AiDelegatedSessionService {
                 registered.set(runId);
                 // Install before source admission. A queued stop must persist the child terminal message too.
                 lifetime.quiescence().whenComplete((ignored, failure) -> {
+                    String notificationId = null;
                     try {
                         String status = lifetime.isFailed() ? "failed" : lifetime.isCancelled() ? "cancelled" : "success";
                         Long messageId = writer.complete(child, lifetime.response(), status);
                         runs.bindAssistantMessage(runId, messageId);
+                        if (async && !lifetime.isWaitingInput() && terminalNotifications != null) {
+                            String terminalStatus = lifetime.isFailed() ? "FAILED"
+                                    : lifetime.isCancelled() ? "CANCELLED" : "COMPLETED";
+                            try {
+                                notificationId = terminalNotifications.record(
+                                        parent.sessionId(), child.sessionId(), runId,
+                                        parent.userId(), parent.sourceIp(),
+                                        frozen.getName(), description, terminalStatus, lifetime.response());
+                            } catch (RuntimeException notifyFailure) {
+                                log.warn("AI_DELEGATED_NOTIFY_RECORD_FAILED runId={} exception={}",
+                                        runId, notifyFailure.getClass().getName());
+                            }
+                        }
                         finalized.complete(null);
                     } catch (Exception error) {
                         lifetime.fail();
@@ -128,6 +148,17 @@ public class AiDelegatedSessionService {
                     } finally {
                         var sink = eventSink.get();
                         if (sink != null && !sink.isCancelled()) sink.complete();
+                    }
+                    if (notificationId != null && terminalNotifications != null) {
+                        final String deliverId = notificationId;
+                        Schedulers.boundedElastic().schedule(() -> {
+                            try {
+                                terminalNotifications.deliverPending(deliverId);
+                            } catch (RuntimeException deliverFailure) {
+                                log.warn("AI_DELEGATED_NOTIFY_DELIVER_FAILED notificationId={} exception={}",
+                                        deliverId, deliverFailure.getClass().getName());
+                            }
+                        });
                     }
                 });
                 lifetime.onCancel(lifetime::finishScheduling);

@@ -56,7 +56,7 @@ class PlanExecutionModeTest {
         when(operations.callbacks(context)).thenReturn(new ToolCallback[]{dispatch, read});
         var callbacks = engine.executionCallbacks(context, true);
         assertThat(Arrays.stream(callbacks).map(c -> c.getToolDefinition().name()))
-                .containsExactly("listHosts", "delegateTask", "getTaskResult", "getTaskStatus");
+                .containsExactly("listHosts", "delegateTask", "getTaskStatus");
         verify(dispatch, never()).call(anyString()); verify(unknown, never()).call(anyString());
     }
 

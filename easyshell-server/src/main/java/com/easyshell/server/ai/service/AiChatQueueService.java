@@ -351,6 +351,11 @@ public class AiChatQueueService implements DisposableBean {
         wake(event.sessionId(), event.stoppedByUser() ? stopDelayMs : wakeDelayMs);
     }
 
+    /** Schedule immediate single-dispatcher wake for a session (used by sub-agent report delivery). */
+    public void wakeNow(String sessionId) {
+        wake(sessionId, 0);
+    }
+
     private void wake(String sessionId, long delayMs) {
         if (scheduler == null || sessionId == null) return;
         AtomicReference<ScheduledFuture<?>> current = new AtomicReference<>();

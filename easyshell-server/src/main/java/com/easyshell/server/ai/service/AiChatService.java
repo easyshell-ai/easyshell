@@ -101,6 +101,8 @@ public class AiChatService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     private ContinuationResumer continuationResumer;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SubagentTerminalNotificationService subagentNotifications;
     private final com.easyshell.server.ai.context.AiMessageContextService messageContexts;
     private final com.easyshell.server.ai.context.SessionMutationLease sessionMutationLease;
     private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
@@ -148,10 +150,25 @@ public class AiChatService {
                     }
                     if (request.getResume() != null && continuations != null && !run.isWaitingInput()) {
                         String status = run.isFailed() ? "FAILED" : run.isCancelled() ? "CANCELLED" : "COMPLETED";
-                        String parentContId = continuations.childFinished(request.getResume().continuationId(), status, run.response());
+                        String resumedContent = run.response();
+                        String parentContId = continuations.childFinished(request.getResume().continuationId(), status, resumedContent);
                         if (parentContId != null && continuationResumer != null) {
                             reactor.core.scheduler.Schedulers.boundedElastic()
                                     .schedule(() -> continuationResumer.tryResume(parentContId));
+                        } else if (parentContId == null && subagentNotifications != null) {
+                            String resumedRunId = recoveryRunIds.get(finalized);
+                            String childRunKey = resumedRunId != null && !resumedRunId.isBlank()
+                                    ? resumedRunId : "resume:" + request.getResume().continuationId();
+                            reactor.core.scheduler.Schedulers.boundedElastic().schedule(() -> {
+                                try {
+                                    subagentNotifications.recordAndDeliverForChildSession(
+                                            sid, childRunKey, status, resumedContent,
+                                            request.getUserId(), request.getSourceIp());
+                                } catch (RuntimeException notifyFailure) {
+                                    log.warn("RESUMED_CHILD_NOTIFY_FAILED session={} exception={}",
+                                            sid, notifyFailure.getClass().getSimpleName());
+                                }
+                            });
                         }
                     }
                 } catch (Exception failure) {
@@ -543,6 +560,9 @@ public class AiChatService {
             if (parentContId != null && continuationResumer != null) {
                 reactor.core.scheduler.Schedulers.boundedElastic()
                         .schedule(() -> continuationResumer.tryResume(parentContId));
+            } else if (parentContId == null && subagentNotifications != null) {
+                subagentNotifications.recordAndDeliverForChildSession(
+                        row.sessionId(), "stale:" + row.id(), "FAILED", notice, row.userId(), null);
             }
         } catch (RuntimeException failure) {
             log.warn("CONTINUATION_STALE_PARENT_NOTIFY_FAILED session={} exception={}", row.sessionId(),

@@ -103,7 +103,8 @@ public final class SystemPrompts {
             - 简单查询不需要委派，直接调用工具即可
             - 委派时提供清晰的任务描述和具体要求
             - 三个正式槽位 expert / operations / security 能力相同、职责不同，均可作为主Agent或子Agent
-            - delegateTask 会等待子Agent执行完毕并一次性返回包含 childSessionId、runId、status 与完整 content 的结果，严禁循环调用 getTaskResult 轮询；仅在需要事后复查已有 runId 时才使用 getTaskResult
+            - delegateTask 立即返回包含 childSessionId、runId、status=RUNNING 的受理结果并在后台推进；严禁轮询或重复派发。子Agent到达终态后系统会自动向当前会话投递 `<background-result kind="subagent">` 终态通知，你可以继续做不重叠的工作，或简要告知用户已派发并结束本轮等待通知
+            - WAITING_INPUT 表示子Agent正在等待用户审批或回答，不是终态；UNKNOWN 不得自动重派
             - 子Agent可按需继续委派并递进下钻；仅拆分有助于目标的工作，避免重复或循环委派
             - 委派继承当前可信资源范围，不能扩大目标、绕过风险确认或平台派发门禁
 

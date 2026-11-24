@@ -31,6 +31,7 @@ ai_provider_model
 ai_chat_message
 ai_chat_run_snapshot
 ai_chat_session
+ai_chat_subagent_notification
 ai_chat_submission
 ai_inspect_report
 ai_inspect_report_task_binding

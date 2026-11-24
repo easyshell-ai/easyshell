@@ -37,31 +37,14 @@ class PersistentDelegationToolTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void bothModesUseSamePersistentServiceAndWaitForFinalChildResult(boolean async) {
+    void bothModesUseSamePersistentServiceAndReturnRunningImmediately(boolean async) {
         var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Global());
-        when(service.delegate(eq(context), any(), eq("task"), eq("prompt"), eq(false), eq(true)))
-                .thenReturn(new AiDelegatedSessionService.Result("child", "run", "COMPLETED", "final answer"));
+        when(service.delegate(eq(context), any(), eq("task"), eq("prompt"), eq(true), eq(true)))
+                .thenReturn(new AiDelegatedSessionService.Result("child", "run", "RUNNING", ""));
         assertThat(tool().forContext(context).delegateTask("expert", "task", "prompt", async))
-                .contains("\"childSessionId\":\"child\"", "\"runId\":\"run\"", "\"status\":\"COMPLETED\"", "final answer");
-        verify(service).delegate(eq(context), any(), eq("task"), eq("prompt"), eq(false), eq(true));
+                .contains("\"childSessionId\":\"child\"", "\"runId\":\"run\"", "\"status\":\"RUNNING\"", "background-result");
+        verify(service).delegate(eq(context), any(), eq("task"), eq("prompt"), eq(true), eq(true));
         verifyNoInteractions(background, engine);
-    }
-
-    @Test void waitingChildThrowsDelegationWaitExceptionWhenContinuationExists() {
-        var tool = tool();
-        var continuations = mock(com.easyshell.server.ai.service.AiChatContinuationService.class);
-        tool.setContinuations(continuations);
-        var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Global());
-        when(service.delegate(eq(context), any(), eq("task"), eq("prompt"), eq(false), eq(true)))
-                .thenReturn(new AiDelegatedSessionService.Result("child", "run", "WAITING_INPUT", ""));
-        when(continuations.findActiveBySession("child")).thenReturn(new com.easyshell.server.ai.service.AiChatContinuationService.Row(
-                "child-cont-1", "child", 7L, "run", "SUBAGENT", "RISK_CONFIRMATION", "task_1", "call-1", "executeScript",
-                "WAITING", 1L, 1, "{}", "fp", null, null, java.time.LocalDateTime.now(), java.time.LocalDateTime.now().plusMinutes(10)));
-
-        assertThatThrownBy(() -> tool.forContext(context).delegateTask("expert", "task", "prompt", false))
-                .isInstanceOf(com.easyshell.server.ai.orchestrator.DelegationWaitException.class)
-                .extracting("childSessionId", "childRunId", "childContinuationId")
-                .containsExactly("child", "run", "child-cont-1");
     }
 
     @Test void userIdentityAloneCannotStartUnparentedPersistentDelegation() {
@@ -74,8 +57,8 @@ class PersistentDelegationToolTest {
         var tool = tool();
         repository.findByNameAndEnabledTrue("expert").orElseThrow().setMode("primary");
         var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Global());
-        when(service.delegate(eq(context), any(), eq("task"), eq("prompt"), eq(false), eq(true)))
-                .thenReturn(new AiDelegatedSessionService.Result("child", "run", "COMPLETED", "done"));
+        when(service.delegate(eq(context), any(), eq("task"), eq("prompt"), eq(true), eq(true)))
+                .thenReturn(new AiDelegatedSessionService.Result("child", "run", "RUNNING", ""));
         assertThat(tool.forContext(context).delegateTask("expert", "task", "prompt", true)).contains("child");
         verifyNoInteractions(background, engine);
     }

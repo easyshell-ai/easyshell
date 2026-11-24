@@ -78,12 +78,12 @@ public class DelegateTaskTool {
         return scoped;
     }
 
-    @Tool(description = "按需委派任务给 expert（分析协调）、operations（资源运维）或 security（安全审查）。三个槽位能力相同，均可主可子，子任务可继续委派。继承当前资源范围与风险门禁；简单查询直接处理。委派会等待子Agent完成并一次性返回包含 childSessionId、runId、status 和完整 content 的 JSON 结果，不需要循环轮询 getTaskResult；若子Agent需要用户审批或提问，系统会自动挂起并在用户确认后恢复返回最终结果。返回 JSON 的 status/content 是最终权威结果；只有 FAILED/CANCELLED 才表示失败。")
+    @Tool(description = "按需在后台委派任务给 expert（分析协调）、operations（资源运维）或 security（安全审查）。三个槽位能力相同，均可主可子，子任务可继续委派。继承当前资源范围与风险门禁；简单查询直接处理。委派立即返回已受理/运行中的 JSON（含 childSessionId、runId、status=RUNNING），子Agent在后台推进，终态结果将在完成后以 <background-result kind=\"subagent\"> 自动投递到当前会话，无需轮询或等待；你可以继续不重叠的工作，或简要告知用户已派发并结束本轮等待通知。")
     public String delegateTask(
             @ToolParam(description = "正式Agent槽位：expert / operations / security") String agentType,
             @ToolParam(description = "任务描述（简要说明）") String description,
             @ToolParam(description = "详细任务提示词，提供足够的上下文和具体要求") String prompt,
-            @ToolParam(description = "兼容参数；默认等待子Agent执行完毕并一次性返回最终结果，避免无意义轮询") boolean async) {
+            @ToolParam(description = "兼容参数；后台异步推进并在终态自动回传父会话，请勿轮询") boolean async) {
 
         if (userId == null || userId <= 0) return "错误：无法确定当前用户身份，已拒绝委派。";
         if (agentType == null || agentType.isBlank()) return "错误: 请选择Agent类型: " + String.join(", ", AgentDefinitionCatalog.KEYS);
@@ -108,15 +108,19 @@ public class DelegateTaskTool {
         try {
             if (delegatedSessions != null) {
                 if (context == null) return "错误：缺少父会话上下文，已拒绝委派。";
-                var delegated = delegatedSessions.delegate(context, agentDef, description, prompt, false, true);
-                if ("WAITING_INPUT".equals(delegated.status()) && continuations != null) {
-                    var child = continuations.findActiveBySession(delegated.childSessionId());
-                    if (child != null) {
-                        throw new com.easyshell.server.ai.orchestrator.DelegationWaitException(
-                                delegated.childSessionId(), delegated.runId(), child.id());
-                    }
+                var delegated = delegatedSessions.delegate(context, agentDef, description, prompt, true, true);
+                var accepted = new java.util.LinkedHashMap<String, Object>();
+                accepted.put("childSessionId", delegated.childSessionId());
+                accepted.put("runId", delegated.runId());
+                accepted.put("status", delegated.status());
+                if (delegated.content() != null && !delegated.content().isBlank()) {
+                    accepted.put("content", delegated.content());
                 }
-                return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(delegated);
+                accepted.put("message", "子任务已在后台受理运行（childSessionId=" + delegated.childSessionId()
+                        + ", runId=" + delegated.runId()
+                        + "）。终态结果将在完成后以 <background-result kind=\"subagent\"> 自动投递到当前会话，请勿轮询；"
+                        + "可继续不重叠工作，或简要告知用户后结束本轮等待通知。");
+                return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(accepted);
             }
             return "错误：持久委派服务不可用，已拒绝委派。";
         } catch (com.easyshell.server.ai.orchestrator.DelegationWaitException wait) {

@@ -22,9 +22,9 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(28);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(29);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.26");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.27");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
@@ -110,6 +110,11 @@ class FinalChainMySqlTest {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
                     + "AND table_name='host_security_report' AND column_name='file_key' "
                     + "AND data_type='varchar' AND character_maximum_length=191")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                    + "AND table_name='ai_chat_subagent_notification'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
+                    + "AND table_name='ai_chat_subagent_notification' AND index_name='uk_subagent_notif_child_run' "
+                    + "AND non_unique=0")).isEqualTo(1);
         }
     }
 

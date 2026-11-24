@@ -1342,7 +1342,6 @@ public class OrchestratorEngine {
             List<ToolCallback> callbacks = new ArrayList<>();
             register(callbacks, context, Origin.SCOPED_READ, scopedReadTools.createBound(context));
             register(callbacks, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
-            register(callbacks, context, Origin.DELEGATED_RESULT, ToolCallbacks.from(getTaskResultTool.forContext(context)));
             var scopedAskUser = askUserTool == null ? null : askUserTool.forContext(context);
             if (scopedAskUser != null) {
                 register(callbacks, context, Origin.USER_QUESTION, ToolCallbacks.from(scopedAskUser));
@@ -1400,7 +1399,6 @@ public class OrchestratorEngine {
         register(result, context, Origin.SCHEDULES, ToolCallbacks.from(scheduledTaskTool.forUser(user, ip)));
         register(result, context, Origin.SECURITY_READ, securityReadCallbacks(context));
         register(result, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
-        register(result, context, Origin.DELEGATED_RESULT, ToolCallbacks.from(getTaskResultTool.forContext(context)));
         register(result, context, Origin.USER_QUESTION, ToolCallbacks.from(askUserTool.forContext(context)));
         register(result, context, Origin.TIME, ToolCallbacks.from(dateTimeTool));
         register(result, context, Origin.CALCULATOR, ToolCallbacks.from(calculatorTool));
@@ -1451,7 +1449,6 @@ public class OrchestratorEngine {
                 scriptManageTool.forUser(userId, sourceIp), clusterManageTool.forUser(userId, sourceIp),
                 monitoringTool.forUser(userId, sourceIp), auditQueryTool.forUser(userId, sourceIp), scheduledTaskTool.forUser(userId, sourceIp),
                 context == null ? delegateTaskTool.forUser(userId, sourceIp) : delegateTaskTool.forContext(context),
-                context == null ? getTaskResultTool.forUser(userId, sourceIp) : getTaskResultTool.forContext(context),
                 dateTimeTool, webFetchTool, webSearchTool,
                 calculatorTool, textProcessTool, notificationTool.forUser(userId,sourceIp),
                 dataFormatTool, encodingTool

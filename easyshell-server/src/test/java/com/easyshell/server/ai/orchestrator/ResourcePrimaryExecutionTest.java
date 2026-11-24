@@ -101,7 +101,7 @@ class ResourcePrimaryExecutionTest {
         when(reads.createBound(context)).thenReturn(new ToolCallback[0]);
         var callbacks = engine.executionCallbacks(context, true);
         assertThat(Arrays.stream(callbacks).map(c -> c.getToolDefinition().name()))
-                .containsExactly("delegateTask", "getTaskResult");
+                .containsExactly("delegateTask");
         var operations = mock(ScopedOperationCallbacks.class);
         var operation = mock(ToolCallback.class);
         when(operations.callbacks(context)).thenReturn(new ToolCallback[]{operation});
@@ -154,7 +154,7 @@ class ResourcePrimaryExecutionTest {
         engine.setWorkspaceOperations(operations);
 
         assertThat(Arrays.stream(engine.executionCallbacks(context, true)).map(c -> c.getToolDefinition().name()))
-                .containsExactly("delegateTask", "getTaskResult");
+                .containsExactly("delegateTask");
         assertThat(engine.resourceContext(context.scope())).contains("selected-host").doesNotContain("unselected-host", "parentProof");
         verify(revalidator).revalidateReadScope(same(proof));
         verify(reads).createBound(same(context));
@@ -197,7 +197,7 @@ class ResourcePrimaryExecutionTest {
         when(reads.createBound(context)).thenReturn(new ToolCallback[0]);
         engine.setScopedReadTools(reads);
         assertThat(Arrays.stream(engine.executionCallbacks(context, true)).map(c -> c.getToolDefinition().name()))
-                .containsExactly("delegateTask", "getTaskResult");
+                .containsExactly("delegateTask");
         verify(reads).createBound(same(context));
         assertThat(engine.resourceContext(context.scope())).contains("selected-host", "SELECTED_HOSTS")
                 .doesNotContain("ra-host", "proofs");

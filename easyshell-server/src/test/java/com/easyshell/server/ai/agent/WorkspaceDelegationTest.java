@@ -30,16 +30,16 @@ class WorkspaceDelegationTest {
                 key, "custom name", "custom prompt", "openai", "custom model", true, true));
         var service = mock(AiDelegatedSessionService.class);
         var context = new AiToolContext(1L, "ip", "parent", new AiToolContext.Global());
-        when(service.delegate(eq(context), any(), eq("description"), eq("task prompt"), eq(false), eq(true)))
-                .thenReturn(new AiDelegatedSessionService.Result("child", "task-test", "COMPLETED", "configured result"));
+        when(service.delegate(eq(context), any(), eq("description"), eq("task prompt"), eq(true), eq(true)))
+                .thenReturn(new AiDelegatedSessionService.Result("child", "task-test", "RUNNING", ""));
         var tool = new DelegateTaskTool(repository, background, engine, factory);
         tool.setAgentExecutionResolver(resolver);
         tool.setDelegatedSessions(service);
 
         assertThat(tool.forContext(context).delegateTask(key, "description", "task prompt", async))
-                .contains("task-test", "configured result");
+                .contains("task-test", "\"status\":\"RUNNING\"", "background-result");
         var captured = ArgumentCaptor.forClass(AgentDefinition.class);
-        verify(service).delegate(same(context), captured.capture(), eq("description"), eq("task prompt"), eq(false), eq(true));
+        verify(service).delegate(same(context), captured.capture(), eq("description"), eq("task prompt"), eq(true), eq(true));
         AgentDefinition frozen = captured.getValue();
         when(settings.resolve(key)).thenReturn(AgentDefinitionCatalog.defaults(key));
         assertThat(resolver.delegation(frozen.getName(), frozen)).isSameAs(frozen);
