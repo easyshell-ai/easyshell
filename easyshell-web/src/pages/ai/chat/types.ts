@@ -30,6 +30,8 @@ export interface PendingChatMessage extends AiChatMessage {
   pendingState: 'sending' | 'queued';
   /** Queue row this submission came from, when the server created one. */
   queueItemId?: number;
+  /** True when submitted while an assistant reply is already streaming; render after LiveReply until admitted. */
+  afterLiveReply?: boolean;
   submittedAt: number;
   /** Persisted ids observed at submission; only rows outside this set can reconcile it. */
   baselineMessageIds: number[];

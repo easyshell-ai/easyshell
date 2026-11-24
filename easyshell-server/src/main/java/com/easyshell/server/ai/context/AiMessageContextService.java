@@ -303,16 +303,24 @@ public class AiMessageContextService {
         // System prompts are model input, never conversation history.
         List<ContextMessage> visible = views.stream()
                 .filter(view -> !"system".equals(view.getRole())).toList();
-        if (chatRuns == null || visible.isEmpty()) return visible;
+        if (visible.isEmpty()) return visible;
+        List<Long> fallbackIds = new ArrayList<>();
+        for (ContextMessage view : visible) {
+            if (!"assistant".equals(view.getRole()) || view.getId() == null) continue;
+            var persisted = com.easyshell.server.ai.service.ChatMessageServerSegments
+                    .readServerSegments(view.getProcessData());
+            if (!persisted.isEmpty()) {
+                view.setSegments(persisted);
+            } else {
+                fallbackIds.add(view.getId());
+            }
+        }
+        if (chatRuns == null || fallbackIds.isEmpty()) return visible;
         try {
-            List<Long> ids = visible.stream()
-                    .filter(view -> "assistant".equals(view.getRole()) && view.getId() != null)
-                    .map(AiChatMessageVO::getId).toList();
-            if (ids.isEmpty()) return visible;
-            var segments = ChatRunSegments.byMessage(chatRuns.finalized(sessionId, ids));
+            var segments = ChatRunSegments.byMessage(chatRuns.finalized(sessionId, fallbackIds));
             if (segments.isEmpty()) return visible;
             for (ContextMessage view : visible) {
-                if (!"assistant".equals(view.getRole()) || view.getId() == null) continue;
+                if (!"assistant".equals(view.getRole()) || view.getId() == null || view.getSegments() != null) continue;
                 var ordered = segments.get(view.getId());
                 if (ordered != null) view.setSegments(ordered);
             }

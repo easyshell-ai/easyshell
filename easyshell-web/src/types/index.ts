@@ -606,6 +606,7 @@ export type AgentEventType =
   | 'APPROVAL'
   | 'PLATFORM_OPERATION_CONFIRMATION'
   | 'AWAITING_INPUT'
+  | 'STEER_ADMITTED'
   | 'STEER_APPLIED'
   | 'DONE'
   | 'ERROR'
@@ -679,8 +680,11 @@ export interface AgentEvent {
   planId?: string;
   waitKind?: string;
   waitRef?: string;
-  /** Chat message id for STEER_APPLIED; the timeline deduplicates by it. */
+  /** Chat message id for STEER_APPLIED / sealed assistant id for STEER_ADMITTED. */
   messageId?: number;
+  sealedCreatedAt?: string;
+  segments?: AiChatSegment[];
+  admittedSteers?: Array<{ messageId: number; content: string; createdAt?: string }>;
   approvalData?: Record<string, unknown>;
   platformOperationData?: Record<string, unknown>;
   metadata?: Record<string, string>;

@@ -532,13 +532,33 @@ public class AiChatRuns {
                     Long start = toolStarts.remove(toolKey);
                     if (start != null) toolTimeMs += Math.max(0, System.currentTimeMillis() - start);
                 }
-                // The applied-steer event carries the original user text for the timeline; the model
-                // copy was already filtered. Do not mask the event itself, or replay cannot restore it.
-                JsonNode frozen = event.getType() == AgentEvent.Type.STEER_APPLIED
-                        ? json.valueToTree(json.convertValue(event, Object.class))
-                        : json.valueToTree(filter.filterJson(json.convertValue(event, Object.class)));
+                // STEER_APPLIED carries the original user text; STEER_ADMITTED carries original user text
+                // in admittedSteers while its sealed assistant content/segments are filtered here.
+                JsonNode frozen;
+                if (event.getType() == AgentEvent.Type.STEER_APPLIED) {
+                    frozen = json.valueToTree(json.convertValue(event, Object.class));
+                } else if (event.getType() == AgentEvent.Type.STEER_ADMITTED) {
+                    var node = (com.fasterxml.jackson.databind.node.ObjectNode)
+                            json.valueToTree(json.convertValue(event, Object.class));
+                    if (node.has("content") && node.get("content").isTextual()) {
+                        node.put("content", filter.filter(node.get("content").asText()));
+                    }
+                    if (node.has("segments") && node.get("segments").isArray()) {
+                        node.set("segments", json.valueToTree(filter.filterJson(
+                                json.convertValue(event.getSegments(), Object.class))));
+                    }
+                    frozen = node;
+                } else {
+                    frozen = json.valueToTree(filter.filterJson(json.convertValue(event, Object.class)));
+                }
                 int size = frozen.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
                 long next = ++sequence;
+                if (event.getType() == AgentEvent.Type.STEER_ADMITTED) {
+                    // Pre-steer assistant output is now durable in ai_chat_message; keep run.content
+                    // scoped strictly to the unsealed post-steer assistant tail.
+                    content = "";
+                    truncated = false;
+                }
                 if (event.getType() == AgentEvent.Type.ERROR) {
                     status = "FAILED";
                     error = frozen.path("content").asText("AI chat failed");
@@ -558,11 +578,14 @@ public class AiChatRuns {
                     Set<String> diagnostics = Set.of("THINKING", "ITERATION_START", "SUBTASK_PROGRESS", "REFLECTION");
                     // Replace superseded singleton state before applying the display budget.
                     Set<String> singletonTypes = Set.of("PLAN", "STEP_START", "REVIEW_COMPLETE", "ERROR");
+                    Set<String> sealedSegmentTypes = Set.of("TOOL_CALL", "TOOL_RESULT", "PLAN_SUMMARY");
                     var iterator = presentation.iterator();
                     while (iterator.hasNext()) {
                         JsonNode prior = iterator.next();
                         String priorType = prior.path("type").asText();
-                        if (singletonTypes.contains(displayType) && displayType.equals(priorType)) {
+                        boolean replaceSingleton = singletonTypes.contains(displayType) && displayType.equals(priorType);
+                        boolean pruneSealedTools = "STEER_ADMITTED".equals(displayType) && sealedSegmentTypes.contains(priorType);
+                        if (replaceSingleton || pruneSealedTools) {
                             presentationBytes -= prior.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
                             iterator.remove();
                         }

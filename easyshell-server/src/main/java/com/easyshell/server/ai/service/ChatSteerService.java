@@ -71,7 +71,19 @@ public class ChatSteerService {
         this.json = json;
     }
 
-    public record SteerItem(long rowId, long messageId, String text) { }
+    public record SteerItem(long rowId, long messageId, String text, String createdAt) {
+        public SteerItem(long rowId, long messageId, String text) {
+            this(rowId, messageId, text, null);
+        }
+    }
+
+    public record SealedAssistant(Long messageId, String content,
+                                  List<com.easyshell.server.ai.model.vo.AiChatSegmentVO> segments,
+                                  String createdAt) { }
+
+    public record ClaimResult(SealedAssistant sealedAssistant, List<SteerItem> steers) {
+        public boolean isEmpty() { return steers == null || steers.isEmpty(); }
+    }
 
     /** Accept a steer or transparently fall back to a queue row. Always returns 200 to the client. */
     @Transactional
@@ -117,8 +129,19 @@ public class ChatSteerService {
      */
     @Transactional
     public List<SteerItem> claimPending(String sessionId) {
-        if (sessions.findByIdForUpdate(sessionId).isEmpty()) return List.of();
-        return claimLocked(sessionId);
+        return claimPending(sessionId, null).steers();
+    }
+
+    /**
+     * Phase A with atomic pre-steer assistant sealing: when at least one valid pending steer
+     * exists, seals the current assistant output BEFORE persisting the steer user row under the
+     * same session lock and transaction.
+     */
+    @Transactional
+    public ClaimResult claimPending(String sessionId,
+                                    java.util.function.Supplier<com.easyshell.server.ai.orchestrator.OrchestrationRun.SegmentSnapshot> preSteerSegment) {
+        if (sessions.findByIdForUpdate(sessionId).isEmpty()) return new ClaimResult(null, List.of());
+        return claimLocked(sessionId, preSteerSegment);
     }
 
     /** Advisory check used only to decide whether a plan-end model turn is needed. */
@@ -132,28 +155,57 @@ public class ChatSteerService {
      */
     @Transactional
     public List<SteerItem> closeAndClaim(String sessionId) {
-        if (sessions.findByIdForUpdate(sessionId).isEmpty()) return List.of();
-        if (runs == null || !runs.tryBeginClosing(sessionId)) return List.of();
-        return claimLocked(sessionId);
+        return closeAndClaim(sessionId, null).steers();
     }
 
-    private List<SteerItem> claimLocked(String sessionId) {
+    @Transactional
+    public ClaimResult closeAndClaim(String sessionId,
+                                     java.util.function.Supplier<com.easyshell.server.ai.orchestrator.OrchestrationRun.SegmentSnapshot> preSteerSegment) {
+        if (sessions.findByIdForUpdate(sessionId).isEmpty()) return new ClaimResult(null, List.of());
+        if (runs == null || !runs.tryBeginClosing(sessionId)) return new ClaimResult(null, List.of());
+        return claimLocked(sessionId, preSteerSegment);
+    }
+
+    private ClaimResult claimLocked(String sessionId,
+                                    java.util.function.Supplier<com.easyshell.server.ai.orchestrator.OrchestrationRun.SegmentSnapshot> preSteerSegment) {
         List<AiChatQueueRepository.Row> rows = queue.steerPendingForUpdate(sessionId);
-        List<SteerItem> items = new ArrayList<>();
+        record ValidSteer(AiChatQueueRepository.Row row, String text) { }
+        List<ValidSteer> valid = new ArrayList<>();
         for (AiChatQueueRepository.Row row : rows) {
             String text = readMessage(row);
             if (text == null) {
                 queue.failSteer(row.id(), "插话内容无效");
                 continue;
             }
-            // The writer locks the same session row in this transaction and appends the
-            // active message context. History keeps the original text.
-            AiChatMessage message = writer.saveUserMessage(sessionId, text, List.of(), row.userId(), null);
-            if (queue.markSteerSending(row.id()) == 1) {
-                items.add(new SteerItem(row.id(), message.getId(), text));
+            valid.add(new ValidSteer(row, text));
+        }
+        if (valid.isEmpty()) return new ClaimResult(null, List.of());
+
+        SealedAssistant sealed = null;
+        if (preSteerSegment != null) {
+            var snapshot = preSteerSegment.get();
+            if (snapshot != null && snapshot.hasOutput()) {
+                String processData = ChatMessageServerSegments.encodeProcessData(snapshot.segments());
+                AiChatMessage assistant = writer.saveRunMessageWithTrustedResults(
+                        sessionId, "assistant", snapshot.content() == null ? "" : snapshot.content(),
+                        null, null, snapshot.trustedResults(), processData);
+                String createdAt = assistant.getCreatedAt() == null ? null : assistant.getCreatedAt().toString();
+                sealed = new SealedAssistant(assistant.getId(), snapshot.content() == null ? "" : snapshot.content(),
+                        snapshot.segments(), createdAt);
             }
         }
-        return items;
+
+        List<SteerItem> items = new ArrayList<>(valid.size());
+        for (ValidSteer entry : valid) {
+            // The writer locks the same session row in this transaction and appends the
+            // active message context. History keeps the original text.
+            AiChatMessage message = writer.saveUserMessage(sessionId, entry.text(), List.of(), entry.row().userId(), null);
+            if (queue.markSteerSending(entry.row().id()) == 1) {
+                String createdAt = message.getCreatedAt() == null ? null : message.getCreatedAt().toString();
+                items.add(new SteerItem(entry.row().id(), message.getId(), entry.text(), createdAt));
+            }
+        }
+        return new ClaimResult(sealed, items);
     }
 
     /** Phase B: delete rows only after the model confirmed the turn. */

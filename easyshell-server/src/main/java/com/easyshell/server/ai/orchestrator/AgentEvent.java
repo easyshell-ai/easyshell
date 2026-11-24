@@ -51,6 +51,8 @@ public class AgentEvent {
         PLATFORM_OPERATION_CONFIRMATION,
         /** The run stopped to wait for a durable user answer and will resume in a new run. */
         AWAITING_INPUT,
+        /** Pre-steer assistant output was sealed and pending steers were admitted for this model round. */
+        STEER_ADMITTED,
         /** A durable steer was written to history and acknowledged by the model this turn. */
         STEER_APPLIED,
         /** Complete response */
@@ -127,8 +129,19 @@ public class AgentEvent {
     /** Server-generated identifier for the pending plan confirmation. */
     private String planId;
 
-    /** Chat message id for STEER_APPLIED; frontends deduplicate timeline inserts by it. */
+    /** Chat message id for STEER_APPLIED / sealed assistant id for STEER_ADMITTED. */
     private Long messageId;
+
+    /** Server createdAt timestamp of the sealed assistant message on STEER_ADMITTED. */
+    private String sealedCreatedAt;
+
+    /** Server-ordered segments for the sealed assistant message on STEER_ADMITTED. */
+    private List<com.easyshell.server.ai.model.vo.AiChatSegmentVO> segments;
+
+    /** Admitted steer user messages (already persisted in Phase A) for STEER_ADMITTED. */
+    private List<AdmittedSteer> admittedSteers;
+
+    public record AdmittedSteer(Long messageId, String content, String createdAt) {}
 
     /** Suspension facts: QUESTION, RISK_CONFIRMATION, REPEATED_CALL or PLAN_CONFIRMATION. */
     private String waitKind;
@@ -202,6 +215,21 @@ public class AgentEvent {
     public static AgentEvent awaitingInput(String waitKind, String waitRef, String callId) {
         return AgentEvent.builder().type(Type.AWAITING_INPUT).waitKind(waitKind).waitRef(waitRef)
                 .callId(callId).content("Waiting for user input").build();
+    }
+
+    public static AgentEvent steerAdmitted(int iteration, Long sealedAssistantMessageId, String sealedContent,
+                                           String sealedCreatedAt,
+                                           List<com.easyshell.server.ai.model.vo.AiChatSegmentVO> sealedSegments,
+                                           List<AdmittedSteer> admittedSteers) {
+        return AgentEvent.builder()
+                .type(Type.STEER_ADMITTED)
+                .iteration(iteration)
+                .messageId(sealedAssistantMessageId)
+                .content(sealedContent)
+                .sealedCreatedAt(sealedCreatedAt)
+                .segments(sealedSegments == null || sealedSegments.isEmpty() ? null : List.copyOf(sealedSegments))
+                .admittedSteers(admittedSteers == null || admittedSteers.isEmpty() ? null : List.copyOf(admittedSteers))
+                .build();
     }
 
     public static AgentEvent steerApplied(Long messageId, String originalText) {

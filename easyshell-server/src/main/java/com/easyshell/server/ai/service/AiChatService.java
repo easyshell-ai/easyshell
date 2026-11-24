@@ -130,14 +130,20 @@ public class AiChatService {
             request.setRun(run);
             run.quiescence().whenComplete((ignored, error) -> {
                 try {
-                    String content = run.response();
-                    var trustedResults = run.trustedToolResults();
-                    if (!content.isEmpty() || !trustedResults.isEmpty()) {
+                    var segment = run.snapshotSegment();
+                    if (segment.hasOutput()) {
                         synchronized (responseProjectionLock(sid)) {
+                            String processData = ChatMessageServerSegments.encodeProcessData(segment.segments());
                             AiChatMessage savedMessage = legacyWriter.saveRunMessageWithTrustedResults(
-                                    sid, "assistant", content, null, null, trustedResults);
+                                    sid, "assistant", segment.content(), null, null,
+                                    segment.trustedResults(), processData);
                             String runId = recoveryRunIds.get(finalized);
                             if (runId != null) chatRuns.bindAssistantMessage(runId, savedMessage.getId());
+                        }
+                    } else if (run.lastPersistedAssistantMessageId() != null) {
+                        synchronized (responseProjectionLock(sid)) {
+                            String runId = recoveryRunIds.get(finalized);
+                            if (runId != null) chatRuns.bindAssistantMessage(runId, run.lastPersistedAssistantMessageId());
                         }
                     }
                     if (request.getResume() != null && continuations != null && !run.isWaitingInput()) {

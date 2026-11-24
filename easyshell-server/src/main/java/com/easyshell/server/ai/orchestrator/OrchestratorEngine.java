@@ -793,8 +793,8 @@ public class OrchestratorEngine {
             requireResourceScope(request.getToolContext());
             iteration++;
             sink.next(iterationEvent(iteration, "Agent execution"));
-            List<ChatSteerService.SteerItem> claimedSteers = injectPendingSteers(request.getSessionId(), messages);
-            if (!claimedSteers.isEmpty()) pendingSteers = new ArrayList<>(claimedSteers);
+            List<ChatSteerService.SteerItem> claimedSteers = injectPendingSteers(request, iteration, messages, sink);
+            if (!claimedSteers.isEmpty()) pendingSteers.addAll(claimedSteers);
 
             Prompt prompt = new Prompt(messages, chatOptions);
 
@@ -864,9 +864,8 @@ public class OrchestratorEngine {
                 }
                 persistIterationMessage(request.getSessionId(), iteration, "assistant",
                         iterationText.toString(), null, null, null, "assistant", null);
-                List<ChatSteerService.SteerItem> lateSteers = closeAndClaimSteers(request.getSessionId());
+                List<ChatSteerService.SteerItem> lateSteers = closeAndClaimSteers(request, iteration + 1, messages, sink);
                 if (!lateSteers.isEmpty()) {
-                    appendSteerMessages(messages, lateSteers.stream().map(ChatSteerService.SteerItem::text).toList());
                     pendingSteers = new ArrayList<>(lateSteers);
                     continue;
                 }
@@ -888,6 +887,7 @@ public class OrchestratorEngine {
                 @Override public String newInvocationId() { return request.getRun().newToolInvocationId(); }
                 @Override public void beforeCall(AssistantMessage.ToolCall call, String invocationId) {
                     totalCalls[0]++;
+                    request.getRun().recordToolCall(invocationId, call.name(), call.arguments());
                     sink.next(AgentEvent.toolCall(call.name(), call.arguments(), "assistant", invocationId));
                     sink.next(AgentEvent.thinking("Executing: " + call.name(), "assistant"));
                 }
@@ -900,6 +900,7 @@ public class OrchestratorEngine {
                                                   String invocationId, String result, long elapsed) {
                     AgentEvent resultEvent = AgentEvent.toolResult(callback, result, invocationId, "assistant");
                     request.getRun().recordTrustedToolResult(resultEvent.getWorkflowDraftResult());
+                    request.getRun().recordToolResult(invocationId, call.name(), resultEvent.getToolResult());
                     sink.next(resultEvent);
                     sink.next(AgentEvent.thinking(call.name() + " done (" + elapsed + "ms)", "assistant"));
                     persistIterationMessage(request.getSessionId(), currentIteration, "tool_call",
@@ -912,6 +913,7 @@ public class OrchestratorEngine {
                                                    String error, long elapsed) {
                     AgentEvent failedResult = AgentEvent.toolResult(call.name(), error, "assistant");
                     failedResult.setCallId(invocationId);
+                    request.getRun().recordToolResult(invocationId, call.name(), error);
                     sink.next(failedResult);
                     sink.next(AgentEvent.thinking(call.name() + " failed (" + elapsed + "ms)", "assistant"));
                     persistIterationMessage(request.getSessionId(), currentIteration, "tool_call",
@@ -1047,6 +1049,7 @@ public class OrchestratorEngine {
             return error;
         }
         String invocationId = request.getRun().newToolInvocationId();
+        request.getRun().recordToolCall(invocationId, call.name(), call.arguments());
         sink.next(AgentEvent.toolCall(call.name(), call.arguments(), "assistant", invocationId));
         long started = System.currentTimeMillis();
         try {
@@ -1055,6 +1058,7 @@ public class OrchestratorEngine {
                     .call(invocationId, () -> callback.call(call.arguments())));
             AgentEvent event = AgentEvent.toolResult(callback, result, invocationId, "assistant");
             request.getRun().recordTrustedToolResult(event.getWorkflowDraftResult());
+            request.getRun().recordToolResult(invocationId, call.name(), event.getToolResult());
             sink.next(event);
             persistIterationMessage(request.getSessionId(), resume.iteration(), "tool_result",
                     null, call.name(), null, result, "assistant",
@@ -1062,6 +1066,7 @@ public class OrchestratorEngine {
             return result == null ? "" : result;
         } catch (Exception failure) {
             String error = i18n("ai.error.tool_failed", failure.getMessage());
+            request.getRun().recordToolResult(invocationId, call.name(), error);
             sink.next(AgentEvent.toolResult(call.name(), error, "assistant"));
             persistIterationMessage(request.getSessionId(), resume.iteration(), "tool_result",
                     error, call.name(), null, error, "assistant",
@@ -1202,6 +1207,9 @@ public class OrchestratorEngine {
             }
             String eventCallId = suspension.invocationId() != null && !suspension.invocationId().isBlank()
                     ? suspension.invocationId() : suspension.pendingCall().id();
+            if ("RISK_CONFIRMATION".equals(suspension.waitKind())) {
+                request.getRun().recordRiskApprovalWait(eventCallId, suspension.waitRef());
+            }
             request.getRun().markWaitingInput();
             sink.next(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(), eventCallId));
             sink.next(AgentEvent.done(request.getSessionId()));
@@ -2141,6 +2149,24 @@ public class OrchestratorEngine {
         return items;
     }
 
+    private List<ChatSteerService.SteerItem> injectPendingSteers(OrchestratorRequest request, int iteration,
+                                                                 List<Message> messages, FluxSink<AgentEvent> sink) {
+        String sessionId = request.getSessionId();
+        if (chatSteers == null || sessionId == null) return List.of();
+        ChatSteerService.ClaimResult claimed;
+        try {
+            claimed = chatSteers.claimPending(sessionId, request.getRun()::snapshotSegment);
+        } catch (RuntimeException unavailable) {
+            log.warn("Steer Phase A skipped for session {}: {}",
+                    sessionId, unavailable.getClass().getSimpleName());
+            return List.of();
+        }
+        if (claimed == null) {
+            return injectPendingSteers(sessionId, messages);
+        }
+        return finishSteerAdmission(request, iteration, claimed, messages, sink);
+    }
+
     boolean hasPendingSteers(String sessionId) {
         return chatSteers != null && chatSteers.hasPending(sessionId);
     }
@@ -2156,6 +2182,50 @@ public class OrchestratorEngine {
                     sessionId, unavailable.getClass().getSimpleName());
             return List.of();
         }
+    }
+
+    private List<ChatSteerService.SteerItem> closeAndClaimSteers(OrchestratorRequest request, int nextIteration,
+                                                                 List<Message> messages, FluxSink<AgentEvent> sink) {
+        String sessionId = request.getSessionId();
+        if (chatSteers == null || sessionId == null) return List.of();
+        ChatSteerService.ClaimResult claimed;
+        try {
+            claimed = chatSteers.closeAndClaim(sessionId, request.getRun()::snapshotSegment);
+        } catch (RuntimeException unavailable) {
+            log.warn("Steer close-and-claim skipped for session {}: {}",
+                    sessionId, unavailable.getClass().getSimpleName());
+            return List.of();
+        }
+        if (claimed == null) {
+            List<ChatSteerService.SteerItem> fallback = closeAndClaimSteers(sessionId);
+            if (!fallback.isEmpty()) {
+                appendSteerMessages(messages, fallback.stream().map(ChatSteerService.SteerItem::text).toList());
+            }
+            return fallback;
+        }
+        return finishSteerAdmission(request, nextIteration, claimed, messages, sink);
+    }
+
+    private List<ChatSteerService.SteerItem> finishSteerAdmission(OrchestratorRequest request, int iteration,
+                                                                  ChatSteerService.ClaimResult claimed,
+                                                                  List<Message> messages, FluxSink<AgentEvent> sink) {
+        if (claimed == null || claimed.isEmpty()) return List.of();
+        var sealed = claimed.sealedAssistant();
+        if (sealed != null) {
+            request.getRun().resetSegmentAfterSeal(sealed.messageId());
+        }
+        List<AgentEvent.AdmittedSteer> admitted = claimed.steers().stream()
+                .map(item -> new AgentEvent.AdmittedSteer(item.messageId(), item.text(), item.createdAt()))
+                .toList();
+        sink.next(AgentEvent.steerAdmitted(
+                iteration,
+                sealed == null ? null : sealed.messageId(),
+                sealed == null ? null : sealed.content(),
+                sealed == null ? null : sealed.createdAt(),
+                sealed == null ? null : sealed.segments(),
+                admitted));
+        appendSteerMessages(messages, claimed.steers().stream().map(ChatSteerService.SteerItem::text).toList());
+        return claimed.steers();
     }
 
     /** Phase B: delete after model confirmation, then publish the replayable timeline event. */

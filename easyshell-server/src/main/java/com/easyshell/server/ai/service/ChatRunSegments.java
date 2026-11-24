@@ -99,6 +99,13 @@ public final class ChatRunSegments {
                         }
                     }
                 }
+                case "STEER_ADMITTED" -> {
+                    segments.clear();
+                    text.setLength(0);
+                    pendingByCallId.clear();
+                    pendingWithoutId.clear();
+                    hasTool = false;
+                }
                 default -> { }
             }
         }
@@ -106,11 +113,11 @@ public final class ChatRunSegments {
         return hasTool ? List.copyOf(segments) : List.of();
     }
 
-    private static boolean isRiskApprovalTool(String toolName) {
+    public static boolean isRiskApprovalTool(String toolName) {
         return "executeScript".equals(toolName) || "createAndRunTask".equals(toolName);
     }
 
-    private static String extractApprovalTaskId(String toolResult) {
+    public static String extractApprovalTaskId(String toolResult) {
         if (toolResult == null || toolResult.isBlank()) return null;
         Matcher jsonMatch = CONFIRMATION_TASK_JSON.matcher(toolResult);
         if (jsonMatch.find()) return jsonMatch.group(1);

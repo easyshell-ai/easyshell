@@ -152,15 +152,31 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const { t } = useTranslation();
   const { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest } = useChatScroll(chatView ?? currentSessionId);
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
+  const liveActive = loading && liveReplySelected;
   const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
+  const { beforeLivePending, afterLivePending } = useMemo(() => {
+    if (!pendingMessages.length) {
+      return { beforeLivePending: EMPTY_PENDING_MESSAGES, afterLivePending: EMPTY_PENDING_MESSAGES };
+    }
+    if (!liveActive) {
+      return { beforeLivePending: pendingMessages, afterLivePending: EMPTY_PENDING_MESSAGES };
+    }
+    const before: PendingChatMessage[] = [];
+    const after: PendingChatMessage[] = [];
+    for (const item of pendingMessages) {
+      if (item.afterLiveReply || item.pendingState === 'queued') after.push(item);
+      else before.push(item);
+    }
+    return { beforeLivePending: before, afterLivePending: after };
+  }, [liveActive, pendingMessages]);
   const timelineEntries = useMemo(() => buildChatTimeline({
     messages: orderedMessages,
-    pendingMessages,
+    pendingMessages: beforeLivePending,
     pendingQuestions,
     questionHistory,
     approvals: pendingApprovals,
     approvalHistory,
-  }), [orderedMessages, pendingMessages, pendingQuestions, questionHistory, pendingApprovals, approvalHistory]);
+  }), [orderedMessages, beforeLivePending, pendingQuestions, questionHistory, pendingApprovals, approvalHistory]);
   const messageIndexById = useMemo(() => new Map(orderedMessages.map((message, index) => [message.id, index])), [orderedMessages]);
   const pendingMessageIds = useMemo(() => new Set(pendingMessages.map(message => message.id)), [pendingMessages]);
   const {
@@ -287,8 +303,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   const actionsDisabled = contextActionsDisabled || loading || isStreaming;
   // Never flash the New Chat welcome view while switching/hydrating an existing session.
-  const showWelcome = timelineEntries.length === 0 && !loading && !loadingMessages;
-  const liveActive = loading && liveReplySelected;
+  const showWelcome = timelineEntries.length === 0 && afterLivePending.length === 0 && !loading && !loadingMessages;
   const liveOwnsChildren = liveActive && streamingHasDelegate;
   // Only a rendered interactive card tied to this run can replace the status.
   // Neither session-level WAITING_INPUT nor snapshot-only approvals prove that.
@@ -430,6 +445,22 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             onConfirmPlan={onConfirmPlan} onRejectPlan={onRejectPlan} checkpointSteps={checkpointSteps}
             onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint}
             checkpointLoading={checkpointLoading} />
+          {afterLivePending.map(pendingMsg => (
+            <MessageRow
+              key={`pending-after-${pendingMsg.id}`}
+              message={pendingMsg}
+              currentSessionId={currentSessionId}
+              canBranch={false}
+              actionsDisabled={actionsDisabled}
+              copied={copiedMsgId === pendingMsg.id}
+              draftResults={EMPTY_DRAFT_RESULTS}
+              userBubbleBackground={token.colorFillTertiary}
+              labelColor={token.colorTextTertiary}
+              pendingLabel={t(pendingMsg.pendingState === 'queued' ? 'workspace.queue.queuedPending' : 'workspace.queue.sending')}
+              onViewProcess={handleViewProcess}
+              onCopy={handleCopy}
+            />
+          ))}
           {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} style={showWelcome ? undefined : { marginBottom: 16 }} />}
           {!showWelcome && <>
             {!loading && !orderedMessages.some(message => message.role === 'assistant') && childSessions}

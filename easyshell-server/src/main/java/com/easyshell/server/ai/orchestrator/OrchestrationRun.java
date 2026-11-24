@@ -25,6 +25,8 @@ public final class OrchestrationRun {
     private boolean stoppedByUser;
     private boolean quiescent;
     private String response = "";
+    private final java.util.List<com.easyshell.server.ai.model.vo.AiChatSegmentVO> segmentEntries = new ArrayList<>();
+    private Long lastPersistedAssistantMessageId;
     private long modelTimeMs;
     private final java.util.Map<String, TrustedWorkflowDraftResult> trustedToolResults = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, java.util.Map<String, Object>> platformConfirmations = new java.util.LinkedHashMap<>();
@@ -93,9 +95,126 @@ public final class OrchestrationRun {
     /** Explicit chat stop only; parent cancellation is an internal interruption. */
     public synchronized void markStoppedByUser() { stoppedByUser = true; }
     public CompletableFuture<Void> quiescence() { return quiescence; }
+    public record SegmentSnapshot(String content,
+                                  java.util.List<com.easyshell.server.ai.model.vo.AiChatSegmentVO> segments,
+                                  java.util.List<TrustedWorkflowDraftResult> trustedResults) {
+        public boolean hasOutput() {
+            return (content != null && !content.isEmpty())
+                    || (trustedResults != null && !trustedResults.isEmpty())
+                    || (segments != null && segments.stream().anyMatch(s -> "tool".equals(s.getKind())));
+        }
+    }
+
     public synchronized String response() { return response; }
-    public synchronized void response(String value) { if (!cancelled) response = value == null ? "" : value; }
-    public synchronized void append(String value) { if (!cancelled) response += value; }
+    public synchronized void response(String value) {
+        if (!cancelled) {
+            response = value == null ? "" : value;
+            segmentEntries.clear();
+            if (!response.isBlank()) {
+                segmentEntries.add(com.easyshell.server.ai.model.vo.AiChatSegmentVO.builder()
+                        .kind("text").text(response).build());
+            }
+        }
+    }
+    public synchronized void append(String value) {
+        if (cancelled || value == null || value.isEmpty()) return;
+        response += value;
+        if (!segmentEntries.isEmpty() && "text".equals(segmentEntries.get(segmentEntries.size() - 1).getKind())) {
+            var tail = segmentEntries.get(segmentEntries.size() - 1);
+            tail.setText((tail.getText() == null ? "" : tail.getText()) + value);
+        } else {
+            segmentEntries.add(com.easyshell.server.ai.model.vo.AiChatSegmentVO.builder()
+                    .kind("text").text(value).build());
+        }
+    }
+    public synchronized void recordToolCall(String callId, String toolName, String toolArgs) {
+        if (cancelled || toolName == null || toolName.isBlank()) return;
+        segmentEntries.add(com.easyshell.server.ai.model.vo.AiChatSegmentVO.builder()
+                .kind("tool")
+                .toolCallId(callId)
+                .toolName(toolName)
+                .toolArgs(toolArgs == null ? "" : toolArgs)
+                .build());
+    }
+    public synchronized void recordToolResult(String callId, String toolName, String toolResult) {
+        if (cancelled) return;
+        com.easyshell.server.ai.model.vo.AiChatSegmentVO target = null;
+        if (callId != null && !callId.isBlank()) {
+            for (int i = segmentEntries.size() - 1; i >= 0; i--) {
+                var candidate = segmentEntries.get(i);
+                if ("tool".equals(candidate.getKind()) && callId.equals(candidate.getToolCallId())) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        if (target == null) {
+            for (int i = segmentEntries.size() - 1; i >= 0; i--) {
+                var candidate = segmentEntries.get(i);
+                if ("tool".equals(candidate.getKind()) && candidate.getToolResult() == null
+                        && (toolName == null || toolName.isEmpty() || toolName.equals(candidate.getToolName()))) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        if (target != null) {
+            target.setToolResult(toolResult);
+            if (target.getApprovalTaskId() == null
+                    && com.easyshell.server.ai.service.ChatRunSegments.isRiskApprovalTool(target.getToolName())) {
+                String taskId = com.easyshell.server.ai.service.ChatRunSegments.extractApprovalTaskId(toolResult);
+                if (taskId != null) target.setApprovalTaskId(taskId);
+            }
+        }
+    }
+    public synchronized void recordRiskApprovalWait(String callId, String waitRef) {
+        if (cancelled || waitRef == null || waitRef.isBlank()) return;
+        com.easyshell.server.ai.model.vo.AiChatSegmentVO target = null;
+        if (callId != null && !callId.isBlank()) {
+            for (int i = segmentEntries.size() - 1; i >= 0; i--) {
+                var candidate = segmentEntries.get(i);
+                if ("tool".equals(candidate.getKind()) && callId.equals(candidate.getToolCallId())) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        if (target == null) {
+            for (int i = segmentEntries.size() - 1; i >= 0; i--) {
+                var candidate = segmentEntries.get(i);
+                if ("tool".equals(candidate.getKind())
+                        && com.easyshell.server.ai.service.ChatRunSegments.isRiskApprovalTool(candidate.getToolName())
+                        && candidate.getApprovalTaskId() == null) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        if (target != null) target.setApprovalTaskId(waitRef);
+    }
+    public synchronized SegmentSnapshot snapshotSegment() {
+        var copy = new ArrayList<com.easyshell.server.ai.model.vo.AiChatSegmentVO>(segmentEntries.size());
+        for (var seg : segmentEntries) {
+            if ("text".equals(seg.getKind()) && (seg.getText() == null || seg.getText().isBlank())) continue;
+            copy.add(com.easyshell.server.ai.model.vo.AiChatSegmentVO.builder()
+                    .kind(seg.getKind())
+                    .text(seg.getText())
+                    .toolCallId(seg.getToolCallId())
+                    .toolName(seg.getToolName())
+                    .toolArgs(seg.getToolArgs())
+                    .toolResult(seg.getToolResult())
+                    .approvalTaskId(seg.getApprovalTaskId())
+                    .build());
+        }
+        return new SegmentSnapshot(response, java.util.List.copyOf(copy), java.util.List.copyOf(trustedToolResults.values()));
+    }
+    public synchronized void resetSegmentAfterSeal(Long sealedMessageId) {
+        if (sealedMessageId != null) lastPersistedAssistantMessageId = sealedMessageId;
+        response = "";
+        segmentEntries.clear();
+        trustedToolResults.clear();
+    }
+    public synchronized Long lastPersistedAssistantMessageId() { return lastPersistedAssistantMessageId; }
     public synchronized void addModelTime(long elapsedMs) { if (elapsedMs > 0 && !cancelled) modelTimeMs += elapsedMs; }
     public synchronized long modelTimeMs() { return modelTimeMs; }
     public synchronized boolean accept(Runnable update) {

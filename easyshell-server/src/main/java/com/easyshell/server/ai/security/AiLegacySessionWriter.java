@@ -93,12 +93,27 @@ public class AiLegacySessionWriter {
     public AiChatMessage saveRunMessageWithTrustedResults(String sessionId, String role, String content,
             String toolCallId, String toolName,
             java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> trustedResults) {
+        return saveRunMessageWithTrustedResults(sessionId, role, content, toolCallId, toolName, trustedResults, null);
+    }
+
+    /** Trusted run finalizer / steer-boundary sealer: caller already owns the session lease. */
+    @Transactional
+    public AiChatMessage saveRunMessageWithTrustedResults(String sessionId, String role, String content,
+            String toolCallId, String toolName,
+            java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> trustedResults,
+            String processData) {
         if (leases != null && !leases.isHeld(sessionId)) throw new IllegalStateException("Run lease required");
-        return insertMessage(sessionId, role, content, toolCallId, toolName, trustedResults);
+        return insertMessage(sessionId, role, content, toolCallId, toolName, trustedResults, processData);
     }
 
     private AiChatMessage insertMessage(String sessionId, String role, String content, String toolCallId,
             String toolName, java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> trustedResults) {
+        return insertMessage(sessionId, role, content, toolCallId, toolName, trustedResults, null);
+    }
+
+    private AiChatMessage insertMessage(String sessionId, String role, String content, String toolCallId,
+            String toolName, java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> trustedResults,
+            String processData) {
         AiChatSession session = locked(sessionId, false);
         if (trustedResults == null || (!trustedResults.isEmpty() && (!"assistant".equals(role)
                 || session.getResourceAgentId() != null))) {
@@ -110,6 +125,9 @@ public class AiLegacySessionWriter {
         message.setContent(content);
         message.setToolCallId(toolCallId);
         message.setToolName(toolName);
+        if (processData != null && !processData.isBlank()) {
+            message.setProcessData(processData);
+        }
         message.setServerToolResultsJson(com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult
                 .writeServerColumn(trustedResults));
         messages.save(message);
@@ -141,7 +159,8 @@ public class AiLegacySessionWriter {
         if (!sessionId.equals(message.getSessionId()) || !"assistant".equals(message.getRole())) {
             throw new BusinessException(409, "Assistant message does not match session");
         }
-        message.setProcessData(processData);
+        message.setProcessData(com.easyshell.server.ai.service.ChatMessageServerSegments
+                .mergeClientProcessData(message.getProcessData(), processData));
         messages.save(message);
     }
 

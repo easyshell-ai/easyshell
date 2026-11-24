@@ -18,7 +18,7 @@ import type { AiChatSession, AiChatMessage, AiChatRequest, AiToolCall, ClusterDe
 import type { ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot, TerminalChatReply } from '../pages/ai/chat/types';
 import type { AiChatQueueItem } from '../api/ai';
 import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
-import { appendSteerApplied } from '../pages/ai/chat/steerTimeline';
+import { appendSteerApplied, applySteerAdmitted } from '../pages/ai/chat/steerTimeline';
 import { filterPendingMessages, parseChatTimestamp, sortChatMessages } from '../pages/ai/chat/timeline';
 import { createLiveReplyStore } from '../pages/ai/chat/liveReplyStore';
 import { findTerminalAssistant } from '../pages/ai/chat/terminalReply';
@@ -70,7 +70,10 @@ function canReplaySnapshot(run: ChatRunSnapshot) {
   let content = '';
   for (const [index, item] of run.events.entries()) {
     if (item?.sequence !== index + 1 || !item.event) return false;
-    if (eventBelongsToSession(item.event, run.sessionId)) content += replyText(item.event);
+    if (eventBelongsToSession(item.event, run.sessionId)) {
+      if (item.event.type === 'STEER_ADMITTED') content = '';
+      else content += replyText(item.event);
+    }
   }
   return content === run.content;
 }
@@ -368,6 +371,7 @@ export function useAiChat(options?: {
       createdAt: nextOptimisticCreatedAt([...messagesRef.current, ...pendingOutgoingRef.current]),
       pendingState,
       ...(queueItemId != null ? { queueItemId } : {}),
+      afterLiveReply: pendingState === 'queued' || (activeStream?.sessionId === sessionId && activeStream.isStreaming),
       submittedAt: Date.now(),
       baselineMessageIds,
     };
@@ -1387,8 +1391,9 @@ export function useAiChat(options?: {
         const fromSnapshot = source !== 'live';
         // Finalization may have persisted the assistant while the run still owns
         // cleanup. Observe its terminal waterline without replaying presentation/actions.
-        // STEER_APPLIED still refreshes the queue projection and deduplicates by message id.
-        if (event.type !== 'SESSION' && event.type !== 'STEER_APPLIED' && hasPersistedRunMessage(singletonState)) return;
+        // STEER_ADMITTED / STEER_APPLIED still reconcile persisted messages and queue state by id.
+        if (event.type !== 'SESSION' && event.type !== 'STEER_ADMITTED' && event.type !== 'STEER_APPLIED'
+            && hasPersistedRunMessage(singletonState)) return;
         const value = source === 'compact' ? '' : replyText(event);
         if (value) {
           singletonState.content += value;
@@ -1538,6 +1543,35 @@ export function useAiChat(options?: {
               singletonState.pendingApprovals = upsertPendingApproval(singletonState.pendingApprovals, approval);
             }
             break;
+          case 'STEER_ADMITTED': {
+            const admitted = applySteerAdmitted(
+              singletonState.messages,
+              event,
+              singletonState.sessionId,
+              nextOptimisticCreatedAt(singletonState.messages),
+            );
+            if (isViewingRun()) {
+              for (const steer of event.admittedSteers ?? []) {
+                if (steer?.content) removePendingOutgoing(undefined, steer.content);
+              }
+            }
+            if (admitted.inserted) {
+              singletonState.messages = admitted.messages;
+              if (isViewingRun()) setMessages([...singletonState.messages]);
+            }
+            // In live/replay mode, pre-steer text and tools now belong to the sealed assistant message;
+            // reset the live segment so post-steer tokens stream cleanly below the admitted steer.
+            // In compact mode, run.content and presentationEvents are already scoped to the post-steer tail.
+            if (source !== 'compact' && !hasPersistedRunMessage(singletonState)) {
+              singletonState.content = '';
+              singletonState.segments = [];
+              singletonState.toolCalls = [];
+            }
+            if (!fromSnapshot) window.dispatchEvent(new CustomEvent(CHAT_QUEUE_REFRESH_EVENT, {
+              detail: { sessionId: singletonState.sessionId },
+            }));
+            break;
+          }
           case 'STEER_APPLIED': {
             // The optimistic placeholder has served its purpose; the persisted row
             // below is the only timeline entry once the server confirms delivery.
@@ -1769,13 +1803,26 @@ export function useAiChat(options?: {
 
         const tempMsgId = Date.now() + 1;
         let assistantMsg: AiChatMessage | undefined;
-        if (!hasPersistedRunMessage(singletonState) && (singletonState.content || streamError || liveToolResults(singletonState.toolCalls).length)) {
+        if (!hasPersistedRunMessage(singletonState) && (singletonState.content || streamError || liveToolResults(singletonState.toolCalls).length || singletonState.segments.some(s => s.kind === 'tool'))) {
+          const tempSegments = singletonState.segments.some(s => s.kind === 'tool')
+            ? singletonState.segments.map(seg => seg.kind === 'text'
+              ? { kind: 'text' as const, text: seg.text }
+              : {
+                kind: 'tool' as const,
+                toolCallId: seg.call.toolCallId,
+                toolName: seg.call.toolName,
+                toolArgs: seg.call.toolArgs,
+                toolResult: seg.call.toolResult,
+                ...(seg.approvalTaskId ? { approvalTaskId: seg.approvalTaskId } : {}),
+              })
+            : undefined;
           assistantMsg = {
             id: tempMsgId,
             sessionId: streamSessionId,
             role: 'assistant',
             content: streamError ? `${singletonState.content}\n\n> ${streamError}` : singletonState.content,
             toolResults: liveToolResults(singletonState.toolCalls),
+            ...(tempSegments ? { segments: tempSegments } : {}),
             createdAt: nextOptimisticCreatedAt(singletonState.messages),
           };
           singletonState.messages = [...singletonState.messages, assistantMsg];

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AiChatMessage } from '../../../types';
-import { appendSteerApplied } from './steerTimeline';
+import { appendSteerApplied, applySteerAdmitted } from './steerTimeline';
 
 const existing: AiChatMessage = { id: 7, sessionId: 'chat', role: 'user', content: 'original secret', createdAt: '' };
 
@@ -69,5 +69,90 @@ describe('appendSteerApplied', () => {
     expect(appendSteerApplied([], { type: 'STEER_APPLIED', content: 'hello' }, 'chat').inserted).toBe(false);
     expect(appendSteerApplied([], { type: 'STEER_APPLIED', messageId: 7 }, 'chat').inserted).toBe(false);
     expect(appendSteerApplied([], { type: 'CONTENT', messageId: 7, content: 'hello' }, 'chat').inserted).toBe(false);
+  });
+});
+
+describe('applySteerAdmitted', () => {
+  it('seals pre-steer assistant with tool segments before inserting the admitted user steer', () => {
+    const initial: AiChatMessage[] = [
+      { id: 654, sessionId: 'chat_492', role: 'user', content: '看一下磁盘占用', createdAt: '2026-11-23T22:40:29' },
+    ];
+    const result = applySteerAdmitted(initial, {
+      type: 'STEER_ADMITTED',
+      iteration: 3,
+      messageId: 655,
+      content: '我先获取主机列表，看看各主机磁盘使用情况。两台主机磁盘都在 93.6%。',
+      sealedCreatedAt: '2026-11-23T22:40:34.100',
+      segments: [
+        { kind: 'text', text: '我先获取主机列表，看看各主机磁盘使用情况。' },
+        { kind: 'tool', toolCallId: 'c1', toolName: 'listHosts', toolArgs: '{}', toolResult: '2 hosts' },
+        { kind: 'text', text: '两台主机磁盘都在 93.6%。' },
+        { kind: 'tool', toolCallId: 'c2', toolName: 'getHostMetrics', toolArgs: '{}', toolResult: '93.6%' },
+      ],
+      admittedSteers: [
+        { messageId: 656, content: '等下', createdAt: '2026-11-23T22:40:34.200' },
+      ],
+    }, 'chat_492');
+
+    expect(result.inserted).toBe(true);
+    expect(result.messages.map(m => [m.id, m.role, m.content])).toEqual([
+      [654, 'user', '看一下磁盘占用'],
+      [655, 'assistant', '我先获取主机列表，看看各主机磁盘使用情况。两台主机磁盘都在 93.6%。'],
+      [656, 'user', '等下'],
+    ]);
+    expect(result.messages[1].segments?.map(s => s.kind)).toEqual(['text', 'tool', 'text', 'tool']);
+
+    // Duplicate replay and subsequent Phase B STEER_APPLIED must be idempotent.
+    const dup = applySteerAdmitted(result.messages, {
+      type: 'STEER_ADMITTED',
+      iteration: 3,
+      messageId: 655,
+      content: '我先获取主机列表，看看各主机磁盘使用情况。两台主机磁盘都在 93.6%。',
+      admittedSteers: [{ messageId: 656, content: '等下', createdAt: '2026-11-23T22:40:34.200' }],
+    }, 'chat_492');
+    expect(dup.inserted).toBe(false);
+    expect(dup.messages).toHaveLength(3);
+
+    const applied = appendSteerApplied(result.messages, {
+      type: 'STEER_APPLIED',
+      messageId: 656,
+      content: '等下',
+    }, 'chat_492');
+    expect(applied.inserted).toBe(false);
+    expect(applied.messages).toHaveLength(3);
+  });
+
+  it('handles multiple steers in one run without reordering earlier sealed segments', () => {
+    const step1 = applySteerAdmitted(
+      [{ id: 1, sessionId: 'c', role: 'user', content: 'start', createdAt: '2026-11-24T10:00:00' }],
+      {
+        type: 'STEER_ADMITTED',
+        iteration: 2,
+        messageId: 2,
+        content: 'part 1',
+        sealedCreatedAt: '2026-11-24T10:00:01',
+        admittedSteers: [{ messageId: 3, content: 'steer 1', createdAt: '2026-11-24T10:00:02' }],
+      },
+      'c',
+    );
+    const step2 = applySteerAdmitted(
+      step1.messages,
+      {
+        type: 'STEER_ADMITTED',
+        iteration: 3,
+        messageId: 4,
+        content: 'part 2',
+        sealedCreatedAt: '2026-11-24T10:00:03',
+        admittedSteers: [{ messageId: 5, content: 'steer 2', createdAt: '2026-11-24T10:00:04' }],
+      },
+      'c',
+    );
+    expect(step2.messages.map(m => [m.id, m.role, m.content])).toEqual([
+      [1, 'user', 'start'],
+      [2, 'assistant', 'part 1'],
+      [3, 'user', 'steer 1'],
+      [4, 'assistant', 'part 2'],
+      [5, 'user', 'steer 2'],
+    ]);
   });
 });
