@@ -69,13 +69,63 @@ class AiDelegatedSessionServiceTest {
     }
 
     @Test void failureIsRecordedWithoutLeakingProviderError() {
-        when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
-        when(writer.complete(eq(child), anyString(), anyString())).thenReturn(42L);
-        when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any()))
-                .thenThrow(new IllegalStateException("private provider diagnostic"));
-        var result = service.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt", false);
-        assertThat(result.status()).isEqualTo("FAILED");
-        assertThat(runs.snapshot(result.runId()).events().toString()).doesNotContain("private provider diagnostic");
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(AiDelegatedSessionService.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
+            when(writer.complete(eq(child), anyString(), anyString())).thenReturn(42L);
+            when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any()))
+                    .thenAnswer(call -> {
+                        OrchestrationRun current = OrchestrationRun.current();
+                        if (current != null) current.stage("model_resolve");
+                        throw new IllegalStateException("private provider diagnostic https://secret.invalid token=sk-123");
+                    });
+            var result = service.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "secret prompt body", false);
+            assertThat(result.status()).isEqualTo("FAILED");
+            assertThat(runs.snapshot(result.runId()).events().toString()).doesNotContain("private provider diagnostic");
+            assertThat(appender.list).anySatisfy(event -> {
+                String msg = event.getFormattedMessage();
+                assertThat(msg).contains("AI_DELEGATED_EXECUTION_FAILED")
+                        .contains("runId=" + result.runId())
+                        .contains("stage=model_resolve")
+                        .contains("exception=java.lang.IllegalStateException");
+                assertThat(msg).doesNotContain("private provider diagnostic")
+                        .doesNotContain("secret.invalid")
+                        .doesNotContain("sk-123")
+                        .doesNotContain("secret prompt body");
+                assertThat(event.getThrowableProxy()).isNull();
+            });
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test void executionQualificationFailureLogsRequireExecutionStageRedacted() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(AiDelegatedSessionService.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
+            when(writer.complete(eq(child), anyString(), anyString())).thenReturn(42L);
+            doThrow(new com.easyshell.server.common.exception.BusinessException(409, "sensitive scope detail"))
+                    .when(writer).requireExecution(child);
+            var result = service.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt", false);
+            assertThat(result.status()).isEqualTo("FAILED");
+            assertThat(appender.list).anySatisfy(event -> {
+                String msg = event.getFormattedMessage();
+                assertThat(msg).contains("AI_DELEGATED_EXECUTION_FAILED")
+                        .contains("runId=" + result.runId())
+                        .contains("stage=require_execution")
+                        .contains("exception=com.easyshell.server.common.exception.BusinessException");
+                assertThat(msg).doesNotContain("sensitive scope detail");
+                assertThat(event.getThrowableProxy()).isNull();
+            });
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test void persistedChildCanBeReadByFreshRecoveryRegistryWithoutExecutingAgain() {

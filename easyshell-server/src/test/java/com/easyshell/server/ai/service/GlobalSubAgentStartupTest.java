@@ -1,0 +1,282 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.agent.AgentDefinition;
+import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
+import com.easyshell.server.ai.repository.AiChatMessageRepository;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.resource.ResourceAgentService;
+import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.ai.resource.ResourceType;
+import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.ai.security.ChatAdmissionRejection;
+import com.easyshell.server.ai.tool.WorkflowDraftTool;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.repository.UserRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import reactor.core.publisher.Flux;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * End-to-end persistence regression for P0 global BUILD sub-agent startup and resume.
+ * Exercises real Spring wiring: AiSessionAccess, WorkflowDraftApplicationService, WorkflowDraftTool,
+ * AiDelegatedSessionWriter, AiDelegatedSessionService, OrchestratorEngine, AiChatContinuationService,
+ * AiChatQuestionService, and AiChatService.resumeChatRun on H2/Flyway with a simulated ChatModel.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("test")
+class GlobalSubAgentStartupTest {
+    private static final Set<String> WORKFLOW_DRAFT_TOOLS = Set.of(
+            "createWorkflowDraft", "readWorkflow", "validateWorkflowDefinition", "saveWorkflowDraft");
+
+    @MockitoBean private StringRedisTemplate stringRedisTemplate;
+    @MockitoBean private ChatModelFactory chatModelFactory;
+    @MockitoBean private ResourceAgentService resourceAgentService;
+
+    @Autowired private UserRepository userRepository;
+    @Autowired private AiChatSessionRepository sessionRepository;
+    @Autowired private AiChatMessageRepository messageRepository;
+    @Autowired private AiDelegatedSessionService delegatedSessions;
+    @Autowired private AiDelegatedSessionWriter delegatedWriter;
+    @Autowired private OrchestratorEngine engine;
+    @Autowired private AiSessionAccess sessionAccess;
+    @Autowired private AiChatRuns runs;
+    @Autowired private AiChatContinuationService continuations;
+    @Autowired private AiChatQuestionService questionService;
+    @Autowired private AiChatService chatService;
+    @Autowired private JdbcTemplate jdbc;
+
+    private User activeUser;
+
+    @BeforeEach
+    void setUpUser() {
+        String username = "subagent_p0_" + UUID.randomUUID().toString().substring(0, 8);
+        User user = new User();
+        user.setUsername(username);
+        user.setPassword("{noop}unused");
+        user.setRole("USER");
+        user.setStatus(1);
+        activeUser = userRepository.save(user);
+    }
+
+    private AiChatSession createGlobalParentSession() {
+        AiChatSession parent = new AiChatSession();
+        parent.setId("chat_p0_" + UUID.randomUUID().toString().substring(0, 12));
+        parent.setUserId(activeUser.getId());
+        parent.setTitle("Global parent");
+        return sessionRepository.save(parent);
+    }
+
+    private AgentDefinition operationsDefinition() {
+        AgentDefinition def = new AgentDefinition();
+        def.setName("operations");
+        def.setSystemPrompt("You are an operations sub-agent.");
+        def.setPermissions("[{\"tool\":\"*\",\"action\":\"allow\"}]");
+        def.setModelProvider("mock");
+        def.setModelName("mock-model");
+        def.setMaxIterations(5);
+        return def;
+    }
+
+    private static ChatResponse textResponse(String text) {
+        return new ChatResponse(List.of(new Generation(new AssistantMessage(text))));
+    }
+
+    private static ChatResponse toolCallResponse(String callId, String toolName, String argsJson) {
+        AssistantMessage message = AssistantMessage.builder()
+                .content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall(callId, "function", toolName, argsJson)))
+                .build();
+        return new ChatResponse(List.of(new Generation(message)));
+    }
+
+    @Test
+    void globalBuildSubAgentEntersSessionAndIterationAndCompletesReadOnlyStep() {
+        AiChatSession parent = createGlobalParentSession();
+        AiToolContext parentContext = new AiToolContext(
+                activeUser.getId(), "127.0.0.1", parent.getId(), new AiToolContext.Global(), ChatExecutionMode.BUILD);
+
+        ChatModel model = mock(ChatModel.class);
+        AtomicInteger calls = new AtomicInteger();
+        when(model.stream(any(Prompt.class))).thenAnswer(inv -> {
+            int step = calls.incrementAndGet();
+            if (step == 1) {
+                return Flux.just(toolCallResponse("call-calc-1", "calculate", "{\"expression\":\"19+23\"}"));
+            }
+            Prompt prompt = inv.getArgument(0);
+            String history = prompt.getInstructions().toString();
+            assertThat(history).contains("42");
+            return Flux.just(textResponse("Read-only calculation confirmed: 42"));
+        });
+        when(chatModelFactory.resolveModel(any(), any()))
+                .thenReturn(new ChatModelFactory.ResolvedModel(model, "mock", "mock-model"));
+
+        var result = delegatedSessions.delegate(
+                parentContext, operationsDefinition(), "read-only check", "Compute 19+23", false, true);
+
+        assertThat(result.status()).isEqualTo("COMPLETED");
+        assertThat(result.content()).contains("Read-only calculation confirmed: 42");
+        assertThat(calls.get()).isEqualTo(2);
+
+        var snapshot = runs.snapshot(result.runId());
+        List<String> eventTypes = snapshot.events().stream()
+                .map(e -> e.event().path("type").asText())
+                .toList();
+        assertThat(eventTypes).contains("SESSION", "ITERATION_START", "TOOL_CALL", "TOOL_RESULT", "CONTENT", "DONE");
+        assertThat(eventTypes).doesNotContain("ERROR");
+
+        // Child session remains read-only for direct user admission (requireUserWritable intact).
+        AiChatSession persistedChild = sessionRepository.findById(result.childSessionId()).orElseThrow();
+        assertThat(persistedChild.getParentSessionId()).isEqualTo(parent.getId());
+        assertThatThrownBy(() -> sessionAccess.requireRunnable(result.childSessionId(), activeUser.getId()))
+                .isInstanceOf(ChatAdmissionRejection.class)
+                .hasMessageContaining("read-only");
+
+        // Sub-agent tool set never registers top-level-only workflow draft tools.
+        AiToolContext childContext = new AiToolContext(
+                activeUser.getId(), "127.0.0.1", result.childSessionId(), new AiToolContext.Global(), ChatExecutionMode.BUILD);
+        List<String> subAgentTools = engine.subAgentToolNames(childContext, operationsDefinition().getPermissions());
+        assertThat(subAgentTools).contains("calculate").doesNotContainAnyElementsOf(WORKFLOW_DRAFT_TOOLS);
+    }
+
+    @Test
+    void globalBuildSubAgentSuspendsForQuestionAndResumesWithConsistentToolSet() throws Exception {
+        AiChatSession parent = createGlobalParentSession();
+        AiToolContext parentContext = new AiToolContext(
+                activeUser.getId(), "127.0.0.1", parent.getId(), new AiToolContext.Global(), ChatExecutionMode.BUILD);
+
+        ChatModel model = mock(ChatModel.class);
+        AtomicInteger calls = new AtomicInteger();
+        when(model.stream(any(Prompt.class))).thenAnswer(inv -> {
+            int step = calls.incrementAndGet();
+            if (step == 1) {
+                return Flux.just(toolCallResponse("call-ask-1", "askUser",
+                        "{\"question\":\"Proceed with check?\",\"options\":[\"yes\",\"no\"]}"));
+            }
+            Prompt prompt = inv.getArgument(0);
+            assertThat(prompt.getInstructions().toString()).contains("yes");
+            return Flux.just(textResponse("Sub-agent resumed and finished after confirmation."));
+        });
+        when(chatModelFactory.resolveModel(any(), any()))
+                .thenReturn(new ChatModelFactory.ResolvedModel(model, "mock", "mock-model"));
+
+        var suspended = delegatedSessions.delegate(
+                parentContext, operationsDefinition(), "interactive check", "Ask user before finishing", false, true);
+
+        assertThat(suspended.status()).isEqualTo("WAITING_INPUT");
+        var continuation = continuations.findActiveBySession(suspended.childSessionId());
+        assertThat(continuation).isNotNull();
+        assertThat(continuation.loopKind()).isEqualTo("SUBAGENT");
+        assertThat(continuation.waitKind()).isEqualTo("QUESTION");
+        assertThat(continuation.state()).isEqualTo(AiChatContinuationService.WAITING);
+
+        // Answer the persisted question -> transitions continuation to READY -> resumes via AiChatService.resumeChatRun.
+        var answerResult = questionService.answer(
+                continuation.waitRef(),
+                new AiChatQuestionService.AnswerRequest("ANSWER", List.of("yes"), null, 1L),
+                activeUser.getId(),
+                "127.0.0.1");
+
+        String resumedRunId = answerResult.resumedRunId();
+        if (resumedRunId == null) {
+            var claimed = continuations.claimReady(continuation.id());
+            assertThat(claimed).isNotNull();
+            resumedRunId = chatService.resumeChatRun(claimed.id());
+        }
+        assertThat(resumedRunId).isNotBlank();
+
+        // Wait for the resumed child run to finalize cleanly (not STALE and not FAILED).
+        AiChatRuns.Snapshot finalSnapshot = null;
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            finalSnapshot = runs.snapshot(resumedRunId);
+            if (finalSnapshot.finalized()) break;
+            Thread.sleep(50);
+        }
+        assertThat(finalSnapshot).isNotNull();
+        assertThat(finalSnapshot.status()).isEqualTo("COMPLETED");
+        assertThat(finalSnapshot.content()).contains("Sub-agent resumed and finished after confirmation.");
+
+        var updatedContinuation = continuations.find(continuation.id());
+        assertThat(updatedContinuation.state()).isEqualTo(AiChatContinuationService.RESUMED);
+        assertThat(calls.get()).isEqualTo(2);
+    }
+
+    @Test
+    void topLevelGlobalBuildStillRegistersWorkflowDraftToolsAndPlanAndBoundPathsDoNotRegress() {
+        AiChatSession parent = createGlobalParentSession();
+
+        // 1. Top-level global BUILD session still registers all 4 trusted workflow draft tools.
+        AiToolContext topLevelBuild = new AiToolContext(
+                activeUser.getId(), "127.0.0.1", parent.getId(), new AiToolContext.Global(), ChatExecutionMode.BUILD);
+        ToolCallback[] topCallbacks = engine.executionCallbacks(topLevelBuild, true);
+        List<String> draftToolNames = Arrays.stream(topCallbacks)
+                .filter(WorkflowDraftTool::isTrustedCallback)
+                .map(cb -> cb.getToolDefinition().name())
+                .toList();
+        assertThat(draftToolNames).containsExactlyInAnyOrderElementsOf(WORKFLOW_DRAFT_TOOLS);
+
+        // 2. Calling executionCallbacks(child, true) directly still fails closed via requireUserWritable.
+        AiToolContext buildChild = delegatedWriter.create(
+                topLevelBuild, operationsDefinition(), "child", "prompt");
+        assertThatThrownBy(() -> engine.executionCallbacks(buildChild, true))
+                .isInstanceOf(ChatAdmissionRejection.class)
+                .hasMessageContaining("read-only");
+
+        // 3. PLAN mode child session still registers read-only plan tools without draft tools or failures.
+        AiToolContext topLevelPlan = new AiToolContext(
+                activeUser.getId(), "127.0.0.1", parent.getId(), new AiToolContext.Global(), ChatExecutionMode.PLAN);
+        AiToolContext planChild = delegatedWriter.create(
+                topLevelPlan, operationsDefinition(), "plan child", "analyze");
+        List<String> planChildTools = engine.subAgentToolNames(planChild, operationsDefinition().getPermissions());
+        assertThat(planChildTools).contains("calculate").doesNotContainAnyElementsOf(WORKFLOW_DRAFT_TOOLS);
+
+        // 4. Bound resource scope child session does not regress.
+        String resourceAgentId = "res_p0_" + UUID.randomUUID().toString().substring(0, 8);
+        String hostId = "agent_p0_" + UUID.randomUUID().toString().substring(0, 8);
+        jdbc.update("INSERT INTO resource_ai_agent(id, resource_type, resource_id, resource_generation, display_name, template_key, archived, created_at) "
+                + "VALUES (?, 'HOST', ?, 1, 'Host P0', 'operations', FALSE, NOW(6))", resourceAgentId, hostId);
+        var scope = new ResourceScope(resourceAgentId, ResourceType.HOST, hostId, 1, activeUser.getId(), "127.0.0.1",
+                List.of(new ResourceScope.HostTarget(hostId, 1)));
+        when(resourceAgentService.requireExactReadScopeInCurrentTransaction(scope)).thenReturn(scope);
+        when(resourceAgentService.revalidateReadScope(scope)).thenReturn(scope);
+        AiChatSession boundParent = new AiChatSession();
+        boundParent.setId("chat_p0_bound_" + UUID.randomUUID().toString().substring(0, 8));
+        boundParent.setUserId(activeUser.getId());
+        boundParent.setResourceAgentId(resourceAgentId);
+        boundParent.setTitle("Bound parent");
+        sessionRepository.save(boundParent);
+        AiToolContext boundContext = new AiToolContext(
+                activeUser.getId(), "127.0.0.1", boundParent.getId(), new AiToolContext.Resource(scope), ChatExecutionMode.BUILD);
+        AiToolContext boundChild = delegatedWriter.create(
+                boundContext, operationsDefinition(), "bound child", "inspect");
+        List<String> boundChildTools = engine.subAgentToolNames(boundChild, operationsDefinition().getPermissions());
+        assertThat(boundChildTools).isNotEmpty().doesNotContainAnyElementsOf(WORKFLOW_DRAFT_TOOLS);
+    }
+}

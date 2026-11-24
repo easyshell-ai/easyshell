@@ -29,6 +29,7 @@ public final class OrchestrationRun {
     private final java.util.Map<String, TrustedWorkflowDraftResult> trustedToolResults = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, java.util.Map<String, Object>> platformConfirmations = new java.util.LinkedHashMap<>();
     private volatile String sessionId;
+    private volatile String executionStage;
     private volatile com.easyshell.server.ai.context.ChatExecutionMode executionMode;
     private volatile java.util.function.Consumer<AgentEvent> eventEmitter;
 
@@ -67,6 +68,8 @@ public final class OrchestrationRun {
     }
 
     public String sessionId() { return sessionId; }
+    public void stage(String value) { executionStage = value; }
+    public String stage() { return executionStage; }
     public boolean hasEventEmitter() { return eventEmitter != null; }
     public void bindExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode mode) {
         if (mode == null) throw new IllegalArgumentException("Execution mode required");

@@ -5,6 +5,8 @@ import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -17,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Shared admission/execution for synchronous and background delegation. No dispatch authority. */
 @Service
 public class AiDelegatedSessionService {
+    private static final Logger log = LoggerFactory.getLogger(AiDelegatedSessionService.class);
     private final AiDelegatedSessionWriter writer;
     private final AiChatRuns runs;
     private final OrchestratorEngine engine;
@@ -85,16 +88,22 @@ public class AiDelegatedSessionService {
             eventSink.set(sink);
             sink.onCancel(lifetime::cancel);
             lifetime.start(work -> Schedulers.boundedElastic().schedule(work), () -> {
+                lifetime.stage("require_execution");
                 try {
                     writer.requireExecution(child);
+                    lifetime.stage("execute_subagent");
                     String text = allowChildSuspension
                             ? engine.executeAsSubAgent(frozen, prompt, models, child, sink::next, true)
                             : engine.executeAsSubAgent(frozen, prompt, models, child, sink::next);
+                    lifetime.stage("complete_stream");
                     if (!lifetime.isWaitingInput()) lifetime.response(text);
                     sink.next(AgentEvent.done(child.sessionId()));
                     sink.complete();
                 } catch (Exception error) {
                     lifetime.fail();
+                    String stage = lifetime.stage() == null ? "unknown" : lifetime.stage();
+                    log.warn("AI_DELEGATED_EXECUTION_FAILED runId={} stage={} exception={}",
+                            registered.get(), stage, error.getClass().getName());
                     sink.next(AgentEvent.error("Delegated execution failed"));
                     sink.complete();
                 }
@@ -113,6 +122,8 @@ public class AiDelegatedSessionService {
                         finalized.complete(null);
                     } catch (Exception error) {
                         lifetime.fail();
+                        log.warn("AI_DELEGATED_FINALIZE_FAILED runId={} stage=terminal_persist exception={}",
+                                runId, error.getClass().getName());
                         finalized.completeExceptionally(error);
                     } finally {
                         var sink = eventSink.get();

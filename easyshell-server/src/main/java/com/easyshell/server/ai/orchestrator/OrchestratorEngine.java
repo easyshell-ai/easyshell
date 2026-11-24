@@ -655,11 +655,15 @@ public class OrchestratorEngine {
                               FluxSink<AgentEvent> sink, AtomicBoolean cancelled) {
         ContinuationResume resume = request.getResume();
         List<Message> messages = new ArrayList<>(resume.messages());
-        ToolCallback[] rawCallbacks = request.isEnableTools()
-                ? executionCallbacks(request.getToolContext(), true) : new ToolCallback[0];
-        ToolCallback[] filteredCallbacks = resume.subAgent() != null
-                ? filterToolsByPermissions(rawCallbacks, resume.subAgent().permissions())
-                : toolSetSelector.selectTools(resume.taskType(), rawCallbacks);
+        ToolCallback[] filteredCallbacks;
+        if (!request.isEnableTools()) {
+            filteredCallbacks = new ToolCallback[0];
+        } else if (resume.subAgent() != null) {
+            filteredCallbacks = subAgentCallbacks(request.getToolContext(), resume.subAgent().permissions());
+        } else {
+            filteredCallbacks = toolSetSelector.selectTools(resume.taskType(),
+                    executionCallbacks(request.getToolContext(), true));
+        }
         Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
         request.setContinuationTaskType(resume.taskType());
         if (continuations != null) {
@@ -711,8 +715,12 @@ public class OrchestratorEngine {
         executeAgenticLoop(chatModel, filteredCallbacks, toolMap, messages, request, sink, cancelled, resume);
     }
 
+    private ToolCallback[] subAgentCallbacks(AiToolContext context, String permissions) {
+        return filterToolsByPermissions(executionCallbacks(context, false), permissions);
+    }
+
     public List<String> subAgentToolNames(AiToolContext context, String permissions) {
-        return names(filterToolsByPermissions(executionCallbacks(context, true), permissions));
+        return names(subAgentCallbacks(context, permissions));
     }
 
     public List<String> filteredToolNames(AiToolContext context, boolean enableTools, TaskType taskType) {
@@ -1538,13 +1546,16 @@ public class OrchestratorEngine {
     private String executeSubAgentLoop(AgentDefinition agent, String prompt, ChatModelFactory modelFactory,
                                       Long userId, String sourceIp, AiToolContext context,
                                       java.util.function.Consumer<AgentEvent> events, boolean allowSuspension) {
+        OrchestrationRun run = OrchestrationRun.current();
+        if (run != null) run.stage("model_resolve");
         var resolved = modelFactory.resolveModel(agent.getModelProvider(), agent.getModelName());
         ChatModel chatModel = resolved.chatModel();
 
-        ToolCallback[] allCallbacks = executionCallbacks(context, true);
-        ToolCallback[] filteredCallbacks = filterToolsByPermissions(allCallbacks, agent.getPermissions());
+        if (run != null) run.stage("tool_registration");
+        ToolCallback[] filteredCallbacks = subAgentCallbacks(context, agent.getPermissions());
         Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
 
+        if (run != null) run.stage("context_init");
         List<Message> messages = new ArrayList<>();
         messages.add(new SystemMessage(agent.getSystemPrompt()));
         if (context.executionMode() == ChatExecutionMode.PLAN) messages.add(new SystemMessage(
@@ -1564,8 +1575,8 @@ public class OrchestratorEngine {
         RepeatedToolCallGuard repeatedCalls = newRepeatedCallGuard();
         ToolDispatchLoop toolDispatch = new ToolDispatchLoop(repeatedCalls, questionService, continuations);
 
-        OrchestrationRun run = OrchestrationRun.current();
         if (context != null) events.accept(AgentEvent.session(context.sessionId()));
+        if (run != null) run.stage("model_loop");
         subLoop: while (!isRunCancelled()) {
             if (context != null && ResourceScopes.isBound(context.scope())) {
                 if (scopedToolAccess == null) throw new IllegalStateException("Scope revalidator unavailable");
