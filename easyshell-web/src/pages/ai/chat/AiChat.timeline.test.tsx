@@ -518,3 +518,136 @@ it('chat-resumed polling skips the old WAITING_INPUT run and attaches to the res
   expect(send).toHaveBeenCalledOnce();
   expect(send.mock.calls[0][4]).toMatchObject({ runId: 'run-resumed', status: 'RUNNING' });
 });
+
+it('keeps a HIGH approval card continuously mounted across suspended stream end while snapshot is still in flight', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  let resolveDelayedSnapshot!: (value: unknown) => void;
+  let snapshotCalls = 0;
+  vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === `${sessionPath}/snapshot`) {
+      snapshotCalls += 1;
+      if (snapshotCalls === 1) return { code: 200, data: reads[path] };
+      return await new Promise<unknown>(resolve => { resolveDelayedSnapshot = resolve; }) as { code: number; data: unknown };
+    }
+    return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+  });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+  });
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Run high risk command' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
+  const [, onEvent, , onComplete, , onRun] = send.mock.calls[0];
+
+  await act(async () => {
+    onEvent({ type: 'SESSION', sessionId });
+    onRun?.({
+      sessionId, runId: 'run-high-1', status: 'RUNNING', content: '', contentTruncated: false,
+      oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [],
+    });
+    onEvent({ type: 'TOOL_CALL', sessionId, callId: 'call-high-1', toolName: 'executeScript', toolArgs: '{"cmd":"rm -rf /var/tmp/old"}' });
+    onEvent({ type: 'AWAITING_INPUT', sessionId, waitKind: 'RISK_CONFIRMATION', waitRef: 'task-high-1', callId: 'call-high-1' });
+    vi.advanceTimersToNextFrame();
+  });
+
+  expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-high-1"]')).toBeTruthy();
+
+  // Stream finishes BEFORE getChatSnapshot resolves — card MUST NOT disappear during the handoff!
+  await act(async () => {
+    onComplete();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-high-1"]')).toBeTruthy();
+
+  // Now the delayed snapshot resolves with HIGH risk & canConfirm=true — card upgrades in place cleanly.
+  await act(async () => {
+    resolveDelayedSnapshot({
+      code: 200,
+      data: {
+        approvals: [{ id: 'task-high-1', name: 'Clean old cache', riskLevel: 'HIGH', approvalStatus: 'pending', sessionId, canConfirm: true }],
+        questions: [],
+        history: [],
+        workStates: [],
+      },
+    });
+    vi.advanceTimersToNextFrame();
+  });
+  const upgradedCard = document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-high-1"]');
+  expect(upgradedCard).toBeTruthy();
+  expect((within(upgradedCard as HTMLElement).getByRole('button', { name: /components\.approval\.confirmExecute/ }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('auto-approves MEDIUM tasks without flashing a pending dock card while still surfacing HIGH cards once', async () => {
+  window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({ enabled: true, levels: ['LOW', 'MEDIUM'] }));
+  try {
+    const { reads, sessionId, sessionPath } = setupTimeline();
+    let releasePendingSnapshot = false;
+    let approvedOnServer = false;
+    const snapshotGate = new Promise<void>(resolve => {
+      (globalThis as Record<string, unknown>).__releaseMedSnap = () => {
+        releasePendingSnapshot = true;
+        resolve();
+      };
+    });
+    vi.spyOn(request, 'get').mockImplementation(async path => {
+      if (path === `${sessionPath}/snapshot`) {
+        if (!releasePendingSnapshot && send.mock.calls.length > 0) {
+          await snapshotGate;
+        }
+        if (send.mock.calls.length === 0) return { code: 200, data: reads[path] };
+        return {
+          code: 200,
+          data: {
+            approvals: approvedOnServer
+              ? []
+              : [{ id: 'task-med-1', name: 'Reload nginx', riskLevel: 'MEDIUM', approvalStatus: 'pending', sessionId, canConfirm: true }],
+            questions: [],
+            history: [],
+            workStates: [],
+          },
+        };
+      }
+      return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+    });
+    const post = vi.spyOn(request, 'post').mockImplementation(async path => {
+      if (path === '/v1/ai/chat/approve/task-med-1') {
+        approvedOnServer = true;
+        return { code: 200, data: { suspended: true, resumedRunId: 'resumed-auto-1', suspendedRunId: 'run-auto-1' } };
+      }
+      return { code: 200, data: null };
+    });
+    const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+
+    await act(async () => {
+      render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+    });
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Run medium command' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
+    const [, onEvent, , onComplete] = send.mock.calls[0];
+
+    await act(async () => {
+      onEvent({ type: 'SESSION', sessionId });
+      onEvent({ type: 'TOOL_CALL', sessionId, callId: 'call-med-1', toolName: 'executeScript', toolArgs: '{"cmd":"systemctl reload nginx"}' });
+      onEvent({ type: 'AWAITING_INPUT', sessionId, waitKind: 'RISK_CONFIRMATION', waitRef: 'task-med-1', callId: 'call-med-1' });
+      onComplete();
+      vi.advanceTimersToNextFrame();
+    });
+
+    // While awaiting snapshot hydration under auto-approve, pending dock card does NOT flash.
+    expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-med-1"]')).toBeNull();
+
+    // Snapshot resolves with MEDIUM & canConfirm=true -> auto-approves immediately without flashing the pending dock!
+    await act(async () => {
+      ((globalThis as Record<string, unknown>).__releaseMedSnap as () => void)();
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    expect(post).toHaveBeenCalledWith('/v1/ai/chat/approve/task-med-1');
+    expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-med-1"]')).toBeNull();
+  } finally {
+    window.localStorage.removeItem('easyshell-chat-auto-approve');
+  }
+});

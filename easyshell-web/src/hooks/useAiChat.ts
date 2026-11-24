@@ -1550,7 +1550,17 @@ export function useAiChat(options?: {
               singletonState.pendingApprovals = upsertPendingApproval(singletonState.pendingApprovals, approval);
               if (!fromSnapshot) {
                 window.dispatchEvent(new CustomEvent(CHAT_SNAPSHOT_REFRESH_EVENT, {
-                  detail: { sessionId: singletonState.sessionId },
+                  detail: {
+                    sessionId: singletonState.sessionId,
+                    optimisticApproval: {
+                      id: taskId,
+                      name: approval.description,
+                      approvalStatus: 'pending',
+                      sessionId: singletonState.sessionId,
+                      createdAt: approval.createdAt ?? undefined,
+                      canConfirm: false,
+                    },
+                  },
                 }));
               }
             }

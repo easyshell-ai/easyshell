@@ -568,29 +568,49 @@ const AiChat: React.FC = () => {
   const approvalActionRef = useRef<{
     canUseLegacyActions: () => boolean;
     pendingApprovals: ApprovalRequest[];
+    snapshotApprovals: typeof chatSnapshot.approvals;
     handleApprove: (taskId: string) => unknown;
     handleReject: (taskId: string) => unknown;
     approve: typeof chatSnapshot.approve;
     reject: typeof chatSnapshot.reject;
     refresh: typeof chatSnapshot.refresh;
   } | null>(null);
-  const handleApproveTask = useCallback((taskId: string) => {
+  const handleApproveTask = useCallback((taskId: string, onSettled?: (ok: boolean) => void) => {
     const current = approvalActionRef.current;
-    if (!current || !current.canUseLegacyActions()) return;
-    if (current.pendingApprovals.some(approval => approval.taskId === taskId)) {
-      void Promise.resolve(current.handleApprove(taskId)).finally(() => { void current.refresh(); });
+    if (!current || !current.canUseLegacyActions()) {
+      onSettled?.(false);
+      return;
+    }
+    const inSnapshot = current.snapshotApprovals.some(approval => approval.id === taskId);
+    if (!inSnapshot && current.pendingApprovals.some(approval => approval.taskId === taskId)) {
+      void Promise.resolve(current.handleApprove(taskId))
+        .then(() => { onSettled?.(true); })
+        .catch(() => { onSettled?.(false); })
+        .finally(() => { void current.refresh(); });
       return;
     }
     void current.approve(taskId).then(result => {
-      if (result.duplicate) return;
-      if (result.ok) message.success(t('chat.executionConfirmed'));
-      else message.error(result.message || t('common.error'));
-    }).catch(() => message.error(t('common.error')));
+      if (result.duplicate) {
+        onSettled?.(true);
+        return;
+      }
+      if (result.ok) {
+        message.success(t('chat.executionConfirmed'));
+        onSettled?.(true);
+      } else {
+        message.error(result.message || t('common.error'));
+        onSettled?.(false);
+      }
+    }).catch(() => {
+      message.error(t('common.error'));
+      onSettled?.(false);
+    });
   }, [t]);
   const handleRejectTask = useCallback((taskId: string) => {
     const current = approvalActionRef.current;
     if (!current || !current.canUseLegacyActions()) return;
-    if (current.pendingApprovals.some(approval => approval.taskId === taskId)) {
+    const inSnapshot = current.snapshotApprovals.some(approval => approval.id === taskId);
+    if (!inSnapshot && current.pendingApprovals.some(approval => approval.taskId === taskId)) {
       void Promise.resolve(current.handleReject(taskId)).finally(() => { void current.refresh(); });
       return;
     }
@@ -602,16 +622,29 @@ const AiChat: React.FC = () => {
   }, [t]);
   const liveApprovals = chat.pendingApprovals;
   const snapshotApprovals = chatSnapshot.approvals;
+  const snapshotApprovalHistory = chatSnapshot.approvalHistory;
   const mergedApprovals = useMemo(() => {
-    if (snapshotApprovals.length === 0) return liveApprovals.length ? liveApprovals : EMPTY_APPROVALS;
+    const decidedHistoryIds = new Set(
+      (snapshotApprovalHistory || [])
+        .filter(item => {
+          const status = (item.approvalStatus || '').toLowerCase();
+          return status === 'approved' || status === 'rejected' || status === 'expired';
+        })
+        .map(item => item.taskId),
+    );
+    const activeLiveApprovals = decidedHistoryIds.size > 0
+      ? liveApprovals.filter(pending => pending.status !== 'pending' || !decidedHistoryIds.has(pending.taskId))
+      : liveApprovals;
+    if (snapshotApprovals.length === 0) return activeLiveApprovals.length ? activeLiveApprovals : EMPTY_APPROVALS;
 
     const snapshotByTaskId = new Map(snapshotApprovals.map(approval => [approval.id, approval]));
     const liveTaskIds = new Set<string>();
     // Keep live status and anchor; snapshot augments confirmation facts and fills placeholder descriptions.
-    const merged: ApprovalRequest[] = liveApprovals.map(pending => {
+    const merged: ApprovalRequest[] = activeLiveApprovals.map(pending => {
       liveTaskIds.add(pending.taskId);
       const snapshot = snapshotByTaskId.get(pending.taskId);
       if (!snapshot) return pending;
+      const isOptimisticBridge = snapshot.riskLevel == null && snapshot.canConfirm === false && !snapshot.confirmationStatus;
       const status = pending.status !== 'pending'
         ? pending.status
         : snapshot.approvalStatus === 'expired' || snapshot.confirmationStatus === 'expired' ? 'expired' : 'pending';
@@ -624,22 +657,24 @@ const AiChat: React.FC = () => {
         expiresAt: snapshot.expiresAt,
         canConfirm: status === 'pending' ? snapshot.canConfirm : false,
         dispatchedTaskId: snapshot.dispatchedTaskId,
-        awaitingDetails: false,
+        awaitingDetails: isOptimisticBridge ? Boolean(pending.awaitingDetails) : false,
         createdAt: snapshot.createdAt ?? pending.createdAt,
       };
     });
     for (const approval of snapshotApprovals) {
-      if (liveTaskIds.has(approval.id)) continue;
+      if (liveTaskIds.has(approval.id) || decidedHistoryIds.has(approval.id)) continue;
+      const isOptimisticBridge = approval.riskLevel == null && approval.canConfirm === false && !approval.confirmationStatus;
       merged.push({ taskId: approval.id, description: approval.name,
         status: approval.approvalStatus === 'expired' || approval.confirmationStatus === 'expired' ? 'expired' : 'pending',
         riskLevel: approval.riskLevel,
         sessionId: approval.sessionId,
         createdAt: approval.createdAt,
         confirmationStatus: approval.confirmationStatus, expiresAt: approval.expiresAt,
-        canConfirm: approval.canConfirm, dispatchedTaskId: approval.dispatchedTaskId });
+        canConfirm: approval.canConfirm, dispatchedTaskId: approval.dispatchedTaskId,
+        awaitingDetails: isOptimisticBridge });
     }
     return merged;
-  }, [liveApprovals, snapshotApprovals]);
+  }, [liveApprovals, snapshotApprovals, snapshotApprovalHistory]);
   const liveDecidingTasks = chat.decidingApprovalTaskIds;
   const snapshotDecidingTasks = chatSnapshot.decidingTaskIds;
   const decidingApprovalTaskIds = useMemo(() => {
@@ -659,20 +694,83 @@ const AiChat: React.FC = () => {
     writeAutoApprovePolicy(sanitized);
   }, []);
   const autoApprovedTaskIdsRef = useRef<Set<string>>(new Set());
+  const [autoApproveInFlightIds, setAutoApproveInFlightIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
+  const [autoApproveFailedIds, setAutoApproveFailedIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
+  const [hydrationExpiredIds, setHydrationExpiredIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
+
+  useEffect(() => {
+    if (!autoApprove.enabled || autoApprove.levels.length === 0) return;
+    const unhydrated = mergedApprovals
+      .filter(a => a.status === 'pending' && !a.riskLevel && (a.awaitingDetails || a.canConfirm === false) && !hydrationExpiredIds.has(a.taskId))
+      .map(a => a.taskId);
+    if (unhydrated.length === 0) return;
+    const timer = window.setTimeout(() => {
+      setHydrationExpiredIds(previous => {
+        const next = new Set(previous);
+        for (const id of unhydrated) next.add(id);
+        return next;
+      });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [autoApprove.enabled, autoApprove.levels.length, mergedApprovals, hydrationExpiredIds]);
 
   useEffect(() => {
     if (!autoApprove.enabled || autoApprove.levels.length === 0 || !chat.currentSessionId) return;
     if (!approvalActionRef.current?.canUseLegacyActions()) return;
     const allowed = new Set<string>(autoApprove.levels);
+    const toStart: string[] = [];
     for (const approval of mergedApprovals) {
       if (approval.status !== 'pending' || approval.canConfirm !== true) continue;
       const risk = (approval.riskLevel || '').toUpperCase();
       if (!VALID_AUTO_APPROVE_LEVELS.has(risk as AutoApproveRiskLevel) || !allowed.has(risk)) continue;
       if (decidingApprovalTaskIds.has(approval.taskId) || autoApprovedTaskIdsRef.current.has(approval.taskId)) continue;
       autoApprovedTaskIdsRef.current.add(approval.taskId);
-      handleApproveTask(approval.taskId);
+      toStart.push(approval.taskId);
     }
+    if (toStart.length === 0) return;
+    queueMicrotask(() => {
+      setAutoApproveInFlightIds(previous => {
+        const next = new Set(previous);
+        for (const id of toStart) next.add(id);
+        return next;
+      });
+      for (const taskId of toStart) {
+        handleApproveTask(taskId, ok => {
+          setAutoApproveInFlightIds(previous => {
+            if (!previous.has(taskId)) return previous;
+            const next = new Set(previous);
+            next.delete(taskId);
+            return next.size ? next : EMPTY_DECIDING_TASKS;
+          });
+          if (!ok) {
+            setAutoApproveFailedIds(previous => {
+              const next = new Set(previous);
+              next.add(taskId);
+              return next;
+            });
+          }
+        });
+      }
+    });
   }, [autoApprove, mergedApprovals, decidingApprovalTaskIds, chat.currentSessionId, handleApproveTask]);
+
+  const visibleApprovals = useMemo(() => {
+    if (!autoApprove.enabled || autoApprove.levels.length === 0 || resourceScopeLocked) return mergedApprovals;
+    const allowed = new Set<string>(autoApprove.levels);
+    const filtered = mergedApprovals.filter(approval => {
+      if (approval.status !== 'pending' || autoApproveFailedIds.has(approval.taskId)) return true;
+      if (autoApproveInFlightIds.has(approval.taskId)) return false;
+      if (!approval.riskLevel && (approval.awaitingDetails || approval.canConfirm === false) && !hydrationExpiredIds.has(approval.taskId)) {
+        return false;
+      }
+      const risk = (approval.riskLevel || '').toUpperCase();
+      if (approval.canConfirm === true && VALID_AUTO_APPROVE_LEVELS.has(risk as AutoApproveRiskLevel) && allowed.has(risk)) {
+        return false;
+      }
+      return true;
+    });
+    return filtered.length ? filtered : EMPTY_APPROVALS;
+  }, [autoApprove, mergedApprovals, resourceScopeLocked, autoApproveFailedIds, autoApproveInFlightIds, hydrationExpiredIds]);
   const handleSelectCluster = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
     const search = new URLSearchParams(location.search);
@@ -741,6 +839,7 @@ const AiChat: React.FC = () => {
     approvalActionRef.current = {
       canUseLegacyActions,
       pendingApprovals: chat.pendingApprovals,
+      snapshotApprovals: chatSnapshot.approvals,
       handleApprove: chat.handleApprove,
       handleReject: chat.handleReject,
       approve: chatSnapshot.approve,
@@ -1268,7 +1367,7 @@ const AiChat: React.FC = () => {
           streamingToolCalls={chat.streamingToolCalls}
           streamingHasDelegate={chat.streamingHasDelegate}
           isStreaming={chat.isStreaming}
-          pendingApprovals={mergedApprovals}
+          pendingApprovals={visibleApprovals}
           liveApprovals={liveApprovals}
           approvalLoading={chat.approvalLoading || chatSnapshot.loading}
           decidingApprovalTaskIds={decidingApprovalTaskIds}

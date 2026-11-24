@@ -44,6 +44,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   const [decidingTaskIds, setDecidingTaskIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
   const decidingTaskIdsRef = useRef<Set<string>>(new Set());
   const decidedApprovalsRef = useRef<Map<string, 'approved' | 'rejected'>>(new Map());
+  /** Holds SSE-announced pending approvals across stream teardown until a causally newer snapshot completes. */
+  const bridgedApprovalsRef = useRef<Map<string, { item: SessionApproval; minSeq: number; expiresAt: number }>>(new Map());
   const requestSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
   const sessionRef = useRef(sessionId);
@@ -68,6 +70,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     approvalSessionId?: string | null,
   ) => {
     decidedApprovalsRef.current.set(taskId, decision);
+    bridgedApprovalsRef.current.delete(taskId);
     setApprovals(previous => {
       const filtered = previous.filter(item => item.id !== taskId);
       return filtered.length === previous.length ? previous : filtered;
@@ -113,12 +116,28 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
       const snapshot = snapshotResponse.code === 200 ? snapshotResponse.data : null;
       if (snapshot) {
         const decided = decidedApprovalsRef.current;
-        const nextApprovals = (snapshot.approvals || []).filter(item => {
+        const bridged = bridgedApprovalsRef.current;
+        const now = Date.now();
+        const serverApprovals = (snapshot.approvals || []).filter(item => {
           const localDecision = decided.get(item.id);
           if (!localDecision) return true;
           const serverStatus = (item.approvalStatus || '').toLowerCase();
           return serverStatus !== '' && serverStatus !== 'pending';
         });
+        const serverIds = new Set(serverApprovals.map(item => item.id));
+        const retainedBridged: SessionApproval[] = [];
+        for (const [taskId, entry] of bridged.entries()) {
+          if (decided.has(taskId) || serverIds.has(taskId) || now >= entry.expiresAt || seq >= entry.minSeq) {
+            if (serverIds.has(taskId) || decided.has(taskId) || now >= entry.expiresAt || seq >= entry.minSeq) {
+              bridged.delete(taskId);
+            }
+            continue;
+          }
+          retainedBridged.push(entry.item);
+        }
+        const nextApprovals = retainedBridged.length > 0
+          ? [...serverApprovals, ...retainedBridged]
+          : serverApprovals;
         setApprovals(previous => sameSnapshotValue(previous, nextApprovals) ? previous : nextApprovals);
         const nextQuestions = (snapshot.questions || []).filter(item => item.state === 'PENDING');
         setQuestions(previous => sameSnapshotValue(previous, nextQuestions) ? previous : nextQuestions);
@@ -159,6 +178,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     requestSeqRef.current++;
     appliedSeqRef.current = requestSeqRef.current;
     decidedApprovalsRef.current.clear();
+    bridgedApprovalsRef.current.clear();
     decidingTaskIdsRef.current.clear();
     setDecidingTaskIds(EMPTY_DECIDING_TASKS);
     setApprovals([]);
@@ -180,8 +200,20 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     const timer = setInterval(() => { if (!document.hidden) void load(); }, running && sessionId ? 3000 : 8000);
     const onVisible = () => { if (!document.hidden) void load(); };
     const onRefreshHint = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
+      const detail = (event as CustomEvent<{ sessionId?: string; optimisticApproval?: SessionApproval }>).detail;
       if (!sessionId || (detail?.sessionId && detail.sessionId !== sessionId)) return;
+      const optimistic = detail?.optimisticApproval;
+      if (optimistic?.id && !decidedApprovalsRef.current.has(optimistic.id)) {
+        const minSeq = requestSeqRef.current + 1;
+        bridgedApprovalsRef.current.set(optimistic.id, {
+          item: optimistic,
+          minSeq,
+          expiresAt: Date.now() + 8000,
+        });
+        setApprovals(previous => previous.some(item => item.id === optimistic.id)
+          ? previous
+          : [...previous, optimistic]);
+      }
       void refresh();
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -198,6 +230,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     requestSeqRef.current++;
     appliedSeqRef.current = requestSeqRef.current;
     decidedApprovalsRef.current.clear();
+    bridgedApprovalsRef.current.clear();
     decidingTaskIdsRef.current.clear();
     setDecidingTaskIds(EMPTY_DECIDING_TASKS);
     setApprovals([]);
