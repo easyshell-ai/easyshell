@@ -61,12 +61,22 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     setDecidingTaskIds(next.size ? next : EMPTY_DECIDING_TASKS);
   }, []);
 
-  const markApprovalDecided = useCallback((taskId: string, decision: 'approved' | 'rejected', name?: string | null) => {
+  const markApprovalDecided = useCallback((
+    taskId: string,
+    decision: 'approved' | 'rejected',
+    name?: string | null,
+    approvalSessionId?: string | null,
+  ) => {
     decidedApprovalsRef.current.set(taskId, decision);
     setApprovals(previous => {
       const filtered = previous.filter(item => item.id !== taskId);
       return filtered.length === previous.length ? previous : filtered;
     });
+    // Child-session approvals confirmed from a parent view belong in the child transcript,
+    // never appended as an orphan approval row in the parent session's history.
+    if (approvalSessionId && sessionRef.current && approvalSessionId !== sessionRef.current) {
+      return;
+    }
     setApprovalHistory(previous => {
       const existing = previous.find(item => item.taskId === taskId);
       if (existing && (existing.approvalStatus || '').toLowerCase() === decision) return previous;
@@ -207,7 +217,9 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     }
     const epoch = getSessionEpoch();
     const targetSessionId = sessionId;
-    const targetName = approvals.find(item => item.id === taskId)?.name;
+    const targetApproval = approvals.find(item => item.id === taskId);
+    const targetName = targetApproval?.name;
+    const targetApprovalSessionId = targetApproval?.sessionId ?? null;
     updateDeciding(taskId, true);
     try {
       const response = decision === 'approved'
@@ -222,7 +234,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
       }
       requestSeqRef.current++;
       appliedSeqRef.current = requestSeqRef.current;
-      markApprovalDecided(taskId, decision, targetName);
+      markApprovalDecided(taskId, decision, targetName, targetApprovalSessionId);
       if (response.data?.suspended && targetSessionId) {
         window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
           detail: {

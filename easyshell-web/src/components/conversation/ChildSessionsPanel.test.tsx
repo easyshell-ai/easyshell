@@ -5,7 +5,7 @@ import type { AxiosAdapter, InternalAxiosRequestConfig } from 'axios';
 import request from '../../api/request';
 import { getChildChatSessions } from '../../api/ai';
 import type { AiChatSession } from '../../types';
-import ChildSessionsPanel from './ChildSessionsPanel';
+import ChildSessionsPanel, { RunningSubagentsStrip } from './ChildSessionsPanel';
 
 vi.mock('react-i18next', async importOriginal => {
   const bundle = (await import('../../i18n/locales/zh-CN.json')).default as Record<string, unknown>;
@@ -103,5 +103,35 @@ describe('child session list boundaries', () => {
     expect(screen.getByRole('button', { name: /Agent late-child/ })).toBeTruthy();
     expect(calls.filter(call => call.url === '/v1/ai/chat/sessions')).toHaveLength(2);
     expect(calls.every(call => call.method === 'get')).toBe(true);
+  });
+
+  it('pins running sub-agents in RunningSubagentsStrip and hides completely once all finish', () => {
+    const open = vi.fn();
+    const sessions = [session('parent'), session('child', 'parent'), session('done-child', 'parent')];
+    const mixedStatus = {
+      serverTime: '',
+      sessions: [
+        status('child'),
+        { ...status('done-child'), active: false, finalized: true, runStatus: 'COMPLETED' as const, aggregateRunStatus: 'COMPLETED' as const },
+      ],
+    };
+    const { rerender } = render(<ConfigProvider theme={{ token: { motion: false } }}>
+      <RunningSubagentsStrip parentSessionId="parent" sessions={sessions} workspaceStatus={mixedStatus} onOpenSession={open} />
+    </ConfigProvider>);
+    const runningBtn = screen.getByRole('button', { name: /Agent child.*运行中/ });
+    expect(screen.queryByRole('button', { name: /done-child/ })).toBeNull();
+    fireEvent.click(runningBtn);
+    expect(open).toHaveBeenCalledWith('child');
+
+    const allDone = {
+      serverTime: '',
+      sessions: mixedStatus.sessions.map(item => ({
+        ...item, active: false, finalized: true, runStatus: 'COMPLETED' as const, aggregateRunStatus: 'COMPLETED' as const,
+      })),
+    };
+    rerender(<ConfigProvider theme={{ token: { motion: false } }}>
+      <RunningSubagentsStrip parentSessionId="parent" sessions={sessions} workspaceStatus={allDone} onOpenSession={open} />
+    </ConfigProvider>);
+    expect(screen.queryByRole('status', { name: '子任务' })).toBeNull();
   });
 });

@@ -1,8 +1,9 @@
 import { useRef, useEffect, useState } from 'react';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { getTaskDetail } from '../../../api/task';
 import { useTranslation } from 'react-i18next';
-import { Button, Tag, Tooltip, theme } from 'antd';
+import { Button, Spin, Tag, Tooltip, theme } from 'antd';
 import {
   CheckCircleOutlined,
   ClockCircleOutlined,
@@ -18,7 +19,109 @@ import {
   CaretRightOutlined,
 } from '@ant-design/icons';
 import type { ApprovalRequest } from './types';
-import type { ExecutionPlan } from '../../../types';
+import type { ExecutionPlan, TaskDetail } from '../../../types';
+
+const TASK_DETAIL_CACHE_MAX = 64;
+const taskDetailCache = new Map<string, TaskDetail>();
+
+function parseTargetIds(raw?: string): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  } catch {
+    return raw.split(',').map(item => item.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+/** Lazy, one-shot Shell script detail disclosure for confirmation cards (never polls). */
+export const ApprovalScriptDetails: React.FC<{ taskId: string }> = ({ taskId }) => {
+  const { t } = useTranslation();
+  const { token } = theme.useToken();
+  const [open, setOpen] = useState(false);
+  const [fetchState, setFetchState] = useState<{
+    taskId: string;
+    detail: TaskDetail | null;
+    loading: boolean;
+    failed: boolean;
+  }>(() => ({ taskId, detail: taskDetailCache.get(taskId) ?? null, loading: false, failed: false }));
+
+  const current = fetchState.taskId === taskId
+    ? fetchState
+    : { taskId, detail: taskDetailCache.get(taskId) ?? null, loading: false, failed: false };
+  const detail = current.detail ?? taskDetailCache.get(taskId) ?? null;
+
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (!next || detail || current.loading) return;
+    setFetchState({ taskId, detail: null, loading: true, failed: false });
+    void getTaskDetail(taskId).then(res => {
+      if (res.code === 200 && res.data) {
+        if (taskDetailCache.size >= TASK_DETAIL_CACHE_MAX) {
+          const firstKey = taskDetailCache.keys().next().value;
+          if (firstKey) taskDetailCache.delete(firstKey);
+        }
+        taskDetailCache.set(taskId, res.data);
+        setFetchState({ taskId, detail: res.data, loading: false, failed: false });
+      } else {
+        setFetchState({ taskId, detail: null, loading: false, failed: true });
+      }
+    }).catch(() => {
+      setFetchState({ taskId, detail: null, loading: false, failed: true });
+    });
+  };
+
+  const scriptText = detail?.confirmation?.scriptPreview || detail?.task?.scriptContent || '';
+  const targets = detail?.confirmation?.targets?.length
+    ? detail.confirmation.targets.map(item => item.agentId)
+    : detail?.jobs?.length
+      ? detail.jobs.map(job => job.agentId)
+      : parseTargetIds(detail?.task?.targetAgentIds);
+  const timeoutSeconds = detail?.confirmation?.timeoutSeconds ?? detail?.task?.timeoutSeconds;
+
+  return (
+    <div className="workspace-approval-script-details" data-approval-details-task-id={taskId}>
+      <button
+        type="button"
+        className="workspace-disclosure workspace-approval-details-toggle"
+        aria-expanded={open}
+        onClick={toggle}
+      >
+        <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
+        <span>{t('approval.col.scriptContent')}</span>
+      </button>
+      {open && (
+        <div className="workspace-approval-details-body">
+          {current.loading ? (
+            <div style={{ padding: '4px 0' }}><Spin size="small" /></div>
+          ) : current.failed ? (
+            <div style={{ fontSize: 12, color: token.colorError }}>{t('task.detailLoadFailed')}</div>
+          ) : (
+            <>
+              {(targets.length > 0 || timeoutSeconds != null) && (
+                <div className="workspace-approval-details-meta">
+                  {targets.length > 0 && targets.map(host => (
+                    <Tag key={host} icon={<DesktopOutlined />} style={{ margin: 0, fontSize: 11 }}>{host}</Tag>
+                  ))}
+                  {timeoutSeconds != null && (
+                    <span style={{ fontSize: 11, color: token.colorTextTertiary }}>
+                      {t('approval.timeout')}: {timeoutSeconds}s
+                    </span>
+                  )}
+                </div>
+              )}
+              <pre className="workspace-approval-script-pre">
+                {scriptText ? maskChatSecrets(scriptText) : '—'}
+              </pre>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const StepStatusIcon: React.FC<{ status: string }> = ({ status }) => {
   const { token } = theme.useToken();
@@ -171,6 +274,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
               <span>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</span>
             )}
           </div>
+          <ApprovalScriptDetails taskId={approval.taskId} />
         </div>
       )}
     </div>
@@ -467,9 +571,12 @@ export const ApprovalCard: React.FC<{
           </Tag>
         )}
       </div>
-      {approval.expiresAt && <div style={{ marginBottom: 12, fontSize: 13 }}>
+      {approval.expiresAt && <div style={{ marginBottom: 8, fontSize: 13 }}>
         <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</div>
       </div>}
+      <div style={{ marginBottom: 10 }}>
+        <ApprovalScriptDetails taskId={approval.taskId} />
+      </div>
       <div style={{ display: 'flex', gap: 8 }}>
         <Button
           type="primary"

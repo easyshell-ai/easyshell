@@ -744,3 +744,44 @@
 
 .workspace-project-heading { display: flex; align-items: center; gap: 2px; }
 .workspace-project-heading .workspace-cluster-select { flex: 1; min-width: 0; }
+
+/* Pinned bottom running sub-agents bar above the composer; hidden when all finish. */
+.workspace-running-subagents-strip {
+  width: calc(100% - 56px);
+  max-width: 800px;
+  margin: 0 auto 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 10px;
+  background: var(--es-color-bg-container);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.workspace-child-line-status[data-state="WAITING_INPUT"] { background: var(--es-color-warning, #d48806); animation: workspace-pulse 1.6s ease-in-out infinite; }
+.workspace-child-line-status[data-state="STOPPING"] { background: var(--es-color-warning, #d48806); }
+
+/* Expandable Shell script preview inside confirmation cards and inline approval rows. */
+.workspace-approval-script-details { margin-top: 4px; }
+.workspace-approval-details-toggle { padding: 3px 4px; font-size: 0.76rem; font-weight: 500; }
+.workspace-approval-details-body { margin-top: 4px; padding-left: 16px; }
+.workspace-approval-details-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.workspace-approval-script-pre {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 200px;
+  overflow: auto;
+  border-radius: 4px;
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-text);
+  font-family: var(--es-font-mono, monospace);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 767px) {
+  .workspace-running-subagents-strip { width: calc(100% - 24px); }
+}

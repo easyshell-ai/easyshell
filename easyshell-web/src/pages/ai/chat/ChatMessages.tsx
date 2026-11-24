@@ -258,8 +258,9 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           }
           byCall.set(historicalAnchor.toolCallId, approval);
         }
+        const belongsToCurrentSession = !approval.sessionId || approval.sessionId === currentSessionId;
         if (approval.status === 'pending') pending.push(approval);
-        else if (!historicalAnchor && !liveAnchoredMatch) history.push(entry);
+        else if (!historicalAnchor && !liveAnchoredMatch && belongsToCurrentSession) history.push(entry);
       } else {
         history.push(entry);
       }

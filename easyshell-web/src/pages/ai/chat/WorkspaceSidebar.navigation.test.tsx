@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import AiChat from './index';
 
-vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null }));
+vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null, RunningSubagentsStrip: () => null }));
 
 const state = vi.hoisted(() => ({
   send: vi.fn(), selectTargets: vi.fn(), newChat: vi.fn(), detail: vi.fn(), mobile: false,

@@ -557,3 +557,18 @@ it('never flashes the New Chat welcome screen when an existing session is loadin
   view.rerender(<ChatMessages {...callbacks} currentSessionId="" loadingMessages={false} />);
   expect(screen.getByText('workspace.welcomeTitle')).toBeTruthy();
 });
+
+it('keeps decided child-session approvals out of the parent message transcript', () => {
+  const callbacks = props();
+  callbacks.currentSessionId = 'parent-session';
+  callbacks.pendingApprovals = [
+    { taskId: 'task_child_done', description: 'Child shell', status: 'approved', sessionId: 'child-session' },
+    { taskId: 'task_child_pending', description: 'Child pending', status: 'pending', canConfirm: true, sessionId: 'child-session' },
+  ];
+  const view = render(<ChatMessages {...callbacks} />);
+  // Pending child approval stays actionable in the bottom dock...
+  expect(screen.getByTestId('approval-task_child_pending')).toBeTruthy();
+  // ...while decided child approvals must NOT render as standalone rows in the parent transcript.
+  expect(view.container.querySelector('[data-approval-task-id="task_child_done"]')).toBeNull();
+  expect(screen.queryByTestId('approval-task_child_done')).toBeNull();
+});

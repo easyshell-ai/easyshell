@@ -18,7 +18,7 @@ import ProjectKnowledgePanel from './ProjectKnowledgePanel';
 import SessionShellInline from './SessionShellInline';
 import SessionProcessInline from './SessionProcessInline';
 import SessionTodoStrip from './SessionTodoStrip';
-import ChildSessionsPanel from '../../../components/conversation/ChildSessionsPanel';
+import ChildSessionsPanel, { RunningSubagentsStrip } from '../../../components/conversation/ChildSessionsPanel';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatRun, getChatTrace } from '../../../api/ai';
 import { contextContainsTerminalAssistant, exactRunAssistantId } from './terminalReply';
@@ -510,30 +510,41 @@ const AiChat: React.FC = () => {
     resetToGlobalDraft();
   };
 
-  const handleApproveTask = (taskId: string) => {
-    if (!canUseLegacyActions()) return;
-    if (chat.pendingApprovals.some(approval => approval.taskId === taskId)) {
-      void Promise.resolve(chat.handleApprove(taskId)).finally(() => { void chatSnapshot.refresh(); });
+  const approvalActionRef = useRef<{
+    canUseLegacyActions: () => boolean;
+    pendingApprovals: ApprovalRequest[];
+    handleApprove: (taskId: string) => unknown;
+    handleReject: (taskId: string) => unknown;
+    approve: typeof chatSnapshot.approve;
+    reject: typeof chatSnapshot.reject;
+    refresh: typeof chatSnapshot.refresh;
+  } | null>(null);
+  const handleApproveTask = useCallback((taskId: string) => {
+    const current = approvalActionRef.current;
+    if (!current || !current.canUseLegacyActions()) return;
+    if (current.pendingApprovals.some(approval => approval.taskId === taskId)) {
+      void Promise.resolve(current.handleApprove(taskId)).finally(() => { void current.refresh(); });
       return;
     }
-    void chatSnapshot.approve(taskId).then(result => {
+    void current.approve(taskId).then(result => {
       if (result.duplicate) return;
       if (result.ok) message.success(t('chat.executionConfirmed'));
       else message.error(result.message || t('common.error'));
     }).catch(() => message.error(t('common.error')));
-  };
-  const handleRejectTask = (taskId: string) => {
-    if (!canUseLegacyActions()) return;
-    if (chat.pendingApprovals.some(approval => approval.taskId === taskId)) {
-      void Promise.resolve(chat.handleReject(taskId)).finally(() => { void chatSnapshot.refresh(); });
+  }, [t]);
+  const handleRejectTask = useCallback((taskId: string) => {
+    const current = approvalActionRef.current;
+    if (!current || !current.canUseLegacyActions()) return;
+    if (current.pendingApprovals.some(approval => approval.taskId === taskId)) {
+      void Promise.resolve(current.handleReject(taskId)).finally(() => { void current.refresh(); });
       return;
     }
-    void chatSnapshot.reject(taskId).then(result => {
+    void current.reject(taskId).then(result => {
       if (result.duplicate) return;
       if (result.ok) message.success(t('chat.executionCancelled'));
       else message.error(result.message || t('common.error'));
     }).catch(() => message.error(t('common.error')));
-  };
+  }, [t]);
   const liveApprovals = chat.pendingApprovals;
   const snapshotApprovals = chatSnapshot.approvals;
   const mergedApprovals = useMemo(() => {
@@ -634,6 +645,17 @@ const AiChat: React.FC = () => {
   const canUseLegacyActions = () => !contextMutation.current && !knownContext?.canRestore && !knownContext?.branchSourceSessionId
     && !resourceScopeLocked && renderEpoch === getSessionEpoch()
     && !synced.current.resetting && (!routeSessionId || chat.currentSessionId === routeSessionId);
+  useLayoutEffect(() => {
+    approvalActionRef.current = {
+      canUseLegacyActions,
+      pendingApprovals: chat.pendingApprovals,
+      handleApprove: chat.handleApprove,
+      handleReject: chat.handleReject,
+      approve: chatSnapshot.approve,
+      reject: chatSnapshot.reject,
+      refresh: chatSnapshot.refresh,
+    };
+  });
   const handleTargetChange = (ids: string[]) => {
     if (renderEpoch !== getSessionEpoch() || hasTargetQuery || resourceScopeLocked) return;
     chat.setSelectedTargetIds(ids);
@@ -1137,6 +1159,12 @@ const AiChat: React.FC = () => {
             {t('workspace.childStop')}
           </Button>
         </div> : <>
+          <RunningSubagentsStrip
+            parentSessionId={resourceBlocked ? null : chat.currentSessionId}
+            sessions={chat.sessions}
+            workspaceStatus={currentWorkspaceStatus?.snapshot}
+            onOpenSession={selectSessionFromUi}
+          />
           <SessionTodoStrip sessionId={chat.currentSessionId} isStreaming={chat.isStreaming} />
           {(activeContextError || activeContext?.canRestore) && <div
             className={`workspace-context-inline${activeContextError ? ' is-error' : ''}`} role="status">
@@ -1235,6 +1263,7 @@ const AiChat: React.FC = () => {
           />}
           {rightMode === 'shell' && <SessionShellInline
             sessionId={chat.currentSessionId}
+            isStreaming={chat.isStreaming}
             approvals={chatSnapshot.approvals}
             approvalLoading={chatSnapshot.loading}
             decidingTaskIds={decidingApprovalTaskIds}

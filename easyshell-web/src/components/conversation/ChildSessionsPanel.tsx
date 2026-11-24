@@ -10,10 +10,57 @@ import { maskChatSecrets } from '../../utils/chatDisplay';
 
 const statusLabels = {
   RUNNING: ['childRunning', 'Working'], STOPPING: ['childStopping', 'Waiting to stop'],
+  WAITING_INPUT: ['waitingForYou', 'Waiting for you'],
   COMPLETED: ['childCompleted', 'Completed'], CANCELLED: ['childCancelled', 'Stopped'],
   FAILED: ['childFailed', 'Failed'], INTERRUPTED: ['childInterrupted', 'Interrupted'],
   UNKNOWN: ['childUnknown', 'Status unavailable'],
 } as const;
+
+const ACTIVE_CHILD_STATES = new Set(['RUNNING', 'STOPPING', 'WAITING_INPUT']);
+
+/** Pinned bottom bar for currently running sub-agents; disappears automatically once all finish. */
+export function RunningSubagentsStrip({
+  parentSessionId, sessions, workspaceStatus, onOpenSession,
+}: {
+  parentSessionId: string | null;
+  sessions: AiChatSession[];
+  workspaceStatus?: WorkspaceStatusSnapshot;
+  onOpenSession: (sessionId: string) => void;
+}) {
+  const { t } = useTranslation();
+  if (!parentSessionId || !workspaceStatus?.sessions?.length) return null;
+  const sessionById = new Map(sessions.map(item => [item.id, item]));
+  const runningChildren = workspaceStatus.sessions.filter(item => {
+    if (item.parentSessionId !== parentSessionId) return false;
+    const meta = sessionById.get(item.sessionId);
+    if (meta?.archivedAt) return false;
+    const state = item.active ? (item.runStatus === 'STOPPING' ? 'STOPPING' : 'RUNNING') : item.runStatus;
+    return ACTIVE_CHILD_STATES.has(state);
+  });
+  if (!runningChildren.length) return null;
+
+  return <div className="workspace-running-subagents-strip" role="status" aria-label={t('workspace.childSessions')}>
+    <span className="workspace-child-line-label">
+      <span className="workspace-running-dot" aria-hidden="true" />
+      <TeamOutlined /> {t('workspace.childSessions')} ({runningChildren.length})
+    </span>
+    <div className="workspace-child-line-items">
+      {runningChildren.map(status => {
+        const meta = sessionById.get(status.sessionId);
+        const state = status.active ? (status.runStatus === 'STOPPING' ? 'STOPPING' : 'RUNNING') : status.runStatus;
+        const [key, fallback] = statusLabels[state as keyof typeof statusLabels] || statusLabels.RUNNING;
+        const label = maskChatSecrets(meta?.agentName || meta?.title || status.sessionId);
+        const title = `${maskChatSecrets(meta?.title || status.sessionId)} · ${t(`workspace.${key}`, { defaultValue: fallback })}`;
+        return <button type="button" className="workspace-child-line-item" key={status.sessionId}
+          title={title} onClick={() => onOpenSession(status.sessionId)}>
+          <span className="workspace-child-line-status" data-state={state} aria-hidden="true" />
+          <span>{label}</span>
+          <Typography.Text type="secondary">{t(`workspace.${key}`, { defaultValue: fallback })}</Typography.Text>
+        </button>;
+      })}
+    </div>
+  </div>;
+}
 
 /** One compact, scrollable line for active child agents; never a fixed drawer above the composer. */
 export default function ChildSessionsPanel({ parentSessionId, running = false, workspaceStatus, onOpenSession }: {

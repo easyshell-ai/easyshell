@@ -6,7 +6,7 @@ import AiChat from './index';
 import type { TreeNode } from './types';
 import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
 
-vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null }));
+vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null, RunningSubagentsStrip: () => null }));
 vi.mock('./components', () => ({ ApprovalCard: () => null }));
 
 const state = vi.hoisted(() => ({

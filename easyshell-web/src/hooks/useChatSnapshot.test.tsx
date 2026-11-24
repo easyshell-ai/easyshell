@@ -232,4 +232,23 @@ describe('useChatSnapshot stability, generation guard, and shell approval decisi
     });
     expect(mocks.snapshot.mock.calls.length).toBe(beforeHint + 1);
   });
+
+  it('does not append child-session approval decisions into the parent session approvalHistory', async () => {
+    mocks.snapshot.mockResolvedValue({ code: 200, data: {
+      approvals: [
+        { id: 'task_child', sessionId: 'child-1', name: 'child cleanup', canConfirm: true },
+      ],
+      questions: [], history: [], workStates: [],
+    } });
+    mocks.approvalHistory.mockResolvedValue({ code: 200, data: [] });
+    mocks.approve.mockResolvedValueOnce({ code: 200, data: { suspended: false } });
+
+    const hook = renderHook(() => useChatSnapshot('parent-1', true));
+    await act(async () => {});
+    expect(hook.result.current.approvals.map(item => item.id)).toEqual(['task_child']);
+
+    await act(async () => { await hook.result.current.approve('task_child'); });
+    expect(hook.result.current.approvals).toEqual([]);
+    expect(hook.result.current.approvalHistory).toEqual([]);
+  });
 });
