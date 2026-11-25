@@ -34,7 +34,7 @@ export const StreamingToolGroup: React.FC<{
   const [open, setOpen] = useState(false);
   if (calls.length === 0) return null;
   const seen = new Set<string>();
-  const pending = calls.some(call => call.toolResult === undefined
+  const pending = calls.some(call => toolCallActive(call)
     && (!call.toolCallId || approvalsByCallId?.get(call.toolCallId)?.status !== 'pending'));
   return <div className="workspace-tool-group">
     <button type="button" className="workspace-disclosure" aria-expanded={open} onClick={() => setOpen(value => !value)}>
@@ -50,7 +50,7 @@ export const StreamingToolGroup: React.FC<{
       {calls.map((call, index) => {
         const result = call.toolCallId && !seen.has(call.toolCallId) ? results.get(call.toolCallId) : undefined;
         if (result && call.toolCallId) seen.add(call.toolCallId);
-        return <ToolCallView key={`${call.toolCallId || index}`} active={call.toolResult === undefined}
+        return <ToolCallView key={`${call.toolCallId || index}`} active={toolCallActive(call)}
           toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
           toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
           trustedWorkflowDraftResult={result}
@@ -66,6 +66,10 @@ type SegmentGroup =
   | { kind: 'text'; text: string }
   | { kind: 'tools'; calls: AiToolCall[] }
   | { kind: 'delegate' };
+
+function toolCallActive(call: AiToolCall): boolean {
+  return call.partStatus ? call.partStatus === 'RUNNING' : call.toolResult === undefined;
+}
 
 function groupStreamSegments(segments: readonly StreamSegment[]): SegmentGroup[] {
   const groups: SegmentGroup[] = [];
@@ -99,7 +103,7 @@ export const StreamingSegments: React.FC<{
     {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
       {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} deferHighlight={live && index === groups.length - 1} />
         : group.kind === 'tools' ? (group.calls.length === 1
-          ? <ToolCallView active={group.calls[0].toolResult === undefined}
+          ? <ToolCallView active={toolCallActive(group.calls[0])}
               toolName={group.calls[0].toolName} toolArgs={maskChatSecrets(group.calls[0].toolArgs)}
               toolResult={group.calls[0].toolResult === undefined ? undefined : maskChatSecrets(group.calls[0].toolResult)}
               trustedWorkflowDraftResult={group.calls[0].toolCallId ? results.get(group.calls[0].toolCallId) : undefined}

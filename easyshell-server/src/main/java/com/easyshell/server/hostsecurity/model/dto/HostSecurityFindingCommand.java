@@ -26,6 +26,7 @@ public record HostSecurityFindingCommand(
         String assetKey,
         String location,
         String attackScenario,
+        String severityRationale,
         List<HostSecurityReference> references,
         Map<String, Object> verification,
         Map<String, Object> remediation,
@@ -35,4 +36,30 @@ public record HostSecurityFindingCommand(
         String toolCallId,
         Integer resultCode,
         HostSecurityObservationSource source) {
+
+    public HostSecurityFindingCommand(
+            Long actorUserId,
+            Long scanId,
+            String agentId,
+            String title,
+            String description,
+            HostSecuritySeverity severity,
+            HostSecurityFindingType type,
+            HostSecurityConfidence confidence,
+            String assetKey,
+            String location,
+            String attackScenario,
+            List<HostSecurityReference> references,
+            Map<String, Object> verification,
+            Map<String, Object> remediation,
+            String evidenceTaskId,
+            String jobId,
+            String evidenceSummary,
+            String toolCallId,
+            Integer resultCode,
+            HostSecurityObservationSource source) {
+        this(actorUserId, scanId, agentId, title, description, severity, type, confidence,
+                assetKey, location, attackScenario, null, references, verification, remediation,
+                evidenceTaskId, jobId, evidenceSummary, toolCallId, resultCode, source);
+    }
 }

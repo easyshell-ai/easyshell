@@ -134,6 +134,7 @@ public final class OrchestrationRun {
                 .toolCallId(callId)
                 .toolName(toolName)
                 .toolArgs(toolArgs == null ? "" : toolArgs)
+                .partStatus("RUNNING")
                 .build());
     }
     public synchronized void recordToolResult(String callId, String toolName, String toolResult) {
@@ -160,6 +161,7 @@ public final class OrchestrationRun {
         }
         if (target != null) {
             target.setToolResult(toolResult);
+            target.setPartStatus("COMPLETED");
             if (target.getApprovalTaskId() == null
                     && com.easyshell.server.ai.service.ChatRunSegments.isRiskApprovalTool(target.getToolName())) {
                 String taskId = com.easyshell.server.ai.service.ChatRunSegments.extractApprovalTaskId(toolResult);
@@ -190,7 +192,10 @@ public final class OrchestrationRun {
                 }
             }
         }
-        if (target != null) target.setApprovalTaskId(waitRef);
+        if (target != null) {
+            target.setApprovalTaskId(waitRef);
+            if (target.getToolResult() == null) target.setPartStatus("WAITING_APPROVAL");
+        }
     }
     public synchronized SegmentSnapshot snapshotSegment() {
         var copy = new ArrayList<com.easyshell.server.ai.model.vo.AiChatSegmentVO>(segmentEntries.size());
@@ -204,10 +209,19 @@ public final class OrchestrationRun {
                     .toolArgs(seg.getToolArgs())
                     .toolResult(seg.getToolResult())
                     .approvalTaskId(seg.getApprovalTaskId())
+                    .partStatus(partStatus(seg))
                     .build());
         }
         return new SegmentSnapshot(response, java.util.List.copyOf(copy), java.util.List.copyOf(trustedToolResults.values()));
     }
+    private static String partStatus(com.easyshell.server.ai.model.vo.AiChatSegmentVO seg) {
+        if (!"tool".equals(seg.getKind())) return null;
+        if (seg.getPartStatus() != null) return seg.getPartStatus();
+        if (seg.getToolResult() != null) return "COMPLETED";
+        if (seg.getApprovalTaskId() != null) return "WAITING_APPROVAL";
+        return "FAILED";
+    }
+
     public synchronized void resetSegmentAfterSeal(Long sealedMessageId) {
         if (sealedMessageId != null) lastPersistedAssistantMessageId = sealedMessageId;
         response = "";

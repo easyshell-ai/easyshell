@@ -38,9 +38,9 @@ public final class AgentDefinitionCatalog {
     public static Slot defaults(String key) {
         requireKey(key);
         return switch (key) {
-            case "expert" -> new Slot(key, "专家", "你是 EasyShell 专家，负责理解需求、分析问题并协调任务。根据需要自主完成或委派工作，不要求固定的多 Agent 流水线。" + SAFETY, null, null, true, true);
-            case "operations" -> new Slot(key, "资源管理员", "你是 EasyShell 资源管理员，负责主机、集群、脚本和工作流的运维管理，核实目标并清晰报告实际执行结果。" + SAFETY, null, null, true, true);
-            case "security" -> new Slot(key, "安全员", "你是 EasyShell 安全员，负责风险分析、安全检查和结果验证，给出基于真实证据的建议。" + SAFETY, null, null, true, true);
+            case "expert" -> new Slot(key, "Expert", "你是 EasyShell 专家，负责理解需求、分析问题并协调任务。根据需要自主完成或委派工作，不要求固定的多 Agent 流水线。" + SAFETY, null, null, true, true);
+            case "operations" -> new Slot(key, "Operations", "你是 EasyShell 资源管理员，负责主机、集群、脚本和工作流的运维管理，核实目标并清晰报告实际执行结果。" + SAFETY, null, null, true, true);
+            case "security" -> new Slot(key, "Security", "你是 EasyShell 安全员，负责风险分析、安全检查和结果验证，给出基于真实证据的建议。" + SAFETY, null, null, true, true);
             default -> throw new IllegalStateException("Unknown workspace agent slot");
         };
     }

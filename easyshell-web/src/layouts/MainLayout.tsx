@@ -3,7 +3,7 @@ import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
 import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
-import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, ThunderboltFilled, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined } from '@ant-design/icons';
+import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, ThunderboltFilled, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined, SecurityScanOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { useTheme } from '../contexts/themeContext';
 import { useTranslation } from 'react-i18next';
@@ -21,7 +21,7 @@ const icons: Record<string, React.ReactNode> = {
   '/system/usage': <FileTextOutlined />, '/system/appearance': <BulbOutlined />, '/overview': <DashboardOutlined />, '/host': <DesktopOutlined />, '/cluster': <ClusterOutlined />,
   '/script': <CodeOutlined />, '/task': <PlayCircleOutlined />, '/workflow': <PartitionOutlined />,
   '/workflow/run': <FieldTimeOutlined />, '/ai/scheduled': <ClockCircleOutlined />,
-  '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/system/agents': <RobotOutlined />,
+  '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/security': <SecurityScanOutlined />, '/system/agents': <RobotOutlined />,
   '/system/memory': <BulbOutlined />, '/system/sop': <FileProtectOutlined />, '/system/ai': <RobotOutlined />,
    '/approvals': <CheckSquareOutlined />, '/ai/approval': <CheckSquareOutlined />, '/workflow/approvals': <SafetyOutlined />, '/audit': <AuditOutlined />,
   '/system/users': <TeamOutlined />, '/system/config': <ToolOutlined />, '/system/bot': <ApiOutlined />, '/system/risk': <SafetyCertificateOutlined />,

@@ -22,15 +22,21 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(29);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(33);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.27");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.31");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
                     + "AND table_name='ai_schedule_occurrence'")).isEqualTo(1);
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
                     + "AND table_name='ai_chat_source_context'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                    + "AND table_name='ai_chat_turn'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                    + "AND table_name='ai_chat_run_attempt'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_security_scan' AND column_name='ai_turn_id'")).isEqualTo(1);
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
                     + "AND table_name='ai_chat_session_todo'")).isEqualTo(1);
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "

@@ -34,6 +34,11 @@ function sameSnapshotValue<T>(previous: T, next: T): boolean {
  * Approval history rides the same poll so timeline cards never issue an N+1 request.
  */
 export function useChatSnapshot(sessionId: string | null, running: boolean) {
+  const [investigation, setInvestigation] = useState<{
+    sessionId: string;
+    epoch: number;
+    securityInvestigation: boolean | undefined;
+  } | null>(null);
   const [approvals, setApprovals] = useState<SessionApproval[]>([]);
   const [questions, setQuestions] = useState<ChatQuestion[]>([]);
   const [history, setHistory] = useState<ChatQuestion[]>([]);
@@ -115,6 +120,10 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
       appliedSeqRef.current = seq;
       const snapshot = snapshotResponse.code === 200 ? snapshotResponse.data : null;
       if (snapshot) {
+        setInvestigation(previous => previous?.sessionId === sessionId
+          && previous.epoch === epoch
+          && previous.securityInvestigation === snapshot.securityInvestigation
+          ? previous : { sessionId, epoch, securityInvestigation: snapshot.securityInvestigation });
         const decided = decidedApprovalsRef.current;
         const bridged = bridgedApprovalsRef.current;
         const now = Date.now();
@@ -182,6 +191,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     decidingTaskIdsRef.current.clear();
     setDecidingTaskIds(EMPTY_DECIDING_TASKS);
     setApprovals([]);
+    setInvestigation(null);
     setQuestions([]);
     setHistory([]);
     setApprovalHistory([]);
@@ -234,6 +244,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     decidingTaskIdsRef.current.clear();
     setDecidingTaskIds(EMPTY_DECIDING_TASKS);
     setApprovals([]);
+    setInvestigation(null);
     setQuestions([]);
     setHistory([]);
     setApprovalHistory([]);
@@ -336,6 +347,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   }, [refresh]);
 
   return {
+    securityInvestigation: investigation?.sessionId === sessionId && investigation.epoch === getSessionEpoch()
+      ? investigation.securityInvestigation : undefined,
     approvals, questions, history, approvalHistory, workStates, answering, runEnded,
     loading, decidingTaskIds, markApprovalDecided, refresh, approve, reject, decide, act,
   };

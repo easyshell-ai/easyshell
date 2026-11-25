@@ -18,6 +18,10 @@ export interface WorkspaceSessionStatus {
   aggregateRunStatus: WorkspaceRunStatus;
   /** Epoch millis of the selected run; null when there is no persisted run. */
   startedAtEpochMs?: number | null;
+  /** Authoritative turn when the server has one; runStatus is already projected from it. */
+  turnId?: string | null;
+  turnStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'WAITING_QUESTION' | 'RESUMING'
+    | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'UNKNOWN' | null;
 }
 
 export interface WorkspaceStatusSnapshot {

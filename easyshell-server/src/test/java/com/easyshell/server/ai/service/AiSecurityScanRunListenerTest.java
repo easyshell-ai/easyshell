@@ -11,10 +11,13 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 
-@DisplayName("H-3 chat run end maps to scan and occurrence states")
+@DisplayName("H-3 turn lifecycle maps to scan and occurrence states")
 class AiSecurityScanRunListenerTest {
     private final HostSecurityScanRepository scans = mock(HostSecurityScanRepository.class);
     private final HostSecurityScanService scanService = mock(HostSecurityScanService.class);
@@ -33,14 +36,15 @@ class AiSecurityScanRunListenerTest {
         scan.setActiveSessionId("scan_5_7");
         scan.setOccurrenceId("occ-1");
         when(scans.findByActiveSessionId("scan_5_7")).thenReturn(Optional.of(scan));
+        when(scans.findByAiTurnId("turn-1")).thenReturn(Optional.of(scan));
     }
 
     @Test
     void waitingInputKeepsTheScheduleOccupied() {
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "WAITING_INPUT", false, true));
 
-        verify(scanService).markWaiting(88L, "chat-event");
-        verify(scanService, never()).closeScheduled(anyLong(), any(), anyString(), anyString());
+        verify(scanService).markWaiting(88L, "run-1", null, "chat-event");
+        verify(scanService, never()).closeScan(anyLong(), any(), any(), any(), anyString(), anyString());
         verify(occurrences).waitingScan("occ-1", "run-1");
     }
 
@@ -48,7 +52,7 @@ class AiSecurityScanRunListenerTest {
     void completedClosesTheScanAndOccurrence() {
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "COMPLETED", false, false));
 
-        verify(scanService).closeScheduled(88L, HostSecurityScanStatus.COMPLETED,
+        verify(scanService).closeScan(88L, HostSecurityScanStatus.COMPLETED, "run-1", null,
                 "chat-run:COMPLETED", "chat-event");
         verify(occurrences).finishScan("occ-1", "COMPLETED", "run-1", "chat-run:COMPLETED");
     }
@@ -56,13 +60,13 @@ class AiSecurityScanRunListenerTest {
     @Test
     void failedAndUnknownNeverBecomeCompletedOrRetry() {
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "FAILED", false, false));
-        verify(scanService).closeScheduled(88L, HostSecurityScanStatus.FAILED,
+        verify(scanService).closeScan(88L, HostSecurityScanStatus.FAILED, "run-1", null,
                 "chat-run:FAILED", "chat-event");
         verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "chat-run:FAILED");
 
         reset(scanService, occurrences);
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-2", "UNKNOWN", false, false));
-        verify(scanService).closeScheduled(88L, HostSecurityScanStatus.FAILED,
+        verify(scanService).closeScan(88L, HostSecurityScanStatus.FAILED, "run-2", null,
                 "chat-run:UNKNOWN", "chat-event");
         verify(occurrences).finishScan("occ-1", "FAILED", "run-2", "chat-run:UNKNOWN");
     }
@@ -71,18 +75,63 @@ class AiSecurityScanRunListenerTest {
     void cancelledKeepsCancellation() {
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "CANCELLED", true, false));
 
-        verify(scanService).closeScheduled(88L, HostSecurityScanStatus.CANCELLED,
+        verify(scanService).closeScan(88L, HostSecurityScanStatus.CANCELLED, "run-1", null,
                 "chat-run:CANCELLED", "chat-event");
         verify(occurrences).finishScan("occ-1", "CANCELLED", "run-1", "chat-run:CANCELLED");
     }
 
     @Test
-    void manualScanOrAlreadyTerminalScanIsIgnored() {
+    void manualScanProjectsTurnLifecycleWithoutTouchingScheduleOccurrences() {
         scan.setScanType(HostSecurityScanType.MANUAL);
-        listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "COMPLETED", false, false));
-        verifyNoInteractions(scanService, occurrences);
+        scan.setOccurrenceId(null);
+        scan.setStatus(HostSecurityScanStatus.PENDING);
 
-        scan.setScanType(HostSecurityScanType.SCHEDULED);
+        listener.onTurnChanged(new ChatTurnChangedEvent("turn-1", "scan_5_7",
+                "WAITING_APPROVAL", "run-m1", "task-1", null, null));
+        verify(scanService).markWaiting(88L, "run-m1", "turn-1", "chat-event");
+        verifyNoInteractions(occurrences);
+
+        reset(scanService);
+        listener.onTurnChanged(new ChatTurnChangedEvent("turn-1", "scan_5_7",
+                "COMPLETED", null, null, null, null));
+        verify(scanService).closeScan(88L, HostSecurityScanStatus.COMPLETED, null, "turn-1",
+                "chat-turn:COMPLETED", "chat-event");
+        verifyNoInteractions(occurrences);
+    }
+
+    @Test
+    void turnStatusOverridesTheRawWaitingRunFlag() {
+        ChatTurnService turns = mock(ChatTurnService.class);
+        when(turns.findByRun("run-1")).thenReturn(new ChatTurnService.Turn("turn-1", "scan_5_7", 9L,
+                "FAILED", null, null, null, "STALE",
+                java.time.LocalDateTime.parse("2026-11-25T10:00:00"),
+                java.time.LocalDateTime.parse("2026-11-25T10:00:00"),
+                java.time.LocalDateTime.parse("2026-11-25T10:00:01")));
+        listener.setChatTurns(turns);
+
+        listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "WAITING_INPUT", false, true));
+
+        verify(scanService).closeScan(88L, HostSecurityScanStatus.FAILED, "run-1", "turn-1",
+                "chat-turn:STALE", "chat-event");
+        verify(scanService, never()).markWaiting(anyLong(), any(), any(), anyString());
+    }
+
+    @Test
+    void anUnstartedManualScanIsNotClosedByAnUnrelatedSessionTurn() {
+        scan.setScanType(HostSecurityScanType.MANUAL);
+        scan.setOccurrenceId(null);
+        scan.setStatus(HostSecurityScanStatus.PENDING);
+        scan.setAiRunId(null);
+        when(scans.findByAiTurnId("turn-other")).thenReturn(Optional.empty());
+
+        listener.onTurnChanged(new ChatTurnChangedEvent("turn-other", "scan_5_7",
+                "COMPLETED", null, null, null, null));
+
+        verifyNoInteractions(scanService, occurrences);
+    }
+
+    @Test
+    void alreadyTerminalScanIsIgnored() {
         scan.setStatus(HostSecurityScanStatus.COMPLETED);
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "FAILED", false, false));
         verifyNoInteractions(scanService, occurrences);

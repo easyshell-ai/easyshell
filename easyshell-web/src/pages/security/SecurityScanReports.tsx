@@ -8,8 +8,11 @@ import {
   downloadSecurityReport,
   getSecurityScanReports,
   securityRequestError,
+  type SecurityLaunchState,
   type SecurityReport,
+  type SecurityScanStatus,
 } from '../../api/security';
+import { isTerminalScanStatus } from './scanStatus';
 import { securityReportStatusColor } from './securityReportStatus';
 
 function formatTime(value: string | null, fallback: string): string {
@@ -36,14 +39,23 @@ function reportFileName(report: SecurityReport): string {
 
 export interface SecurityScanReportsProps {
   scanId: number;
+  scanStatus?: SecurityScanStatus;
+  launchState?: SecurityLaunchState | null;
+  findingCount?: number;
+  observationCount?: number;
 }
 
 /**
- * Per-scan report history. It only reads/writes reports: generating or downloading a
- * report never finishes, fails or rescans the parent scan, and every historical version
- * keeps its own fixed snapshot/PDF hashes.
+ * Per-scan report history. Distinguishes unstarted investigations (disabled),
+ * in-progress interim stage snapshots, and terminal reports with explicit scope limits.
  */
-export default function SecurityScanReports({ scanId }: SecurityScanReportsProps) {
+export default function SecurityScanReports({
+  scanId,
+  scanStatus,
+  launchState,
+  findingCount,
+  observationCount,
+}: SecurityScanReportsProps) {
   const { t } = useTranslation();
   const [reports, setReports] = useState<SecurityReport[]>([]);
   const [loading, setLoading] = useState(true);
@@ -103,8 +115,6 @@ export default function SecurityScanReports({ scanId }: SecurityScanReportsProps
   const latest = sortedReports[0] ?? null;
   const latestPending = latest?.status === 'PENDING' || latest?.status === 'RENDERING';
 
-  // Rendering is asynchronous. Poll only while the newest version is not terminal;
-  // every list response replaces the array and reschedules the next bounded check.
   useEffect(() => {
     if (!latestPending) return;
     const timer = window.setTimeout(() => {
@@ -113,24 +123,29 @@ export default function SecurityScanReports({ scanId }: SecurityScanReportsProps
     return () => window.clearTimeout(timer);
   }, [latestPending, reports, loadReports]);
 
+  const notStartedWithoutMaterial =
+    launchState === 'NOT_STARTED' && (observationCount ?? 0) === 0;
+  const isInterim =
+    scanStatus != null && !isTerminalScanStatus(scanStatus) && !notStartedWithoutMaterial;
+  const isIncompleteTerminal = scanStatus === 'PARTIAL' || scanStatus === 'FAILED' || scanStatus === 'CANCELLED';
+  const isZeroRiskCompleted = scanStatus === 'COMPLETED' && (findingCount ?? 0) === 0;
+
   const generate = async () => {
-    if (generateRef.current || latestPending) return;
+    if (generateRef.current || latestPending || notStartedWithoutMaterial) return;
     generateRef.current = true;
     setGenerating(true);
     setGenerateError(null);
     try {
       const response = await createSecurityScanReport(scanId);
-      if (response.code === 200) {
-        if (response.data) {
-          const created = response.data;
-          setReports((current) => [
-            ...current.filter((report) => report.id !== created.id),
-            created,
-          ]);
-        }
-        return;
+      if (response.code === 200 && response.data) {
+        ++requestRef.current;
+        const report = response.data;
+        setReports(previous => [report, ...previous.filter(item => item.id !== report.id)]);
+        setLoading(false);
+        setLoadError(null);
+      } else {
+        setGenerateError(response.message || t('security.reports.generateFailed'));
       }
-      setGenerateError(response.message || t('security.reports.generateFailed'));
     } catch (error) {
       setGenerateError(securityRequestError(error, t('security.reports.generateFailed')));
     } finally {
@@ -140,7 +155,7 @@ export default function SecurityScanReports({ scanId }: SecurityScanReportsProps
   };
 
   const download = async (report: SecurityReport) => {
-    if (report.status !== 'READY' || downloadRef.current !== null) return;
+    if (downloadRef.current != null || report.status !== 'READY') return;
     downloadRef.current = report.id;
     setDownloadingId(report.id);
     setDownloadError(null);
@@ -151,7 +166,7 @@ export default function SecurityScanReports({ scanId }: SecurityScanReportsProps
         const anchor = document.createElement('a');
         anchor.href = url;
         anchor.download = reportFileName(report);
-        anchor.rel = 'noopener';
+        anchor.style.display = 'none';
         document.body.appendChild(anchor);
         anchor.click();
         anchor.remove();
@@ -166,62 +181,85 @@ export default function SecurityScanReports({ scanId }: SecurityScanReportsProps
     }
   };
 
-  const actionLabel =
-    generating || latestPending
-      ? t('security.reports.generating')
-      : generateError || latest?.status === 'FAILED'
-        ? t('security.reports.retry')
-        : reports.length > 0
-          ? t('security.reports.generateSupplement')
+  const generateLabel = generateError ? t('security.reports.retry') : isInterim
+    ? t('security.invest.reports.generateInterim')
+    : latest?.status === 'FAILED'
+      ? t('security.invest.reports.retryPdfButton')
+      : reports.length > 0
+        ? t('security.invest.reports.generateNewVersion')
+        : scanStatus != null
+          ? t('security.invest.reports.generateFinal')
           : t('security.reports.generate');
 
   return (
-    <section className="security-reports" data-testid="security-scan-reports">
+    <section className="security-reports" data-testid={`security-scan-reports-${scanId}`}>
       <div className="security-section-head">
         <div>
           <span className="security-kicker">{t('security.reports.kicker')}</span>
-          <Typography.Title level={5} className="security-section-title">
-            {t('security.reports.title')}
-          </Typography.Title>
+          <Space size={8} wrap align="center">
+            <Typography.Title level={5} className="security-section-title" style={{ margin: 0 }}>
+              {t('security.reports.title')}
+            </Typography.Title>
+            {isInterim && (
+              <Tag color="gold">{t('security.invest.reports.interimBadge')}</Tag>
+            )}
+          </Space>
         </div>
-        <Space wrap>
+        <Space size={8} wrap>
           <Button
             size="small"
             icon={<ReloadOutlined />}
             onClick={() => void loadReports()}
-            loading={loading}
-            disabled={generating}
+            disabled={loading}
           >
-            {t('security.reports.refresh')}
+            {t('common.refresh')}
           </Button>
           <Button
-            type="primary"
             size="small"
+            type="primary"
             icon={<FilePdfOutlined />}
-            onClick={() => void generate()}
-            loading={generating || latestPending}
-            disabled={generating || latestPending}
             data-testid="security-report-generate"
+            loading={generating}
+            disabled={generating || latestPending || notStartedWithoutMaterial}
+            onClick={() => void generate()}
           >
-            {actionLabel}
+            {generateLabel}
           </Button>
         </Space>
       </div>
 
-      {generateError && (
+      {notStartedWithoutMaterial ? (
         <Alert
-          type="error"
+          type="info"
           showIcon
-          title={generateError}
-          action={
-            <Button size="small" onClick={() => void generate()}>
-              {t('security.reports.retry')}
-            </Button>
-          }
+          title={t('security.invest.reports.notStartedDisabled')}
         />
+      ) : isInterim ? (
+        <Alert
+          type="warning"
+          showIcon
+          title={t('security.invest.reports.interimBadge')}
+          description={t('security.invest.reports.interimHint')}
+        />
+      ) : isIncompleteTerminal && scanStatus ? (
+        <Alert
+          type="warning"
+          showIcon
+          title={t('security.invest.reports.incompleteLimitNote', {
+            status: t(`security.invest.status.${scanStatus}`),
+          })}
+        />
+      ) : isZeroRiskCompleted ? (
+        <Alert
+          type="info"
+          showIcon
+          title={t('security.invest.reports.zeroRiskLimitNote')}
+        />
+      ) : (
+        <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+          {t('security.reports.versionHint')}
+        </Typography.Text>
       )}
-
-      {downloadError && <Alert type="error" showIcon title={downloadError} />}
 
       {loadError && (
         <Alert
@@ -236,109 +274,83 @@ export default function SecurityScanReports({ scanId }: SecurityScanReportsProps
         />
       )}
 
-      {loading && reports.length === 0 ? (
+      {generateError && <Alert type="error" showIcon title={generateError} />}
+      {downloadError && <Alert type="error" showIcon title={downloadError} />}
+
+      {loading ? (
         <div className="security-reports-loading">
           <Spin size="small" />
         </div>
       ) : sortedReports.length === 0 ? (
-        <div className="security-reports-empty" data-testid="security-reports-empty">
-          <Typography.Text type="secondary">{t('security.reports.empty')}</Typography.Text>
-        </div>
+        <Typography.Text type="secondary" data-testid="security-reports-empty">
+          {t('security.reports.empty')}
+        </Typography.Text>
       ) : (
-        <div className="security-report-ledger">
-          {sortedReports.map((report) => (
-            <article
-              key={report.id}
-              className="security-report-version"
-              data-status={report.status}
-              data-testid={`security-report-${report.id}`}
-            >
-              <div className="security-report-head">
-                <div className="security-report-version-label">
-                  <strong>{t('security.reports.versionLabel', { version: report.reportVersion })}</strong>
-                  {sortedReports.length > 1 && latest?.id === report.id && (
-                    <Tag color="blue">{t('security.reports.latest')}</Tag>
+        <div className="security-report-list" data-testid="security-report-versions">
+          {sortedReports.map((report) => {
+            const ready = report.status === 'READY';
+            const rendering = report.status === 'PENDING' || report.status === 'RENDERING';
+            return (
+              <article
+                key={report.id}
+                className="security-report-card"
+                data-testid={`security-report-version-${report.reportVersion}`}
+                data-status={report.status}
+              >
+                <div className="security-report-main">
+                  <Space size={6} wrap>
+                    <Typography.Text strong>
+                      {t('security.reports.versionLabel', { version: report.reportVersion })}
+                    </Typography.Text>
+                    <Tag color={securityReportStatusColor[report.status]}>
+                      {t(`security.reports.status.${report.status}`)}
+                    </Tag>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {formatSize(report.sizeBytes, t('security.reports.never'))}
+                    </Typography.Text>
+                  </Space>
+
+                  <div className="security-report-meta">
+                    <span>
+                      {t('security.scans.createdAt')}:{' '}
+                      {formatTime(report.createdAt, t('security.scans.never'))}
+                    </span>
+                    <span>
+                      {t('security.reports.generatedAt')}:{' '}
+                      {formatTime(report.generatedAt, t('security.scans.never'))}
+                    </span>
+                  </div>
+
+                  {report.lastError && (
+                    <Typography.Text type="danger" style={{ fontSize: 12 }}>
+                      {report.lastError} ·{' '}
+                      {t('security.invest.reports.retryPdfOnly')}
+                    </Typography.Text>
                   )}
-                  {sortedReports.length > 1 && latest?.id !== report.id && (
-                    <Tag>{t('security.reports.historical')}</Tag>
-                  )}
                 </div>
-                <Tag color={securityReportStatusColor[report.status] ?? 'default'}>
-                  {t(`security.reports.status.${report.status}`)}
-                </Tag>
-                <time>{formatTime(report.generatedAt, t('security.reports.never'))}</time>
-              </div>
-              {report.status === 'FAILED' && (
-                <Typography.Text type="danger" className="security-report-error">
-                  {report.lastError || t('security.reports.failedNoReason')}
-                </Typography.Text>
-              )}
-              {report.status === 'UNKNOWN' && (
-                <Typography.Text type="secondary" className="security-report-error">
-                  {t('security.reports.unknownHint')}
-                </Typography.Text>
-              )}
-              <div className="security-report-body">
-                <div className="security-report-hashes">
-                  <span>
-                    {t('security.reports.pdfHash')}
-                    {report.pdfSha256 ? (
-                      <Typography.Text code copyable={{ text: report.pdfSha256 }}>
-                        {report.pdfSha256}
-                      </Typography.Text>
-                    ) : (
-                      <em>{t('security.reports.never')}</em>
-                    )}
-                  </span>
-                  <span>
-                    {t('security.reports.snapshotHash')}
-                    {report.snapshotSha256 ? (
-                      <Typography.Text code copyable={{ text: report.snapshotSha256 }}>
-                        {report.snapshotSha256}
-                      </Typography.Text>
-                    ) : (
-                      <em>{t('security.reports.never')}</em>
-                    )}
-                  </span>
-                </div>
-                <div className="security-report-size">
-                  <span>{t('security.reports.size')}</span>
-                  <strong>{formatSize(report.sizeBytes, t('security.reports.never'))}</strong>
-                </div>
+
                 <div className="security-report-actions">
-                  {report.status === 'READY' && (
+                  {ready && (
                     <Button
                       size="small"
                       icon={<DownloadOutlined />}
                       loading={downloadingId === report.id}
-                      disabled={downloadingId !== null && downloadingId !== report.id}
+                      disabled={downloadingId != null}
                       onClick={() => void download(report)}
                     >
-                      {downloadingId === report.id
-                        ? t('security.reports.downloading')
-                        : t('security.reports.download')}
+                      {t('security.reports.download')}
                     </Button>
                   )}
-                  {report.status === 'FAILED' && (
-                    <Button
-                      size="small"
-                      onClick={() => void generate()}
-                      disabled={generating || latestPending}
-                    >
-                      {t('security.reports.retry')}
-                    </Button>
+                  {rendering && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {t('security.reports.pendingHint')}
+                    </Typography.Text>
                   )}
                 </div>
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
-      )}
-
-      {latestPending && (
-        <Typography.Text type="secondary" className="security-reports-hint">
-          {t('security.reports.pendingHint')}
-        </Typography.Text>
       )}
     </section>
   );

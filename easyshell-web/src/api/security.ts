@@ -91,6 +91,12 @@ export interface SecurityFindingSummary {
   resolvedAt: string | null;
   acceptedUntil: string | null;
   version: number | null;
+  /** Current host identity projected by the server; null when the host is no longer known. */
+  hostname?: string | null;
+  hostIp?: string | null;
+  hostOnline?: boolean | null;
+  /** False when host retired or re-enrolled under a newer generation (read-only history). */
+  generationCurrent?: boolean | null;
 }
 
 export interface SecurityObservation {
@@ -146,6 +152,12 @@ export interface SecurityFindingDetail {
   createdAt: string | null;
   updatedAt: string | null;
   version: number | null;
+  hostname?: string | null;
+  hostIp?: string | null;
+  hostOnline?: boolean | null;
+  generationCurrent?: boolean | null;
+  /** The AI's stated reason for the severity; null for older records. Not an independent standard. */
+  severityRationale?: string | null;
   observations: SecurityObservation[];
   stateEvents: SecurityStateEvent[];
 }
@@ -271,8 +283,19 @@ export interface SecurityScriptExecuteRequest {
   note?: string;
 }
 
+/** `NOT_STARTED`: registered only, no AI submission exists. `UNKNOWN`: submission outcome unproven. */
+export type SecurityLaunchState = 'NOT_STARTED' | 'SUBMITTED' | 'UNKNOWN' | 'STARTED';
+
 export interface SecurityScanTarget {
   agentId: string;
+  /** Current host identity (name / IP / online); null when the host record no longer exists. */
+  hostname?: string | null;
+  ip?: string | null;
+  online?: boolean | null;
+  /** Frozen identity recorded at scan admission; null on older scans (never backfilled). */
+  snapshotHostname?: string | null;
+  snapshotIp?: string | null;
+  generationCurrent?: boolean | null;
   generation: number | null;
   state: SecurityScanTargetState;
   lastTaskId: string | null;
@@ -299,12 +322,31 @@ export interface SecurityScan {
   startedAt: string | null;
   finishedAt: string | null;
   version: number | null;
+  /** Server-derived start facts; see SecurityLaunchState. */
+  launchState?: SecurityLaunchState;
+  /** True only for a MANUAL scan proven never submitted (also covers legacy empty #11/#12). */
+  canStart?: boolean;
+  /** True while the AI run may still be executing (RUNNING/WAITING manual or scheduled scan). */
+  canStop?: boolean;
+  aiRunId?: string | null;
+  /** Authoritative user-visible turn; aiRunId is one attempt inside it. */
+  aiTurnId?: string | null;
+  objective?: string | null;
+  scope?: string | null;
+  updatedAt?: string | null;
+  /** Real latest step summary from durable task/observation/run facts (never fabricated). */
+  latestStep?: string | null;
+  /** Pending confirmation or question summary when status is WAITING. */
+  waitingSummary?: string | null;
+  /** Count of session Shell tasks still running on hosts (distinguished from AI run stop). */
+  inFlightTasks?: number;
 }
 
 export interface SecurityScanCreateRequest {
   aiSessionId: string;
   objective: string;
   scope?: string;
+  agentKey?: string;
   targetAgentIds: string[];
 }
 
@@ -320,6 +362,26 @@ export interface SecurityScanSummary {
   finishedAt: string | null;
   targetCount: number;
   findingCount: number;
+  aiSessionId?: string | null;
+  aiRunId?: string | null;
+  objective?: string | null;
+  launchState?: SecurityLaunchState;
+  canStart?: boolean;
+  canStop?: boolean;
+  scheduledTaskId?: number | null;
+  reportState?: string | null;
+  updatedAt?: string | null;
+  latestStep?: string | null;
+  waitingSummary?: string | null;
+  /** Up to 5 targets for list display; use targetCount for the total. */
+  targets?: SecurityScanTargetBrief[];
+}
+
+export interface SecurityScanTargetBrief {
+  agentId: string;
+  hostname: string | null;
+  ip: string | null;
+  online: boolean | null;
 }
 
 export interface SecurityScanPage {
@@ -332,6 +394,8 @@ export interface SecurityScanPage {
 
 export interface SecurityScanQuery {
   status?: SecurityScanStatus;
+  /** true: only PENDING/RUNNING/WAITING scans (active investigations). */
+  active?: boolean;
   page?: number;
   size?: number;
 }
@@ -348,6 +412,7 @@ export interface SecurityFindingQuery {
   severity?: SecuritySeverity;
   /** Server query name; the value is a disposition enum. */
   status?: SecurityDisposition;
+  /** Matches agent id, current hostname or IP (substring); no need to type an agentId. */
   host?: string;
   keyword?: string;
   scanId?: number;
@@ -406,6 +471,24 @@ export function finishSecurityScan(
   status: SecurityScanFinishStatus,
 ): Promise<ApiResponse<SecurityScan>> {
   return request.post(`/v1/security/scans/${id}/finish`, { status });
+}
+
+/**
+ * Explicit, idempotent start of an admitted MANUAL scan: the server submits the AI
+ * investigation once under a stable key. Re-calling returns the original; it never
+ * re-dispatches an already submitted or UNKNOWN investigation.
+ */
+export function startSecurityScan(id: number): Promise<ApiResponse<SecurityScan>> {
+  return request.post(`/v1/security/scans/${id}/start`);
+}
+
+/**
+ * Requests cancellation of the investigation's AI run through the existing chat stop
+ * mechanism. The scan turns CANCELLED only when the run actually ends; tasks already
+ * dispatched to hosts may still be running.
+ */
+export function stopSecurityScan(id: number): Promise<ApiResponse<SecurityScan>> {
+  return request.post(`/v1/security/scans/${id}/stop`);
 }
 
 /** All immutable report versions for one scan, oldest and newest alike. */

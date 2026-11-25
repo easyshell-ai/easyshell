@@ -118,6 +118,7 @@ function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null 
         call: {
           toolCallId: segment.toolCallId, toolName: segment.toolName,
           toolArgs: segment.toolArgs || '', toolResult: segment.toolResult,
+          ...(segment.partStatus ? { partStatus: segment.partStatus } : {}),
         },
         ...(segment.approvalTaskId ? { approvalTaskId: segment.approvalTaskId } : {}),
       });

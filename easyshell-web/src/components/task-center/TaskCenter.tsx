@@ -1,4 +1,4 @@
-import { BellOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, LoadingOutlined, MessageOutlined, SafetyOutlined } from '@ant-design/icons';
+import { BellOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, LoadingOutlined, MessageOutlined, SafetyOutlined, SecurityScanOutlined } from '@ant-design/icons';
 import { Alert, Badge, Button, Empty, Pagination, Space, Spin, Tabs, Tag, theme } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -12,7 +12,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { Dropdown } from 'antd';
 import './TaskCenter.css';
 import { useChatNotifications } from '../../hooks/useChatNotifications';
-import type { ChatNotification } from '../../api/notifications';
+import { resolveSecurityNotificationPath, type ChatNotification } from '../../api/notifications';
 
 type View = 'active' | 'completed' | 'history';
 type Entry = { key: string; name: string; status: string; statusKey: string; href: string; createdAt: string; active: boolean; progress?: string; review: boolean };
@@ -148,11 +148,14 @@ function requestStateLabel(state?: string | null): string | null {
 
 function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; onClose: () => void; onRead: () => void }) {
   const unread = item.state === 'UNREAD';
-  const href = item.sessionId ? `/ai/chat?session=${encodeURIComponent(item.sessionId)}` : '/ai/approval';
+  const securityHref = resolveSecurityNotificationPath(item);
+  const href = securityHref
+    ?? (item.sessionId ? `/ai/chat?session=${encodeURIComponent(item.sessionId)}` : '/ai/approval');
   const state = requestStateLabel(item.requestState);
-  const icon = item.kind === 'RUN_FAILED' ? <CloseCircleOutlined />
-    : item.kind === 'QUESTION_PENDING' ? <MessageOutlined />
-      : item.kind === 'APPROVAL_PENDING' ? <SafetyOutlined /> : <CheckCircleOutlined />;
+  const icon = item.kind === 'SECURITY_ALERT' ? <SecurityScanOutlined />
+    : item.kind === 'RUN_FAILED' ? <CloseCircleOutlined />
+      : item.kind === 'QUESTION_PENDING' ? <MessageOutlined />
+        : item.kind === 'APPROVAL_PENDING' ? <SafetyOutlined /> : <CheckCircleOutlined />;
   return <Link className={`task-center-notification${unread ? ' is-unread' : ''}`} to={href}
     onClick={() => { onRead(); onClose(); }}>
     {icon}

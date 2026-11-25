@@ -12,6 +12,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -45,6 +46,27 @@ public interface HostSecurityFindingRepository extends JpaRepository<HostSecurit
                                      @Param("scanId") Long scanId,
                                      @Param("keyword") String keyword,
                                      Pageable pageable);
+
+    @Query("""
+            select f from HostSecurityFinding f
+            where (:severity is null or f.severity = :severity)
+              and (:disposition is null or f.disposition = :disposition)
+              and (lower(f.agentId) like :hostLike or f.agentId in :agentIds)
+              and (:scanId is null or exists (
+                    select 1 from HostSecurityObservation o
+                    where o.findingId = f.id and o.scanId = :scanId))
+              and (:keyword is null
+                   or lower(f.title) like :keyword
+                   or lower(f.assetKey) like :keyword
+                   or lower(f.location) like :keyword)
+            """)
+    Page<HostSecurityFinding> searchByHostMatch(@Param("severity") HostSecuritySeverity severity,
+                                                @Param("disposition") HostSecurityDisposition disposition,
+                                                @Param("hostLike") String hostLike,
+                                                @Param("agentIds") Collection<String> agentIds,
+                                                @Param("scanId") Long scanId,
+                                                @Param("keyword") String keyword,
+                                                Pageable pageable);
 
     @Query("select f.severity, count(f) from HostSecurityFinding f group by f.severity")
     List<Object[]> countGroupedBySeverity();

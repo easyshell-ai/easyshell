@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Input, Select, Tabs } from 'antd';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Input, Select, Space, Tabs, Tag } from 'antd';
 import { PlusOutlined, SafetyCertificateOutlined, SearchOutlined } from '@ant-design/icons';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import PageShell from '../../layouts/PageShell';
+import { getHostList } from '../../api/host';
 import {
   getSecurityFindings,
   getSecurityOverview,
@@ -13,16 +15,16 @@ import {
   type SecuritySeverity,
 } from '../../api/security';
 import type { Agent, AiChatSession } from '../../types';
-import FindingList from './FindingList';
 import FindingDetail from './FindingDetail';
+import FindingList, { type FindingEmptyKind } from './FindingList';
 import ScanLaunchDialog from './ScanLaunchDialog';
 import SecurityScanHistory from './SecurityScanHistory';
 import SecuritySchedules from './SecuritySchedules';
+import { agentToPeer, buildHostIdentityMap, matchesHostQuery } from './hostIdentity';
+import { securityScanDetailPath } from './securityNavigation';
 import './security.css';
 
 type SecurityTab = 'findings' | 'scans' | 'schedules';
-type MetricTone = 'neutral' | 'hot' | 'warm' | 'cool' | 'active';
-
 const severityOptions: SecuritySeverity[] = ['HIGH', 'MEDIUM', 'LOW'];
 const dispositionOptions: SecurityDisposition[] = [
   'OPEN',
@@ -35,52 +37,83 @@ const dispositionOptions: SecurityDisposition[] = [
 ];
 
 export interface SecurityPageProps {
-  /**
-   * Host-application callback for adding a finding to the AI conversation.
-   * The page never POSTs chat itself.
-   */
   onAddToChat?: (findingId: number, title: string) => void;
-  /** Optional navigation override after a scan is admitted. */
   onOpenChat?: (scan: SecurityScan) => void;
-  /** Optional preloaded hosts for embedding or tests. */
   hosts?: Agent[];
-  /** Reserved for host embeddings; the launch flow creates its own session. */
   sessions?: AiChatSession[];
-  /** Reserved for host embeddings; the launch flow creates its own session. */
   defaultAiSessionId?: string | null;
 }
 
 export default function SecurityPage({
   onAddToChat,
   onOpenChat,
-  hosts,
+  hosts: propHosts,
 }: SecurityPageProps) {
   const { t } = useTranslation();
-  const [activeTab, setActiveTab] = useState<SecurityTab>('findings');
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const initialQuery = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    const rawTab = params.get('tab');
+    const tab: SecurityTab =
+      rawTab === 'findings' || rawTab === 'risk' || rawTab === 'risks'
+        ? 'findings'
+        : rawTab === 'schedules' ? 'schedules' : 'scans';
+    const rawScan = Number(params.get('scanId'));
+    const scanId = Number.isInteger(rawScan) && rawScan > 0 ? rawScan : null;
+    const rawFinding = Number(params.get('findingId'));
+    const findingId = Number.isInteger(rawFinding) && rawFinding > 0 ? rawFinding : null;
+    return { tab, scanId, findingId };
+  }, [location.search]);
+
+  const [activeTab, setActiveTab] = useState<SecurityTab>(initialQuery.tab);
+  const [loadedHosts, setLoadedHosts] = useState<Agent[]>([]);
+  const hosts = propHosts ?? loadedHosts;
+
   const [overview, setOverview] = useState<SecurityOverview | null>(null);
-  const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState(false);
+
   const [findings, setFindings] = useState<SecurityFindingSummary[]>([]);
   const [findingsLoading, setFindingsLoading] = useState(true);
   const [findingsError, setFindingsError] = useState(false);
+  const [hasLoadedFindings, setHasLoadedFindings] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
+
   const [severity, setSeverity] = useState<SecuritySeverity | undefined>();
   const [disposition, setDisposition] = useState<SecurityDisposition | undefined>();
   const [host, setHost] = useState('');
   const [keyword, setKeyword] = useState('');
-  const [scanFilterId, setScanFilterId] = useState<number | null>(null);
-  const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
+  const [scanFilterId, setScanFilterId] = useState<number | null>(initialQuery.scanId);
+  const [selectedFindingId, setSelectedFindingId] = useState<number | null>(
+    initialQuery.findingId,
+  );
   const [scanOpen, setScanOpen] = useState(false);
   const [requestedScanId, setRequestedScanId] = useState<number | null>(null);
   const [scanRefreshToken, setScanRefreshToken] = useState(0);
+
   const overviewRequestRef = useRef(0);
   const findingsRequestRef = useRef(0);
 
+  useEffect(() => {
+    if (propHosts !== undefined) return undefined;
+    let cancelled = false;
+    Promise.resolve(getHostList())
+      .then((res) => {
+        if (!cancelled && res?.code === 200 && Array.isArray(res.data)) {
+          setLoadedHosts(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [propHosts]);
+
   const loadOverview = useCallback(() => {
     const request = ++overviewRequestRef.current;
-    setOverviewLoading(true);
     setOverviewError(false);
     getSecurityOverview()
       .then((response) => {
@@ -90,9 +123,6 @@ export default function SecurityPage({
       })
       .catch(() => {
         if (request === overviewRequestRef.current) setOverviewError(true);
-      })
-      .finally(() => {
-        if (request === overviewRequestRef.current) setOverviewLoading(false);
       });
   }, []);
 
@@ -114,7 +144,9 @@ export default function SecurityPage({
         if (response.code === 200 && response.data) {
           setFindings(response.data.items ?? []);
           setTotal(response.data.total ?? 0);
+          setHasLoadedFindings(true);
         } else {
+          // Never wipe already loaded rows on a refresh error (§8).
           setFindingsError(true);
         }
       })
@@ -147,9 +179,12 @@ export default function SecurityPage({
     loadOverview();
   };
 
-  const handleLaunched = () => {
+  const handleLaunched = (scan: SecurityScan) => {
     loadOverview();
     setScanRefreshToken((value) => value + 1);
+    if (scan?.id) {
+      navigate(securityScanDetailPath(scan.id));
+    }
   };
 
   const openFindingFromScan = useCallback((findingId: number, scanId: number) => {
@@ -165,18 +200,18 @@ export default function SecurityPage({
     setActiveTab('findings');
   }, []);
 
-  const openScanFromSchedule = useCallback((scanId: number) => {
-    setRequestedScanId(scanId);
-    setActiveTab('scans');
-  }, []);
+  const openScanFromSchedule = useCallback(
+    (scanId: number) => {
+      navigate(securityScanDetailPath(scanId));
+    },
+    [navigate],
+  );
 
   const clearRequestedScan = useCallback(() => setRequestedScanId(null), []);
 
   const handleTabChange = (key: string) => {
     setActiveTab(key as SecurityTab);
     if (key === 'findings') {
-      // A direct tab click shows the normal risk list; programmatic jumps set the
-      // filter before switching tabs and never go through this handler.
       setScanFilterId(null);
       setPage(0);
     }
@@ -191,23 +226,39 @@ export default function SecurityPage({
     setPage(0);
   };
 
-  const statistics: {
-    key: string;
-    label: string;
-    value: number;
-    tone: MetricTone;
-  }[] = [
-    { key: 'total', label: t('security.overview.total'), value: overview?.totalFindings ?? 0, tone: 'neutral' },
-    { key: 'unresolved', label: t('security.overview.unresolved'), value: overview?.unresolvedFindings ?? 0, tone: 'warm' },
-    { key: 'high', label: t('security.overview.high'), value: overview?.bySeverity?.HIGH ?? 0, tone: 'hot' },
-    { key: 'medium', label: t('security.overview.medium'), value: overview?.bySeverity?.MEDIUM ?? 0, tone: 'warm' },
-    { key: 'low', label: t('security.overview.low'), value: overview?.bySeverity?.LOW ?? 0, tone: 'cool' },
-    { key: 'activeScans', label: t('security.overview.activeScans'), value: overview?.activeScans ?? 0, tone: 'active' },
-  ];
-  const high = overview?.bySeverity?.HIGH ?? 0;
-  const medium = overview?.bySeverity?.MEDIUM ?? 0;
-  const low = overview?.bySeverity?.LOW ?? 0;
-  const severityTotal = high + medium + low;
+  const hostOptions = useMemo(() => {
+    const peers = hosts.map(agentToPeer);
+    const map = buildHostIdentityMap(peers);
+    return hosts.map((item) => {
+      const resolved = map.get(item.id);
+      const statusText =
+        item.status === 1
+          ? t('security.invest.host.online')
+          : t('security.invest.host.offline');
+      return {
+        value: item.id,
+        label: `${resolved?.primaryText ?? item.id} (${statusText})`,
+        peer: agentToPeer(item),
+      };
+    });
+  }, [hosts, t]);
+
+  const onlineHostCount = useMemo(
+    () => hosts.filter((item) => item.status === 1).length,
+    [hosts],
+  );
+
+  const hasFilter = Boolean(
+    severity || disposition || host.trim() || keyword.trim() || scanFilterId != null,
+  );
+
+  const emptyKind: FindingEmptyKind = useMemo(() => {
+    if (findingsError && !hasLoadedFindings) return 'error';
+    if (hasFilter) return 'filtered';
+    if ((overview?.activeScans ?? 0) > 0) return 'running';
+    if (hasLoadedFindings && (overview?.totalFindings ?? 0) === 0) return 'never';
+    return 'zeroRisk';
+  }, [findingsError, hasLoadedFindings, hasFilter, overview]);
 
   const findingsTab = (
     <div className="security-tab-stack">
@@ -226,7 +277,16 @@ export default function SecurityPage({
 
       {scanFilterId != null && (
         <div className="security-scan-filter">
-          <span>{t('security.list.scanFilter', { id: scanFilterId })}</span>
+          <Space size={8} wrap>
+            <span>{t('security.list.scanFilter', { id: scanFilterId })}</span>
+            <Button
+              size="small"
+              type="link"
+              onClick={() => navigate(securityScanDetailPath(scanFilterId))}
+            >
+              {t('security.invest.active.viewDetail')}
+            </Button>
+          </Space>
           <Button
             size="small"
             type="link"
@@ -245,7 +305,7 @@ export default function SecurityPage({
         <Select
           aria-label={t('security.filter.severity')}
           allowClear
-          style={{ width: 132 }}
+          style={{ width: 136 }}
           placeholder={t('security.filter.severity')}
           value={severity}
           options={severityOptions.map((value) => ({
@@ -260,29 +320,51 @@ export default function SecurityPage({
         <Select
           aria-label={t('security.filter.disposition')}
           allowClear
-          style={{ width: 148 }}
+          style={{ width: 156 }}
           placeholder={t('security.filter.disposition')}
           value={disposition}
           options={dispositionOptions.map((value) => ({
             value,
-            label: t(`security.disposition.${value}`),
+            label:
+              value === 'ACKNOWLEDGED'
+                ? t('security.invest.findings.disposition.ACKNOWLEDGED')
+                : t(`security.disposition.${value}`),
           }))}
           onChange={(value: SecurityDisposition | undefined) => {
             setDisposition(value);
             setPage(0);
           }}
         />
-        <Input
-          aria-label={t('security.filter.host')}
-          allowClear
-          style={{ width: 172 }}
-          placeholder={t('security.filter.hostPlaceholder')}
-          value={host}
-          onChange={(event) => {
-            setHost(event.target.value);
-            setPage(0);
-          }}
-        />
+        {hostOptions.length > 0 ? (
+          <Select
+            aria-label={t('security.filter.host')}
+            allowClear
+            showSearch
+            style={{ width: 240 }}
+            placeholder={t('security.invest.findings.hostFilterPlaceholder')}
+            value={host || undefined}
+            options={hostOptions}
+            filterOption={(input, option) =>
+              option?.peer ? matchesHostQuery(option.peer, input) : false
+            }
+            onChange={(value: string | undefined) => {
+              setHost(value ?? '');
+              setPage(0);
+            }}
+          />
+        ) : (
+          <Input
+            aria-label={t('security.filter.host')}
+            allowClear
+            style={{ width: 200 }}
+            placeholder={t('security.invest.findings.hostFilterPlaceholder')}
+            value={host}
+            onChange={(event) => {
+              setHost(event.target.value);
+              setPage(0);
+            }}
+          />
+        )}
         <Input
           aria-label={t('security.filter.keyword')}
           allowClear
@@ -305,6 +387,9 @@ export default function SecurityPage({
           type="error"
           showIcon
           title={t('security.list.fetchFailed')}
+          description={
+            findings.length > 0 ? t('security.invest.findings.staleOnErrorHint') : undefined
+          }
           action={
             <Button size="small" onClick={loadFindings}>
               {t('common.retry')}
@@ -329,6 +414,11 @@ export default function SecurityPage({
           page={page}
           pageSize={pageSize}
           total={total}
+          hosts={hosts}
+          emptyKind={emptyKind}
+          onLaunchScan={() => setScanOpen(true)}
+          onResetFilters={resetFilters}
+          onViewScans={() => setActiveTab('scans')}
           onPageChange={(nextPage, nextSize) => {
             setPage(nextPage);
             setPageSize(nextSize);
@@ -344,58 +434,27 @@ export default function SecurityPage({
       title={t('security.title')}
       icon={<SafetyCertificateOutlined />}
       extra={
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setScanOpen(true)}>
-          {t('security.scan.launch')}
-        </Button>
+        <Space wrap>
+          {hosts.length > 0 && (
+            <Tag>
+              {t('security.invest.scopeBar.summary', {
+                total: hosts.length,
+                online: onlineHostCount,
+              })}
+            </Tag>
+          )}
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setScanOpen(true)}>
+            {t('security.invest.launchCta')}
+          </Button>
+        </Space>
       }
     >
       <div className="security-console" data-testid="security-console">
-        <section
-          className="security-threat-board"
-          aria-label={t('security.console.severityRail')}
-          aria-busy={overviewLoading}
-        >
-          <div className="security-threat-head">
-            <span className="security-kicker">
-              <i className="security-live-dot" aria-hidden="true" />
-              {t('security.console.eyebrow')} · {t('security.console.live')}
-            </span>
-            <span className="security-threat-total">
-              {t('security.console.findingsCount', { count: overview?.totalFindings ?? 0 })}
-            </span>
-          </div>
-          <div className="security-severity-rail" aria-hidden="true">
-            {severityTotal === 0 ? (
-              <i data-tone="empty" style={{ flexGrow: 1 }} />
-            ) : (
-              <>
-                {high > 0 && <i data-tone="hot" style={{ flexGrow: high }} />}
-                {medium > 0 && <i data-tone="warm" style={{ flexGrow: medium }} />}
-                {low > 0 && <i data-tone="cool" style={{ flexGrow: low }} />}
-              </>
-            )}
-          </div>
-          <div className="security-metrics">
-            {statistics.map((statistic) => (
-              <div
-                key={statistic.key}
-                className="security-metric"
-                data-tone={statistic.tone}
-                data-testid={`security-stat-${statistic.key}`}
-              >
-                <span>{statistic.label}</span>
-                <strong>{statistic.value}</strong>
-              </div>
-            ))}
-          </div>
-        </section>
-
         <Tabs
           className="security-console-tabs"
           activeKey={activeTab}
           onChange={handleTabChange}
           items={[
-            { key: 'findings', label: t('security.tabs.findings'), children: findingsTab },
             {
               key: 'scans',
               label: t('security.tabs.scans'),
@@ -409,6 +468,7 @@ export default function SecurityPage({
                 />
               ),
             },
+            { key: 'findings', label: t('security.tabs.findings'), children: findingsTab },
             {
               key: 'schedules',
               label: t('security.tabs.schedules'),
@@ -430,7 +490,7 @@ export default function SecurityPage({
       <ScanLaunchDialog
         open={scanOpen}
         onClose={() => setScanOpen(false)}
-        hosts={hosts}
+        hosts={propHosts ?? (loadedHosts.length > 0 ? loadedHosts : undefined)}
         onOpenChat={onOpenChat}
         onLaunched={handleLaunched}
       />

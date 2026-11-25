@@ -11,7 +11,22 @@ const state = vi.hoisted(() => ({
   empty: false,
   workspaceStatus: vi.fn(),
 }));
-vi.mock('../../../api/request', () => ({ getSessionEpoch: () => 0, subscribeSessionEpoch: () => () => {} }));
+vi.mock('../../../api/request', () => ({
+  default: {
+    get: (url: string) => {
+      if (url.includes('/auto-approve')) return Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [] } });
+      if (url.includes('/snapshot')) return Promise.resolve({ code: 200, data: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: false } });
+      if (url.includes('/ai/usage')) return Promise.resolve({ code: 200, data: { totals: { complete: false, knownInputTokens: 0, knownOutputTokens: 0, inputTokens: null, outputTokens: null }, own: null, descendants: null, items: [] } });
+      if (url.includes('/turn-stats')) return Promise.resolve({ code: 200, data: null });
+      if (url.includes('/questions')) return Promise.resolve({ code: 200, data: [] });
+      if (url.includes('/work')) return Promise.resolve({ code: 200, data: [] });
+      return Promise.resolve({ code: 200, data: [] });
+    },
+    put: () => Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [] } }),
+    post: () => Promise.resolve({ code: 200, data: {} }),
+  },
+  getSessionEpoch: () => 0, subscribeSessionEpoch: () => () => {}
+}));
 vi.mock('../../../api/chatContext', () => ({
   getChatContext: (sessionId: string) => Promise.resolve({ code: 200, data: {
     sessionId, revision: 0, branchSourceSessionId: null, branchFromMessageId: null, branchBoundary: null,
@@ -22,8 +37,10 @@ vi.mock('../../../api/workspaceStatus', () => ({ getWorkspaceStatus: (...args: u
 vi.mock('../../../api/resourceAgent', () => ({ getResourceChatSessionDetail: (id: string) => state.detail(id) }));
 vi.mock('../../../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: state.mobile }) }));
 vi.mock('../../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({ status: 'empty', groups: [], failedProviders: [], configurationUnavailable: false }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }),
-  initReactI18next: { type: '3rdParty', init: () => {} } }));
+vi.mock('react-i18next', () => {
+  const t = (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key;
+  return { useTranslation: () => ({ t }), initReactI18next: { type: '3rdParty', init: () => {} } };
+});
 vi.mock('../../../hooks/useAiChat', () => ({ useAiChat: () => {
   const [currentSessionId, setSession] = useState<string | null>(null);
   const [selectedTargetIds, setTargets] = useState<string[]>([]);

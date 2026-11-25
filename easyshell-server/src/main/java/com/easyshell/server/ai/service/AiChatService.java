@@ -103,6 +103,10 @@ public class AiChatService {
     private ContinuationResumer continuationResumer;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SubagentTerminalNotificationService subagentNotifications;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChatApprovalOutcomeService approvalOutcomes;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChatTurnService chatTurns;
     private final com.easyshell.server.ai.context.AiMessageContextService messageContexts;
     private final com.easyshell.server.ai.context.SessionMutationLease sessionMutationLease;
     private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
@@ -140,12 +144,18 @@ public class AiChatService {
                                     sid, "assistant", segment.content(), null, null,
                                     segment.trustedResults(), processData);
                             String runId = recoveryRunIds.get(finalized);
-                            if (runId != null) chatRuns.bindAssistantMessage(runId, savedMessage.getId());
+                            if (runId != null) {
+                                chatRuns.bindAssistantMessage(runId, savedMessage.getId());
+                                if (chatTurns != null) chatTurns.bindAssistantMessage(runId, savedMessage.getId());
+                            }
                         }
                     } else if (run.lastPersistedAssistantMessageId() != null) {
                         synchronized (responseProjectionLock(sid)) {
                             String runId = recoveryRunIds.get(finalized);
-                            if (runId != null) chatRuns.bindAssistantMessage(runId, run.lastPersistedAssistantMessageId());
+                            if (runId != null) {
+                                chatRuns.bindAssistantMessage(runId, run.lastPersistedAssistantMessageId());
+                                if (chatTurns != null) chatTurns.bindAssistantMessage(runId, run.lastPersistedAssistantMessageId());
+                            }
                         }
                     }
                     if (request.getResume() != null && continuations != null && !run.isWaitingInput()) {
@@ -234,7 +244,8 @@ public class AiChatService {
         return admission;
     }
 
-    private record PreparedRun(String sessionId, Flux<AgentEvent> source, OrchestratorRequest lifetime,
+    private record PreparedRun(String sessionId, Long userId, Flux<AgentEvent> source,
+                               OrchestratorRequest lifetime,
                                java.util.concurrent.CompletableFuture<Void> finalized,
                                AiChatRuns.DeliverySettings deliverySettings) {}
 
@@ -254,8 +265,13 @@ public class AiChatService {
         });
         try {
             return chatRuns.start(prepared.sessionId(), source, prepared.finalized(),
-                    () -> prepared.lifetime().getRun(), runId -> recoveryRunIds.put(prepared.finalized(), runId),
-                    prepared.deliverySettings());
+                    () -> prepared.lifetime().getRun(), runId -> {
+                        recoveryRunIds.put(prepared.finalized(), runId);
+                        if (chatTurns != null) chatTurns.onRunStarted(prepared.sessionId(),
+                                prepared.userId(), runId,
+                                prepared.lifetime().getContinuationAuthorizationDigest(),
+                                prepared.lifetime().getContinuationRuntimeDigest(), true);
+                    }, prepared.deliverySettings());
         } catch (RuntimeException | Error failure) {
             if (prepared.lifetime().getRun() == null) prepared.finalized().completeExceptionally(failure);
             throw failure;
@@ -332,7 +348,7 @@ public class AiChatService {
             cancelWaitingForNewMessage(bound.session().getId());
             sessionMutationLease.reserveUntilFinalized(bound.session().getId(), finalized);
             String message = sensitiveDataFilter.filter(request.getMessage());
-            return new PreparedRun(bound.session().getId(),
+            return new PreparedRun(bound.session().getId(), userId,
                     boundChatFlux(request, bound, userId, sourceIp, message, lifetime, finalized),
                     lifetime, finalized, deliverySettings(request, bound.session()));
         }
@@ -418,7 +434,7 @@ public class AiChatService {
                 });
         }, finalized);
                 });
-        return new PreparedRun(sid, source, lifetime, finalized,
+        return new PreparedRun(sid, userId, source, lifetime, finalized,
                 deliverySettings(request, session));
     }
 
@@ -440,7 +456,10 @@ public class AiChatService {
     private void cancelWaitingForNewMessage(String sessionId) {
         if (continuations == null || sessionId == null) return;
         try {
-            continuations.cancelActiveBySession(sessionId);
+            var cancelled = continuations.cancelActiveBySession(sessionId);
+            if (!cancelled.isEmpty() && chatTurns != null) {
+                chatTurns.markWaitClosed(sessionId, "CANCELLED", "SUPERSEDED_BY_USER_MESSAGE");
+            }
         } catch (RuntimeException failure) {
             log.warn("CONTINUATION_CANCEL_FAILED session={} exception={}", sessionId,
                     failure.getClass().getSimpleName());
@@ -467,11 +486,27 @@ public class AiChatService {
                     : orchestratorEngine.subAgentToolNames(context, payload.subAgent().permissions());
             String agentHash = payload.subAgent() == null
                     ? orchestratorEngine.agentHash(payload.agentKey()) : payload.subAgent().hash();
-            String fingerprint = continuations.fingerprint(context, payload.agentKey(),
+            var fingerprint = continuations.fingerprintParts(context, payload.agentKey(),
                     agentHash, toolNames, payload.provider(), payload.model());
-            if (!fingerprint.equals(row.contextFingerprint())) {
-                stale(row, "执行环境已变化，本次等待中的回答无法继续。请重新发送消息。");
-                return null;
+            boolean authorizationMatches = row.authorizationDigest() != null
+                    ? fingerprint.authorizationDigest().equals(row.authorizationDigest())
+                    : fingerprint.combined().equals(row.contextFingerprint());
+            boolean runtimeDrift = row.runtimeDigest() != null
+                    && !fingerprint.runtimeDigest().equals(row.runtimeDigest());
+            if (!authorizationMatches) {
+                // Legacy rows have no split digest. A risk confirmation is already an approved
+                // platform action, so retain the old compatibility behavior for that one case.
+                if (row.authorizationDigest() == null && "RISK_CONFIRMATION".equals(row.waitKind())) {
+                    log.warn("CONTINUATION_LEGACY_FINGERPRINT_DRIFT_RESUME session={} continuation={}",
+                            row.sessionId(), row.id());
+                } else {
+                    stale(row, "执行环境已变化，本次等待中的回答无法继续。请重新发送消息。");
+                    return null;
+                }
+            } else if (runtimeDrift) {
+                // Tool catalog/agent/model drift is rebound; security scope already matched.
+                log.info("CONTINUATION_RUNTIME_DRIFT_REBOUND session={} continuation={}",
+                        row.sessionId(), row.id());
             }
             List<Message> messages = resumeMessages(payload, row);
             Map<String, String> completed = new LinkedHashMap<>();
@@ -497,7 +532,9 @@ public class AiChatService {
             request.setEnableTools(payload.enableTools());
             request.setSkipPlanning(true);
             request.setContinuationTaskType(taskType);
-            request.setContinuationFingerprint(fingerprint);
+            request.setContinuationFingerprint(fingerprint.combined());
+            request.setContinuationAuthorizationDigest(fingerprint.authorizationDigest());
+            request.setContinuationRuntimeDigest(fingerprint.runtimeDigest());
             request.setResume(resume);
         } catch (BusinessException rejected) {
             stale(row, "执行环境已变化，本次等待中的回答无法继续。请重新发送消息。");
@@ -516,8 +553,12 @@ public class AiChatService {
                 () -> orchestratorEngine.process(request, request.getRun()), finalized);
         try {
             return chatRuns.start(row.sessionId(), source, finalized,
-                    () -> request.getRun(), runId -> recoveryRunIds.put(finalized, runId),
-                    deliverySettingsForResume(request)).runId();
+                    () -> request.getRun(), runId -> {
+                        recoveryRunIds.put(finalized, runId);
+                        if (chatTurns != null) chatTurns.onRunStarted(row.sessionId(), row.userId(), runId,
+                                request.getContinuationAuthorizationDigest(),
+                                request.getContinuationRuntimeDigest(), false);
+                    }, deliverySettingsForResume(request)).runId();
         } catch (RuntimeException | Error failure) {
             if (request.getRun() == null) finalized.completeExceptionally(failure);
             throw failure;
@@ -556,6 +597,20 @@ public class AiChatService {
 
     private void stale(AiChatContinuationService.Row row, String notice) {
         continuations.markStale(row.id());
+        if (chatTurns != null) {
+            chatTurns.markRunFailed(row.sessionId(), row.suspendedRunId(), "STALE");
+        }
+        if (approvalOutcomes != null) {
+            approvalOutcomes.markSuspendedRunFailed(row.suspendedRunId());
+            try {
+                String answer = EVENT_JSON.writeValueAsString(java.util.Map.of(
+                        "status", "STALE", "confirmationTaskId", row.waitRef() == null ? "" : row.waitRef()));
+                approvalOutcomes.patchPendingToolResult(row.waitRef(), answer);
+            } catch (Exception failure) {
+                log.warn("CONTINUATION_STALE_PATCH_FAILED session={} exception={}", row.sessionId(),
+                        failure.getClass().getSimpleName());
+            }
+        }
         try {
             String parentContId = continuations.childFinished(row.id(), "FAILED", notice);
             if (parentContId != null && continuationResumer != null) {

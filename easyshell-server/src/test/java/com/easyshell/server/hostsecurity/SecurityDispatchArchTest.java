@@ -44,6 +44,8 @@ class SecurityDispatchArchTest {
         assertThat(controller).contains("@postmapping(\"/scans\")")
                 .contains("@getmapping(\"/scans\")")
                 .contains("@getmapping(\"/scans/{id}\")")
+                .contains("@postmapping(\"/scans/{id}/start\")")
+                .contains("@postmapping(\"/scans/{id}/stop\")")
                 .contains("@postmapping(\"/scans/{id}/finish\")")
                 .contains("@getmapping(\"/findings\")")
                 .contains("@getmapping(\"/findings/{id}\")")

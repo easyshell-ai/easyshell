@@ -28,7 +28,7 @@ class AiChatSnapshotControllerTest {
     @Test
     void aggregatesOnlyAfterSessionReadAccess() {
         var auth = new UsernamePasswordAuthenticationToken(7L, null, List.of());
-        var expected = new AiChatSnapshotService.Snapshot(List.of(), List.of(), List.of(), List.of());
+        var expected = new AiChatSnapshotService.Snapshot(List.of(), List.of(), List.of(), List.of(), true);
         when(snapshots.snapshot("chat_1", 7L)).thenReturn(expected);
 
         var response = controller.getSessionSnapshot("chat_1", auth);

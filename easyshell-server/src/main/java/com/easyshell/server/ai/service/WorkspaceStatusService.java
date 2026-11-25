@@ -10,8 +10,11 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.util.*;
 
-/** Read-only projection of the facts persisted by AiChatRuns; never reconstructs execution.
- * User work lifecycle is deliberately absent: a completed turn does not close user work.
+/**
+ * Read-only projection of chat lifecycle facts. A new turn is authoritative for user-visible
+ * running/waiting/finished state; sessions created before the turn table fall back to the
+ * persisted run snapshot. User work lifecycle is still separate: a completed turn does not
+ * close user work.
  */
 @Service
 @RequiredArgsConstructor
@@ -19,6 +22,7 @@ public class WorkspaceStatusService {
     private final LiteUserAccess users;
     private final AiChatSessionRepository sessions;
     private final JdbcTemplate jdbc;
+    private final ChatTurnService turns;
 
     // Same active-before-latest policy as AiChatRuns.latest, without content/events decoding or N+1.
     static final String RUN_FACTS = """
@@ -37,7 +41,7 @@ public class WorkspaceStatusService {
     public record SessionStatus(String sessionId, String parentSessionId, Long workspaceClusterId,
                                 String runId, String runStatus, boolean finalized, long statusVersion,
                                 boolean active, int activeDescendantCount, String aggregateRunStatus,
-                                Long startedAtEpochMs) {}
+                                Long startedAtEpochMs, String turnId, String turnStatus) {}
     public record Snapshot(String serverTime, List<SessionStatus> sessions) {}
 
     public Snapshot snapshot(Authentication authentication) {
@@ -46,33 +50,59 @@ public class WorkspaceStatusService {
         var facts = jdbc.query(RUN_FACTS, RUN_MAPPER);
         Map<String, RunFact> bySession = new HashMap<>();
         facts.forEach(fact -> bySession.put(fact.sessionId(), fact));
+        Map<String, ChatTurnService.Turn> turnBySession = turns.latestBySession();
+        Map<String, Projection> projections = new HashMap<>();
+        catalog.forEach(session -> projections.put(session.getId(),
+                project(bySession.get(session.getId()), turnBySession.get(session.getId()))));
         Map<String, List<String>> children = new HashMap<>();
         catalog.forEach(session -> {
             if (session.getParentSessionId() != null)
                 children.computeIfAbsent(session.getParentSessionId(), ignored -> new ArrayList<>()).add(session.getId());
         });
         var result = catalog.stream().map(session -> {
-            RunFact own = bySession.get(session.getId());
+            Projection own = projections.get(session.getId());
             Set<String> descendants = new HashSet<>();
             collect(session.getId(), children, descendants);
             descendants.remove(session.getId());
-            int activeDescendants = (int) descendants.stream().map(bySession::get).filter(Objects::nonNull)
-                    .filter(fact -> !fact.finalized()).count();
-            String aggregate = own != null && !own.finalized() ? own.status() : null;
+            int activeDescendants = (int) descendants.stream().map(projections::get).filter(Objects::nonNull)
+                    .filter(Projection::active).count();
+            String aggregate = own.active() ? own.runStatus() : null;
             for (String id : descendants) {
-                RunFact child = bySession.get(id);
-                if (child != null && !child.finalized() && (aggregate == null || priority(child.status()) > priority(aggregate)))
-                    aggregate = child.status();
+                Projection child = projections.get(id);
+                if (child != null && child.active() && (aggregate == null || priority(child.runStatus()) > priority(aggregate)))
+                    aggregate = child.runStatus();
             }
-            if (aggregate == null) aggregate = own == null ? "IDLE" : own.status();
+            if (aggregate == null) aggregate = own.runStatus();
             return new SessionStatus(session.getId(), session.getParentSessionId(), session.getWorkspaceClusterId(),
-                    own == null ? null : own.runId(), own == null ? "IDLE" : own.status(),
-                    own == null || own.finalized(), own == null ? 0 : own.statusVersion(),
-                    own != null && !own.finalized() || activeDescendants > 0, activeDescendants, aggregate,
-                    own == null || own.startedAt() == null ? null
-                            : own.startedAt().toInstant(java.time.ZoneOffset.UTC).toEpochMilli());
+                    own.runId(), own.runStatus(), own.finalized(), own.statusVersion(),
+                    own.active() || activeDescendants > 0,
+                    activeDescendants, aggregate, own.startedAtEpochMs(), own.turnId(), own.turnStatus());
         }).toList();
         return new Snapshot(Instant.now().toString(), result);
+    }
+
+    private static Projection project(RunFact fact, ChatTurnService.Turn turn) {
+        if (turn != null) {
+            String status = switch (turn.status()) {
+                case "WAITING_APPROVAL", "WAITING_QUESTION" -> "WAITING_INPUT";
+                case "RESUMING" -> "RUNNING";
+                default -> turn.status();
+            };
+            boolean finalized = turn.terminal();
+            String runId = turn.activeRunId() != null ? turn.activeRunId()
+                    : fact == null ? null : fact.runId();
+            long version = fact == null ? 0 : fact.statusVersion();
+            Long started = fact != null && fact.startedAt() != null
+                    ? fact.startedAt().toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+                    : turn.createdAt() == null ? null
+                    : turn.createdAt().toInstant(java.time.ZoneOffset.UTC).toEpochMilli();
+            return new Projection(runId, status, finalized, version, !finalized, started,
+                    turn.id(), turn.status());
+        }
+        if (fact == null) return new Projection(null, "IDLE", true, 0, false, null, null, null);
+        return new Projection(fact.runId(), fact.status(), fact.finalized(), fact.statusVersion(),
+                !fact.finalized(), fact.startedAt() == null ? null
+                : fact.startedAt().toInstant(java.time.ZoneOffset.UTC).toEpochMilli(), null, null);
     }
 
     static final org.springframework.jdbc.core.RowMapper<RunFact> RUN_MAPPER = (row, index) ->
@@ -99,4 +129,8 @@ public class WorkspaceStatusService {
             default -> 1;
         };
     }
+
+    private record Projection(String runId, String runStatus, boolean finalized,
+                              long statusVersion, boolean active, Long startedAtEpochMs,
+                              String turnId, String turnStatus) { }
 }

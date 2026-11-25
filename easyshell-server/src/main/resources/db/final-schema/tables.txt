@@ -85,3 +85,5 @@ workflow_run
 workflow_run_provenance
 workflow_run_provenance_task
 workflow_version
+ai_chat_turn
+ai_chat_run_attempt

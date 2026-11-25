@@ -379,6 +379,72 @@ class HostSecurityControllerTest {
                 .andExpect(jsonPath("$.data.bySeverity.LOW").value(1));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"/api/v1/security/scans/11/start", "/api/v1/security/scans/11/stop"})
+    @DisplayName("start/stop path endpoints enforce 401 unauthenticated, 403 disabled account, and 404 missing scan")
+    void startAndStopEnforceAuthActiveUserAnd404(String path) throws Exception {
+        // 1) Controller layer without ActiveUser -> 401
+        SecurityContextHolder.clearContext();
+        mvc.perform(post(path))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
+
+        // 2) Disabled account -> 403 from CurrentUserArgumentResolver
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(999L, null,
+                        List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER"))));
+        when(users.requireActive(999L)).thenThrow(new BusinessException(403, "Account disabled"));
+        mvc.perform(post(path))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
+
+        // 3) Missing scan -> 404 from centralized HostSecurityAccess
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(7L, null,
+                        List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER"))));
+        when(access.requireScan(eq(11L), any(ActiveUser.class)))
+                .thenThrow(new BusinessException(404, "SCAN_NOT_FOUND"));
+        mvc.perform(post(path))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
+    }
+
+    @Test
+    @DisplayName("start requires scan actor and fail-closes on target generation mismatch; stop allows any active account")
+    void startActorAndGenerationRulesVsSharedStop() throws Exception {
+        HostSecurityScan scan = scan(11L);
+        when(access.requireScan(eq(11L), any(ActiveUser.class))).thenReturn(scan);
+
+        // Another valid account (bob=8L): rejected on start (403), allowed on stop (200)
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(8L, null,
+                        List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER"))));
+        when(scanService.start(eq(11L), argThat(u -> u != null && u.id().equals(8L)), anyString()))
+                .thenThrow(new BusinessException(403, "SCAN_ACTOR_MISMATCH"));
+        mvc.perform(post("/api/v1/security/scans/11/start"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
+
+        HostSecurityScan cancelled = scan(11L);
+        cancelled.setStatus(HostSecurityScanStatus.CANCELLED);
+        when(scanService.stop(eq(11L), argThat(u -> u != null && u.id().equals(8L)), anyString()))
+                .thenReturn(cancelled);
+        when(queryService.scanDetail(cancelled)).thenReturn(scanVO(cancelled));
+        mvc.perform(post("/api/v1/security/scans/11/stop"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CANCELLED"));
+
+        // Scan actor (alice=7L) with target generation mismatch on start -> 409 fail-closed
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(7L, null,
+                        List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER"))));
+        when(scanService.start(eq(11L), argThat(u -> u != null && u.id().equals(7L)), anyString()))
+                .thenThrow(new BusinessException(409, "TARGET_GENERATION_CHANGED: host-1"));
+        mvc.perform(post("/api/v1/security/scans/11/start"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+    }
+
     private static HostSecurityScanSummaryVO scanSummary() {
         return new HostSecurityScanSummaryVO(11L, HostSecurityScanType.MANUAL, 7L,
                 HostSecurityScanStatus.COMPLETED, "NOT_STARTED",

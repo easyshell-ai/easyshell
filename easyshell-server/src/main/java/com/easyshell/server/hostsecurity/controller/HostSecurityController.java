@@ -7,8 +7,8 @@ import com.easyshell.server.hostsecurity.entity.HostSecurityReport;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingDispositionRequest;
-import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityReportCreateRequest;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanFinishRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptExecuteRequest;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptFetchRequest;
@@ -90,16 +90,40 @@ public class HostSecurityController {
 
     @GetMapping("/scans")
     public R<HostSecurityScanPageVO> scans(@RequestParam(required = false) String status,
+                                           @RequestParam(required = false) Boolean active,
                                            @RequestParam(defaultValue = "0") int page,
                                            @RequestParam(defaultValue = "20") int size,
                                            @CurrentUser ActiveUser actor) {
         access.requireUser(actor);
-        return R.ok(queryService.scans(status, page, size));
+        if (active == null) {
+            return R.ok(queryService.scans(status, page, size));
+        }
+        return R.ok(queryService.scans(status, active, page, size));
     }
 
     @GetMapping("/scans/{id}")
     public R<HostSecurityScanVO> scan(@PathVariable Long id, @CurrentUser ActiveUser actor) {
         HostSecurityScan scan = access.requireScan(id, actor);
+        return R.ok(queryService.scanDetail(scan));
+    }
+
+    @PostMapping("/scans/{id}/start")
+    public R<HostSecurityScanVO> startScan(@PathVariable Long id,
+                                           @CurrentUser ActiveUser actor,
+                                           HttpServletRequest httpRequest) {
+        access.requireScan(id, actor);
+        HostSecurityScan scan = scanService.start(id, actor,
+                httpRequest == null ? null : httpRequest.getRemoteAddr());
+        return R.ok(queryService.scanDetail(scan));
+    }
+
+    @PostMapping("/scans/{id}/stop")
+    public R<HostSecurityScanVO> stopScan(@PathVariable Long id,
+                                          @CurrentUser ActiveUser actor,
+                                          HttpServletRequest httpRequest) {
+        access.requireScan(id, actor);
+        HostSecurityScan scan = scanService.stop(id, actor,
+                httpRequest == null ? null : httpRequest.getRemoteAddr());
         return R.ok(queryService.scanDetail(scan));
     }
 

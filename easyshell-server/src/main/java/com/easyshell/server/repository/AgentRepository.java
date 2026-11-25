@@ -37,4 +37,9 @@ public interface AgentRepository extends JpaRepository<Agent, String> {
     long countByStatus(Integer status);
 
     List<Agent> findByStatusOrderByLastHeartbeatDesc(Integer status);
+
+    @Query("select a.id from Agent a where lower(a.id) like :q "
+            + "or lower(a.hostname) like :q or lower(a.ip) like :q "
+            + "or lower(a.reportedIp) like :q or lower(a.connectionIp) like :q")
+    List<String> findIdsMatching(@Param("q") String query);
 }

@@ -24,6 +24,8 @@ public final class ChatContinuationSchema {
                     + "payload_version INT NOT NULL DEFAULT 1,"
                     + "payload_json LONGTEXT NULL,"
                     + "context_fingerprint VARCHAR(64) NOT NULL,"
+                    + "authorization_digest CHAR(64) NULL,"
+                    + "runtime_digest CHAR(64) NULL,"
                     + "answer_json LONGTEXT NULL,"
                     + "parent_continuation_id VARCHAR(64) NULL,"
                     + "created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),"

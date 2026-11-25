@@ -75,6 +75,12 @@ public class HostSecurityReportTransactionService {
 
         var targetList = targets.findByScanId(scanId);
         List<Long> findingIds = observations.findFindingIdsByScanId(scanId);
+        if (scan.getStatus() == com.easyshell.server.hostsecurity.model.HostSecurityScanStatus.PENDING
+                && scan.getStartedAt() == null
+                && (scan.getAiRunId() == null || scan.getAiRunId().isBlank())
+                && findingIds.isEmpty()) {
+            throw new BusinessException(409, "SCAN_NOT_STARTED: 调查尚未启动，暂无可生成结论报告的调查材料");
+        }
         List<HostSecurityFinding> findingList = findingIds.isEmpty()
                 ? List.of() : findings.findAllById(findingIds);
         Map<Long, List<HostSecurityObservation>> observationMap = new LinkedHashMap<>();

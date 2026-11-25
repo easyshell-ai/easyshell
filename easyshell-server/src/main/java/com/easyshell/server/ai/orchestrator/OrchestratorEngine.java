@@ -437,9 +437,14 @@ public class OrchestratorEngine {
             Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
             request.setContinuationTaskType(taskType);
             if (continuations != null) {
-                request.setContinuationFingerprint(continuations.fingerprint(request.getToolContext(),
+                var continuationFp = continuations.fingerprintParts(request.getToolContext(),
                         request.getAgentKey(), agentHash(slot), names(filteredCallbacks),
-                        request.getProvider(), request.getModel()));
+                        request.getProvider(), request.getModel());
+                if (continuationFp == null) continuationFp = new com.easyshell.server.ai.service.AiChatContinuationService.Fingerprint(
+                        null, null, request.getContinuationFingerprint());
+                request.setContinuationFingerprint(continuationFp.combined());
+                request.setContinuationAuthorizationDigest(continuationFp.authorizationDigest());
+                request.setContinuationRuntimeDigest(continuationFp.runtimeDigest());
             }
 
             heartbeat = HEARTBEAT_EXECUTOR.scheduleAtFixedRate(() -> {
@@ -509,12 +514,12 @@ public class OrchestratorEngine {
                                 List.of(),
                                 new ContinuationPayload.LoopPayload(0, 0, 0, ""),
                                 new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan, null, -1);
-                        continuations.createWaiting(request.getSessionId(), request.getUserId(),
+                        continuations.createWaitingWithFingerprint(request.getSessionId(), request.getUserId(),
                                 continuations.activeRunId(request.getSessionId()), "PLAN_CONFIRM",
                                 "PLAN_CONFIRMATION", planId, "", "plan", payload,
-                                request.getContinuationFingerprint(),
+                                request.continuationFingerprintParts(),
                                 java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)
-                                        .plusSeconds(Math.max(60, timeout)));
+                                        .plusSeconds(Math.max(60, timeout)), null);
                         run.markWaitingInput();
                         sink.next(AgentEvent.plan(plan));
                         sink.next(AgentEvent.planAwaitConfirmation(plan, planId));
@@ -668,9 +673,14 @@ public class OrchestratorEngine {
         request.setContinuationTaskType(resume.taskType());
         if (continuations != null) {
             String resumeAgentHash = resume.subAgent() == null ? agentHash(slot) : resume.subAgent().hash();
-            request.setContinuationFingerprint(continuations.fingerprint(request.getToolContext(),
+            var continuationFp = continuations.fingerprintParts(request.getToolContext(),
                     request.getAgentKey(), resumeAgentHash, names(filteredCallbacks),
-                    request.getProvider(), request.getModel()));
+                    request.getProvider(), request.getModel());
+            if (continuationFp == null) continuationFp = new com.easyshell.server.ai.service.AiChatContinuationService.Fingerprint(
+                    null, null, request.getContinuationFingerprint());
+            request.setContinuationFingerprint(continuationFp.combined());
+            request.setContinuationAuthorizationDigest(continuationFp.authorizationDigest());
+            request.setContinuationRuntimeDigest(continuationFp.runtimeDigest());
         }
         if (resume.plan() != null && resume.delegationStep() >= 0) {
             planExecutor.executePlanFromStep(resume.plan(), request, sink, cancelled,
@@ -1117,10 +1127,10 @@ public class OrchestratorEngine {
                     new ContinuationPayload.LoopPayload(0, 0, 0, ""),
                     new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan, null,
                     wait.stepIndex());
-            String parentId = continuations.createWaiting(request.getSessionId(), request.getUserId(),
+            String parentId = continuations.createWaitingWithFingerprint(request.getSessionId(), request.getUserId(),
                     continuations.activeRunId(request.getSessionId()), "MAIN", "QUESTION", waitRef,
                     "plan-step-" + wait.stepIndex(), "delegateTask", payload,
-                    request.getContinuationFingerprint(), child.expiresAt(), null);
+                    request.continuationFingerprintParts(), child.expiresAt(), null);
             continuations.linkParent(wait.childContinuationId(), parentId);
             request.getRun().markWaitingInput();
             sink.next(AgentEvent.awaitingInput("QUESTION", waitRef, "plan-step-" + wait.stepIndex()));
@@ -1197,14 +1207,14 @@ public class OrchestratorEngine {
                     suspension.remainingCalls().stream().map(ContinuationPayload::call).toList(),
                     loop, guardState, null, resumedSubAgent, -1);
             String createdId = parentContId != null
-                    ? continuations.createWaiting(request.getSessionId(), request.getUserId(),
+                    ? continuations.createWaitingWithFingerprint(request.getSessionId(), request.getUserId(),
                             suspendedRunId == null ? "" : suspendedRunId, loopKind, suspension.waitKind(),
                             suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
-                            payload, request.getContinuationFingerprint(), expiresAt, parentContId)
-                    : continuations.createWaiting(request.getSessionId(), request.getUserId(),
+                            payload, request.continuationFingerprintParts(), expiresAt, parentContId)
+                    : continuations.createWaitingWithFingerprint(request.getSessionId(), request.getUserId(),
                             suspendedRunId == null ? "" : suspendedRunId, loopKind, suspension.waitKind(),
                             suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
-                            payload, request.getContinuationFingerprint(), expiresAt);
+                            payload, request.continuationFingerprintParts(), expiresAt);
             if (childContId != null && createdId != null) {
                 continuations.linkParent(childContId, createdId);
             }
@@ -1265,9 +1275,11 @@ public class OrchestratorEngine {
                 new ContinuationPayload.LoopPayload(iteration, consecutiveErrors, totalToolCalls,
                         fullResponseText.toString()),
                 new ContinuationPayload.GuardPayload(guard.counts(), guard.prompted()), null, spec, -1);
-        String fingerprint = continuations.fingerprint(context, agent.getName(), spec.hash(),
+        var fingerprint = continuations.fingerprintParts(context, agent.getName(), spec.hash(),
                 names(filteredCallbacks), resolved.provider(), resolved.model());
-        String createdId = continuations.createWaiting(context.sessionId(), context.userId(),
+        if (fingerprint == null) fingerprint = new com.easyshell.server.ai.service.AiChatContinuationService.Fingerprint(
+                null, null, null);
+        String createdId = continuations.createWaitingWithFingerprint(context.sessionId(), context.userId(),
                 suspendedRunId == null ? "" : suspendedRunId, "SUBAGENT", suspension.waitKind(),
                 suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
                 payload, fingerprint, expiresAt,
@@ -1344,7 +1356,9 @@ public class OrchestratorEngine {
             if (scopedReadTools == null) throw new IllegalStateException("Scoped tools unavailable");
             List<ToolCallback> callbacks = new ArrayList<>();
             register(callbacks, context, Origin.SCOPED_READ, scopedReadTools.createBound(context));
-            register(callbacks, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
+            if (!isSecurityScanSession(context)) {
+                register(callbacks, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
+            }
             var scopedAskUser = askUserTool == null ? null : askUserTool.forContext(context);
             if (scopedAskUser != null) {
                 register(callbacks, context, Origin.USER_QUESTION, ToolCallbacks.from(scopedAskUser));
@@ -1352,6 +1366,7 @@ public class OrchestratorEngine {
             if (workspaceOperations != null) register(callbacks, context, Origin.SCOPED_OPERATIONS, workspaceOperations.callbacks(context));
             register(callbacks, context, Origin.SECURITY_READ, securityReadCallbacks(context));
             register(callbacks, context, Origin.SECURITY_WRITE, securityWriteCallbacks(context));
+            register(callbacks, context, Origin.SECURITY_WRITE, securityScriptCallbacks(context));
             var scopedKnowledge = projectKnowledgeTool == null ? null : projectKnowledgeTool.forContext(context);
             if (scopedKnowledge != null) {
                 register(callbacks, context, Origin.PROJECT_KNOWLEDGE, ToolCallbacks.from(scopedKnowledge));
@@ -1367,6 +1382,7 @@ public class OrchestratorEngine {
                 ToolCallbacks.from(getAllTools(context.userId(), context.sourceIp(), context))));
         register(callbacks, context, Origin.SECURITY_READ, securityReadCallbacks(context));
         register(callbacks, context, Origin.SECURITY_WRITE, securityWriteCallbacks(context));
+        register(callbacks, context, Origin.SECURITY_WRITE, securityScriptCallbacks(context));
         if (workflow) {
             callbacks.addAll(Arrays.asList(getWorkflowDraftCallbacks(
                     context.userId(), context.sourceIp(), context.sessionId())));
@@ -1382,6 +1398,21 @@ public class OrchestratorEngine {
     private ToolCallback[] securityWriteCallbacks(AiToolContext context) {
         return hostSecurityFindingTool == null
                 ? new ToolCallback[0] : hostSecurityFindingTool.writeCallbacks(context);
+    }
+
+    private ToolCallback[] securityScriptCallbacks(AiToolContext context) {
+        return hostSecurityFindingTool == null
+                ? new ToolCallback[0] : hostSecurityFindingTool.scriptCallbacks(context);
+    }
+
+    private boolean isSecurityScanSession(AiToolContext context) {
+        if (context == null || context.sessionId() == null || context.sessionId().isBlank()) {
+            return false;
+        }
+        if (context.sessionId().startsWith("scan_")) {
+            return true;
+        }
+        return hostSecurityFindingTool != null && hostSecurityFindingTool.hasActiveScan(context);
     }
 
     private void register(List<ToolCallback> target, AiToolContext context, Origin origin, ToolCallback[] callbacks) {
@@ -1401,7 +1432,9 @@ public class OrchestratorEngine {
         register(result, context, Origin.CLUSTERS, ToolCallbacks.from(clusterManageTool.forUser(user, ip)));
         register(result, context, Origin.SCHEDULES, ToolCallbacks.from(scheduledTaskTool.forUser(user, ip)));
         register(result, context, Origin.SECURITY_READ, securityReadCallbacks(context));
-        register(result, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
+        if (!isSecurityScanSession(context)) {
+            register(result, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
+        }
         register(result, context, Origin.USER_QUESTION, ToolCallbacks.from(askUserTool.forContext(context)));
         register(result, context, Origin.TIME, ToolCallbacks.from(dateTimeTool));
         register(result, context, Origin.CALCULATOR, ToolCallbacks.from(calculatorTool));
@@ -1451,11 +1484,13 @@ public class OrchestratorEngine {
                 context == null ? taskManageTool.forUser(userId, sourceIp) : taskManageTool.forContext(context),
                 scriptManageTool.forUser(userId, sourceIp), clusterManageTool.forUser(userId, sourceIp),
                 monitoringTool.forUser(userId, sourceIp), auditQueryTool.forUser(userId, sourceIp), scheduledTaskTool.forUser(userId, sourceIp),
-                context == null ? delegateTaskTool.forUser(userId, sourceIp) : delegateTaskTool.forContext(context),
                 dateTimeTool, webFetchTool, webSearchTool,
                 calculatorTool, textProcessTool, notificationTool.forUser(userId,sourceIp),
                 dataFormatTool, encodingTool
         ));
+        if (!isSecurityScanSession(context)) {
+            tools.add(context == null ? delegateTaskTool.forUser(userId, sourceIp) : delegateTaskTool.forContext(context));
+        }
         tools.add(knowledgeBaseTool);
         if (context != null) {
             var scopedAsk = askUserTool == null ? null : askUserTool.forContext(context);

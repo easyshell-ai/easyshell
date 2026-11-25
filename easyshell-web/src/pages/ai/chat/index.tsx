@@ -38,6 +38,7 @@ import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatConte
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
 import type { ApprovalRequest, ProcessData } from './types';
 import { getWorkspaceStatus } from '../../../api/workspaceStatus';
+import { getAutoApprovePolicy, saveAutoApprovePolicy } from '../../../api/autoApprove';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 
 type ContextAction = { sessionId: string; epoch: number; chatView: number; revision: number; kind: 'revert' | 'restore' | 'commit' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
@@ -54,21 +55,21 @@ const VALID_AUTO_APPROVE_LEVELS = new Set<AutoApproveRiskLevel>(['LOW', 'MEDIUM'
 function readAutoApprovePolicy(): AutoApprovePolicy {
   try {
     const raw = window.localStorage.getItem(AUTO_APPROVE_STORAGE_KEY);
-    if (!raw) return { enabled: false, levels: ['LOW', 'MEDIUM'] };
-    const parsed = JSON.parse(raw) as { enabled?: unknown; levels?: unknown };
+    if (!raw) return { enabled: false, levels: ['LOW', 'MEDIUM'], mode: 'frontend' };
+    const parsed = JSON.parse(raw) as { enabled?: unknown; levels?: unknown; mode?: unknown };
     const levels: AutoApproveRiskLevel[] = Array.isArray(parsed?.levels)
       ? parsed.levels.filter((item): item is AutoApproveRiskLevel => typeof item === 'string' && VALID_AUTO_APPROVE_LEVELS.has(item as AutoApproveRiskLevel))
       : ['LOW', 'MEDIUM'];
-    return { enabled: parsed?.enabled === true, levels };
+    return { enabled: parsed?.enabled === true, levels, mode: parsed?.mode === 'backend' ? 'backend' : 'frontend' };
   } catch {
-    return { enabled: false, levels: ['LOW', 'MEDIUM'] };
+    return { enabled: false, levels: ['LOW', 'MEDIUM'], mode: 'frontend' };
   }
 }
 
 function writeAutoApprovePolicy(policy: AutoApprovePolicy): void {
   try {
     const levels = policy.levels.filter(level => VALID_AUTO_APPROVE_LEVELS.has(level));
-    window.localStorage.setItem(AUTO_APPROVE_STORAGE_KEY, JSON.stringify({ enabled: policy.enabled, levels }));
+    window.localStorage.setItem(AUTO_APPROVE_STORAGE_KEY, JSON.stringify({ enabled: policy.enabled, levels, mode: policy.mode }));
   } catch {
     // Ignore storage unavailability.
   }
@@ -685,21 +686,67 @@ const AiChat: React.FC = () => {
   }, [liveDecidingTasks, snapshotDecidingTasks]);
 
   const [autoApprove, setAutoApproveState] = useState<AutoApprovePolicy>(readAutoApprovePolicy);
+  const autoApproveRef = useRef(autoApprove);
+  useEffect(() => { autoApproveRef.current = autoApprove; }, [autoApprove]);
+  useEffect(() => {
+    let cancelled = false;
+    getAutoApprovePolicy().then(response => {
+      if (cancelled || response.code !== 200) return;
+      if (response.data?.mode === 'BACKEND') {
+        const levels = (response.data.levels || []).filter(
+          (level): level is AutoApproveRiskLevel => VALID_AUTO_APPROVE_LEVELS.has(level as AutoApproveRiskLevel));
+        if (levels.length === 0) return;
+        const next: AutoApprovePolicy = { enabled: true, levels, mode: 'backend' };
+        setAutoApproveState(next);
+        autoApproveRef.current = next;
+        writeAutoApprovePolicy(next);
+        return;
+      }
+      if (autoApproveRef.current.mode === 'backend') {
+        // The server no longer has a backend policy; never keep showing a page-only
+        // "server" mode in this browser.
+        const next: AutoApprovePolicy = { ...autoApproveRef.current, enabled: false, mode: 'frontend' };
+        setAutoApproveState(next);
+        autoApproveRef.current = next;
+        writeAutoApprovePolicy(next);
+      }
+    }).catch(() => { /* Local page-only policy remains available. */ });
+    return () => { cancelled = true; };
+  }, []);
   const setAutoApprove = useCallback((next: AutoApprovePolicy) => {
     const sanitized: AutoApprovePolicy = {
       enabled: next.enabled,
       levels: next.levels.filter(level => VALID_AUTO_APPROVE_LEVELS.has(level)),
+      mode: next.enabled && next.mode === 'backend' ? 'backend' : 'frontend',
     };
+    const previous = autoApproveRef.current;
+    autoApproveRef.current = sanitized;
     setAutoApproveState(sanitized);
     writeAutoApprovePolicy(sanitized);
-  }, []);
+    const serverMode = sanitized.enabled && sanitized.mode === 'backend' ? 'BACKEND' : 'OFF';
+    const serverLevels = sanitized.enabled && sanitized.mode === 'backend' ? sanitized.levels : [];
+    void saveAutoApprovePolicy(serverMode, serverLevels).catch(() => {
+      autoApproveRef.current = previous;
+      setAutoApproveState(previous);
+      writeAutoApprovePolicy(previous);
+      message.error(t('workspace.autoApprove.saveFailed'));
+    });
+  }, [t]);
   const autoApprovedTaskIdsRef = useRef<Set<string>>(new Set());
   const [autoApproveInFlightIds, setAutoApproveInFlightIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
   const [autoApproveFailedIds, setAutoApproveFailedIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
   const [hydrationExpiredIds, setHydrationExpiredIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
 
+  const autoApproveLevels = useMemo(() => {
+    // Backend mode is executed by the server; the page must never duplicate approvals.
+    const levels = new Set<string>(autoApprove.enabled && autoApprove.mode === 'frontend'
+      ? autoApprove.levels : []);
+    if (autoApprove.mode === 'frontend' && chatSnapshot.securityInvestigation !== false) levels.delete('HIGH');
+    return levels;
+  }, [autoApprove, chatSnapshot.securityInvestigation]);
+
   useEffect(() => {
-    if (!autoApprove.enabled || autoApprove.levels.length === 0) return;
+    if (autoApproveLevels.size === 0) return;
     const unhydrated = mergedApprovals
       .filter(a => a.status === 'pending' && !a.riskLevel && (a.awaitingDetails || a.canConfirm === false) && !hydrationExpiredIds.has(a.taskId))
       .map(a => a.taskId);
@@ -712,17 +759,16 @@ const AiChat: React.FC = () => {
       });
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [autoApprove.enabled, autoApprove.levels.length, mergedApprovals, hydrationExpiredIds]);
+  }, [autoApproveLevels, mergedApprovals, hydrationExpiredIds]);
 
   useEffect(() => {
-    if (!autoApprove.enabled || autoApprove.levels.length === 0 || !chat.currentSessionId) return;
+    if (autoApproveLevels.size === 0 || !chat.currentSessionId) return;
     if (!approvalActionRef.current?.canUseLegacyActions()) return;
-    const allowed = new Set<string>(autoApprove.levels);
     const toStart: string[] = [];
     for (const approval of mergedApprovals) {
       if (approval.status !== 'pending' || approval.canConfirm !== true) continue;
       const risk = (approval.riskLevel || '').toUpperCase();
-      if (!VALID_AUTO_APPROVE_LEVELS.has(risk as AutoApproveRiskLevel) || !allowed.has(risk)) continue;
+      if (!VALID_AUTO_APPROVE_LEVELS.has(risk as AutoApproveRiskLevel) || !autoApproveLevels.has(risk)) continue;
       if (decidingApprovalTaskIds.has(approval.taskId) || autoApprovedTaskIdsRef.current.has(approval.taskId)) continue;
       autoApprovedTaskIdsRef.current.add(approval.taskId);
       toStart.push(approval.taskId);
@@ -752,25 +798,25 @@ const AiChat: React.FC = () => {
         });
       }
     });
-  }, [autoApprove, mergedApprovals, decidingApprovalTaskIds, chat.currentSessionId, handleApproveTask]);
+  }, [autoApproveLevels, mergedApprovals, decidingApprovalTaskIds, chat.currentSessionId, handleApproveTask]);
 
   const visibleApprovals = useMemo(() => {
-    if (!autoApprove.enabled || autoApprove.levels.length === 0 || resourceScopeLocked) return mergedApprovals;
-    const allowed = new Set<string>(autoApprove.levels);
+    if (autoApproveLevels.size === 0 || resourceScopeLocked) return mergedApprovals;
     const filtered = mergedApprovals.filter(approval => {
       if (approval.status !== 'pending' || autoApproveFailedIds.has(approval.taskId)) return true;
       if (autoApproveInFlightIds.has(approval.taskId)) return false;
-      if (!approval.riskLevel && (approval.awaitingDetails || approval.canConfirm === false) && !hydrationExpiredIds.has(approval.taskId)) {
+      if (!approval.riskLevel
+        && (approval.awaitingDetails || approval.canConfirm === false) && !hydrationExpiredIds.has(approval.taskId)) {
         return false;
       }
       const risk = (approval.riskLevel || '').toUpperCase();
-      if (approval.canConfirm === true && VALID_AUTO_APPROVE_LEVELS.has(risk as AutoApproveRiskLevel) && allowed.has(risk)) {
+      if (approval.canConfirm === true && VALID_AUTO_APPROVE_LEVELS.has(risk as AutoApproveRiskLevel) && autoApproveLevels.has(risk)) {
         return false;
       }
       return true;
     });
     return filtered.length ? filtered : EMPTY_APPROVALS;
-  }, [autoApprove, mergedApprovals, resourceScopeLocked, autoApproveFailedIds, autoApproveInFlightIds, hydrationExpiredIds]);
+  }, [autoApproveLevels, chatSnapshot.securityInvestigation, mergedApprovals, resourceScopeLocked, autoApproveFailedIds, autoApproveInFlightIds, hydrationExpiredIds]);
   const handleSelectCluster = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
     const search = new URLSearchParams(location.search);

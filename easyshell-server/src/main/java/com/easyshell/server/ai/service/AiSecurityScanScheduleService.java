@@ -13,17 +13,21 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
+import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,6 +59,12 @@ public class AiSecurityScanScheduleService {
     private final AuditLogService audit;
     private final SensitiveDataFilter sensitiveDataFilter;
     private final ObjectMapper json;
+    private AgentRepository agents;
+
+    @Autowired(required = false)
+    public void setAgents(AgentRepository agents) {
+        this.agents = agents;
+    }
 
     public AiSecurityScanScheduleService(AiScheduledTaskRepository scheduledTasks,
                                          AiScheduleOccurrenceService occurrences,
@@ -90,8 +100,10 @@ public class AiSecurityScanScheduleService {
         String occurrenceKey = SecurityScanPlanKey.key(task, planTime, version, manualRun, triggerActor);
         AiSecurityScanPolicy policy = parsePolicy(task);
         TargetResolution resolution = resolveTargets(task);
-        String definitionJson = definitionSnapshot(task, policy, planTime, occurrenceKey, version, manualRun);
-        String targetJson = targetSnapshot(task, resolution);
+        List<Map<String, Object>> targetSnapshots = buildTargetSnapshots(resolution);
+        String definitionJson = definitionSnapshot(task, policy, planTime, occurrenceKey, version,
+                manualRun, targetSnapshots);
+        String targetJson = targetSnapshot(task, resolution, targetSnapshots);
 
         String occurrenceId = occurrences.claimSecurity(task.getId(), occurrenceKey, planTime,
                 version, definitionJson, targetJson);
@@ -130,7 +142,7 @@ public class AiSecurityScanScheduleService {
 
         String sessionId;
         try {
-            sessionId = ensureSession(task, actorId, policy);
+            sessionId = ensureSession(task, actorId, policy, occurrenceId);
         } catch (RuntimeException failure) {
             fail(task, occurrenceId, null, "CHAT_SESSION_FAILED", manualRun, triggerActor);
             return;
@@ -180,7 +192,7 @@ public class AiSecurityScanScheduleService {
         try {
             var run = chatService.startRun(chat, actorId, "scheduler");
             // The run is committed; bookkeeping failures must never rewrite it as FAILED.
-            try { scans.markScheduledRunning(scan.getId(), actorId, "scheduler"); }
+            try { scans.markScheduledRunning(scan.getId(), actorId, run.runId(), "scheduler"); }
             catch (RuntimeException bookkeeping) {
                 log.warn("Security scan running projection failed scan={} class={}",
                         scan.getId(), bookkeeping.getClass().getSimpleName());
@@ -249,8 +261,10 @@ public class AiSecurityScanScheduleService {
                 inactive, reason);
     }
 
-    private String ensureSession(AiScheduledTask task, Long actorId, AiSecurityScanPolicy policy) {
-        String sessionId = "scan_" + task.getId() + "_" + actorId;
+    private String ensureSession(AiScheduledTask task, Long actorId, AiSecurityScanPolicy policy,
+                                 String occurrenceId) {
+        // A late run event from a prior occurrence must not close a new investigation.
+        String sessionId = "scan_" + occurrenceId;
         var existing = sessions.findById(sessionId);
         if (existing.isPresent()) {
             if (!actorId.equals(existing.get().getUserId())) {
@@ -282,7 +296,7 @@ public class AiSecurityScanScheduleService {
 
     private String definitionSnapshot(AiScheduledTask task, AiSecurityScanPolicy policy,
                                       Instant planTime, String occurrenceKey, int version,
-                                      boolean manualRun) {
+                                      boolean manualRun, List<Map<String, Object>> targetSnapshots) {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("schemaVersion", 1);
         snapshot.put("scanType", "SCHEDULED");
@@ -296,6 +310,7 @@ public class AiSecurityScanScheduleService {
         snapshot.put("timeZone", task.getTimeZone());
         snapshot.put("targetType", task.getTargetType());
         snapshot.put("targetIds", task.getTargetIds());
+        snapshot.put("targets", targetSnapshots);
         snapshot.put("executionActor", task.executionActor());
         if (policy != null) {
             snapshot.put("securityPolicy", policy.snapshot());
@@ -306,17 +321,45 @@ public class AiSecurityScanScheduleService {
         return json(snapshot);
     }
 
-    private String targetSnapshot(AiScheduledTask task, TargetResolution resolution) {
+    private String targetSnapshot(AiScheduledTask task, TargetResolution resolution,
+                                  List<Map<String, Object>> targetSnapshots) {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("schemaVersion", 1);
         snapshot.put("targetType", task.getTargetType());
         snapshot.put("requestedAgentIds", resolution.requestedAgentIds());
-        snapshot.put("targets", resolution.targetGenerations().stream()
-                .map(target -> Map.of("agentId", target.agentId(), "generation", target.generation()))
-                .toList());
+        snapshot.put("targets", targetSnapshots);
         snapshot.put("inactiveAgentIds", resolution.inactiveAgentIds());
         snapshot.put("resolvedAt", Instant.now().toString());
         return json(snapshot);
+    }
+
+    private List<Map<String, Object>> buildTargetSnapshots(TargetResolution resolution) {
+        if (resolution.targetGenerations().isEmpty()) return List.of();
+        Map<String, Agent> agentMap = new HashMap<>();
+        if (agents != null) {
+            Iterable<Agent> found = agents.findAllById(resolution.activeAgentIds());
+            if (found != null) {
+                for (Agent agent : found) {
+                    if (agent != null && agent.getId() != null) agentMap.put(agent.getId(), agent);
+                }
+            }
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (HostSecurityScanAdmissionWriter.TargetGeneration target : resolution.targetGenerations()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("agentId", target.agentId());
+            item.put("generation", target.generation());
+            Agent agent = agentMap.get(target.agentId());
+            if (agent != null) {
+                if (agent.getHostname() != null && !agent.getHostname().isBlank()) {
+                    item.put("hostname", agent.getHostname().trim());
+                }
+                String ip = HostSecurityScanService.effectiveIp(agent);
+                if (ip != null) item.put("ip", ip);
+            }
+            result.add(item);
+        }
+        return List.copyOf(result);
     }
 
     private void overlap(AiScheduledTask task, String occurrenceId, Long originalScanId,

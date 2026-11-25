@@ -3,6 +3,7 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.model.vo.PendingApprovalVO;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayDeque;
@@ -22,18 +23,22 @@ public class AiChatSnapshotService {
     private final AiChatQuestionService questions;
     private final ChatWorkStateService work;
     private final AiExecutionService executions;
+    private final HostSecurityScanRepository securityScans;
 
     public record Snapshot(List<PendingApprovalVO> approvals,
                            List<AiChatQuestionService.QuestionView> questions,
                            List<AiChatQuestionService.QuestionView> history,
-                           List<ChatWorkStateService.WorkView> workStates) {}
+                           List<ChatWorkStateService.WorkView> workStates,
+                           boolean securityInvestigation) {}
 
     public AiChatSnapshotService(AiChatSessionRepository sessions, AiChatQuestionService questions,
-                                 ChatWorkStateService work, AiExecutionService executions) {
+                                 ChatWorkStateService work, AiExecutionService executions,
+                                 HostSecurityScanRepository securityScans) {
         this.sessions = sessions;
         this.questions = questions;
         this.work = work;
         this.executions = executions;
+        this.securityScans = securityScans;
     }
 
     public Snapshot snapshot(String sessionId, Long userId) {
@@ -42,7 +47,8 @@ public class AiChatSnapshotService {
                 executions.getPendingApprovalsForSessions(scope),
                 questions.list(sessionId, userId, true),
                 questions.history(sessionId, userId, true),
-                work.list(userId));
+                work.list(userId),
+                securityScans.existsByAiSessionIdIn(scope));
     }
 
     /** The session and every descendant; the visited set also contains parent cycles. */

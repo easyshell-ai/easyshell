@@ -52,6 +52,21 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+it('uses the investigation marker only for the selected session', async () => {
+  mocks.snapshot.mockImplementation(async (id: string) => ({
+    code: 200,
+    data: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: id === 'manual' },
+  }));
+  const hook = renderHook(({ id }) => useChatSnapshot(id, false), { initialProps: { id: 'ordinary' } });
+  await act(async () => {});
+  expect(hook.result.current.securityInvestigation).toBe(false);
+
+  hook.rerender({ id: 'manual' });
+  expect(hook.result.current.securityInvestigation).toBeUndefined();
+  await act(async () => {});
+  expect(hook.result.current.securityInvestigation).toBe(true);
+});
+
 describe('useChatSnapshot approval history', () => {
   it('hydrates approval history with the same snapshot poll', async () => {
     const hook = renderHook(() => useChatSnapshot('chat', false));

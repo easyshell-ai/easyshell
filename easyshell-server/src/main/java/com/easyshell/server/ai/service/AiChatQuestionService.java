@@ -55,6 +55,9 @@ public class AiChatQuestionService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ContinuationResumer continuationResumer;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChatTurnService chatTurns;
+
     public AiChatQuestionService(JdbcTemplate jdbc, ObjectMapper json, LiteUserAccess users,
             AiSessionAccess access, AuditLogService audit, SensitiveDataFilter filter,
             PlatformTransactionManager transactions) {
@@ -275,6 +278,9 @@ public class AiChatQuestionService {
         for (Row row : expired) {
             if (resolve(row.id(), "EXPIRED", null, null)) {
                 if (continuations != null) continuations.markExpiredByWaitRef(row.id());
+                if (chatTurns != null) {
+                    chatTurns.markWaitClosed(row.sessionId(), "CANCELLED", "QUESTION_EXPIRED");
+                }
                 if (notifications != null) notifications.resolveRequest(row.id());
             }
         }

@@ -17,6 +17,9 @@ public interface HostSecurityScanTargetRepository extends JpaRepository<HostSecu
     @Query("select t from HostSecurityScanTarget t where t.id.scanId = :scanId order by t.id.agentId")
     List<HostSecurityScanTarget> findByScanId(@Param("scanId") Long scanId);
 
+    @Query("select t from HostSecurityScanTarget t where t.id.scanId in :scanIds order by t.id.scanId, t.id.agentId")
+    List<HostSecurityScanTarget> findByScanIdIn(@Param("scanIds") Collection<Long> scanIds);
+
     @Query("select t from HostSecurityScanTarget t where t.id.scanId = :scanId and t.id.agentId = :agentId")
     Optional<HostSecurityScanTarget> findFrozenTarget(@Param("scanId") Long scanId,
                                                       @Param("agentId") String agentId);

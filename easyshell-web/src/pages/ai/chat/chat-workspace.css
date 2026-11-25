@@ -985,6 +985,9 @@
   font-weight: 600;
   color: var(--es-color-text);
 }
+.workspace-auto-approve-mode {
+  margin: 2px 0;
+}
 .workspace-auto-approve-hint {
   margin: 0;
   font-size: 0.72rem;

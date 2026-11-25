@@ -56,6 +56,11 @@ import {
   type SecurityPolicyEvent,
   type SecurityPolicySeverity,
 } from '../security/securityPolicy';
+import FrequencyPicker from '../../components/schedule/FrequencyPicker';
+import {
+  classifyScheduleReason,
+  describeCronSchedule,
+} from '../../components/schedule/cronSchedule';
 import { taskTypeMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
 import CodeMirror from '@uiw/react-codemirror';
@@ -262,6 +267,8 @@ const AiScheduled: React.FC = () => {
   const targetType = Form.useWatch('targetType', form);
   const notifyStrategy = Form.useWatch('notifyStrategy', form);
   const taskType = Form.useWatch('taskType', form);
+  const watchedTimeZone = Form.useWatch('timeZone', form);
+  const securityNotifyMode = Form.useWatch('securityNotifyMode', form);
   const isSecurityScan = taskType === SECURITY_TASK_TYPE;
   const [enabledChannels, setEnabledChannels] = useState<{ key: string; label: string }[]>([]);
 
@@ -387,8 +394,12 @@ const AiScheduled: React.FC = () => {
       cronExpression: '0 0 2 * * ?',
       timeZone: 'Asia/Shanghai',
       notifyStrategy: 'none',
+      securityNotifyMode: 'threshold',
       securityMinimumSeverity: 'MEDIUM',
       securityChannels: [],
+      securityHighChannels: [],
+      securityMediumChannels: [],
+      securityLowChannels: [],
       securityEvents: DEFAULT_SECURITY_EVENTS,
     });
     setModalVisible(true);
@@ -432,8 +443,12 @@ const AiScheduled: React.FC = () => {
       notifyAiPrompt: task.notifyAiPrompt || '',
       securityObjective: parsed.values.objective,
       securityScope: parsed.values.scope,
+      securityNotifyMode: parsed.values.channelsBySeverity ? 'bySeverity' : 'threshold',
       securityMinimumSeverity: parsed.values.minimumSeverity ?? 'MEDIUM',
       securityChannels: parsed.values.channels ?? [],
+      securityHighChannels: parsed.values.channelsBySeverity?.HIGH ?? [],
+      securityMediumChannels: parsed.values.channelsBySeverity?.MEDIUM ?? [],
+      securityLowChannels: parsed.values.channelsBySeverity?.LOW ?? [],
       securityEvents: parsed.values.events?.length
         ? parsed.values.events
         : DEFAULT_SECURITY_EVENTS,
@@ -467,11 +482,23 @@ const AiScheduled: React.FC = () => {
         enabled: values.enabled,
       };
       if (isSecurity) {
+        const useBySeverity = values.securityNotifyMode === 'bySeverity';
         data.securityPolicyJson = buildSecurityPolicyJson({
           objective,
           scope: values.securityScope,
-          minimumSeverity: values.securityMinimumSeverity,
-          channels: Array.isArray(values.securityChannels) ? values.securityChannels : [],
+          minimumSeverity: useBySeverity ? undefined : values.securityMinimumSeverity,
+          channels: useBySeverity
+            ? undefined
+            : Array.isArray(values.securityChannels)
+              ? values.securityChannels
+              : [],
+          channelsBySeverity: useBySeverity
+            ? {
+                HIGH: Array.isArray(values.securityHighChannels) ? values.securityHighChannels : [],
+                MEDIUM: Array.isArray(values.securityMediumChannels) ? values.securityMediumChannels : [],
+                LOW: Array.isArray(values.securityLowChannels) ? values.securityLowChannels : [],
+              }
+            : undefined,
           events: Array.isArray(values.securityEvents) ? values.securityEvents : [],
           base: policyBase,
           notifyBase: policyNotifyBase,
@@ -642,11 +669,18 @@ const AiScheduled: React.FC = () => {
       title: t('scheduled.col.cronExpression'),
       dataIndex: 'cronExpression',
       key: 'cronExpression',
-      width: 160,
-      render: (text: string) => (
-        <code style={{ padding: '2px 6px', borderRadius: 4, background: token.colorFillTertiary, fontSize: 12 }}>
-          {text}
-        </code>
+      width: 190,
+      render: (text: string, record: AiScheduledTask) => (
+        <Space orientation="vertical" size={2}>
+          {record.taskType === SECURITY_TASK_TYPE && (
+            <span style={{ fontSize: 12, fontWeight: 500 }}>
+              {describeCronSchedule(text, 'zh')}
+            </span>
+          )}
+          <code style={{ padding: '2px 6px', borderRadius: 4, background: token.colorFillTertiary, fontSize: 12 }}>
+            {text}
+          </code>
+        </Space>
       ),
     },
     {
@@ -681,8 +715,15 @@ const AiScheduled: React.FC = () => {
       dataIndex: 'lastRunAt',
       key: 'lastRunAt',
       width: 170,
-      render: (time: string | null) => (
-        <span style={{ color: token.colorTextSecondary, fontSize: 13 }}>{formatTime(time)}</span>
+      render: (time: string | null, task: AiScheduledTask) => (
+        <Space orientation="vertical" size={0}>
+          <span style={{ color: token.colorTextSecondary, fontSize: 13 }}>{formatTime(time)}</span>
+          {task.taskType === SECURITY_TASK_TYPE && task.nextRunAt && (
+            <span style={{ color: token.colorTextSecondary, fontSize: 12 }}>
+              {t('security.schedUx.freq.nextRunCol')}{' '}{task.nextRunAt.slice(0, 16).replace('T', ' ')}
+            </span>
+          )}
+        </Space>
       ),
     },
     {
@@ -787,7 +828,11 @@ const AiScheduled: React.FC = () => {
           </Form.Item>
 
           <Form.Item name="cronExpression" label={t('scheduled.field.cronExpression')} rules={[{ required: true, message: t('scheduled.field.cronRequired') }]}>
-            <CronBuilder />
+            {isSecurityScan ? (
+              <FrequencyPicker timeZone={watchedTimeZone || 'Asia/Shanghai'} />
+            ) : (
+              <CronBuilder />
+            )}
           </Form.Item>
 
           <Form.Item name="timeZone" label={t('scheduled.field.timeZone')}
@@ -917,6 +962,29 @@ const AiScheduled: React.FC = () => {
                 />
               )}
 
+              <div style={{ marginBottom: 8 }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                  {t('security.schedUx.templates.label')}
+                </Typography.Text>
+                <Space size={6} wrap>
+                  {(['ssh', 'exposure', 'baseline'] as const).map((tplKey) => (
+                    <Button
+                      key={tplKey}
+                      size="small"
+                      onClick={() => {
+                        const prompt = t(`security.schedUx.templates.${tplKey}.prompt`);
+                        const cur = (form.getFieldValue('securityObjective') as string | undefined)?.trim();
+                        form.setFieldsValue({
+                          securityObjective: cur ? `${cur}\n${prompt}` : prompt,
+                        });
+                      }}
+                    >
+                      + {t(`security.schedUx.templates.${tplKey}.label`)}
+                    </Button>
+                  ))}
+                </Space>
+              </div>
+
               <Form.Item
                 name="securityObjective"
                 label={t('security.policy.objective')}
@@ -944,54 +1012,111 @@ const AiScheduled: React.FC = () => {
                 />
               </Form.Item>
 
-              <div style={{ display: 'flex', gap: 16 }}>
-                <Form.Item
-                  name="securityMinimumSeverity"
-                  label={t('security.policy.minimumSeverity')}
-                  rules={[{ required: true, message: t('security.policy.minimumSeverityRequired') }]}
-                  style={{ flex: 1 }}
-                >
-                  <Select
-                    aria-label={t('security.policy.minimumSeverity')}
-                    options={SECURITY_SEVERITIES.map((severity) => ({
-                      value: severity,
-                      label: t(`security.severity.${severity}`),
-                    }))}
-                  />
-                </Form.Item>
-
-                <Form.Item
-                  name="securityEvents"
-                  label={t('security.policy.events')}
-                  style={{ flex: 2 }}
-                >
-                  <Select
-                    mode="multiple"
-                    aria-label={t('security.policy.events')}
-                    placeholder={t('security.policy.eventsPlaceholder')}
-                    options={SECURITY_POLICY_EVENTS.map((event) => ({
-                      value: event,
-                      label: t(`security.policy.event.${event}`),
-                    }))}
-                  />
-                </Form.Item>
-              </div>
+              <Form.Item
+                name="securityNotifyMode"
+                label={t('security.schedUx.routing.modeLabel')}
+              >
+                <Segmented
+                  options={[
+                    { value: 'threshold', label: t('security.schedUx.routing.modeThreshold') },
+                    { value: 'bySeverity', label: t('security.schedUx.routing.modeBySeverity') },
+                  ]}
+                />
+              </Form.Item>
 
               <Form.Item
-                name="securityChannels"
-                label={t('security.policy.channels')}
-                extra={securityChannelOptions.length === 1 ? t('security.policy.dashboardOnlyHint') : undefined}
+                name="securityEvents"
+                label={t('security.policy.events')}
               >
                 <Select
                   mode="multiple"
-                  aria-label={t('security.policy.channels')}
-                  placeholder={t('security.policy.channelsPlaceholder')}
-                  options={securityChannelOptions.map((channel) => ({
-                    value: channel.key,
-                    label: channel.label,
+                  aria-label={t('security.policy.events')}
+                  placeholder={t('security.policy.eventsPlaceholder')}
+                  options={SECURITY_POLICY_EVENTS.map((event) => ({
+                    value: event,
+                    label: t(`security.policy.event.${event}`),
                   }))}
                 />
               </Form.Item>
+
+              {securityNotifyMode === 'bySeverity' ? (
+                <>
+                  <Form.Item
+                    name="securityHighChannels"
+                    label={t('security.schedUx.routing.highChannels')}
+                  >
+                    <Select
+                      mode="multiple"
+                      aria-label={t('security.schedUx.routing.highChannels')}
+                      placeholder={t('security.schedUx.routing.boardOnlyPlaceholder')}
+                      options={securityChannelOptions.map((channel) => ({
+                        value: channel.key,
+                        label: channel.label,
+                      }))}
+                    />
+                  </Form.Item>
+                  <Form.Item
+                    name="securityMediumChannels"
+                    label={t('security.schedUx.routing.mediumChannels')}
+                  >
+                    <Select
+                      mode="multiple"
+                      aria-label={t('security.schedUx.routing.mediumChannels')}
+                      placeholder={t('security.schedUx.routing.boardOnlyPlaceholder')}
+                      options={securityChannelOptions.map((channel) => ({
+                        value: channel.key,
+                        label: channel.label,
+                      }))}
+                    />
+                  </Form.Item>
+                  <Form.Item
+                    name="securityLowChannels"
+                    label={t('security.schedUx.routing.lowChannels')}
+                  >
+                    <Select
+                      mode="multiple"
+                      aria-label={t('security.schedUx.routing.lowChannels')}
+                      placeholder={t('security.schedUx.routing.boardOnlyPlaceholder')}
+                      options={securityChannelOptions.map((channel) => ({
+                        value: channel.key,
+                        label: channel.label,
+                      }))}
+                    />
+                  </Form.Item>
+                </>
+              ) : (
+                <>
+                  <Form.Item
+                    name="securityMinimumSeverity"
+                    label={t('security.policy.minimumSeverity')}
+                    rules={[{ required: true, message: t('security.policy.minimumSeverityRequired') }]}
+                  >
+                    <Select
+                      aria-label={t('security.policy.minimumSeverity')}
+                      options={SECURITY_SEVERITIES.map((severity) => ({
+                        value: severity,
+                        label: t(`security.severity.${severity}`),
+                      }))}
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="securityChannels"
+                    label={t('security.policy.channels')}
+                    extra={securityChannelOptions.length === 1 ? t('security.policy.dashboardOnlyHint') : undefined}
+                  >
+                    <Select
+                      mode="multiple"
+                      aria-label={t('security.policy.channels')}
+                      placeholder={t('security.policy.channelsPlaceholder')}
+                      options={securityChannelOptions.map((channel) => ({
+                        value: channel.key,
+                        label: channel.label,
+                      }))}
+                    />
+                  </Form.Item>
+                </>
+              )}
 
               {securityChannelOptions.length === 1 && (
                 <Alert
@@ -1004,7 +1129,7 @@ const AiScheduled: React.FC = () => {
               )}
 
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {t('security.policy.hint')}
+                {t('security.policy.hint')} {t('security.schedUx.routing.healthSeparationNote')}
               </Typography.Text>
             </Card>
           ) : (
@@ -1052,7 +1177,19 @@ const AiScheduled: React.FC = () => {
             { title: 'Task', dataIndex: 'taskId', width: 180,
               render: (value: string | null) => value ? <Typography.Text copyable={{ text: value }} style={{ fontSize: 12 }}>{value.slice(0, 16)}</Typography.Text> : '-' },
             { title: 'Report', dataIndex: 'reportId', width: 90, render: (value: number | null) => value ?? '-' },
-            { title: t('scheduled.occurrence.error'), dataIndex: 'error', ellipsis: true },
+            { title: 'Scan', key: 'scanId', width: 90,
+              render: (_: unknown, record: AiScheduleOccurrence & { scanId?: number | null }) =>
+                record.scanId ? <a href={`/security/scans/${record.scanId}`}>#{record.scanId}</a> : '-' },
+            { title: t('scheduled.occurrence.error'), key: 'error', ellipsis: true,
+              render: (_: unknown, record: AiScheduleOccurrence & { skipReason?: string | null }) => {
+                const raw = record.skipReason || record.error;
+                if (!raw) return '-';
+                const classified = classifyScheduleReason(raw);
+                if (!classified || classified.codeKey === 'OTHER') return raw;
+                return t(`security.schedUx.reasons.${classified.codeKey}`, {
+                  detail: classified.detail ?? '',
+                });
+              } },
           ]} />
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           {t('scheduled.occurrence.hint')}

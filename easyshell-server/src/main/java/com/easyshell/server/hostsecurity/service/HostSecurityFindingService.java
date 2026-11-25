@@ -130,6 +130,7 @@ public class HostSecurityFindingService {
             finding.setTitle(command.title().trim());
             finding.setDescription(clean(command.description(), HostSecurityJson.MAX_TEXT_LENGTH));
             finding.setAttackScenario(clean(command.attackScenario(), HostSecurityJson.MAX_TEXT_LENGTH));
+            finding.setSeverityRationale(clean(command.severityRationale(), HostSecurityJson.MAX_TEXT_LENGTH));
             finding.setVerificationJson(HostSecurityJson.toJson(json, command.verification()));
             finding.setRemediationJson(HostSecurityJson.toJson(json, command.remediation()));
             finding.setReferencesJson(HostSecurityJson.toJson(json, command.references()));
@@ -164,6 +165,9 @@ public class HostSecurityFindingService {
         finding.setTitle(command.title().trim());
         finding.setDescription(clean(command.description(), HostSecurityJson.MAX_TEXT_LENGTH));
         finding.setAttackScenario(clean(command.attackScenario(), HostSecurityJson.MAX_TEXT_LENGTH));
+        if (command.severityRationale() != null && !command.severityRationale().isBlank()) {
+            finding.setSeverityRationale(clean(command.severityRationale(), HostSecurityJson.MAX_TEXT_LENGTH));
+        }
         finding.setVerificationJson(HostSecurityJson.toJson(json, command.verification()));
         finding.setRemediationJson(HostSecurityJson.toJson(json, command.remediation()));
         finding.setReferencesJson(HostSecurityJson.toJson(json, command.references()));
@@ -317,6 +321,9 @@ public class HostSecurityFindingService {
         }
         if (command.attackScenario() != null && command.attackScenario().length() > HostSecurityJson.MAX_TEXT_LENGTH) {
             throw new BusinessException(400, "attackScenario is too long");
+        }
+        if (command.severityRationale() != null && command.severityRationale().length() > HostSecurityJson.MAX_TEXT_LENGTH) {
+            throw new BusinessException(400, "severityRationale is too long");
         }
     }
 

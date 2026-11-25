@@ -1,12 +1,15 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InternalAxiosRequestConfig } from 'axios';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import ScanDetailPage from './ScanDetailPage';
 import SecurityPage from './SecurityPage';
 import ScanLaunchDialog from './ScanLaunchDialog';
 import request, { clearSession, setToken } from '../../api/request';
 import {
   createSecurityScan,
+  startSecurityScan,
+  stopSecurityScan,
   createSecurityScanReport,
   createSecurityScriptVersion,
   disposeSecurityFinding,
@@ -41,6 +44,7 @@ import {
 } from '../../api/security';
 import { createChatSession, getChatSessions, getScheduledOccurrences, getScheduledTasks } from '../../api/ai';
 import { getHostList } from '../../api/host';
+import { getAgentDefaults } from '../../api/agent';
 import type { Agent, AiChatSession, AiScheduledTask, ApiResponse } from '../../types';
 
 vi.mock('../../api/security', async (importOriginal) => {
@@ -52,6 +56,8 @@ vi.mock('../../api/security', async (importOriginal) => {
     getSecurityFinding: vi.fn(),
     disposeSecurityFinding: vi.fn(),
     createSecurityScan: vi.fn(),
+    startSecurityScan: vi.fn(),
+    stopSecurityScan: vi.fn(),
     getSecurityScan: vi.fn(),
     getSecurityScans: vi.fn(),
     finishSecurityScan: vi.fn(),
@@ -68,6 +74,7 @@ vi.mock('../../api/security', async (importOriginal) => {
   };
 });
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
+vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn() }));
 vi.mock('../../api/ai', () => ({
   createChatSession: vi.fn(),
   getChatSessions: vi.fn(),
@@ -499,8 +506,22 @@ function mountPage(props: {
 } = {}) {
   return render(
     <MemoryRouter>
-      <SecurityPage {...props} />
+      <Routes>
+        <Route path="/security/scans/:scanId" element={<ScanDetailPage />} />
+        <Route path="*" element={<SecurityPage {...props} />} />
+      </Routes>
       <Location />
+    </MemoryRouter>,
+  );
+}
+
+function mountInvestigation(id = 42) {
+  return render(
+    <MemoryRouter initialEntries={[`/security/scans/${id}`]}>
+      <Routes>
+        <Route path="/security/scans/:scanId" element={<ScanDetailPage />} />
+        <Route path="*" element={<Location />} />
+      </Routes>
     </MemoryRouter>,
   );
 }
@@ -525,29 +546,23 @@ function mountDialog(props: {
 }
 
 async function openDetail(title = lowFinding.title) {
+  fireEvent.click(screen.getByText('security.tabs.findings'));
   fireEvent.click(await screen.findByText(title));
-  await screen.findByText('security.detail.description');
+  await screen.findByTestId('finding-ai-assessment');
 }
 
 async function chooseTargets() {
-  const targetSelect = screen.getByRole('combobox', { name: 'security.scan.targets' });
+  const targetSelect = screen.getByRole('combobox', { name: 'security.invest.launch.targetsLabel' });
   fireEvent.mouseDown(targetSelect);
-  fireEvent.click(await screen.findByText('web-1 (h1)', { selector: '.ant-select-item-option-content' }));
-  fireEvent.click(await screen.findByText('web-2 (h2)', { selector: '.ant-select-item-option-content' }));
-  fireEvent.change(screen.getByLabelText('security.scan.objective'), {
+  fireEvent.click(await screen.findByText('web-1', { selector: '.security-host-name' }));
+  fireEvent.click(await screen.findByText('web-2', { selector: '.security-host-name' }));
+  fireEvent.change(screen.getByLabelText('security.invest.launch.objectiveLabel'), {
     target: { value: 'Check SSH exposure' },
   });
 }
 
 function submitButton() {
-  return screen.getByRole('button', { name: 'security.scan.submit' });
-}
-
-async function launchScan(props: Parameters<typeof mountDialog>[0] = {}) {
-  mountDialog(props);
-  await chooseTargets();
-  fireEvent.click(submitButton());
-  await screen.findByText('security.scan.success');
+  return screen.getByRole('button', { name: 'security.invest.launch.submit' });
 }
 
 beforeAll(() => {
@@ -569,6 +584,13 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  vi.mocked(getAgentDefaults).mockResolvedValue(response({
+    slots: [
+      { key: 'expert', displayName: 'Expert', systemPrompt: '', modelProvider: null, modelName: null, canBePrimary: true, canBeSubagent: true },
+      { key: 'operations', displayName: 'My Operations', systemPrompt: '', modelProvider: null, modelName: null, canBePrimary: true, canBeSubagent: true },
+    ],
+    defaultAgentKey: 'expert', legacyRoleMapping: {}, legacyExecutionIntegrated: true,
+  }));
   vi.mocked(getSecurityOverview).mockResolvedValue(response(overview));
   vi.mocked(getSecurityFindings).mockResolvedValue(response(firstPage));
   vi.mocked(getSecurityFinding).mockResolvedValue(response(detail));
@@ -593,7 +615,10 @@ beforeEach(() => {
   );
   vi.mocked(createSecurityScan).mockResolvedValue(response(scan));
   vi.mocked(finishSecurityScan).mockResolvedValue(response({ ...scan, status: 'COMPLETED' }));
-  vi.mocked(getSecurityScans).mockResolvedValue(response(scanPage));
+  vi.mocked(getSecurityScans).mockImplementation(async (params) => response(
+    params?.active ? { ...scanPage, items: [scanSummaryManual] } : scanPage,
+  ));
+  vi.mocked(startSecurityScan).mockImplementation(async (id) => response({ ...scan, id, status: 'RUNNING', launchState: 'STARTED' }));
   vi.mocked(getSecurityScan).mockResolvedValue(response(scanDetail));
   vi.mocked(getSecurityScanReports).mockResolvedValue(response<SecurityReport[]>([]));
   vi.mocked(createSecurityScanReport).mockResolvedValue(
@@ -651,16 +676,11 @@ describe('security risk dashboard', () => {
     );
 
     mountPage();
-
+    fireEvent.click(screen.getByText('security.tabs.findings'));
     await screen.findByText('Exposed SSH root login');
-    expect(within(screen.getByTestId('security-stat-total')).getByText('2')).toBeTruthy();
-    expect(within(screen.getByTestId('security-stat-unresolved')).getByText('1')).toBeTruthy();
-    expect(within(screen.getByTestId('security-stat-high')).getByText('1')).toBeTruthy();
-    expect(within(screen.getByTestId('security-stat-low')).getByText('1')).toBeTruthy();
-    expect(within(screen.getByTestId('security-stat-activeScans')).getByText('3')).toBeTruthy();
 
     expect(screen.getByText('Listening service reminder')).toBeTruthy();
-    expect(screen.getByText('security.severity.LOW')).toBeTruthy();
+    expect(within(screen.getByTestId('security-finding-row-2')).getByText(/security\.severity\.LOW/)).toBeTruthy();
     expect(screen.getByText('security.type.INFORMATION')).toBeTruthy();
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: 'security.filter.severity' }));
@@ -675,9 +695,8 @@ describe('security risk dashboard', () => {
       ),
     );
 
-    fireEvent.change(screen.getByLabelText('security.filter.host'), {
-      target: { value: 'h1' },
-    });
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'security.filter.host' }));
+    fireEvent.click(await screen.findByText(/web-1/, { selector: '.ant-select-item-option-content' }));
     await waitFor(() =>
       expect(getSecurityFindings).toHaveBeenLastCalledWith(
         expect.objectContaining({ host: 'h1', severity: 'HIGH', page: 0 }),
@@ -695,14 +714,13 @@ describe('security risk dashboard', () => {
 
   it('lists scans newest-first and filters by the real status enum', async () => {
     mountPage();
-    await screen.findByText('Exposed SSH root login');
 
     fireEvent.click(screen.getByText('security.tabs.scans'));
-
-    expect(await screen.findByText('#42')).toBeTruthy();
-    expect(screen.getByText('#41')).toBeTruthy();
-    expect(screen.getByText('security.scanStatus.RUNNING')).toBeTruthy();
-    expect(screen.getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    const history = await screen.findByTestId('security-scan-history');
+    expect(await within(history).findByText('#42')).toBeTruthy();
+    expect(within(history).getByText('#41')).toBeTruthy();
+    expect(within(screen.getByTestId('security-scan-history')).getByText('security.invest.status.RUNNING')).toBeTruthy();
+    expect(within(screen.getByTestId('security-scan-history')).getByText('security.invest.status.PARTIAL')).toBeTruthy();
     expect(screen.getByText('security.scanType.MANUAL')).toBeTruthy();
     expect(screen.getByText('security.scanType.SCHEDULED')).toBeTruthy();
     expect(getSecurityScans).toHaveBeenLastCalledWith({ status: undefined, page: 0, size: 20 });
@@ -726,11 +744,11 @@ describe('security risk dashboard', () => {
 
   it('opens a scan detail with targets, coverage and linked risks that jump to the risk list', async () => {
     mountPage();
-    await screen.findByText('Exposed SSH root login');
     fireEvent.click(screen.getByText('security.tabs.scans'));
-    fireEvent.click(await screen.findByText('#42'));
+    const history = await screen.findByTestId('security-scan-history');
+    fireEvent.click(await within(history).findByText('#42'));
 
-    expect(await screen.findByTestId('security-scan-detail')).toBeTruthy();
+    expect(await screen.findByTestId('security-scan-detail-42')).toBeTruthy();
     await waitFor(() => expect(getSecurityScan).toHaveBeenCalledWith(42));
     await waitFor(() =>
       expect(getSecurityFindings).toHaveBeenCalledWith(
@@ -740,15 +758,12 @@ describe('security risk dashboard', () => {
 
     expect(screen.getByText('security.scanTargetState.COMPLETED')).toBeTruthy();
     expect(screen.getByText('security.scanTargetState.FAILED')).toBeTruthy();
-    expect(screen.getByText(/security\.scans\.coverageState\.NOT_STARTED/)).toBeTruthy();
-    expect(screen.getByText('security.scans.relatedFindings')).toBeTruthy();
-    expect(screen.getByText('security.scans.openFindingsForScan')).toBeTruthy();
-
-    const related = await screen.findByTestId('security-scan-related-findings');
-    fireEvent.click(within(related).getByText('Exposed SSH root login'));
+    expect(screen.getByText('security.invest.detail.honestCoverage')).toBeTruthy();
+    expect(screen.getByText('security.invest.detail.findingsCardTitle')).toBeTruthy();
+    fireEvent.click(await screen.findByText('Exposed SSH root login'));
 
     await waitFor(() => expect(getSecurityFinding).toHaveBeenCalledWith(1));
-    expect(screen.getByText(/security\.list\.scanFilter/)).toBeTruthy();
+    expect(screen.getByTestId('location').textContent).toBe('/security/scans/42');
   });
 
   it('shows an honest empty state when the scan API returns no records', async () => {
@@ -763,7 +778,6 @@ describe('security risk dashboard', () => {
     );
 
     mountPage();
-    await screen.findByText('Exposed SSH root login');
     fireEvent.click(screen.getByText('security.tabs.scans'));
 
     expect(await screen.findByText('security.scans.empty')).toBeTruthy();
@@ -772,7 +786,6 @@ describe('security risk dashboard', () => {
 
   it('lists only SECURITY_SCAN schedules with the latest occurrence and reuses the task page', async () => {
     mountPage();
-    await screen.findByText('Exposed SSH root login');
     fireEvent.click(screen.getByText('security.tabs.schedules'));
 
     expect(await screen.findByText('Nightly security scan')).toBeTruthy();
@@ -806,7 +819,6 @@ describe('security risk dashboard', () => {
     vi.mocked(getScheduledTasks).mockResolvedValue(response([legacySchedule]));
 
     mountPage();
-    await screen.findByText('Exposed SSH root login');
     fireEvent.click(screen.getByText('security.tabs.schedules'));
 
     const empty = await screen.findByTestId('security-schedules-empty');
@@ -842,9 +854,8 @@ describe('security risk dashboard', () => {
     expect(
       screen.getByText('An attacker could reach the service without authentication.'),
     ).toBeTruthy();
-    expect(screen.getByText('security.detail.noVerification')).toBeTruthy();
-    expect(screen.getByText('security.detail.noVerificationHint')).toBeTruthy();
-    expect(screen.queryByText('security.detail.runVerification')).toBeNull();
+    expect(await screen.findByText('security.findingUx.scripts.verify.emptyDesc')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'security.findingUx.scripts.verify.primaryRunBtn' })).toBeNull();
 
     const observations = screen.getByTestId('security-observations').textContent ?? '';
     expect(observations.indexOf('Newer evidence')).toBeLessThan(
@@ -865,14 +876,14 @@ describe('security risk dashboard', () => {
     mountPage();
     await openDetail();
 
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.dispose.resolve' }));
-    const reason = await screen.findByLabelText('security.detail.dispose.reason');
-    expect(screen.queryByText('security.detail.dispose.acceptedUntil')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.dispose.resolveManual' }));
+    const reason = await screen.findByLabelText('security.findingUx.dispose.reasonLabel');
+    expect(screen.queryByText('security.findingUx.dispose.acceptedUntilLabel')).toBeNull();
     fireEvent.change(reason, { target: { value: 'Confirmed manually by the operator' } });
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.dispose.submit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.dispose.submit' }));
 
     await waitFor(() =>
-      expect(screen.getAllByText('security.detail.versionConflict').length).toBeGreaterThan(0),
+      expect(screen.getAllByText('security.findingUx.versionConflict').length).toBeGreaterThan(0),
     );
     expect(disposeSecurityFinding).toHaveBeenCalledWith(
       2,
@@ -884,14 +895,14 @@ describe('security risk dashboard', () => {
     );
     expect(vi.mocked(disposeSecurityFinding).mock.calls[0][1].acceptedUntil).toBeUndefined();
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'security.detail.refresh' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'security.findingUx.refresh' })[0]);
     await waitFor(() => expect(getSecurityFinding).toHaveBeenCalledTimes(2));
 
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.dispose.accept' }));
-    await screen.findByLabelText('security.detail.dispose.reason');
-    expect(await screen.findByText('security.detail.dispose.acceptedUntil')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.dispose.accept' }));
+    await screen.findByLabelText('security.findingUx.dispose.reasonLabel');
+    expect(await screen.findByText('security.findingUx.dispose.acceptedUntilLabel')).toBeTruthy();
     expect(
-      screen.getByPlaceholderText('security.detail.dispose.acceptedUntilPlaceholder'),
+      screen.getByPlaceholderText('security.findingUx.dispose.acceptedUntilPlaceholder'),
     ).toBeTruthy();
   });
 
@@ -905,11 +916,11 @@ describe('security risk dashboard', () => {
     mountPage();
     await openDetail();
 
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.dispose.falsePositive' }));
-    fireEvent.change(await screen.findByLabelText('security.detail.dispose.reason'), {
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.dispose.falsePositive' }));
+    fireEvent.change(await screen.findByLabelText('security.findingUx.dispose.reasonLabel'), {
       target: { value: 'Known test fixture' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.dispose.submit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.dispose.submit' }));
 
     expect(await screen.findByText('DISPOSITION_UNCHANGED')).toBeTruthy();
   });
@@ -919,12 +930,12 @@ describe('security risk dashboard', () => {
     mountPage({ onAddToChat });
     await openDetail();
 
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.addToChat' }));
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.addToChat' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.rating.reEvaluateBtn' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.rating.reEvaluateBtn' }));
 
     expect(onAddToChat).toHaveBeenCalledTimes(1);
-    expect(onAddToChat).toHaveBeenCalledWith(2, 'Listening service reminder');
-    expect(screen.getByText('security.detail.addedToChat')).toBeTruthy();
+    expect(onAddToChat).toHaveBeenCalledWith(2, expect.stringContaining('Listening service reminder'));
+    expect(screen.getByText('security.findingUx.rating.reEvaluatePrepared')).toBeTruthy();
     expect(createSecurityScan).not.toHaveBeenCalled();
     expect(getChatSessions).not.toHaveBeenCalled();
   });
@@ -932,11 +943,8 @@ describe('security risk dashboard', () => {
 
 describe('security scan reports', () => {
   async function openScanReports() {
-    mountPage();
-    await screen.findByText('Exposed SSH root login');
-    fireEvent.click(screen.getByText('security.tabs.scans'));
-    fireEvent.click(await screen.findByText('#42'));
-    await screen.findByTestId('security-scan-reports');
+    mountInvestigation();
+    await screen.findByTestId('security-scan-reports-42');
     await waitFor(() => expect(getSecurityScanReports).toHaveBeenCalledWith(42));
   }
 
@@ -978,13 +986,13 @@ describe('security scan reports', () => {
 
     expect(await screen.findByText('security.reports.status.PENDING')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
-    const detail = screen.getByTestId('security-scan-detail');
-    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    const detail = screen.getByTestId('security-scan-detail-42');
+    expect(within(detail).getByText('security.invest.status.PARTIAL')).toBeTruthy();
     expect(getSecurityScan).toHaveBeenCalledTimes(1);
     expect(createSecurityScan).not.toHaveBeenCalled();
   });
 
-  it('keeps old report hashes distinct and adds a supplementary version', async () => {
+  it('keeps older reports downloadable when adding a supplementary version', async () => {
     vi.mocked(getSecurityScanReports).mockResolvedValue(
       response([
         report({
@@ -1017,16 +1025,10 @@ describe('security scan reports', () => {
       await screen.findByText('security.reports.versionLabel {"version":2}'),
     ).toBeTruthy();
     expect(screen.getByText('security.reports.versionLabel {"version":1}')).toBeTruthy();
-    expect(screen.getByText('security.reports.latest')).toBeTruthy();
-    expect(screen.getByText('security.reports.historical')).toBeTruthy();
-    expect(screen.getByText(reportPdfHash)).toBeTruthy();
-    expect(screen.getByText(olderReportPdfHash)).toBeTruthy();
-    expect(screen.getByText(reportSnapshotHash)).toBeTruthy();
-    expect(screen.getByText(olderReportSnapshotHash)).toBeTruthy();
     expect(screen.getAllByText('2 KB').length).toBe(2);
     expect(screen.getAllByRole('button', { name: /security\.reports\.download/ }).length).toBe(2);
     expect(screen.getByTestId('security-report-generate').textContent).toContain(
-      'security.reports.generateSupplement',
+      'security.invest.reports.generateNewVersion',
     );
 
     fireEvent.click(screen.getByTestId('security-report-generate'));
@@ -1037,8 +1039,8 @@ describe('security scan reports', () => {
     ).toBeTruthy();
     expect(screen.getByText('security.reports.status.PENDING')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /security\.reports\.download/ }).length).toBe(2);
-    const detail = screen.getByTestId('security-scan-detail');
-    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    const detail = screen.getByTestId('security-scan-detail-42');
+    expect(within(detail).getByText('security.invest.status.PARTIAL')).toBeTruthy();
     expect(getSecurityScan).toHaveBeenCalledTimes(1);
     expect(createSecurityScan).not.toHaveBeenCalled();
   });
@@ -1114,14 +1116,14 @@ describe('security scan reports', () => {
 
     await openScanReports();
 
-    expect(await screen.findByText('RENDERER_FAILED: CJK font missing')).toBeTruthy();
+    expect(await screen.findByText(/RENDERER_FAILED: CJK font missing/)).toBeTruthy();
     expect(screen.getByText('security.reports.status.FAILED')).toBeTruthy();
     expect(screen.getByText('security.reports.status.UNKNOWN')).toBeTruthy();
     expect(screen.queryByText('security.reports.status.READY')).toBeNull();
     expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
-    expect(screen.getByRole('button', { name: 'security.reports.retry' })).toBeTruthy();
-    const detail = screen.getByTestId('security-scan-detail');
-    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    expect(screen.getByTestId('security-report-generate')).toBeTruthy();
+    const detail = screen.getByTestId('security-scan-detail-42');
+    expect(within(detail).getByText('security.invest.status.PARTIAL')).toBeTruthy();
     expect(getSecurityScan).toHaveBeenCalledTimes(1);
     expect(createSecurityScan).not.toHaveBeenCalled();
     expect(finishSecurityScan).not.toHaveBeenCalled();
@@ -1141,8 +1143,8 @@ describe('security scan reports', () => {
     expect(screen.getByTestId('security-report-generate').textContent).toContain(
       'security.reports.retry',
     );
-    const detail = screen.getByTestId('security-scan-detail');
-    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    const detail = screen.getByTestId('security-scan-detail-42');
+    expect(within(detail).getByText('security.invest.status.PARTIAL')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
     expect(getSecurityScan).toHaveBeenCalledTimes(1);
     expect(createSecurityScan).not.toHaveBeenCalled();
@@ -1150,36 +1152,14 @@ describe('security scan reports', () => {
     fireEvent.click(screen.getByTestId('security-report-generate'));
     await waitFor(() => expect(createSecurityScanReport).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('security.reports.status.PENDING')).toBeTruthy();
-    expect(within(detail).getByText('security.scanStatus.PARTIAL')).toBeTruthy();
+    expect(within(detail).getByText('security.invest.status.PARTIAL')).toBeTruthy();
   });
 
-  it('optionally shows real latest-report status and version in the scan list', async () => {
-    vi.mocked(getSecurityScanReports).mockImplementation(async (scanId: number) =>
-      response(scanId === 42 ? [report({ id: 9, reportVersion: 3 })] : []),
-    );
-
-    mountPage();
-    await screen.findByText('Exposed SSH root login');
-    fireEvent.click(screen.getByText('security.tabs.scans'));
-    fireEvent.click(
-      await screen.findByRole('button', { name: /security\.scans\.showReportStatus/ }),
-    );
-
-    await waitFor(() => expect(getSecurityScanReports).toHaveBeenCalledWith(42));
-    expect(getSecurityScanReports).toHaveBeenCalledWith(41);
-
-    const withReport = (await screen.findByText('#42')).closest('[data-testid="security-scan-row-42"]');
-    expect(withReport).not.toBeNull();
-    expect(within(withReport as HTMLElement).getByText('v3')).toBeTruthy();
-    expect(
-      within(withReport as HTMLElement).getByText('security.reports.status.READY'),
-    ).toBeTruthy();
-
-    const withoutReport = screen.getByText('#41').closest('[data-testid="security-scan-row-41"]');
-    expect(withoutReport).not.toBeNull();
-    expect(within(withoutReport as HTMLElement).getByText('security.scans.never')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /security\.reports\.download/ })).toBeNull();
-    expect(screen.getByRole('button', { name: /security\.scans\.hideReportStatus/ })).toBeTruthy();
+  it('loads report versions from a direct investigation link', async () => {
+    vi.mocked(getSecurityScanReports).mockResolvedValue(response([report({ id: 9, reportVersion: 3 })]));
+    mountInvestigation();
+    expect(await screen.findByTestId('security-report-version-3')).toBeTruthy();
+    expect(getSecurityScanReports).toHaveBeenCalledWith(42);
   });
 });
 
@@ -1188,19 +1168,17 @@ describe('security scripts', () => {
     vi.mocked(getSecurityScriptVersions).mockResolvedValue(response(versions));
     mountPage();
     await openDetail();
-    await screen.findByTestId('security-script-versions');
+    await screen.findByTestId('security-scripts');
   }
 
   async function previewCurrentVersion() {
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.preview' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.scripts.verify.primaryRunBtn' }));
     await screen.findByTestId('security-script-preview');
     expect(screen.getByTestId('security-script-preview').textContent).toContain(
       'ss -lntp | grep 8080',
     );
-    expect(screen.getAllByText(verifyHash).length).toBeGreaterThan(0);
-    expect(screen.getByText('security.detail.scripts.previewConfirm')).toBeTruthy();
-    expect(screen.getByText('security.detail.scripts.previewConfirmHint')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'common.close' }));
+    expect(screen.getByText('security.findingUx.scripts.preview.boxTitleVerify')).toBeTruthy();
+    expect(screen.getByText('security.findingUx.scripts.preview.riskGateNote')).toBeTruthy();
   }
 
   it('fetches material without creating or executing, then creates the reviewed version', async () => {
@@ -1215,27 +1193,27 @@ describe('security scripts', () => {
     mountPage();
     await openDetail();
 
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.newVersion' }));
-    fireEvent.change(await screen.findByLabelText('security.detail.scripts.sourceUrl'), {
+    fireEvent.click(screen.getByText(/security\.findingUx\.scripts\.manual\.collapseTitle/));
+    fireEvent.change(await screen.findByLabelText('security.findingUx.scripts.manual.urlLabel'), {
       target: { value: 'https://example.test/fix.sh' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.fetch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.scripts.manual.fetchBtn' }));
 
-    const fetchInfo = await screen.findByTestId('security-script-fetch-info');
-    expect(fetchInfo.textContent).toContain('security.detail.scripts.fetchedFrom');
+    const fetchInfo = (await screen.findByText(/security\.findingUx\.scripts\.manual\.fetchedTitle/)).closest('[role=alert]')!;
+    expect(fetchInfo.textContent).toContain('security.findingUx.scripts.manual.fetchedTitle');
     expect(fetchInfo.textContent).toContain('https://example.test/fix.sh');
-    expect(fetchInfo.textContent).toContain('security.detail.scripts.fetchedTruncated');
+    expect(fetchInfo.textContent).toContain('security.findingUx.scripts.manual.fetchedTruncated');
     expect(fetchSecurityScriptContent).toHaveBeenCalledWith(2, 'https://example.test/fix.sh');
     expect(
-      (screen.getByLabelText('security.detail.scripts.content') as HTMLTextAreaElement).value,
+      (screen.getByLabelText('security.findingUx.scripts.manual.contentLabel') as HTMLTextAreaElement).value,
     ).toBe('echo fixed');
     expect(createSecurityScriptVersion).not.toHaveBeenCalled();
     expect(executeSecurityScriptVersion).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText('security.detail.scripts.purpose'), {
+    fireEvent.change(screen.getByLabelText('security.findingUx.scripts.manual.purposeLabel'), {
       target: { value: 'Apply the reviewed fix' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.createSubmit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.scripts.manual.saveBtn' }));
 
     await waitFor(() => expect(createSecurityScriptVersion).toHaveBeenCalledTimes(1));
     expect(createSecurityScriptVersion).toHaveBeenCalledWith(2, {
@@ -1269,42 +1247,30 @@ describe('security scripts', () => {
 
     await openScripts();
 
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.newVersion' }));
-    fireEvent.change(await screen.findByLabelText('security.detail.scripts.sourceUrl'), {
+    fireEvent.click(screen.getByText(/security\.findingUx\.scripts\.manual\.collapseTitle/));
+    fireEvent.change(await screen.findByLabelText('security.findingUx.scripts.manual.urlLabel'), {
       target: { value: 'http://127.0.0.1/secret' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.fetch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.scripts.manual.fetchBtn' }));
     expect(await screen.findByText('安全限制：禁止访问内网地址 127.0.0.1')).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('security.detail.scripts.content'), {
+    fireEvent.change(screen.getByLabelText('security.findingUx.scripts.manual.contentLabel'), {
       target: { value: 'echo too long' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.createSubmit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.scripts.manual.saveBtn' }));
     expect(await screen.findByText('content is too long')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.preview' }));
+    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.scripts.verify.primaryRunBtn' }));
     expect(await screen.findByText('SCRIPT_VERSION_NOT_FOUND')).toBeTruthy();
     expect(screen.queryByTestId('security-script-preview')).toBeNull();
   });
 
-  it('presents a three-step verification rail and keeps advanced defaults', async () => {
+  it('keeps manual authoring collapsed until explicitly opened', async () => {
     await openScripts();
-
-    expect(screen.getByText('security.detail.scripts.flowAdd')).toBeTruthy();
-    expect(screen.getByText('security.detail.scripts.flowPreview')).toBeTruthy();
-    expect(screen.getByText('security.detail.scripts.flowExecute')).toBeTruthy();
-    expect(screen.getByText('security.detail.scripts.readOnlyNote')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'security.detail.scripts.newVersion' }));
-    expect(await screen.findByTestId('security-script-create')).toBeTruthy();
-    expect(screen.getByLabelText('security.detail.scripts.kindLabel')).toBeTruthy();
-    expect(screen.getByLabelText('security.detail.scripts.purpose')).toBeTruthy();
-    expect(screen.getByLabelText('security.detail.scripts.content')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: /security\.detail\.scripts\.advanced/ }));
-    expect(await screen.findByLabelText('security.detail.scripts.coverageLabel')).toBeTruthy();
-    expect(screen.getByLabelText('security.detail.scripts.resultContract')).toBeTruthy();
+    expect(screen.queryByLabelText('security.findingUx.scripts.manual.contentLabel')).toBeNull();
+    fireEvent.click(screen.getByText(/security\.findingUx\.scripts\.manual\.collapseTitle/));
+    expect(await screen.findByLabelText('security.findingUx.scripts.manual.coverageLabel')).toBeTruthy();
+    expect(screen.getByLabelText('security.findingUx.scripts.manual.contractLabel')).toBeTruthy();
   });
 
   it('requires a preview of the exact version and sends one execute request on double click', async () => {
@@ -1318,18 +1284,14 @@ describe('security scripts', () => {
 
     await openScripts();
 
-    expect(screen.queryByText('security.detail.noVerification')).toBeNull();
-    expect(screen.getByText('security.detail.scripts.fixedVerificationAvailable')).toBeTruthy();
-    const beforePreview = screen.getByRole('button', {
-      name: 'security.detail.scripts.runVerification',
-    }) as HTMLButtonElement;
-    expect(beforePreview.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'security.findingUx.scripts.verify.confirmRunBtn' })).toBeNull();
+    expect(executeSecurityScriptVersion).not.toHaveBeenCalled();
 
     await previewCurrentVersion();
     expect(previewSecurityScriptVersion).toHaveBeenCalledWith(2, 31);
 
     const executeButton = screen.getByRole('button', {
-      name: 'security.detail.scripts.runVerification',
+      name: 'security.findingUx.scripts.verify.confirmRunBtn',
     }) as HTMLButtonElement;
     expect(executeButton.disabled).toBe(false);
     fireEvent.click(executeButton);
@@ -1357,17 +1319,9 @@ describe('security scripts', () => {
     });
 
     const result = await screen.findByTestId('security-script-execution');
-    expect(result.textContent).toContain('security.detail.scripts.executionState.DISPATCHED');
-    expect(result.textContent).toContain('task-9');
-    expect(result.textContent).toContain('security.detail.scripts.resultCode');
-    expect(result.textContent).toContain('security.detail.scripts.applyStateLabel');
-    expect(result.textContent).toContain('security.detail.scripts.findingImpact');
+    expect(result.getAttribute('data-state')).toBe('DISPATCHED');
     expect(executeSecurityScriptVersion).toHaveBeenCalledTimes(1);
-    expect(
-      (screen.getByRole('button', {
-        name: /security\.detail\.scripts\.runVerification/,
-      }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(screen.queryByTestId('security-script-preview')).toBeNull();
   });
 
   it('keeps UNKNOWN or contract-less execution fail-closed', async () => {
@@ -1386,14 +1340,13 @@ describe('security scripts', () => {
     await openScripts();
     await previewCurrentVersion();
     fireEvent.click(
-      screen.getByRole('button', { name: 'security.detail.scripts.runVerification' }),
+      screen.getByRole('button', { name: 'security.findingUx.scripts.verify.confirmRunBtn' }),
     );
 
     const result = await screen.findByTestId('security-script-execution');
-    expect(result.textContent).toContain('security.detail.scripts.executionState.UNKNOWN');
-    expect(result.textContent).toContain('security.detail.scripts.failClosed');
-    expect(result.textContent).toContain('security.detail.scripts.failClosedHint');
-    expect(result.textContent).toContain('security.detail.scripts.findingPending');
+    expect(result.getAttribute('data-state')).toBe('UNKNOWN');
+    expect(result.textContent).toContain('security.findingUx.scripts.outcome.unknownExecNotice');
+    expect((screen.getByRole('button', { name: 'security.findingUx.scripts.verify.primaryRunBtn' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('shows the existing personal confirmation for MEDIUM/HIGH without an approval bypass', async () => {
@@ -1421,14 +1374,13 @@ describe('security scripts', () => {
     await openScripts();
     await previewCurrentVersion();
     fireEvent.click(
-      screen.getByRole('button', { name: 'security.detail.scripts.runVerification' }),
+      screen.getByRole('button', { name: 'security.findingUx.scripts.verify.confirmRunBtn' }),
     );
 
     const result = await screen.findByTestId('security-script-execution');
-    expect(result.textContent).toContain('security.detail.scripts.confirmationRequired');
-    expect(result.textContent).toContain('security.detail.scripts.confirmationStatus');
+    expect(result.textContent).toContain('security.findingUx.scripts.outcome.confirmationTitle');
     expect(result.textContent).toContain('conf-1');
-    expect(result.textContent).toContain('security.detail.scripts.confirmationHint');
+    expect(result.textContent).toContain('security.findingUx.scripts.outcome.openApprovalsBtn');
     expect(screen.queryByRole('button', { name: /approve|批准|确认执行/i })).toBeNull();
   });
 
@@ -1451,20 +1403,15 @@ describe('security scripts', () => {
 
       mountPage();
       await openDetail();
-      await screen.findByTestId('security-script-versions');
+      await screen.findByTestId('security-scripts');
       await previewCurrentVersion();
       fireEvent.click(
-        screen.getByRole('button', { name: 'security.detail.scripts.runVerification' }),
+        screen.getByRole('button', { name: 'security.findingUx.scripts.verify.confirmRunBtn' }),
       );
 
-      expect(await screen.findByText(message)).toBeTruthy();
-      if (code === 409) {
-        expect(
-          (screen.getByRole('button', {
-            name: /security\.detail\.scripts\.runVerification/,
-          }) as HTMLButtonElement).disabled,
-        ).toBe(true);
-      }
+      expect(await screen.findByText(code === 409
+        ? 'security.findingUx.scripts.preview.hashChangedConflict' : message)).toBeTruthy();
+      if (code === 409) expect(screen.queryByTestId('security-script-preview')).toBeNull();
     }
   });
 
@@ -1489,37 +1436,43 @@ describe('security scripts', () => {
     await openScripts([verifyVersion, remediateVersion]);
     await screen.findByTestId('security-script-attempts');
 
-    expect(screen.getAllByText('security.detail.scripts.source').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText('security.detail.scripts.remediateCompleted')).toBeTruthy();
-    expect(screen.getByText('security.detail.scripts.inconclusive')).toBeTruthy();
+    expect(within(screen.getByTestId('security-script-attempt-51')).getByText('security.findingUx.scripts.outcome.remediateCompleted')).toBeTruthy();
+    expect(within(screen.getByTestId('security-script-attempt-52')).getByText('security.findingUx.scripts.outcome.inconclusive')).toBeTruthy();
     expect(screen.queryByText('security.detail.scripts.fixed')).toBeNull();
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'security.detail.scripts.attemptDetail' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'security.findingUx.scripts.attempts.detailBtn' })[0]);
     await waitFor(() => expect(getSecurityScriptAttempt).toHaveBeenCalledWith(2, 51));
-    expect(await screen.findByText('security.detail.scripts.attemptDetailTitle')).toBeTruthy();
-    expect(screen.getByText('security.detail.scripts.findingRevision')).toBeTruthy();
-    expect(screen.getAllByText('task-9').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('job-9').length).toBeGreaterThan(0);
+    expect(await screen.findByText(/security\.findingUx\.scripts\.attempts\.taskRef.*task-9.*job-9/)).toBeTruthy();
   });
 
   it('keeps the H-1 manual hint and hides execution when no version is fixed', async () => {
     mountPage();
     await openDetail();
 
-    expect(screen.getByText('security.detail.noVerification')).toBeTruthy();
-    expect(screen.getByText('security.detail.noVerificationHint')).toBeTruthy();
-    expect(await screen.findByText('security.detail.scripts.noFixedVersion')).toBeTruthy();
-    expect(screen.queryByTestId('security-script-versions')).toBeNull();
+    expect(await screen.findByText('security.findingUx.scripts.verify.emptyDesc')).toBeTruthy();
+    expect(screen.getByTestId('security-scripts')).toBeTruthy();
     expect(
-      screen.queryByRole('button', { name: 'security.detail.scripts.runVerification' }),
+      screen.queryByRole('button', { name: 'security.findingUx.scripts.verify.confirmRunBtn' }),
     ).toBeNull();
     expect(
-      screen.queryByRole('button', { name: 'security.detail.scripts.runRemediation' }),
+      screen.queryByRole('button', { name: 'security.findingUx.scripts.remediate.confirmRunBtn' }),
     ).toBeNull();
   });
 });
 
 describe('security scan launch', () => {
+  it('offers the workspace default and submits the selected eligible Agent', async () => {
+    mountDialog();
+    await chooseTargets();
+    const picker = screen.getByRole('combobox', { name: 'security.invest.launch.agentLabel' });
+    fireEvent.mouseDown(picker);
+    fireEvent.click(await screen.findByText('My Operations'));
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(createSecurityScan).toHaveBeenCalledWith(
+      expect.objectContaining({ agentKey: 'operations', targetAgentIds: ['h1', 'h2'] }), expect.any(String),
+    ));
+  });
+
   it('reuses one idempotency key, sends once on double click, and freezes targets', async () => {
     const onOpenChat = vi.fn();
     let resolveCreate: (value: ApiResponse<SecurityScan>) => void = () => undefined;
@@ -1534,7 +1487,7 @@ describe('security scan launch', () => {
     await chooseTargets();
 
     expect(screen.queryByRole('combobox', { name: 'security.scan.session' })).toBeNull();
-    expect(screen.getByText('security.scan.autoSessionNote')).toBeTruthy();
+    expect(screen.getByText('security.invest.launch.autoSessionNote')).toBeTruthy();
 
     fireEvent.click(submitButton());
     fireEvent.click(submitButton());
@@ -1558,18 +1511,10 @@ describe('security scan launch', () => {
       resolveCreate(response(scan));
     });
 
-    expect(await screen.findByText('security.scan.success')).toBeTruthy();
-    expect(screen.getByTestId('security-scan-id').textContent).toBe('42');
-    const frozen = screen.getByTestId('security-scan-targets').textContent ?? '';
-    expect(frozen).toContain('h1');
-    expect(frozen).toContain('h2');
-    expect(frozen).toContain('"generation":4');
-    expect(frozen).toContain('"generation":5');
-
-    fireEvent.click(screen.getByRole('button', { name: 'security.scan.openChat' }));
-    fireEvent.click(screen.getByRole('button', { name: 'security.scan.openChat' }));
-    expect(onOpenChat).toHaveBeenCalledTimes(1);
-    expect(onOpenChat).toHaveBeenCalledWith(scan);
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/security/scans/42'));
+    expect(startSecurityScan).toHaveBeenCalledExactlyOnceWith(42);
+    expect(finishSecurityScan).not.toHaveBeenCalled();
+    expect(onOpenChat).not.toHaveBeenCalled();
   });
 
   it('reuses the same key for a retry after a backend admission error', async () => {
@@ -1588,7 +1533,7 @@ describe('security scan launch', () => {
     expect(await screen.findByText(/security\.scan\.errors\.targetNotActive/)).toBeTruthy();
 
     fireEvent.click(submitButton());
-    await screen.findByText('security.scan.success');
+    await waitFor(() => expect(startSecurityScan).toHaveBeenCalledTimes(1));
     expect(createSecurityScan).toHaveBeenCalledTimes(2);
     expect(createChatSession).toHaveBeenCalledTimes(1);
     const firstKey = vi.mocked(createSecurityScan).mock.calls[0][1];
@@ -1617,7 +1562,7 @@ describe('security scan launch', () => {
     fireEvent.click(submitButton());
     fireEvent.click(submitButton());
 
-    expect(await screen.findByText('security.scan.success')).toBeTruthy();
+    await waitFor(() => expect(startSecurityScan).toHaveBeenCalledTimes(1));
     expect(createChatSession).toHaveBeenCalledTimes(1);
     expect(createSecurityScan).toHaveBeenCalledTimes(1);
     expect(vi.mocked(createSecurityScan).mock.calls[0][0].aiSessionId).toBe('sess-new');
@@ -1625,8 +1570,8 @@ describe('security scan launch', () => {
       vi.mocked(createSecurityScan).mock.invocationCallOrder[0],
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'security.scan.openChat' }));
-    expect(onOpenChat).toHaveBeenCalledWith(launchedScan);
+    expect(startSecurityScan).toHaveBeenCalledWith(43);
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/security/scans/43'));
   });
 
   it('never creates a scan when the investigation session cannot be created', async () => {
@@ -1643,10 +1588,10 @@ describe('security scan launch', () => {
     expect(await screen.findByText('security.scan.errors.sessionCreateFailed')).toBeTruthy();
     expect(screen.getByText('SESSION_WRITE_FAILED')).toBeTruthy();
     expect(createSecurityScan).not.toHaveBeenCalled();
-    expect(screen.queryByText('security.scan.success')).toBeNull();
+    expect(startSecurityScan).not.toHaveBeenCalled();
 
     fireEvent.click(submitButton());
-    expect(await screen.findByText('security.scan.success')).toBeTruthy();
+    await waitFor(() => expect(startSecurityScan).toHaveBeenCalledTimes(1));
     expect(createChatSession).toHaveBeenCalledTimes(2);
     expect(createSecurityScan).toHaveBeenCalledTimes(1);
     expect(vi.mocked(createChatSession).mock.invocationCallOrder[1]).toBeLessThan(
@@ -1654,52 +1599,47 @@ describe('security scan launch', () => {
     );
   });
 
-  it('finishes once with an explicit COMPLETED status and keeps chat available', async () => {
-    const onOpenChat = vi.fn();
-    let resolveFinish: (value: ApiResponse<SecurityScan>) => void = () => undefined;
-    vi.mocked(finishSecurityScan).mockImplementation(
-      () => new Promise<ApiResponse<SecurityScan>>((resolve) => {
-        resolveFinish = resolve;
-      }),
-    );
+  it('only re-reads the admitted investigation after an unknown start outcome', async () => {
+    const unknown: SecurityScan = { ...scan, launchState: 'UNKNOWN', canStart: false };
+    vi.mocked(startSecurityScan).mockResolvedValueOnce(response(unknown));
+    vi.mocked(getSecurityScan).mockResolvedValue(response(unknown));
+    mountDialog();
+    await chooseTargets();
+    fireEvent.click(submitButton());
 
-    await launchScan({ onOpenChat });
-    const finishButton = screen.getByRole('button', { name: 'security.scan.finish' });
-    fireEvent.click(finishButton);
-    fireEvent.click(finishButton);
-
-    expect(finishSecurityScan).toHaveBeenCalledTimes(1);
-    expect(finishSecurityScan).toHaveBeenCalledWith(42, 'COMPLETED');
-    expect((screen.getByRole('button', { name: 'security.scan.finish' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: 'security.scan.cancelScan' }) as HTMLButtonElement).disabled).toBe(true);
-
-    await act(async () => {
-      resolveFinish(response({ ...scan, status: 'COMPLETED', finishedAt: '2026-11-22T02:00:00' }));
-    });
-
-    expect(await screen.findByText('security.scan.finished')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'security.scan.finish' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'security.scan.cancelScan' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'security.scan.openChat' }));
-    expect(onOpenChat).toHaveBeenCalledWith(expect.objectContaining({ id: 42, status: 'COMPLETED' }));
+    const recovery = await screen.findByTestId('security-launch-recovery');
+    expect(within(recovery).getByText(/security\.invest\.launch\.recovery\.unknownTitle/)).toBeTruthy();
+    expect(screen.queryByTestId('security-recovery-start')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /recheckStatus/ }));
+    await waitFor(() => expect(getSecurityScan).toHaveBeenCalledWith(42));
+    expect(startSecurityScan).toHaveBeenCalledExactlyOnceWith(42);
+    expect(createSecurityScan).toHaveBeenCalledTimes(1);
   });
 
-  it('cancels only on explicit click and reports backend 404/403/409 without faking a state', async () => {
-    const cases = [
-      [404, 'SCAN_NOT_FOUND'],
-      [403, 'SCAN_ACTOR_MISMATCH'],
-      [409, 'SCAN_ALREADY_FINISHED'],
-    ] as const;
-    for (const [code, message] of cases) {
-      vi.mocked(finishSecurityScan).mockResolvedValueOnce({ code, message, data: null } as never);
-      await launchScan();
-      fireEvent.click(screen.getByRole('button', { name: 'security.scan.cancelScan' }));
+  it('requires confirmation to stop a scan and shows the remaining host tasks', async () => {
+    const running: SecurityScan = { ...scanDetail, status: 'RUNNING', canStop: true };
+    vi.mocked(getSecurityScan).mockResolvedValue(response(running));
+    vi.mocked(stopSecurityScan).mockResolvedValue(response({ ...running, inFlightTasks: 2 }));
+    mountInvestigation();
+    fireEvent.click(await screen.findByTestId('security-scan-stop-btn'));
+    expect(stopSecurityScan).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText('security.invest.detail.stopConfirmOk'));
+    await waitFor(() => expect(stopSecurityScan).toHaveBeenCalledExactlyOnceWith(42));
+    expect(await screen.findByText(/security\.invest\.detail\.inFlightWarning/)).toBeTruthy();
+    expect(finishSecurityScan).not.toHaveBeenCalled();
+  });
 
-      expect(await screen.findByText(message)).toBeTruthy();
-      expect(finishSecurityScan).toHaveBeenLastCalledWith(42, 'CANCELLED');
-      expect(screen.queryByText('security.scan.finished')).toBeNull();
-      expect(screen.getByText('security.scanStatus.PENDING')).toBeTruthy();
-      cleanup();
-    }
+  it.each([
+    [404, 'SCAN_NOT_FOUND'],
+    [403, 'SCAN_ACTOR_MISMATCH'],
+    [409, 'SCAN_ALREADY_FINISHED'],
+  ])('keeps the scan state when stop returns %s', async (code, message) => {
+    vi.mocked(getSecurityScan).mockResolvedValue(response({ ...scanDetail, status: 'RUNNING', canStop: true }));
+    vi.mocked(stopSecurityScan).mockResolvedValue({ code, message, data: null } as never);
+    mountInvestigation();
+    fireEvent.click(await screen.findByTestId('security-scan-stop-btn'));
+    fireEvent.click(await screen.findByText('security.invest.detail.stopConfirmOk'));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByTestId('security-scan-stop-btn')).toBeTruthy();
   });
 });

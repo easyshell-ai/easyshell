@@ -22,7 +22,7 @@ export const navigationSections: NavigationSection[] = [
   ] },
   { key: 'intelligence', label: 'nav.group.ai_workspace', showGroupCrumb: true, destinations: [
     destination('/ai/reports', 'nav.ai_reports'),
-    destination('/security', 'security.title'),
+    destination('/security', 'nav.security'),
     { ...destination('/ai-capabilities', 'header.ai_capabilities'), hidden: true },
     { ...destination('/system/agents', 'nav.system_agents'), hidden: true },
     { ...destination('/system/memory', 'nav.system_memory'), hidden: true },
@@ -49,6 +49,7 @@ const detailRoutes: DetailRoute[] = [
   { pattern: '/workflow/editor/:id', destination: '/workflow', label: 'nav.workflow_editor' },
   { pattern: '/workflow/view/:id/versions/:versionId', destination: '/workflow', label: 'workflowVersionViewer.title' },
   { pattern: '/workflow/run/:runId', destination: '/workflow/run', label: 'nav.run_detail' },
+  { pattern: '/security/scans/:scanId', destination: '/security', label: 'security.invest.detailCrumb' },
 ];
 function matches(pattern: string, pathname: string): boolean {
   const expected = pattern.split('/').filter(Boolean);

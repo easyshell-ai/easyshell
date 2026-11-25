@@ -29,6 +29,7 @@ import {
   AiScheduled,
   AiReports,
   Security,
+  SecurityScanDetail,
   AiApproval,
   AiCapabilities,
   WorkflowList,
@@ -139,6 +140,10 @@ const router = createBrowserRouter([
           {
             path: 'security',
             element: <LazyLoad><Security /></LazyLoad>,
+          },
+          {
+            path: 'security/scans/:scanId',
+            element: <LazyLoad><SecurityScanDetail /></LazyLoad>,
           },
           {
             path: 'ai/approval',

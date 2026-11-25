@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Routes one committed business event to policy-approved channels. It never scans, never calls
@@ -88,11 +89,12 @@ public class HostSecurityNotificationService {
         HostSecurityScan scan = event.scanId() == null ? null
                 : scans.findById(event.scanId()).orElse(null);
         HostSecurityNotificationPolicy policy = policies.resolve(event);
-        if (!policy.allows(event.severity(), eventType)) return;
+        Set<String> targetChannels = policy.channelsFor(event.severity(), eventType);
+        if (targetChannels.isEmpty()) return;
 
         Long actorId = scan != null && scan.getActorUserId() != null
                 ? scan.getActorUserId() : event.actorUserId();
-        for (String channel : policy.channels()) {
+        for (String channel : targetChannels) {
             try {
                 deliverChannel(event, eventType, scan, actorId, channel);
             } catch (RuntimeException failure) {

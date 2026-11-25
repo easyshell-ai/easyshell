@@ -33,7 +33,8 @@ class WorkspaceStatusControllerTest {
         var accounts = mock(UserRepository.class);
         var sessions = mock(AiChatSessionRepository.class);
         var jdbc = mock(JdbcTemplate.class);
-        var controller = new WorkspaceStatusController(new WorkspaceStatusService(new LiteUserAccess(accounts), sessions, jdbc));
+        var turns = mock(com.easyshell.server.ai.service.ChatTurnService.class);
+        var controller = new WorkspaceStatusController(new WorkspaceStatusService(new LiteUserAccess(accounts), sessions, jdbc, turns));
         when(accounts.findById(8L)).thenReturn(Optional.empty());
         assertThrows(BusinessException.class, () -> controller.snapshot(null));
         assertThrows(BusinessException.class, () -> controller.snapshot(

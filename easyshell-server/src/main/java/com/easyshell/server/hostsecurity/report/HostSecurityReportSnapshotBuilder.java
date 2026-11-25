@@ -82,7 +82,7 @@ public class HostSecurityReportSnapshotBuilder {
         source.put("schemaVersion", SCHEMA_VERSION);
         source.set("scan", scanNode(scan));
         source.set("summary", summaryNode(safeTargets, safeFindings, safeObservations));
-        source.set("targets", targetsNode(safeTargets));
+        source.set("targets", targetsNode(scan, safeTargets));
         source.set("findings", findingsNode(safeFindings, safeObservations, safeEvents));
         source.set("limitations", limitationsNode(scan, safeFindings, safeObservations, safeEvents));
 
@@ -144,6 +144,16 @@ public class HostSecurityReportSnapshotBuilder {
         node.put("createdAt", timestamp(scan.getCreatedAt()));
         node.put("startedAt", timestamp(scan.getStartedAt()));
         node.put("finishedAt", timestamp(scan.getFinishedAt()));
+        if (scan.getStatus() != null && !scan.getStatus().terminal()) {
+            node.put("stageSnapshot", true);
+        }
+        JsonNode reqNode = parse(scan.getRequestSnapshotJson());
+        if (reqNode != null && reqNode.isObject()) {
+            String objective = text(reqNode.path("objective").asText(null), MAX_DESCRIPTION);
+            String scope = text(reqNode.path("scope").asText(null), MAX_DESCRIPTION);
+            if (objective != null) node.put("objective", objective);
+            if (scope != null) node.put("scope", scope);
+        }
         return node;
     }
 
@@ -178,15 +188,31 @@ public class HostSecurityReportSnapshotBuilder {
         return node;
     }
 
-    private ArrayNode targetsNode(List<HostSecurityScanTarget> targets) {
+    private ArrayNode targetsNode(HostSecurityScan scan, List<HostSecurityScanTarget> targets) {
+        Map<String, JsonNode> definitionTargets = new java.util.LinkedHashMap<>();
+        JsonNode defNode = parse(scan.getDefinitionSnapshotJson());
+        if (defNode != null && defNode.path("targets").isArray()) {
+            for (JsonNode item : defNode.path("targets")) {
+                String aid = item.path("agentId").asText(null);
+                if (aid != null && !aid.isBlank()) definitionTargets.put(aid, item);
+            }
+        }
         List<HostSecurityScanTarget> ordered = new ArrayList<>(targets);
         ordered.sort(Comparator.comparing((HostSecurityScanTarget target) -> target.getId().getAgentId())
                 .thenComparingLong(target -> target.getId().getGeneration()));
         ArrayNode array = NODES.arrayNode();
         for (HostSecurityScanTarget target : ordered) {
             ObjectNode node = NODES.objectNode();
-            node.put("agentId", target.getId().getAgentId());
+            String agentId = target.getId().getAgentId();
+            node.put("agentId", agentId);
             node.put("generation", target.getId().getGeneration());
+            JsonNode snap = definitionTargets.get(agentId);
+            if (snap != null) {
+                String hostname = text(snap.path("hostname").asText(null), 255);
+                String ip = text(snap.path("ip").asText(null), 128);
+                if (hostname != null) node.put("hostname", hostname);
+                if (ip != null) node.put("ip", ip);
+            }
             node.put("state", name(target.getState()));
             node.put("lastSeenAt", timestamp(target.getLastSeenAt()));
             array.add(node);
@@ -235,6 +261,10 @@ public class HostSecurityReportSnapshotBuilder {
             node.put("title", text(finding.getTitle(), MAX_TITLE));
             node.put("description", text(finding.getDescription(), MAX_DESCRIPTION));
             node.put("attackScenario", text(finding.getAttackScenario(), MAX_DESCRIPTION));
+            String rationale = text(finding.getSeverityRationale(), MAX_DESCRIPTION);
+            if (rationale != null) {
+                node.put("severityRationale", rationale);
+            }
             node.put("firstSeenAt", timestamp(finding.getFirstSeenAt()));
             node.put("lastSeenAt", timestamp(finding.getLastSeenAt()));
             node.put("resolvedAt", timestamp(finding.getResolvedAt()));

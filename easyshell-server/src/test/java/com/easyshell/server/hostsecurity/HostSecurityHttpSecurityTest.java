@@ -83,4 +83,16 @@ class HostSecurityHttpSecurityTest {
         mvc.perform(get("/api/v1/security/reports/1/download").with(user("agent-host").roles("AGENT")))
                 .andExpect(status().isForbidden());
     }
+
+    @Test
+    void scanStartAndStopRejectAnonymousAndAgentIdentitiesAtHttpLayer() throws Exception {
+        mvc.perform(post("/api/v1/security/scans/1/start"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/security/scans/1/start").with(user("agent-host").roles("AGENT")))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/security/scans/1/stop"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/security/scans/1/stop").with(user("agent-host").roles("AGENT")))
+                .andExpect(status().isForbidden());
+    }
 }

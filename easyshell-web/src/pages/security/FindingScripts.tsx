@@ -11,12 +11,14 @@ import {
   Space,
   Spin,
   Tag,
-  Tooltip,
   Typography,
 } from 'antd';
-import { PlusOutlined } from '@ant-design/icons';
+import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
+import request from '../../api/request';
+import { createChatSession } from '../../api/ai';
+import type { ApiResponse } from '../../types';
 import {
   createSecurityScriptVersion,
   executeSecurityScriptVersion,
@@ -26,6 +28,7 @@ import {
   getSecurityScriptVersions,
   previewSecurityScriptVersion,
   securityRequestError,
+  type SecurityFindingDetail,
   type SecurityScriptApplyState,
   type SecurityScriptAttempt,
   type SecurityScriptCoverage,
@@ -37,6 +40,7 @@ import {
   type SecurityScriptVersion,
 } from '../../api/security';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
+import { securityScanChatPath } from './securityNavigation';
 
 const executionStateColor: Record<SecurityScriptExecutionState, string> = {
   PREPARED: 'gold',
@@ -52,11 +56,6 @@ const applyStateColor: Record<SecurityScriptApplyState, string> = {
   LATE: 'orange',
   CONFLICT: 'volcano',
   REJECTED: 'red',
-};
-
-const kindColor: Record<SecurityScriptKind, string> = {
-  VERIFY: 'cyan',
-  REMEDIATE: 'magenta',
 };
 
 const ATTEMPT_PAGE_SIZE = 20;
@@ -81,37 +80,100 @@ const emptyForm: CreateForm = {
   resultContract: '',
 };
 
+interface ExtractedMaterial {
+  script: string | null;
+  coverage: SecurityScriptCoverage;
+  purpose: string | null;
+  preconditions: string | null;
+  impact: string | null;
+  notes: string | null;
+}
+
+interface AiGenState {
+  phase: 'IDLE' | 'SUBMITTING' | 'RUNNING' | 'WAITING' | 'COMPLETED' | 'FAILED' | 'UNKNOWN';
+  sessionId: string | null;
+  runId: string | null;
+  idempotencyKey: string | null;
+  error: string | null;
+}
+
+const initialAiGen: AiGenState = {
+  phase: 'IDLE',
+  sessionId: null,
+  runId: null,
+  idempotencyKey: null,
+  error: null,
+};
+
+interface SubmissionPayload {
+  status: 'ASSOCIATED' | 'UNKNOWN';
+  runId: string | null;
+  sessionId: string | null;
+  run?: {
+    runId: string;
+    sessionId: string;
+    status: string;
+    finished: boolean;
+  } | null;
+}
+
+interface RunSnapshotPayload {
+  runId: string;
+  sessionId: string;
+  status: string;
+  finished: boolean;
+}
+
+function extractMaterial(raw: unknown): ExtractedMaterial | null {
+  if (raw == null) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed
+      ? {
+          script: null,
+          coverage: 'FINDING',
+          purpose: null,
+          preconditions: null,
+          impact: null,
+          notes: trimmed,
+        }
+      : null;
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const scriptCandidate =
+    typeof obj.content === 'string' && obj.content.trim()
+      ? obj.content.trim()
+      : typeof obj.script === 'string' && obj.script.trim()
+        ? obj.script.trim()
+        : null;
+  const coverage: SecurityScriptCoverage =
+    typeof obj.coverage === 'string' && obj.coverage.trim().toUpperCase() === 'SYMPTOM'
+      ? 'SYMPTOM'
+      : 'FINDING';
+  const purpose =
+    typeof obj.purpose === 'string' && obj.purpose.trim()
+      ? obj.purpose.trim()
+      : typeof obj.action === 'string' && obj.action.trim()
+        ? obj.action.trim()
+        : null;
+  const preconditions =
+    typeof obj.preconditions === 'string' && obj.preconditions.trim()
+      ? obj.preconditions.trim()
+      : null;
+  const impact =
+    typeof obj.impact === 'string' && obj.impact.trim() ? obj.impact.trim() : null;
+  const notes =
+    typeof obj.summary === 'string' && obj.summary.trim()
+      ? obj.summary.trim()
+      : typeof obj.description === 'string' && obj.description.trim()
+        ? obj.description.trim()
+        : purpose;
+  return { script: scriptCandidate, coverage, purpose, preconditions, impact, notes };
+}
+
 function formatTime(value: string | null, fallback: string): string {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : fallback;
-}
-
-function renderJson(value: unknown): string {
-  if (typeof value === 'string') return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function JsonBlock({ value }: { value: unknown }) {
-  return (
-    <pre
-      style={{
-        margin: 0,
-        padding: 12,
-        maxHeight: 280,
-        overflow: 'auto',
-        whiteSpace: 'pre-wrap',
-        wordBreak: 'break-word',
-        background: 'var(--es-color-bg-layout)',
-        borderRadius: 8,
-        fontSize: 12,
-      }}
-    >
-      {renderJson(value)}
-    </pre>
-  );
 }
 
 function parseContract(value: string): Record<string, unknown> | undefined {
@@ -126,24 +188,30 @@ function parseContract(value: string): Record<string, unknown> | undefined {
 
 export interface FindingScriptsProps {
   findingId: number;
-  /** True when the finding carries AI verification material, even if no version is fixed. */
+  finding?: SecurityFindingDetail | null;
   hasVerification: boolean;
-  /** Reports whether at least one fixed version exists, so H-1 wording can step aside. */
   onVersionsChange?: (hasVersions: boolean) => void;
+  onAddToChat?: (draftText: string) => void;
+  onFindingShouldRefresh?: () => void;
 }
 
 export default function FindingScripts({
   findingId,
-  hasVerification,
+  finding,
   onVersionsChange,
+  onAddToChat,
+  onFindingShouldRefresh,
 }: FindingScriptsProps) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+
   const [versions, setVersions] = useState<SecurityScriptVersion[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [versionsReload, setVersionsReload] = useState(0);
 
   const [attempts, setAttempts] = useState<SecurityScriptAttempt[]>([]);
+  const [latestAttempts, setLatestAttempts] = useState<SecurityScriptAttempt[]>([]);
   const [attemptTotal, setAttemptTotal] = useState(0);
   const [attemptPage, setAttemptPage] = useState(0);
   const [attemptsLoading, setAttemptsLoading] = useState(false);
@@ -153,7 +221,6 @@ export default function FindingScripts({
   const [attemptDetailLoading, setAttemptDetailLoading] = useState(false);
   const [attemptDetailError, setAttemptDetailError] = useState<string | null>(null);
 
-  const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState<CreateForm>(emptyForm);
   const [fetchUrl, setFetchUrl] = useState('');
   const [fetching, setFetching] = useState(false);
@@ -163,6 +230,9 @@ export default function FindingScripts({
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [createSavedNotice, setCreateSavedNotice] = useState(false);
+
+  const [pinningKind, setPinningKind] = useState<SecurityScriptKind | null>(null);
 
   const [preview, setPreview] = useState<SecurityScriptPreview | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<number | null>(null);
@@ -172,6 +242,13 @@ export default function FindingScripts({
   const [executionResult, setExecutionResult] = useState<SecurityScriptExecution | null>(null);
   const executingRef = useRef(false);
   const pendingKeysRef = useRef<Record<number, string>>({});
+
+  const [aiGenByKind, setAiGenByKind] = useState<Record<SecurityScriptKind, AiGenState>>({
+    VERIFY: initialAiGen,
+    REMEDIATE: initialAiGen,
+  });
+
+  const historicalBlocked = finding?.generationCurrent === false;
 
   useEffect(() => {
     let disposed = false;
@@ -184,11 +261,15 @@ export default function FindingScripts({
           setVersions(response.data);
           onVersionsChange?.(response.data.length > 0);
         } else {
-          setVersionsError(response.message || t('security.detail.scripts.loadFailed'));
+          setVersionsError(response.message || t('security.findingUx.scripts.loadFailed'));
         }
       })
       .catch((error: unknown) => {
-        if (!disposed) setVersionsError(securityRequestError(error, t('security.detail.scripts.loadFailed')));
+        if (!disposed) {
+          setVersionsError(
+            securityRequestError(error, t('security.findingUx.scripts.loadFailed')),
+          );
+        }
       })
       .finally(() => {
         if (!disposed) setVersionsLoading(false);
@@ -201,7 +282,10 @@ export default function FindingScripts({
   useEffect(() => {
     if (!previewed) return;
     const current = versions.find((version) => version.id === previewed.versionId);
-    if (!current || current.sha256 !== previewed.sha256) setPreviewed(null);
+    if (!current || current.sha256 !== previewed.sha256) {
+      setPreviewed(null);
+      setPreview(null);
+    }
   }, [versions, previewed]);
 
   useEffect(() => {
@@ -212,15 +296,19 @@ export default function FindingScripts({
       .then((response) => {
         if (disposed) return;
         if (response.code === 200 && response.data) {
-          setAttempts(response.data.items ?? []);
+          const items = response.data.items ?? [];
+          setAttempts(items);
+          if (attemptPage === 0) setLatestAttempts(items);
           setAttemptTotal(response.data.total ?? 0);
         } else {
-          setAttemptsError(response.message || t('security.detail.scripts.attemptsLoadFailed'));
+          setAttemptsError(response.message || t('security.findingUx.scripts.attempts.loadFailed'));
         }
       })
       .catch((error: unknown) => {
         if (!disposed) {
-          setAttemptsError(securityRequestError(error, t('security.detail.scripts.attemptsLoadFailed')));
+          setAttemptsError(
+            securityRequestError(error, t('security.findingUx.scripts.attempts.loadFailed')),
+          );
         }
       })
       .finally(() => {
@@ -236,87 +324,236 @@ export default function FindingScripts({
     [versions],
   );
 
-  const openCreate = () => {
-    setForm(emptyForm);
-    setFetchUrl('');
-    setFetchInfo(null);
-    setFetchError(null);
-    setCreateError(null);
-    setCreateOpen(true);
+  const activeVerify = useMemo(
+    () => versions.find((v) => v.kind === 'VERIFY' && v.active) ?? null,
+    [versions],
+  );
+  const activeRemediate = useMemo(
+    () => versions.find((v) => v.kind === 'REMEDIATE' && v.active) ?? null,
+    [versions],
+  );
+  const inactiveCount = useMemo(
+    () => versions.filter((v) => !v.active).length,
+    [versions],
+  );
+
+  const latestAttemptForKind = (kind: SecurityScriptKind): SecurityScriptAttempt | null => {
+    for (const attempt of latestAttempts) {
+      const ver = versionById.get(attempt.scriptVersionId);
+      if (ver?.kind === kind) return attempt;
+    }
+    return null;
   };
 
-  const closeCreate = () => {
-    if (fetching || creating) return;
-    setCreateOpen(false);
-    setFetchInfo(null);
-    setFetchError(null);
-    setCreateError(null);
-  };
+  // Poll any active AI script-generation run
+  useEffect(() => {
+    const runningEntries = (['VERIFY', 'REMEDIATE'] as SecurityScriptKind[]).filter(
+      (k) =>
+        (aiGenByKind[k].phase === 'RUNNING' || aiGenByKind[k].phase === 'WAITING') &&
+        aiGenByKind[k].runId,
+    );
+    if (runningEntries.length === 0) return undefined;
 
-  const fetchMaterial = async () => {
-    const url = fetchUrl.trim();
-    if (!url || fetchingRef.current) return;
-    fetchingRef.current = true;
-    setFetching(true);
-    setFetchError(null);
-    try {
-      const response = await fetchSecurityScriptContent(findingId, url);
-      if (response.code === 200 && response.data) {
-        setFetchInfo(response.data);
-        setForm((previous) => ({ ...previous, content: response.data?.content ?? '' }));
-      } else {
-        setFetchError(response.message || t('security.detail.scripts.fetchFailed'));
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      for (const kind of runningEntries) {
+        const runId = aiGenByKind[kind].runId;
+        if (!runId) continue;
+        request
+          .get<never, ApiResponse<RunSnapshotPayload>>(
+            `/v1/ai/chat/runs/${encodeURIComponent(runId)}`,
+          )
+          .then((res) => {
+            if (res.code !== 200 || !res.data) return;
+            const snap = res.data;
+            if (snap.status === 'WAITING_INPUT') {
+              setAiGenByKind((prev) => ({
+                ...prev,
+                [kind]: { ...prev[kind], phase: 'WAITING' },
+              }));
+            } else if (snap.finished) {
+              const ok = snap.status === 'COMPLETED';
+              setAiGenByKind((prev) => ({
+                ...prev,
+                [kind]: {
+                  ...prev[kind],
+                  phase: ok ? 'COMPLETED' : 'FAILED',
+                  error: ok ? null : snap.status,
+                },
+              }));
+              setVersionsReload((v) => v + 1);
+            }
+          })
+          .catch(() => {});
       }
-    } catch (error) {
-      setFetchError(securityRequestError(error, t('security.detail.scripts.fetchFailed')));
-    } finally {
-      fetchingRef.current = false;
-      setFetching(false);
-    }
-  };
+    }, 3000);
 
-  const submitCreate = async () => {
-    if (creatingRef.current) return;
-    if (!form.content.trim()) {
-      setCreateError(t('security.detail.scripts.contentRequired'));
-      return;
-    }
-    let resultContract: Record<string, unknown> | undefined;
+    return () => window.clearInterval(timer);
+  }, [aiGenByKind]);
+
+  const pinExtractedMaterial = async (kind: SecurityScriptKind, mat: ExtractedMaterial) => {
+    if (!mat.script || pinningKind != null) return;
+    setPinningKind(kind);
+    setActionError(null);
     try {
-      resultContract = parseContract(form.resultContract);
-    } catch {
-      setCreateError(t('security.detail.scripts.contractInvalid'));
-      return;
-    }
-    creatingRef.current = true;
-    setCreating(true);
-    setCreateError(null);
-    try {
-      const response = await createSecurityScriptVersion(findingId, {
-        kind: form.kind,
-        coverage: form.coverage,
-        content: form.content,
-        purpose: form.purpose.trim() || undefined,
-        preconditions: form.preconditions.trim() || undefined,
-        impact: form.impact.trim() || undefined,
-        resultContract,
+      const res = await createSecurityScriptVersion(findingId, {
+        kind,
+        coverage: mat.coverage,
+        content: mat.script,
+        purpose: mat.purpose ?? undefined,
+        preconditions: mat.preconditions ?? undefined,
+        impact: mat.impact ?? undefined,
       });
-      if (response.code === 200 && response.data) {
-        setCreateOpen(false);
+      if (res.code === 200 && res.data) {
+        setVersionsReload((v) => v + 1);
         onVersionsChange?.(true);
-        setVersionsReload((value) => value + 1);
       } else {
-        setCreateError(response.message || t('security.detail.scripts.createFailed'));
+        setActionError(res.message || t('security.findingUx.scripts.manual.createFailed'));
       }
-    } catch (error) {
-      setCreateError(securityRequestError(error, t('security.detail.scripts.createFailed')));
+    } catch (err) {
+      setActionError(
+        securityRequestError(err, t('security.findingUx.scripts.manual.createFailed')),
+      );
     } finally {
-      creatingRef.current = false;
-      setCreating(false);
+      setPinningKind(null);
     }
   };
 
-  const openPreview = async (version: SecurityScriptVersion) => {
+  const submitAiGenerate = async (kind: SecurityScriptKind) => {
+    if (!finding) return;
+    const current = aiGenByKind[kind];
+    if (current.phase === 'SUBMITTING' || current.phase === 'RUNNING') return;
+
+    const idempotencyKey = newIdempotencyKey();
+    setAiGenByKind((prev) => ({
+      ...prev,
+      [kind]: {
+        phase: 'SUBMITTING',
+        sessionId: null,
+        runId: null,
+        idempotencyKey,
+        error: null,
+      },
+    }));
+
+    try {
+      const sessionRes = await createChatSession({
+        title: `安全方案生成 #${finding.id}`,
+      });
+      const sessionId = sessionRes.code === 200 ? sessionRes.data?.id ?? null : null;
+      if (!sessionId) {
+        setAiGenByKind((prev) => ({
+          ...prev,
+          [kind]: {
+            ...prev[kind],
+            phase: 'FAILED',
+            error: sessionRes.message || 'Session creation failed',
+          },
+        }));
+        return;
+      }
+
+      const hostExtra = [finding.hostname, finding.hostIp].filter(Boolean).join(' / ');
+      const promptKey =
+        kind === 'VERIFY'
+          ? 'security.findingUx.scripts.aiGen.promptVerify'
+          : 'security.findingUx.scripts.aiGen.promptRemediate';
+      const prompt = t(promptKey, {
+        id: finding.id,
+        title: finding.title,
+        agentId: finding.agentId,
+        hostExtra: hostExtra ? ` (${hostExtra})` : '',
+      });
+
+      const submitRes = await request.post<never, ApiResponse<SubmissionPayload>>(
+        '/v1/ai/chat/runs',
+        {
+          sessionId,
+          message: prompt,
+          targetAgentIds: [finding.agentId],
+          executionMode: 'BUILD',
+          enableTools: true,
+        },
+        { headers: { 'Idempotency-Key': idempotencyKey } },
+      );
+
+      if (submitRes.code === 200 && submitRes.data) {
+        if (submitRes.data.status === 'ASSOCIATED' && submitRes.data.runId) {
+          const finished = submitRes.data.run?.finished;
+          setAiGenByKind((prev) => ({
+            ...prev,
+            [kind]: {
+              phase: finished ? 'COMPLETED' : 'RUNNING',
+              sessionId,
+              runId: submitRes.data!.runId,
+              idempotencyKey,
+              error: null,
+            },
+          }));
+          if (finished) setVersionsReload((v) => v + 1);
+          return;
+        }
+        setAiGenByKind((prev) => ({
+          ...prev,
+          [kind]: {
+            phase: 'UNKNOWN',
+            sessionId,
+            runId: null,
+            idempotencyKey,
+            error: null,
+          },
+        }));
+        return;
+      }
+
+      setAiGenByKind((prev) => ({
+        ...prev,
+        [kind]: {
+          phase: 'FAILED',
+          sessionId,
+          runId: null,
+          idempotencyKey,
+          error: submitRes.message || t('security.findingUx.scripts.aiGen.failedTitle'),
+        },
+      }));
+    } catch {
+      // Network interruption after claim: treat as UNKNOWN, never auto-resend.
+      setAiGenByKind((prev) => ({
+        ...prev,
+        [kind]: {
+          ...prev[kind],
+          phase: 'UNKNOWN',
+        },
+      }));
+    }
+  };
+
+  const reQuerySubmission = async (kind: SecurityScriptKind) => {
+    const key = aiGenByKind[kind].idempotencyKey;
+    if (!key) return;
+    try {
+      const res = await request.get<never, ApiResponse<SubmissionPayload>>(
+        '/v1/ai/chat/runs/submission',
+        { headers: { 'Idempotency-Key': key } },
+      );
+      if (res.code === 200 && res.data?.status === 'ASSOCIATED' && res.data.runId) {
+        setAiGenByKind((prev) => ({
+          ...prev,
+          [kind]: {
+            ...prev[kind],
+            phase: res.data?.run?.finished ? 'COMPLETED' : 'RUNNING',
+            runId: res.data!.runId,
+            sessionId: res.data!.sessionId ?? prev[kind].sessionId,
+          },
+        }));
+        setVersionsReload((v) => v + 1);
+      }
+    } catch {
+      // Remain UNKNOWN without resending.
+    }
+  };
+
+  const openPreviewAndGate = async (version: SecurityScriptVersion) => {
     if (previewLoadingId != null) return;
     setPreviewLoadingId(version.id);
     setActionError(null);
@@ -326,23 +563,25 @@ export default function FindingScripts({
         setPreview(response.data);
         setPreviewed({ versionId: response.data.versionId, sha256: response.data.sha256 });
       } else {
-        setActionError(response.message || t('security.detail.scripts.previewFailed'));
+        setActionError(response.message || t('security.findingUx.scripts.preview.failed'));
       }
     } catch (error) {
-      setActionError(securityRequestError(error, t('security.detail.scripts.previewFailed')));
+      setActionError(
+        securityRequestError(error, t('security.findingUx.scripts.preview.failed')),
+      );
     } finally {
       setPreviewLoadingId(null);
     }
   };
 
   const execute = async (version: SecurityScriptVersion) => {
-    if (executingRef.current) return;
+    if (executingRef.current || historicalBlocked) return;
     if (
       !previewed ||
       previewed.versionId !== version.id ||
       previewed.sha256 !== version.sha256
     ) {
-      setActionError(t('security.detail.scripts.previewRequired'));
+      await openPreviewAndGate(version);
       return;
     }
     executingRef.current = true;
@@ -361,24 +600,97 @@ export default function FindingScripts({
       delete pendingKeysRef.current[version.id];
       if (response.code === 200 && response.data) {
         setExecutionResult(response.data);
-        // One preview authorises one execution of that exact hash.
+        setPreview(null);
         setPreviewed(null);
         setAttemptPage(0);
         setAttemptsReload((value) => value + 1);
+        if (response.data.attempt.applyState === 'APPLIED') {
+          onFindingShouldRefresh?.();
+        }
       } else {
-        setActionError(response.message || t('security.detail.scripts.executeFailed'));
         if (response.code === 409) {
+          setPreview(null);
           setPreviewed(null);
           setVersionsReload((value) => value + 1);
+          setActionError(t('security.findingUx.scripts.preview.hashChangedConflict'));
+        } else {
+          setActionError(response.message || t('security.detail.scripts.executeFailed'));
         }
       }
     } catch (error) {
-      // The request may have reached the server. Keep the key for a safe retry of the
-      // same intent; never generate a new key for this attempt.
       setActionError(securityRequestError(error, t('security.detail.scripts.executeFailed')));
     } finally {
       executingRef.current = false;
       setExecutingId(null);
+    }
+  };
+
+  const fetchMaterial = async () => {
+    const url = fetchUrl.trim();
+    if (!url || fetchingRef.current) return;
+    fetchingRef.current = true;
+    setFetching(true);
+    setFetchError(null);
+    try {
+      const response = await fetchSecurityScriptContent(findingId, url);
+      if (response.code === 200 && response.data) {
+        setFetchInfo(response.data);
+        setForm((previous) => ({ ...previous, content: response.data?.content ?? '' }));
+      } else {
+        setFetchError(response.message || t('security.findingUx.scripts.manual.fetchFailed'));
+      }
+    } catch (error) {
+      setFetchError(
+        securityRequestError(error, t('security.findingUx.scripts.manual.fetchFailed')),
+      );
+    } finally {
+      fetchingRef.current = false;
+      setFetching(false);
+    }
+  };
+
+  const submitManualCreate = async () => {
+    if (creatingRef.current) return;
+    if (!form.content.trim()) {
+      setCreateError(t('security.findingUx.scripts.manual.contentRequired'));
+      return;
+    }
+    let resultContract: Record<string, unknown> | undefined;
+    try {
+      resultContract = parseContract(form.resultContract);
+    } catch {
+      setCreateError(t('security.findingUx.scripts.manual.contractInvalid'));
+      return;
+    }
+    creatingRef.current = true;
+    setCreating(true);
+    setCreateError(null);
+    setCreateSavedNotice(false);
+    try {
+      const response = await createSecurityScriptVersion(findingId, {
+        kind: form.kind,
+        coverage: form.coverage,
+        content: form.content,
+        purpose: form.purpose.trim() || undefined,
+        preconditions: form.preconditions.trim() || undefined,
+        impact: form.impact.trim() || undefined,
+        resultContract,
+      });
+      if (response.code === 200 && response.data) {
+        setForm(emptyForm);
+        setCreateSavedNotice(true);
+        onVersionsChange?.(true);
+        setVersionsReload((value) => value + 1);
+      } else {
+        setCreateError(response.message || t('security.findingUx.scripts.manual.createFailed'));
+      }
+    } catch (error) {
+      setCreateError(
+        securityRequestError(error, t('security.findingUx.scripts.manual.createFailed')),
+      );
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
   };
 
@@ -391,112 +703,482 @@ export default function FindingScripts({
       if (response.code === 200 && response.data) {
         setAttemptDetail(response.data);
       } else {
-        setAttemptDetailError(response.message || t('security.detail.scripts.attemptDetailFailed'));
+        setAttemptDetailError(response.message || t('security.findingUx.scripts.attempts.loadFailed'));
       }
     } catch (error) {
       setAttemptDetailError(
-        securityRequestError(error, t('security.detail.scripts.attemptDetailFailed')),
+        securityRequestError(error, t('security.findingUx.scripts.attempts.loadFailed')),
       );
     } finally {
       setAttemptDetailLoading(false);
     }
   };
 
-  const outcomeLabel = (attempt: SecurityScriptAttempt): string | null => {
+  const outcomeLabel = (attempt: SecurityScriptAttempt): string => {
     const version = versionById.get(attempt.scriptVersionId);
-    if (attempt.executionState === 'FAILED') return t('security.detail.scripts.inconclusive');
-    if (attempt.resultCode === 0) return t('security.detail.scripts.issuePresent');
-    if (attempt.resultCode === 2) return t('security.detail.scripts.inconclusive');
-    if (attempt.resultSummary?.startsWith('INCONCLUSIVE')) {
-      return t('security.detail.scripts.inconclusive');
+    if (attempt.executionState === 'PREPARED') {
+      return t('security.findingUx.scripts.outcome.execPrepared');
+    }
+    if (attempt.executionState === 'DISPATCHED') {
+      return t('security.findingUx.scripts.outcome.execDispatched');
+    }
+    if (attempt.executionState === 'UNKNOWN') {
+      return t('security.findingUx.scripts.outcome.execUnknown');
+    }
+    if (attempt.executionState === 'FAILED') {
+      return t('security.findingUx.scripts.outcome.execFailed');
+    }
+    if (attempt.resultCode === 0) {
+      return version?.kind === 'REMEDIATE'
+        ? t('security.findingUx.scripts.outcome.remediateIssuePresent')
+        : t('security.findingUx.scripts.outcome.issuePresent');
     }
     if (attempt.resultCode === 1) {
-      if (attempt.applyState !== 'APPLIED') return t('security.detail.scripts.notApplied');
-      if (version?.kind === 'REMEDIATE') return t('security.detail.scripts.remediateCompleted');
-      if (version?.kind === 'VERIFY') return t('security.detail.scripts.verifyNotFound');
-      return null;
+      if (version?.kind === 'REMEDIATE') {
+        return t('security.findingUx.scripts.outcome.remediateCompleted');
+      }
+      return version?.coverage === 'SYMPTOM'
+        ? t('security.findingUx.scripts.outcome.verifyNotFoundSymptom')
+        : t('security.findingUx.scripts.outcome.verifyNotFoundFinding');
     }
-    if (attempt.executionState === 'UNKNOWN') return t('security.detail.scripts.unknown');
-    if (attempt.executionState === 'COMPLETED') return t('security.detail.scripts.inconclusive');
-    return null;
+    return t('security.findingUx.scripts.outcome.inconclusive');
   };
 
-  const previewedVersion =
-    previewed == null ? null : versions.find((version) => version.id === previewed.versionId) ?? null;
+  const verifyMaterial = useMemo(
+    () => extractMaterial(finding?.verification),
+    [finding?.verification],
+  );
+  const remediateMaterial = useMemo(
+    () => extractMaterial(finding?.remediation),
+    [finding?.remediation],
+  );
+
+  const renderAiGenStatus = (kind: SecurityScriptKind) => {
+    const gen = aiGenByKind[kind];
+    if (gen.phase === 'IDLE') return null;
+    if (gen.phase === 'SUBMITTING' || gen.phase === 'RUNNING') {
+      return (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginTop: 8 }}
+          title={
+            gen.phase === 'SUBMITTING'
+              ? t('security.findingUx.scripts.aiGen.submitting')
+              : kind === 'VERIFY'
+                ? t('security.findingUx.scripts.verify.generatingStatus')
+                : t('security.findingUx.scripts.remediate.generatingStatus')
+          }
+          description={t('security.findingUx.scripts.aiGen.nonExecNotice')}
+          action={
+            gen.sessionId ? (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => navigate(securityScanChatPath(gen.sessionId))}
+              >
+                {t('security.findingUx.scripts.aiGen.openSessionLink')}
+              </Button>
+            ) : undefined
+          }
+        />
+      );
+    }
+    if (gen.phase === 'WAITING') {
+      return (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginTop: 8 }}
+          title={t('security.findingUx.scripts.aiGen.waitingInputTitle')}
+          description={t('security.findingUx.scripts.aiGen.waitingInputDesc')}
+          action={
+            <Space size={4}>
+              {gen.sessionId && (
+                <Button
+                  size="small"
+                  type="primary"
+                  onClick={() => navigate(securityScanChatPath(gen.sessionId))}
+                >
+                  {t('security.findingUx.scripts.aiGen.openSessionLink')}
+                </Button>
+              )}
+              <Link to="/approvals">
+                <Button size="small">{t('security.findingUx.scripts.aiGen.openApprovalsLink')}</Button>
+              </Link>
+            </Space>
+          }
+        />
+      );
+    }
+    if (gen.phase === 'UNKNOWN') {
+      return (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginTop: 8 }}
+          title={t('security.findingUx.scripts.aiGen.unknownTitle')}
+          description={t('security.findingUx.scripts.aiGen.unknownDesc')}
+          action={
+            <Button size="small" onClick={() => void reQuerySubmission(kind)}>
+              {t('security.findingUx.scripts.aiGen.reQuerySubmissionBtn')}
+            </Button>
+          }
+        />
+      );
+    }
+    if (gen.phase === 'FAILED') {
+      return (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginTop: 8 }}
+          title={gen.error || t('security.findingUx.scripts.aiGen.failedTitle')}
+        />
+      );
+    }
+    return (
+      <Alert
+        type="success"
+        showIcon
+        style={{ marginTop: 8 }}
+        title={t('security.findingUx.scripts.aiGen.completedSaved')}
+      />
+    );
+  };
+
+  const renderKindCard = (
+    kind: SecurityScriptKind,
+    activeVersion: SecurityScriptVersion | null,
+    material: ExtractedMaterial | null,
+  ) => {
+    const isVerify = kind === 'VERIFY';
+    const lastAttempt = latestAttemptForKind(kind);
+    const submittedAttempt = executionResult?.attempt;
+    const versionAttempt = latestAttempts.find((attempt) => attempt.scriptVersionId === activeVersion?.id);
+    const currentAttempt = submittedAttempt?.scriptVersionId === activeVersion?.id
+      && submittedAttempt?.id !== versionAttempt?.id ? submittedAttempt : versionAttempt;
+    const executionUnknown = currentAttempt?.executionState === 'UNKNOWN';
+    const gateOpen =
+      activeVersion != null &&
+      preview != null &&
+      previewed != null &&
+      previewed.versionId === activeVersion.id &&
+      previewed.sha256 === activeVersion.sha256;
+
+    const draftText = finding
+      ? t(
+          isVerify
+            ? 'security.findingUx.scripts.aiGen.chatDraftVerify'
+            : 'security.findingUx.scripts.aiGen.chatDraftRemediate',
+          { id: finding.id, title: finding.title },
+        )
+      : '';
+
+    return (
+      <div
+        className="finding-ux-script-card"
+        data-testid={`finding-script-card-${kind.toLowerCase()}`}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <div>
+            <Typography.Title level={5} style={{ margin: 0 }}>
+              {t(
+                isVerify
+                  ? 'security.findingUx.scripts.verify.title'
+                  : 'security.findingUx.scripts.remediate.title',
+              )}
+            </Typography.Title>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {t(
+                isVerify
+                  ? 'security.findingUx.scripts.verify.scopeSubtitle'
+                  : 'security.findingUx.scripts.remediate.scopeSubtitle',
+              )}
+            </Typography.Text>
+          </div>
+          {activeVersion && (
+            <Tag color={isVerify ? 'cyan' : 'magenta'}>
+              {t(
+                isVerify
+                  ? `security.findingUx.scripts.fields.coverage.${activeVersion.coverage}`
+                  : `security.findingUx.scripts.fields.remediateCoverage.${activeVersion.coverage}`,
+              )}
+            </Tag>
+          )}
+        </div>
+
+        {!isVerify && (
+          <Alert
+            style={{ marginTop: 10 }}
+            type="warning"
+            showIcon
+            title={t('security.findingUx.scripts.remediate.recoveryWarningTitle')}
+            description={t('security.findingUx.scripts.remediate.recoveryWarningDesc')}
+          />
+        )}
+
+        {activeVersion ? (
+          <div style={{ marginTop: 10 }}>
+            <Descriptions size="small" column={1} bordered>
+              <Descriptions.Item label={t('security.findingUx.scripts.fields.purpose')}>
+                {activeVersion.purpose || t('security.findingUx.scripts.fields.noPurpose')}
+              </Descriptions.Item>
+              {(!isVerify || activeVersion.preconditions) && (
+                <Descriptions.Item label={t('security.findingUx.scripts.fields.preconditions')}>
+                  {activeVersion.preconditions ||
+                    t('security.findingUx.scripts.fields.noPreconditions')}
+                </Descriptions.Item>
+              )}
+              {(!isVerify || activeVersion.impact) && (
+                <Descriptions.Item label={t('security.findingUx.scripts.fields.impact')}>
+                  {activeVersion.impact || t('security.findingUx.scripts.fields.noImpact')}
+                </Descriptions.Item>
+              )}
+              {lastAttempt && (
+                <Descriptions.Item
+                  label={t(
+                    isVerify
+                      ? 'security.findingUx.scripts.verify.latestResultLabel'
+                      : 'security.findingUx.scripts.remediate.latestResultLabel',
+                  )}
+                >
+                  <Space size={6} wrap>
+                    <Typography.Text strong>{outcomeLabel(lastAttempt)}</Typography.Text>
+                    {lastAttempt.applyState === 'LATE' && (
+                      <Tag color="orange">
+                        {t('security.findingUx.scripts.outcome.applyState.LATE')}
+                      </Tag>
+                    )}
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {formatTime(lastAttempt.receivedAt ?? lastAttempt.createdAt, '—')}
+                    </Typography.Text>
+                  </Space>
+                </Descriptions.Item>
+              )}
+            </Descriptions>
+
+            {gateOpen && preview ? (
+              <div
+                className="finding-ux-preview-gate"
+                data-testid={`security-script-preview-gate-${activeVersion.id}`}
+                style={{ marginTop: 12 }}
+              >
+                <Typography.Text strong>
+                  {t(
+                    isVerify
+                      ? 'security.findingUx.scripts.preview.boxTitleVerify'
+                      : 'security.findingUx.scripts.preview.boxTitleRemediate',
+                  )}
+                </Typography.Text>
+                {finding && (
+                  <div style={{ marginTop: 4, fontSize: 12 }}>
+                    <Typography.Text type="secondary">
+                      {t('security.findingUx.scripts.preview.targetHost')}:{' '}
+                      {[finding.hostname, finding.hostIp].filter(Boolean).join(' · ') ||
+                        finding.agentId}
+                    </Typography.Text>
+                  </div>
+                )}
+                <pre
+                  className="finding-ux-code"
+                  data-testid="security-script-preview"
+                  style={{ marginTop: 8, maxHeight: 240, overflow: 'auto' }}
+                >
+                  {preview.content}
+                </pre>
+                <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '8px 0' }}>
+                  {t('security.findingUx.scripts.preview.riskGateNote')}
+                </Typography.Paragraph>
+                <Space wrap>
+                  <Button
+                    type="primary"
+                    danger={!isVerify}
+                    disabled={historicalBlocked || executionUnknown || executingId != null}
+                    loading={executingId === activeVersion.id}
+                    onClick={() => void execute(activeVersion)}
+                  >
+                    {t(
+                      isVerify
+                        ? 'security.findingUx.scripts.verify.confirmRunBtn'
+                        : 'security.findingUx.scripts.remediate.confirmRunBtn',
+                    )}
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setPreview(null);
+                      setPreviewed(null);
+                    }}
+                  >
+                    {t('security.findingUx.scripts.preview.cancelBtn')}
+                  </Button>
+                </Space>
+              </div>
+            ) : (
+              <Space wrap style={{ marginTop: 10 }}>
+                <Button
+                  type={isVerify ? 'primary' : 'default'}
+                  disabled={historicalBlocked || executionUnknown}
+                  loading={previewLoadingId === activeVersion.id}
+                  onClick={() => void openPreviewAndGate(activeVersion)}
+                >
+                  {t(
+                    isVerify
+                      ? 'security.findingUx.scripts.verify.primaryRunBtn'
+                      : 'security.findingUx.scripts.remediate.primaryRunBtn',
+                  )}
+                </Button>
+                {finding && (
+                  <Button
+                    size="small"
+                    onClick={() => void submitAiGenerate(kind)}
+                    disabled={
+                      aiGenByKind[kind].phase === 'SUBMITTING' ||
+                      aiGenByKind[kind].phase === 'RUNNING'
+                    }
+                  >
+                    {t(
+                      isVerify
+                        ? 'security.findingUx.scripts.verify.regenerateBtn'
+                        : 'security.findingUx.scripts.remediate.regenerateBtn',
+                    )}
+                  </Button>
+                )}
+              </Space>
+            )}
+
+            <Collapse
+              ghost
+              size="small"
+              style={{ marginTop: 8 }}
+              items={[
+                {
+                  key: 'tech',
+                  label: t('security.findingUx.scripts.tech.title'),
+                  children: (
+                    <Descriptions size="small" column={1}>
+                      <Descriptions.Item label={t('security.findingUx.scripts.tech.version')}>
+                        v{activeVersion.version} (#{activeVersion.id})
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t('security.findingUx.scripts.tech.sha256')}>
+                        <Typography.Text code copyable={{ text: activeVersion.sha256 }} style={{ fontSize: 12 }}>
+                          {activeVersion.sha256}
+                        </Typography.Text>
+                      </Descriptions.Item>
+                      {lastAttempt && (
+                        <Descriptions.Item label={t('security.findingUx.scripts.tech.rawResultCode')}>
+                          {lastAttempt.resultCode ?? '—'}
+                        </Descriptions.Item>
+                      )}
+                    </Descriptions>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        ) : (
+          <div style={{ marginTop: 10 }}>
+            {material?.script ? (
+              <div>
+                <Alert
+                  type="info"
+                  showIcon
+                  title={t(
+                    isVerify
+                      ? 'security.findingUx.scripts.verify.aiMaterialTitle'
+                      : 'security.findingUx.scripts.remediate.aiMaterialTitle',
+                  )}
+                />
+                <pre
+                  className="finding-ux-code"
+                  style={{ marginTop: 8, maxHeight: 200, overflow: 'auto' }}
+                >
+                  {material.script}
+                </pre>
+                <Space wrap style={{ marginTop: 8 }}>
+                  <Button
+                    type="primary"
+                    loading={pinningKind === kind}
+                    onClick={() => void pinExtractedMaterial(kind, material)}
+                  >
+                    {t(
+                      isVerify
+                        ? 'security.findingUx.scripts.verify.pinBtn'
+                        : 'security.findingUx.scripts.remediate.pinBtn',
+                    )}
+                  </Button>
+                </Space>
+              </div>
+            ) : (
+              <div>
+                <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+                  {material?.notes ? (
+                    <>
+                      <strong>{t('security.findingUx.scripts.fields.aiGuidanceNotes')}:</strong>{' '}
+                      {material.notes}
+                    </>
+                  ) : (
+                    t(
+                      isVerify
+                        ? 'security.findingUx.scripts.verify.emptyDesc'
+                        : 'security.findingUx.scripts.remediate.emptyDesc',
+                    )
+                  )}
+                </Typography.Paragraph>
+                <Space wrap>
+                  {finding && (
+                    <Button
+                      type={isVerify ? 'primary' : 'default'}
+                      onClick={() => void submitAiGenerate(kind)}
+                      loading={
+                        aiGenByKind[kind].phase === 'SUBMITTING' ||
+                        aiGenByKind[kind].phase === 'RUNNING'
+                      }
+                    >
+                      {t(
+                        isVerify
+                          ? 'security.findingUx.scripts.verify.generateBtn'
+                          : 'security.findingUx.scripts.remediate.generateBtn',
+                      )}
+                    </Button>
+                  )}
+                  {onAddToChat && draftText && (
+                    <Button onClick={() => onAddToChat(draftText)}>
+                      {t(
+                        isVerify
+                          ? 'security.findingUx.scripts.verify.draftInChatBtn'
+                          : 'security.findingUx.scripts.remediate.draftInChatBtn',
+                      )}
+                    </Button>
+                  )}
+                </Space>
+              </div>
+            )}
+          </div>
+        )}
+
+        {renderAiGenStatus(kind)}
+      </div>
+    );
+  };
+
   const executionAttempt = executionResult?.attempt ?? null;
-  const executionState = executionAttempt?.executionState;
   const confirmation = executionResult?.confirmation ?? null;
-  const executionAlertType =
-    executionState === 'FAILED' || executionState === 'UNKNOWN'
-      ? 'warning'
-      : executionState === 'COMPLETED'
-        ? 'success'
-        : 'info';
-  const failClosed =
-    executionState === 'UNKNOWN' ||
-    executionState === 'FAILED' ||
-    (executionState === 'COMPLETED' && executionAttempt?.resultCode == null);
-  const findingImpact =
-    executionAttempt?.applyState === 'APPLIED'
-      ? t('security.detail.scripts.findingUpdated')
-      : executionAttempt?.applyState === 'PENDING'
-        ? t('security.detail.scripts.findingPending')
-        : t('security.detail.scripts.findingUnchanged');
-
-  const stepState = (step: 1 | 2 | 3): string => {
-    if (step === 1) return versions.length > 0 ? 'done' : 'active';
-    if (step === 2) return preview != null || previewed != null ? 'done' : versions.length > 0 ? 'active' : 'idle';
-    return executionResult != null ? 'done' : previewed != null ? 'active' : 'idle';
-  };
 
   return (
     <section className="security-scripts" data-testid="security-scripts">
-      <div className="security-section-head">
-        <div>
-          <span className="security-kicker">{t('security.detail.scripts.kicker')}</span>
-          <Typography.Title level={5} className="security-section-title">
-            {t('security.detail.scripts.title')}
-          </Typography.Title>
-        </div>
-        <Button
-          type="primary"
-          ghost
-          icon={<PlusOutlined />}
-          aria-label={t('security.detail.scripts.newVersion')}
-          onClick={openCreate}
-        >
-          {t('security.detail.scripts.newVersion')}
-        </Button>
-      </div>
+      <Typography.Title level={5} style={{ margin: '0 0 8px' }}>
+        {t('security.findingUx.scripts.sectionTitle')}
+      </Typography.Title>
 
-      <div className="security-script-truth">
-        <span className="security-kicker">{t('security.detail.scripts.readOnlyKicker')}</span>
-        <Typography.Text>{t('security.detail.scripts.readOnlyNote')}</Typography.Text>
-      </div>
-
-      <ol className="security-verify-steps" aria-label={t('security.detail.scripts.flowLabel')}>
-        <li data-state={stepState(1)}>
-          <span className="security-step-index">01</span>
-          <div>
-            <strong>{t('security.detail.scripts.flowAdd')}</strong>
-            <span>{t('security.detail.scripts.flowAddHint')}</span>
-          </div>
-        </li>
-        <li data-state={stepState(2)}>
-          <span className="security-step-index">02</span>
-          <div>
-            <strong>{t('security.detail.scripts.flowPreview')}</strong>
-            <span>{t('security.detail.scripts.flowPreviewHint')}</span>
-          </div>
-        </li>
-        <li data-state={stepState(3)}>
-          <span className="security-step-index">03</span>
-          <div>
-            <strong>{t('security.detail.scripts.flowExecute')}</strong>
-            <span>{t('security.detail.scripts.flowExecuteHint')}</span>
-          </div>
-        </li>
-      </ol>
+      {historicalBlocked && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          title={t('security.findingUx.scripts.historicalBlocked')}
+        />
+      )}
 
       {actionError && (
         <Alert
@@ -512,581 +1194,315 @@ export default function FindingScripts({
           type="error"
           showIcon
           style={{ marginBottom: 12 }}
-          title={t('security.detail.scripts.loadFailed')}
+          title={t('security.findingUx.scripts.loadFailed')}
           description={versionsError}
           action={
             <Button size="small" onClick={() => setVersionsReload((value) => value + 1)}>
-              {t('security.detail.scripts.retry')}
+              {t('security.findingUx.scripts.retry')}
             </Button>
           }
         />
       )}
 
-      {versionsLoading && (
-        <div style={{ padding: 12, textAlign: 'center' }}>
+      {versionsLoading ? (
+        <div style={{ padding: 16, textAlign: 'center' }}>
           <Spin size="small" />
         </div>
-      )}
-
-      {!versionsLoading && !versionsError && versions.length === 0 && (
-        <div className="security-script-empty" data-testid="security-script-empty">
-          <strong>
-            {hasVerification
-              ? t('security.detail.scripts.noFixedVersionWithMaterial')
-              : t('security.detail.scripts.noFixedVersion')}
-          </strong>
-          <Button size="small" icon={<PlusOutlined />} onClick={openCreate}>
-            {t('security.detail.scripts.newVersion')}
-          </Button>
-        </div>
-      )}
-
-      {versions.length > 0 && (
-        <div className="security-script-versions" data-testid="security-script-versions">
-          {versions.map((version) => {
-            const gateReady =
-              previewed != null &&
-              previewed.versionId === version.id &&
-              previewed.sha256 === version.sha256;
-            return (
-              <article
-                key={version.id}
-                className="security-script-card"
-                data-testid={`security-script-version-${version.id}`}
-                data-active={version.active}
-                data-previewed={gateReady}
-              >
-                <div className="security-script-card-main">
-                  <Space size={4} wrap>
-                    <Tag color={kindColor[version.kind]}>
-                      {t(`security.detail.scripts.kind.${version.kind}`)}
-                    </Tag>
-                    <Typography.Text strong>v{version.version}</Typography.Text>
-                    <Tag>{t(`security.detail.scripts.coverage.${version.coverage}`)}</Tag>
-                    {version.active ? (
-                      <Tag color="green">{t('security.detail.scripts.active')}</Tag>
-                    ) : (
-                      <Tag>{t('security.detail.scripts.inactive')}</Tag>
-                    )}
-                    <Typography.Text type="secondary">
-                      {formatTime(version.createdAt, t('security.detail.never'))}
-                    </Typography.Text>
-                  </Space>
-                  {version.purpose && (
-                    <Typography.Paragraph className="security-script-purpose">
-                      {version.purpose}
-                    </Typography.Paragraph>
-                  )}
-                  <Typography.Text
-                    type="secondary"
-                    className="security-script-hash"
-                  >
-                    {t('security.detail.scripts.hash')}: {version.sha256}
-                  </Typography.Text>
-                  {!version.active && (
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {t('security.detail.scripts.inactiveHint')}
-                    </Typography.Text>
-                  )}
-                </div>
-                <div className="security-script-actions">
-                  <Button
-                    size="small"
-                    loading={previewLoadingId === version.id}
-                    onClick={() => void openPreview(version)}
-                  >
-                    {t('security.detail.scripts.preview')}
-                  </Button>
-                  {version.active && (
-                    <Tooltip
-                      title={
-                        gateReady
-                          ? undefined
-                          : t('security.detail.scripts.previewRequired')
-                      }
-                    >
-                      <span>
-                        <Button
-                          size="small"
-                          type="primary"
-                          disabled={!gateReady || executingId != null}
-                          loading={executingId === version.id}
-                          onClick={() => void execute(version)}
-                        >
-                          {version.kind === 'VERIFY'
-                            ? t('security.detail.scripts.runVerification')
-                            : t('security.detail.scripts.runRemediation')}
-                        </Button>
-                      </span>
-                    </Tooltip>
-                  )}
-                </div>
-                {gateReady && (
-                  <div className="security-script-gate">
-                    {t('security.detail.scripts.previewedHint', { version: version.version })}
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      )}
-
-      {previewedVersion && (
-        <Typography.Text type="secondary" className="security-script-previewed">
-          {t('security.detail.scripts.previewedHint', { version: previewedVersion.version })}
-        </Typography.Text>
+      ) : (
+        <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+          {renderKindCard('VERIFY', activeVerify, verifyMaterial)}
+          {renderKindCard('REMEDIATE', activeRemediate, remediateMaterial)}
+        </Space>
       )}
 
       {executionResult && executionAttempt && (
-        <section
-          className="security-execution"
+        <div
+          style={{ marginTop: 12 }}
           data-testid="security-script-execution"
           data-state={executionAttempt.executionState}
         >
-          <div className="security-execution-head">
-            <span className="security-kicker">{t('security.detail.scripts.resultKicker')}</span>
-            <Tag color={executionStateColor[executionAttempt.executionState]}>
-              {t(`security.detail.scripts.executionState.${executionAttempt.executionState}`)}
-            </Tag>
-          </div>
           <Alert
-            type={executionAlertType}
+            type={
+              executionAttempt.executionState === 'FAILED' ||
+              executionAttempt.executionState === 'UNKNOWN'
+                ? 'warning'
+                : executionAttempt.executionState === 'COMPLETED'
+                  ? 'success'
+                  : 'info'
+            }
             showIcon
             title={
               confirmation
-                ? t('security.detail.scripts.confirmationRequired')
-                : t(`security.detail.scripts.executionState.${executionAttempt.executionState}`)
+                ? t('security.findingUx.scripts.outcome.confirmationTitle')
+                : outcomeLabel(executionAttempt)
             }
             description={
-              <Space orientation="vertical" size={2}>
-                {confirmation ? (
+              <Space orientation="vertical" size={4}>
+                {confirmation && (
                   <Typography.Text>
-                    {t('security.detail.scripts.confirmationStatus', {
+                    {t('security.findingUx.scripts.outcome.confirmationDesc', {
                       id: confirmation.id,
                       status: confirmation.status,
-                      expires: formatTime(confirmation.expiresAt, t('security.detail.never')),
+                      expires: formatTime(confirmation.expiresAt, '—'),
                     })}
                   </Typography.Text>
-                ) : null}
-                <Typography.Text>
-                  {executionAttempt.resultSummary ||
-                    t('security.detail.scripts.waitingForResult')}
-                </Typography.Text>
-                <Typography.Text type="secondary">
-                  {t('security.detail.scripts.references', {
-                    task: executionAttempt.taskId ?? '—',
-                    job: executionAttempt.jobId ?? '—',
-                  })}
-                </Typography.Text>
-                {confirmation ? (
-                  <Typography.Text type="secondary">
-                    {t('security.detail.scripts.confirmationHint')}
+                )}
+                {executionAttempt.executionState === 'UNKNOWN' && (
+                  <Typography.Text>
+                    {t('security.findingUx.scripts.outcome.unknownExecNotice')}
                   </Typography.Text>
-                ) : null}
+                )}
+                {executionAttempt.resultSummary && (
+                  <Typography.Text>{executionAttempt.resultSummary}</Typography.Text>
+                )}
+                <Space wrap>
+                  {confirmation && (
+                    <Link to="/approvals">
+                      <Button size="small" type="primary">
+                        {t('security.findingUx.scripts.outcome.openApprovalsBtn')}
+                      </Button>
+                    </Link>
+                  )}
+                  {executionAttempt.executionState === 'UNKNOWN' && (
+                    <Button
+                      size="small"
+                      onClick={() => void openAttempt(executionAttempt)}
+                    >
+                      {t('security.findingUx.scripts.outcome.reQueryAttemptBtn')}
+                    </Button>
+                  )}
+                </Space>
               </Space>
             }
           />
-          <div className="security-result-grid">
-            <div>
-              <span>{t('security.detail.scripts.resultCode')}</span>
-              <strong>
-                {executionAttempt.resultCode == null
-                  ? '—'
-                  : executionAttempt.resultCode}
-              </strong>
-            </div>
-            <div>
-              <span>{t('security.detail.scripts.applyStateLabel')}</span>
-              <Tag color={applyStateColor[executionAttempt.applyState]}>
-                {t(`security.detail.scripts.applyState.${executionAttempt.applyState}`)}
-              </Tag>
-            </div>
-            <div className="security-result-impact">
-              <span>{t('security.detail.scripts.findingImpact')}</span>
-              <strong>{findingImpact}</strong>
-            </div>
-          </div>
-          {failClosed && (
-            <Alert
-              type="warning"
-              showIcon
-              title={t('security.detail.scripts.failClosed')}
-              description={t('security.detail.scripts.failClosedHint')}
-            />
-          )}
-        </section>
+        </div>
       )}
 
-      <div className="security-attempts">
-        <div className="security-section-head">
-          <div>
-            <span className="security-kicker">{t('security.detail.scripts.attemptsKicker')}</span>
-            <Typography.Title level={5} className="security-section-title">
-              {t('security.detail.scripts.attempts')}
-            </Typography.Title>
-          </div>
+      <div style={{ marginTop: 16 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+          <Typography.Text strong>
+            {t('security.findingUx.scripts.attempts.title')}
+            {inactiveCount > 0
+              ? ` · ${t('security.findingUx.scripts.tech.historicalVersions', { count: inactiveCount })}`
+              : ''}
+          </Typography.Text>
           <Button
             size="small"
             onClick={() => setAttemptsReload((value) => value + 1)}
             loading={attemptsLoading}
           >
-            {t('security.detail.scripts.refreshAttempts')}
+            {t('security.findingUx.scripts.attempts.refresh')}
           </Button>
         </div>
-        <Typography.Paragraph type="secondary" className="security-attempts-hint">
-          {t('security.detail.scripts.attemptsHint')}
-        </Typography.Paragraph>
 
         {attemptsError && (
           <Alert
             type="error"
             showIcon
-            style={{ marginBottom: 12 }}
-            title={t('security.detail.scripts.attemptsLoadFailed')}
-            description={attemptsError}
+            style={{ marginBottom: 8 }}
+            title={attemptsError}
           />
         )}
 
-        {!attemptsError && attempts.length === 0 && !attemptsLoading && (
-          <Typography.Text type="secondary">
-            {t('security.detail.scripts.noAttempts')}
+        {!attemptsError && attempts.length === 0 && !attemptsLoading ? (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {t('security.findingUx.scripts.attempts.empty')}
           </Typography.Text>
-        )}
-
-        {attempts.length > 0 && (
-          <div className="security-attempt-list" data-testid="security-script-attempts">
+        ) : (
+          <div data-testid="security-script-attempts">
             {attempts.map((attempt) => {
               const version = versionById.get(attempt.scriptVersionId);
-              const outcome = outcomeLabel(attempt);
               return (
-                <article
+                <div
                   key={attempt.id}
-                  className="security-attempt"
+                  className="finding-ux-attempt-row"
                   data-testid={`security-script-attempt-${attempt.id}`}
                 >
-                  <div className="security-attempt-node" data-state={attempt.executionState} />
-                  <div className="security-attempt-body">
-                    <Space size={4} wrap>
-                      <Tag color="cyan">{t('security.detail.scripts.source')}</Tag>
-                      <Tag color={executionStateColor[attempt.executionState]}>
-                        {t(`security.detail.scripts.executionState.${attempt.executionState}`)}
-                      </Tag>
-                      <Tag color={applyStateColor[attempt.applyState]}>
-                        {t(`security.detail.scripts.applyState.${attempt.applyState}`)}
-                      </Tag>
-                      {version && (
-                        <Tag color={kindColor[version.kind]}>
-                          {t(`security.detail.scripts.kind.${version.kind}`)} v{version.version}
-                        </Tag>
+                  <Space size={6} wrap>
+                    <Tag color={executionStateColor[attempt.executionState]}>
+                      {t(
+                        `security.findingUx.scripts.outcome.executionState.${attempt.executionState}`,
                       )}
-                      <Typography.Text type="secondary">
-                        {formatTime(attempt.createdAt, t('security.detail.never'))}
-                      </Typography.Text>
-                    </Space>
-                    <Typography.Paragraph className="security-attempt-summary">
-                      {attempt.resultSummary || t('security.detail.scripts.noSummary')}
-                    </Typography.Paragraph>
-                    <Space size={8} wrap className="security-attempt-meta">
-                      <span>
-                        {t('security.detail.scripts.resultCode')}: {attempt.resultCode ?? '—'}
-                      </span>
-                      <span>
-                        {t('security.detail.scripts.references', {
-                          task: attempt.taskId ?? '—',
-                          job: attempt.jobId ?? '—',
-                        })}
-                      </span>
-                      {outcome && <Tag>{outcome}</Tag>}
-                      <Button size="small" type="link" onClick={() => void openAttempt(attempt)}>
-                        {t('security.detail.scripts.attemptDetail')}
-                      </Button>
-                    </Space>
-                  </div>
-                </article>
+                    </Tag>
+                    <Tag color={applyStateColor[attempt.applyState]}>
+                      {t(`security.findingUx.scripts.outcome.applyState.${attempt.applyState}`)}
+                    </Tag>
+                    {version && <Tag>{version.kind} v{version.version}</Tag>}
+                    <Typography.Text strong style={{ fontSize: 13 }}>
+                      {outcomeLabel(attempt)}
+                    </Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {formatTime(attempt.createdAt, '—')}
+                    </Typography.Text>
+                    <Button
+                      size="small"
+                      type="link"
+                      onClick={() => void openAttempt(attempt)}
+                    >
+                      {t('security.findingUx.scripts.attempts.detailBtn')}
+                    </Button>
+                  </Space>
+                </div>
               );
             })}
             {attemptTotal > ATTEMPT_PAGE_SIZE && (
               <Pagination
                 size="small"
-                style={{ marginTop: 12 }}
+                style={{ marginTop: 8 }}
                 current={attemptPage + 1}
                 pageSize={ATTEMPT_PAGE_SIZE}
                 total={attemptTotal}
                 showSizeChanger={false}
-                onChange={(page) => setAttemptPage(page - 1)}
+                onChange={(p) => setAttemptPage(p - 1)}
               />
             )}
           </div>
         )}
       </div>
 
-      <Modal
-        open={createOpen}
-        title={t('security.detail.scripts.createTitle')}
-        okText={t('security.detail.scripts.createSubmit')}
-        cancelText={t('common.cancel')}
-        confirmLoading={creating}
-        okButtonProps={{ disabled: !form.content.trim() || creating }}
-        onOk={() => void submitCreate()}
-        onCancel={closeCreate}
-        width={760}
-        destroyOnHidden
-      >
-        <div className="security-script-form" data-testid="security-script-create">
-          {createError && <Alert type="error" showIcon title={createError} />}
-          <div className="security-script-form-intro">
-            <span className="security-kicker">{t('security.detail.scripts.createKicker')}</span>
-            <Typography.Text>{t('security.detail.scripts.createLead')}</Typography.Text>
-          </div>
-          <Space wrap align="start">
-            <label className="security-field">
-              <span>{t('security.detail.scripts.kindLabel')}</span>
-              <Select<SecurityScriptKind>
-                aria-label={t('security.detail.scripts.kindLabel')}
-                style={{ width: 200 }}
-                value={form.kind}
-                onChange={(value) => setForm((previous) => ({ ...previous, kind: value }))}
-                options={[
-                  { value: 'VERIFY', label: t('security.detail.scripts.kind.VERIFY') },
-                  { value: 'REMEDIATE', label: t('security.detail.scripts.kind.REMEDIATE') },
-                ]}
-              />
-            </label>
-            <label className="security-field" style={{ flex: '1 1 320px' }}>
-              <span>{t('security.detail.scripts.purpose')}</span>
-              <Input
-                id="security-script-purpose"
-                aria-label={t('security.detail.scripts.purpose')}
-                maxLength={2000}
-                value={form.purpose}
-                placeholder={t('security.detail.scripts.purposePlaceholder')}
-                onChange={(event) => setForm((previous) => ({ ...previous, purpose: event.target.value }))}
-              />
-            </label>
-          </Space>
-
-          <div className="security-field">
-            <label htmlFor="security-script-source-url">
-              {t('security.detail.scripts.sourceUrl')}
-            </label>
-            <Space.Compact style={{ width: '100%' }}>
-              <Input
-                id="security-script-source-url"
-                aria-label={t('security.detail.scripts.sourceUrl')}
-                value={fetchUrl}
-                placeholder={t('security.detail.scripts.sourceUrlPlaceholder')}
-                onChange={(event) => setFetchUrl(event.target.value)}
-              />
-              <Button loading={fetching} disabled={!fetchUrl.trim() || fetching} onClick={() => void fetchMaterial()}>
-                {t('security.detail.scripts.fetch')}
-              </Button>
-            </Space.Compact>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {t('security.detail.scripts.fetchHint')}
-            </Typography.Text>
-          </div>
-
-          {fetchError && <Alert type="error" showIcon title={fetchError} />}
-          {fetchInfo && (
-            <Alert
-              data-testid="security-script-fetch-info"
-              type={fetchInfo.truncated ? 'warning' : 'info'}
-              showIcon
-              title={t('security.detail.scripts.fetchedFrom', { url: fetchInfo.sourceUrl })}
-              description={
-                fetchInfo.truncated
-                  ? t('security.detail.scripts.fetchedTruncated')
-                  : t('security.detail.scripts.fetched')
-              }
-            />
-          )}
-
-          <div className="security-field">
-            <label htmlFor="security-script-content">
-              {t('security.detail.scripts.content')}
-            </label>
-            <Input.TextArea
-              id="security-script-content"
-              aria-label={t('security.detail.scripts.content')}
-              rows={10}
-              value={form.content}
-              placeholder={t('security.detail.scripts.contentPlaceholder')}
-              onChange={(event) => setForm((previous) => ({ ...previous, content: event.target.value }))}
-            />
-          </div>
-
-          <Collapse
-            ghost
-            className="security-script-advanced"
-            items={[
-              {
-                key: 'advanced',
-                label: (
-                  <span>
-                    {t('security.detail.scripts.advanced')}
-                    <Typography.Text type="secondary">
-                      {' '}
-                      · {t('security.detail.scripts.advancedHint')}
-                    </Typography.Text>
-                  </span>
-                ),
-                children: (
-                  <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-                    <label className="security-field">
-                      <span>{t('security.detail.scripts.coverageLabel')}</span>
-                      <Select<SecurityScriptCoverage>
-                        aria-label={t('security.detail.scripts.coverageLabel')}
-                        style={{ width: 260 }}
-                        value={form.coverage}
-                        onChange={(value) => setForm((previous) => ({ ...previous, coverage: value }))}
-                        options={[
-                          { value: 'FINDING', label: t('security.detail.scripts.coverage.FINDING') },
-                          { value: 'SYMPTOM', label: t('security.detail.scripts.coverage.SYMPTOM') },
-                        ]}
-                      />
-                    </label>
-                    <div className="security-field">
-                      <label htmlFor="security-script-preconditions">
-                        {t('security.detail.scripts.preconditions')}
-                      </label>
-                      <Input.TextArea
-                        id="security-script-preconditions"
-                        aria-label={t('security.detail.scripts.preconditions')}
-                        rows={2}
-                        maxLength={16000}
-                        value={form.preconditions}
-                        onChange={(event) =>
-                          setForm((previous) => ({ ...previous, preconditions: event.target.value }))
-                        }
-                      />
-                    </div>
-                    <div className="security-field">
-                      <label htmlFor="security-script-impact">
-                        {t('security.detail.scripts.impact')}
-                      </label>
-                      <Input.TextArea
-                        id="security-script-impact"
-                        aria-label={t('security.detail.scripts.impact')}
-                        rows={2}
-                        maxLength={16000}
-                        value={form.impact}
-                        onChange={(event) => setForm((previous) => ({ ...previous, impact: event.target.value }))}
-                      />
-                    </div>
-                    <div className="security-field">
-                      <label htmlFor="security-script-contract">
-                        {t('security.detail.scripts.resultContract')}
-                      </label>
-                      <Input.TextArea
-                        id="security-script-contract"
-                        aria-label={t('security.detail.scripts.resultContract')}
-                        rows={4}
-                        value={form.resultContract}
-                        placeholder={t('security.detail.scripts.resultContractPlaceholder')}
-                        onChange={(event) =>
-                          setForm((previous) => ({ ...previous, resultContract: event.target.value }))
-                        }
-                      />
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {t('security.detail.scripts.resultContractHint')}
-                      </Typography.Text>
-                    </div>
-                  </Space>
-                ),
-              },
-            ]}
-          />
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {t('security.detail.scripts.serverHashHint')}
-          </Typography.Text>
-        </div>
-      </Modal>
-
-      <Modal
-        open={preview != null}
-        title={
-          preview
-            ? `${t('security.detail.scripts.previewTitle')} · ${t(
-                `security.detail.scripts.kind.${preview.kind}`,
-              )} v${preview.version}`
-            : t('security.detail.scripts.previewTitle')
-        }
-        footer={
-          <Space>
-            <Button onClick={() => setPreview(null)}>{t('common.close')}</Button>
-            <Button type="primary" onClick={() => setPreview(null)}>
-              {t('security.detail.scripts.previewConfirm')}
-            </Button>
-          </Space>
-        }
-        onCancel={() => setPreview(null)}
-        width={760}
-        destroyOnHidden
-      >
-        {preview && (
-          <div className="security-preview">
-            <div className="security-preview-head">
-              <Space size={4} wrap>
-                <Tag color={kindColor[preview.kind]}>
-                  {t(`security.detail.scripts.kind.${preview.kind}`)}
-                </Tag>
-                <Tag>{t(`security.detail.scripts.coverage.${preview.coverage}`)}</Tag>
-                {preview.active && <Tag color="green">{t('security.detail.scripts.active')}</Tag>}
+      <Collapse
+        ghost
+        size="small"
+        style={{ marginTop: 12 }}
+        items={[
+          {
+            key: 'manual',
+            label: `${t('security.findingUx.scripts.manual.collapseTitle')} · ${t('security.findingUx.scripts.manual.collapseHint')}`,
+            children: (
+              <Space orientation="vertical" size="small" style={{ width: '100%' }}>
+                {createError && <Alert type="error" showIcon title={createError} />}
+                {createSavedNotice && (
+                  <Alert
+                    type="success"
+                    showIcon
+                    title={t('security.findingUx.scripts.manual.savedNotice')}
+                  />
+                )}
+                <Space wrap>
+                  <Select<SecurityScriptKind>
+                    aria-label={t('security.findingUx.scripts.manual.kindLabel')}
+                    style={{ width: 220 }}
+                    value={form.kind}
+                    onChange={(val) => setForm((prev) => ({ ...prev, kind: val }))}
+                    options={[
+                      {
+                        value: 'VERIFY',
+                        label: t('security.findingUx.scripts.manual.kindVerify'),
+                      },
+                      {
+                        value: 'REMEDIATE',
+                        label: t('security.findingUx.scripts.manual.kindRemediate'),
+                      },
+                    ]}
+                  />
+                  <Select<SecurityScriptCoverage>
+                    aria-label={t('security.findingUx.scripts.manual.coverageLabel')}
+                    style={{ width: 280 }}
+                    value={form.coverage}
+                    onChange={(val) => setForm((prev) => ({ ...prev, coverage: val }))}
+                    options={[
+                      {
+                        value: 'FINDING',
+                        label: t('security.findingUx.scripts.fields.coverage.FINDING'),
+                      },
+                      {
+                        value: 'SYMPTOM',
+                        label: t('security.findingUx.scripts.fields.coverage.SYMPTOM'),
+                      },
+                    ]}
+                  />
+                </Space>
+                <Input
+                  aria-label={t('security.findingUx.scripts.manual.purposeLabel')}
+                  value={form.purpose}
+                  placeholder={t('security.findingUx.scripts.manual.purposePlaceholder')}
+                  onChange={(e) => setForm((prev) => ({ ...prev, purpose: e.target.value }))}
+                />
+                <Space.Compact style={{ width: '100%' }}>
+                  <Input
+                    aria-label={t('security.findingUx.scripts.manual.urlLabel')}
+                    value={fetchUrl}
+                    placeholder={t('security.findingUx.scripts.manual.urlPlaceholder')}
+                    onChange={(e) => setFetchUrl(e.target.value)}
+                  />
+                  <Button
+                    loading={fetching}
+                    disabled={!fetchUrl.trim() || fetching}
+                    onClick={() => void fetchMaterial()}
+                  >
+                    {t('security.findingUx.scripts.manual.fetchBtn')}
+                  </Button>
+                </Space.Compact>
+                {fetchError && <Alert type="error" showIcon title={fetchError} />}
+                {fetchInfo && (
+                  <Alert
+                    type={fetchInfo.truncated ? 'warning' : 'info'}
+                    showIcon
+                    title={t('security.findingUx.scripts.manual.fetchedTitle', {
+                      url: fetchInfo.sourceUrl,
+                    })}
+                    description={
+                      fetchInfo.truncated
+                        ? t('security.findingUx.scripts.manual.fetchedTruncated')
+                        : t('security.findingUx.scripts.manual.fetchedDesc')
+                    }
+                  />
+                )}
+                <Input.TextArea
+                  rows={6}
+                  aria-label={t('security.findingUx.scripts.manual.contentLabel')}
+                  value={form.content}
+                  placeholder={t('security.findingUx.scripts.manual.contentPlaceholder')}
+                  onChange={(e) => setForm((prev) => ({ ...prev, content: e.target.value }))}
+                />
+                <Input.TextArea
+                  rows={2}
+                  aria-label={t('security.findingUx.scripts.manual.preconditionsLabel')}
+                  value={form.preconditions}
+                  placeholder={t('security.findingUx.scripts.manual.preconditionsLabel')}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, preconditions: e.target.value }))
+                  }
+                />
+                <Input.TextArea
+                  rows={2}
+                  aria-label={t('security.findingUx.scripts.manual.impactLabel')}
+                  value={form.impact}
+                  placeholder={t('security.findingUx.scripts.manual.impactLabel')}
+                  onChange={(e) => setForm((prev) => ({ ...prev, impact: e.target.value }))}
+                />
+                <Input.TextArea
+                  rows={2}
+                  aria-label={t('security.findingUx.scripts.manual.contractLabel')}
+                  value={form.resultContract}
+                  placeholder={t('security.findingUx.scripts.manual.contractPlaceholder')}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, resultContract: e.target.value }))
+                  }
+                />
+                <Button
+                  type="primary"
+                  loading={creating}
+                  disabled={!form.content.trim() || creating}
+                  onClick={() => void submitManualCreate()}
+                >
+                  {t('security.findingUx.scripts.manual.saveBtn')}
+                </Button>
               </Space>
-              <Typography.Text type="secondary">
-                {t('security.detail.scripts.previewConfirmHint')}
-              </Typography.Text>
-            </div>
-            <div className="security-preview-hash">
-              <span>{t('security.detail.scripts.hash')}</span>
-              <Typography.Text code copyable={{ text: preview.sha256 }}>
-                {preview.sha256}
-              </Typography.Text>
-            </div>
-            <Descriptions size="small" column={1} bordered>
-              <Descriptions.Item label={t('security.detail.scripts.purpose')}>
-                {preview.purpose || '—'}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.preconditions')}>
-                {preview.preconditions || '—'}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.impact')}>
-                {preview.impact || '—'}
-              </Descriptions.Item>
-            </Descriptions>
-            <div>
-              <Typography.Title level={5}>
-                {t('security.detail.scripts.maskedContent')}
-              </Typography.Title>
-              <pre className="security-code" data-testid="security-script-preview">
-                {preview.content}
-              </pre>
-            </div>
-            <div>
-              <Typography.Title level={5}>
-                {t('security.detail.scripts.resultContract')}
-              </Typography.Title>
-              {preview.resultContract == null ? (
-                <Typography.Text type="secondary">
-                  {t('security.detail.scripts.resultContractDefault')}
-                </Typography.Text>
-              ) : (
-                <JsonBlock value={preview.resultContract} />
-              )}
-            </div>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {t('security.detail.scripts.previewHint')}
-            </Typography.Text>
-          </div>
-        )}
-      </Modal>
+            ),
+          },
+        ]}
+      />
 
       <Modal
         open={attemptDetail != null}
-        title={t('security.detail.scripts.attemptDetailTitle')}
+        title={t('security.findingUx.scripts.attempts.modalTitle', {
+          id: attemptDetail?.id ?? '',
+        })}
         footer={
-          <Button onClick={() => setAttemptDetail(null)}>{t('common.close')}</Button>
+          <Button onClick={() => setAttemptDetail(null)}>
+            {t('security.findingUx.scripts.attempts.close')}
+          </Button>
         }
         onCancel={() => setAttemptDetail(null)}
         width={640}
@@ -1097,61 +1513,23 @@ export default function FindingScripts({
             {attemptDetailError && <Alert type="error" showIcon title={attemptDetailError} />}
             {attemptDetailLoading && <Spin size="small" />}
             <Descriptions size="small" column={1} bordered>
-              <Descriptions.Item label={t('security.detail.scripts.attemptId')}>
-                #{attemptDetail.id}
+              <Descriptions.Item label="ID">#{attemptDetail.id}</Descriptions.Item>
+              <Descriptions.Item label={t('security.findingUx.scripts.verify.latestResultLabel')}>
+                {outcomeLabel(attemptDetail)}
               </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.source')}>
-                <Tag color="cyan">{t('security.detail.scripts.source')}</Tag>
+              <Descriptions.Item label={t('security.findingUx.scripts.tech.rawResultCode')}>
+                {attemptDetail.resultCode ?? '—'}
               </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.executionStateLabel')}>
-                <Tag color={executionStateColor[attemptDetail.executionState]}>
-                  {t(`security.detail.scripts.executionState.${attemptDetail.executionState}`)}
-                </Tag>
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.applyStateLabel')}>
-                <Tag color={applyStateColor[attemptDetail.applyState]}>
-                  {t(`security.detail.scripts.applyState.${attemptDetail.applyState}`)}
-                </Tag>
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.version')}>
-                {(() => {
-                  const version = versionById.get(attemptDetail.scriptVersionId);
-                  return version
-                    ? `${t(`security.detail.scripts.kind.${version.kind}`)} v${version.version} (#${version.id})`
-                    : `#${attemptDetail.scriptVersionId}`;
-                })()}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.hash')}>
-                <Typography.Text style={{ wordBreak: 'break-all' }}>
+              <Descriptions.Item label={t('security.findingUx.scripts.tech.sha256')}>
+                <Typography.Text code style={{ fontSize: 12 }}>
                   {attemptDetail.scriptSha256}
                 </Typography.Text>
               </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.resultCode')}>
-                {attemptDetail.resultCode ?? '—'}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.resultSummary')}>
-                {attemptDetail.resultSummary || t('security.detail.scripts.noSummary')}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.task')}>
-                {attemptDetail.taskId ?? '—'}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.job')}>
-                {attemptDetail.jobId ?? '—'}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.confirmation')}>
-                {attemptDetail.confirmationId ?? '—'}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.findingRevision')}>
-                {attemptDetail.findingRevision ?? '—'}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.createdAt')}>
-                {formatTime(attemptDetail.createdAt, t('security.detail.never'))}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.receivedAt')}>
-                {formatTime(attemptDetail.receivedAt, t('security.detail.never'))}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('security.detail.scripts.appliedAt')}>
-                {formatTime(attemptDetail.appliedAt, t('security.detail.never'))}
+              <Descriptions.Item label="Task / Job">
+                {t('security.findingUx.scripts.attempts.taskRef', {
+                  task: attemptDetail.taskId ?? '—',
+                  job: attemptDetail.jobId ?? '—',
+                })}
               </Descriptions.Item>
             </Descriptions>
           </Space>

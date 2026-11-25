@@ -4,6 +4,8 @@ import com.easyshell.server.ai.orchestrator.ContinuationPayload;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -26,6 +28,7 @@ import java.util.*;
  */
 @Service
 public class AiChatContinuationService {
+    private static final Logger log = LoggerFactory.getLogger(AiChatContinuationService.class);
     public static final String WAITING = "WAITING";
     public static final String READY = "READY";
     public static final String RESUMING = "RESUMING";
@@ -47,6 +50,9 @@ public class AiChatContinuationService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ChatNotificationService notifications;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChatTurnService chatTurns;
+
     public AiChatContinuationService(JdbcTemplate jdbc, ObjectMapper json,
                                      PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
@@ -58,8 +64,22 @@ public class AiChatContinuationService {
     public record Row(String id, String sessionId, Long userId, String suspendedRunId, String loopKind,
                       String waitKind, String waitRef, String pendingToolCallId, String pendingToolName,
                       String state, long version, int payloadVersion, String payloadJson,
-                      String contextFingerprint, String answerJson, String parentContinuationId,
-                      LocalDateTime createdAt, LocalDateTime expiresAt) { }
+                      String contextFingerprint, String authorizationDigest, String runtimeDigest,
+                      String answerJson, String parentContinuationId,
+                      LocalDateTime createdAt, LocalDateTime expiresAt) {
+        /** Compatibility constructor for callers/tests created before the fingerprint split. */
+        public Row(String id, String sessionId, Long userId, String suspendedRunId, String loopKind,
+                   String waitKind, String waitRef, String pendingToolCallId, String pendingToolName,
+                   String state, long version, int payloadVersion, String payloadJson,
+                   String contextFingerprint, String answerJson, String parentContinuationId,
+                   LocalDateTime createdAt, LocalDateTime expiresAt) {
+            this(id, sessionId, userId, suspendedRunId, loopKind, waitKind, waitRef,
+                    pendingToolCallId, pendingToolName, state, version, payloadVersion, payloadJson,
+                    contextFingerprint, null, null, answerJson, parentContinuationId, createdAt, expiresAt);
+        }
+    }
+
+    public record Fingerprint(String authorizationDigest, String runtimeDigest, String combined) { }
 
     public record Ready(String id, String waitKind) { }
     public record PendingDispatch(String pendingTaskId, String runId, LocalDateTime expiresAt) { }
@@ -84,6 +104,26 @@ public class AiChatContinuationService {
                                 String waitKind, String waitRef, String pendingToolCallId,
                                 String pendingToolName, ContinuationPayload payload,
                                 String fingerprint, LocalDateTime expiresAt, String parentContinuationId) {
+        return createWaitingWithFingerprint(sessionId, userId, suspendedRunId, loopKind, waitKind, waitRef,
+                pendingToolCallId, pendingToolName, payload,
+                new Fingerprint(null, null, fingerprint), expiresAt, parentContinuationId);
+    }
+
+    public String createWaitingWithFingerprint(String sessionId, Long userId, String suspendedRunId,
+                                               String loopKind, String waitKind, String waitRef,
+                                               String pendingToolCallId, String pendingToolName,
+                                               ContinuationPayload payload, Fingerprint fingerprint,
+                                               LocalDateTime expiresAt) {
+        return createWaitingWithFingerprint(sessionId, userId, suspendedRunId, loopKind, waitKind,
+                waitRef, pendingToolCallId, pendingToolName, payload, fingerprint, expiresAt, null);
+    }
+
+    public String createWaitingWithFingerprint(String sessionId, Long userId, String suspendedRunId,
+                                               String loopKind, String waitKind, String waitRef,
+                                               String pendingToolCallId, String pendingToolName,
+                                               ContinuationPayload payload, Fingerprint fingerprint,
+                                               LocalDateTime expiresAt, String parentContinuationId) {
+        Fingerprint stable = fingerprint == null ? new Fingerprint(null, null, "") : fingerprint;
         return transaction.execute(status -> {
             List<String> active = jdbc.query("SELECT id FROM ai_chat_continuation WHERE session_id=? "
                             + "AND state IN ('WAITING','READY','RESUMING') FOR UPDATE",
@@ -92,12 +132,13 @@ public class AiChatContinuationService {
             String id = UUID.randomUUID().toString();
             jdbc.update("INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,"
                             + "wait_kind,wait_ref,pending_tool_call_id,pending_tool_name,state,version,"
-                            + "payload_version,payload_json,context_fingerprint,parent_continuation_id,"
-                            + "created_at,expires_at) "
-                            + "VALUES(?,?,?,?,?,?,?,?,?,'WAITING',1,?,?,?,?,NOW(6),?)",
+                            + "payload_version,payload_json,context_fingerprint,authorization_digest,"
+                            + "runtime_digest,parent_continuation_id,created_at,expires_at) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,'WAITING',1,?,?,?,?,?,?,NOW(6),?)",
                     id, sessionId, userId, suspendedRunId == null ? "" : suspendedRunId, loopKind,
                     waitKind, waitRef, pendingToolCallId, pendingToolName, ContinuationPayload.CURRENT_VERSION,
-                    write(payload), fingerprint, parentContinuationId, expiresAt);
+                    write(payload), stable.combined(), stable.authorizationDigest(), stable.runtimeDigest(),
+                    parentContinuationId, expiresAt);
             return id;
         });
     }
@@ -369,8 +410,16 @@ public class AiChatContinuationService {
 
     /** Crash recovery: a record in RESUMING may already have executed tools and is never retried. */
     public int interruptResuming() {
-        return jdbc.update("UPDATE ai_chat_continuation SET state='INTERRUPTED',payload_json=NULL,"
+        List<String> interruptedSessions = jdbc.query(
+                "SELECT DISTINCT session_id FROM ai_chat_continuation WHERE state='RESUMING'",
+                (rs, n) -> rs.getString(1));
+        int updated = jdbc.update("UPDATE ai_chat_continuation SET state='INTERRUPTED',payload_json=NULL,"
                 + "resolved_at=NOW(6),version=version+1 WHERE state='RESUMING'");
+        if (chatTurns != null) {
+            interruptedSessions.forEach(sessionId ->
+                    chatTurns.markRunFailed(sessionId, null, "INTERRUPTED"));
+        }
+        return updated;
     }
 
     public int expireDue() {
@@ -388,6 +437,9 @@ public class AiChatContinuationService {
                 continue;
             }
             markExpired(row.id());
+            if (chatTurns != null) {
+                chatTurns.markWaitClosed(row.sessionId(), "CANCELLED", "WAIT_EXPIRED");
+            }
             expired++;
         }
         return expired;
@@ -396,6 +448,37 @@ public class AiChatContinuationService {
     public List<String> readyIds(int limit) {
         return jdbc.query("SELECT id FROM ai_chat_continuation WHERE state='READY' "
                         + "ORDER BY created_at ASC LIMIT ?", (rs, n) -> rs.getString(1), Math.max(1, limit));
+    }
+
+    /**
+     * A finished WAITING_INPUT run with no continuation can never resume. Older failures
+     * (or a continuation marked STALE) used to leave the sidebar showing "等待你回复" forever.
+     * Persist the terminal fact so every reader sees the same ended state.
+     */
+    @org.springframework.scheduling.annotation.Scheduled(
+            fixedDelayString = "${ai.chat.orphan-waiting-repair-ms:60000}",
+            initialDelayString = "${ai.chat.orphan-waiting-repair-initial-ms:15000}")
+    public void repairOrphanedWaitingRuns() {
+        try {
+            List<String> orphanedSessions = jdbc.query(
+                    "SELECT DISTINCT r.session_id FROM ai_chat_run_snapshot r "
+                            + "WHERE r.status='WAITING_INPUT' AND r.finished=TRUE "
+                            + "AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation c "
+                            + "WHERE c.session_id=r.session_id AND c.state IN ('WAITING','READY','RESUMING'))",
+                    (rs, n) -> rs.getString(1));
+            int updated = jdbc.update("UPDATE ai_chat_run_snapshot r SET r.status='FAILED' "
+                    + "WHERE r.status='WAITING_INPUT' AND r.finished=TRUE "
+                    + "AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation c "
+                    + "WHERE c.session_id=r.session_id AND c.state IN ('WAITING','READY','RESUMING'))");
+            if (updated > 0) log.warn("CHAT_ORPHANED_WAITING_RUNS_REPAIRED count={}", updated);
+            if (chatTurns != null) {
+                orphanedSessions.forEach(sessionId ->
+                        chatTurns.markRunFailed(sessionId, null, "ORPHAN_WAITING"));
+            }
+        } catch (RuntimeException failure) {
+            log.warn("CHAT_ORPHANED_WAITING_RUNS_REPAIR_FAILED exception={}",
+                    failure.getClass().getSimpleName());
+        }
     }
 
     /** Expiry is a business deadline, not permission to call the model. */
@@ -407,22 +490,44 @@ public class AiChatContinuationService {
 
     public String fingerprint(AiToolContext context, String agentKey, String agentHash,
                               Collection<String> toolNames, String provider, String model) {
+        return fingerprintParts(context, agentKey, agentHash, toolNames, provider, model).combined();
+    }
+
+    /**
+     * Authorization covers only facts that must invalidate a pending resume. Tool catalog,
+     * agent prompt/model and provider/model are runtime facts: they may drift and are rebound
+     * on resume instead of discarding an already-approved action.
+     */
+    public Fingerprint fingerprintParts(AiToolContext context, String agentKey, String agentHash,
+                                        Collection<String> toolNames, String provider, String model) {
         try {
-            var canonical = new java.util.TreeMap<String, Object>();
-            canonical.put("userId", context.userId());
-            canonical.put("executionMode", context.executionMode().name());
-            canonical.put("scope", ContinuationPayload.scope(context.scope()));
-            canonical.put("agentKey", agentKey == null ? "" : agentKey);
-            canonical.put("agentHash", agentHash == null ? "" : agentHash);
-            canonical.put("tools", toolNames == null ? List.of() : toolNames.stream().sorted().toList());
-            canonical.put("provider", provider == null ? "" : provider);
-            canonical.put("model", model == null ? "" : model);
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(json.writeValueAsString(canonical).getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
+            var authorization = new java.util.TreeMap<String, Object>();
+            authorization.put("userId", context.userId());
+            authorization.put("executionMode", context.executionMode().name());
+            authorization.put("scope", ContinuationPayload.scope(context.scope()));
+            var runtime = new java.util.TreeMap<String, Object>();
+            runtime.put("agentKey", agentKey == null ? "" : agentKey);
+            runtime.put("agentHash", agentHash == null ? "" : agentHash);
+            runtime.put("tools", toolNames == null ? List.of() : toolNames.stream().sorted().toList());
+            runtime.put("provider", provider == null ? "" : provider);
+            runtime.put("model", model == null ? "" : model);
+            String authorizationDigest = digest(authorization);
+            String runtimeDigest = digest(runtime);
+            String combined = digestPayload(authorizationDigest + ":" + runtimeDigest);
+            return new Fingerprint(authorizationDigest, runtimeDigest, combined);
         } catch (Exception failure) {
             throw new IllegalStateException("Cannot compute continuation fingerprint", failure);
         }
+    }
+
+    private String digest(Object value) throws Exception {
+        return digestPayload(json.writeValueAsString(value));
+    }
+
+    private static String digestPayload(String value) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(digest);
     }
 
     private String write(ContinuationPayload payload) {
@@ -439,7 +544,8 @@ public class AiChatContinuationService {
                 rs.getString("wait_ref"), rs.getString("pending_tool_call_id"),
                 rs.getString("pending_tool_name"), rs.getString("state"), rs.getLong("version"),
                 rs.getInt("payload_version"), rs.getString("payload_json"),
-                rs.getString("context_fingerprint"), rs.getString("answer_json"),
+                rs.getString("context_fingerprint"), rs.getString("authorization_digest"),
+                rs.getString("runtime_digest"), rs.getString("answer_json"),
                 rs.getString("parent_continuation_id"),
                 rs.getTimestamp("created_at").toLocalDateTime(),
                 rs.getTimestamp("expires_at").toLocalDateTime());

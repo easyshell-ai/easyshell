@@ -24,8 +24,14 @@ import {
   securityRequestError,
   type SecurityScanStatus,
 } from '../../api/security';
-import type { AiScheduledTask, AiScheduleOccurrence } from '../../types';
 import {
+  classifyScheduleReason,
+  describeCronSchedule,
+} from '../../components/schedule/cronSchedule';
+import type { AiScheduledTask, AiScheduleOccurrence } from '../../types';
+import { securityScanDetailPath } from './securityNavigation';
+import {
+  SECURITY_POLICY_SEVERITIES,
   parseSecurityPolicy,
   type SecurityPolicySeverity,
 } from './securityPolicy';
@@ -35,7 +41,6 @@ type SecurityTask = AiScheduledTask & {
   definitionVersion?: number | null;
 };
 
-/** The typed security occurrence columns are additive on the shared occurrence record. */
 type SecurityOccurrence = Omit<AiScheduleOccurrence, 'state'> & {
   state: string;
   scanId?: number | null;
@@ -46,6 +51,7 @@ type SecurityOccurrence = Omit<AiScheduleOccurrence, 'state'> & {
 };
 
 const CHANNEL_LABEL_KEYS: Record<string, string> = {
+  inapp: 'scheduled.channel.inapp',
   telegram: 'scheduled.channel.telegram',
   discord: 'scheduled.channel.discord',
   dingtalk: 'scheduled.channel.dingtalk',
@@ -83,12 +89,12 @@ const severityColor: Record<SecurityPolicySeverity, string> = {
 };
 
 export interface SecuritySchedulesProps {
-  /** Switch to the scan history and open this concrete scan. */
   onOpenScan?: (scanId: number) => void;
 }
 
 export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = !i18n?.language || i18n.language.startsWith('zh');
   const navigate = useNavigate();
   const [tasks, setTasks] = useState<SecurityTask[]>([]);
   const [latest, setLatest] = useState<Record<number, SecurityOccurrence | null>>({});
@@ -96,6 +102,14 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const requestRef = useRef(0);
+
+  const openScan = (scanId: number) => {
+    if (onOpenScan) {
+      onOpenScan(scanId);
+      return;
+    }
+    navigate(securityScanDetailPath(scanId));
+  };
 
   const load = useCallback(async () => {
     const request = ++requestRef.current;
@@ -169,9 +183,10 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
   }, [t]);
 
   useEffect(() => {
+    const reqRef = requestRef;
     void load();
     return () => {
-      ++requestRef.current;
+      ++reqRef.current;
     };
   }, [load]);
 
@@ -193,9 +208,40 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
       return <Tag>{t('security.schedules.policyMissing')}</Tag>;
     }
 
+    const bySev = parsed.values.channelsBySeverity;
+    const events = parsed.values.events ?? [];
+
+    if (bySev) {
+      return (
+        <Space orientation="vertical" size={4}>
+          {SECURITY_POLICY_SEVERITIES.map((sev) => {
+            const chs = bySev[sev] ?? [];
+            return (
+              <Space key={sev} size={4} wrap>
+                <Tag color={severityColor[sev]}>{t(`security.severity.${sev}`)}</Tag>
+                {chs.length === 0 ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {t('security.policy.dashboardOnly')}
+                  </Typography.Text>
+                ) : (
+                  chs.map((ch) => <Tag key={`${sev}-${ch}`}>{channelLabel(ch)}</Tag>)
+                )}
+              </Space>
+            );
+          })}
+          <Tooltip title={events.map((event) => t(`security.policy.event.${event}`)).join(', ')}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {events.length === 0
+                ? t('security.policy.noEvents')
+                : t('security.policy.eventsSummary', { count: events.length })}
+            </Typography.Text>
+          </Tooltip>
+        </Space>
+      );
+    }
+
     const severity = parsed.values.minimumSeverity;
     const channels = parsed.values.channels ?? [];
-    const events = parsed.values.events ?? [];
     return (
       <Space orientation="vertical" size={4}>
         <Space size={4} wrap>
@@ -210,15 +256,45 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
             channels.map((channel) => <Tag key={channel}>{channelLabel(channel)}</Tag>)
           )}
         </Space>
-        <Tooltip
-          title={events.map((event) => t(`security.policy.event.${event}`)).join(', ')}
-        >
+        <Tooltip title={events.map((event) => t(`security.policy.event.${event}`)).join(', ')}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {events.length === 0
               ? t('security.policy.noEvents')
               : t('security.policy.eventsSummary', { count: events.length })}
           </Typography.Text>
         </Tooltip>
+      </Space>
+    );
+  };
+
+  const renderTranslatedReason = (rawReason: string) => {
+    const classified = classifyScheduleReason(rawReason);
+    if (!classified) return null;
+    const text =
+      classified.codeKey === 'OTHER'
+        ? rawReason
+        : t(`security.schedUx.reasons.${classified.codeKey}`, {
+            detail: classified.detail ?? '',
+          });
+    return (
+      <Space orientation="vertical" size={2}>
+        <Tooltip title={rawReason}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {text}
+          </Typography.Text>
+        </Tooltip>
+        {classified.occupyingScanId != null && (
+          <Button
+            size="small"
+            type="link"
+            style={{ padding: 0, height: 'auto', fontSize: 12 }}
+            onClick={() => openScan(classified.occupyingScanId!)}
+          >
+            {t('security.schedUx.reasons.occupyingScanLink', {
+              id: classified.occupyingScanId,
+            })}
+          </Button>
+        )}
       </Space>
     );
   };
@@ -237,27 +313,21 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
       occurrence.scanId == null ? null : scanStatuses[occurrence.scanId] ?? null;
     return (
       <Space orientation="vertical" size={2}>
-        <Tooltip title={reason || undefined}>
-          <Tag color={occurrenceColor[occurrence.state] || 'default'}>
-            {t(`security.occurrenceState.${occurrence.state}`, {
-              defaultValue: occurrence.state,
-            })}
-          </Tag>
-        </Tooltip>
-        {scanStatus && (
-          <Tag color={scanStatusColor[scanStatus]}>
-            {t(`security.scanStatus.${scanStatus}`)}
-          </Tag>
-        )}
-        {reason && (occurrence.state === 'SKIPPED' || occurrence.state === 'SKIPPED_OVERLAP') && (
-          <Typography.Text
-            type="secondary"
-            ellipsis
-            style={{ maxWidth: 220, fontSize: 12 }}
-          >
-            {reason}
-          </Typography.Text>
-        )}
+        <Space size={4} wrap>
+          <Tooltip title={reason || undefined}>
+            <Tag color={occurrenceColor[occurrence.state] || 'default'}>
+              {t(`security.occurrenceState.${occurrence.state}`, {
+                defaultValue: occurrence.state,
+              })}
+            </Tag>
+          </Tooltip>
+          {scanStatus && (
+            <Tag color={scanStatusColor[scanStatus]}>
+              {t(`security.scanStatus.${scanStatus}`)}
+            </Tag>
+          )}
+        </Space>
+        {reason && renderTranslatedReason(reason)}
       </Space>
     );
   };
@@ -313,6 +383,13 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
             const targetCount = task.targetIds
               ? task.targetIds.split(',').filter((value) => value.trim() !== '').length
               : 0;
+            const zone = task.timeZone || 'Asia/Shanghai';
+            const friendlyFreq = describeCronSchedule(
+              task.cronExpression,
+              isZh ? 'zh' : 'en',
+            );
+            const nextRun = task.nextRunAt?.slice(0, 16).replace('T', ' ');
+
             return (
               <article
                 key={task.id}
@@ -338,12 +415,12 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
                     >
                       {t('security.schedules.edit')}
                     </Button>
-                    {scanId != null && onOpenScan && (
+                    {scanId != null && (
                       <Button
                         type="link"
                         size="small"
                         icon={<FileSearchOutlined />}
-                        onClick={() => onOpenScan(scanId)}
+                        onClick={() => openScan(scanId)}
                       >
                         {t('security.schedules.openScan')}
                       </Button>
@@ -353,8 +430,9 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
                 <div className="security-plan-grid">
                   <div className="security-plan-cell">
                     <span>{t('scheduled.col.cronExpression')}</span>
+                    <strong>{friendlyFreq}</strong>
                     <code>{task.cronExpression}</code>
-                    <small>{task.timeZone || 'Asia/Shanghai'}</small>
+                    <small>{zone}</small>
                   </div>
                   <div className="security-plan-cell">
                     <span>{t('security.schedules.targets')}</span>
@@ -374,12 +452,19 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
                     {latestCell(task)}
                   </div>
                   <div className="security-plan-cell">
-                    <span>{t('scheduled.col.lastRun')}</span>
+                    <span>
+                      {t('scheduled.col.lastRun')} / {t('security.schedUx.freq.nextRunCol')}
+                    </span>
                     <small>
                       {task.lastRunAt
                         ? dayjs(task.lastRunAt).format('YYYY-MM-DD HH:mm:ss')
                         : t('security.schedules.never')}
                     </small>
+                    {nextRun && (
+                      <small style={{ color: 'var(--es-color-primary)' }}>
+                        {t('security.schedUx.freq.nextRunCol')}: {nextRun}
+                      </small>
+                    )}
                   </div>
                 </div>
               </article>

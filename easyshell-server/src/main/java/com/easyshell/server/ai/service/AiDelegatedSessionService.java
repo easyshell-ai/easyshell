@@ -27,6 +27,7 @@ public class AiDelegatedSessionService {
     private com.easyshell.server.ai.repository.AiChatSessionRepository sessions;
     private com.easyshell.server.security.LiteUserAccess users;
     private SubagentTerminalNotificationService terminalNotifications;
+    private ChatTurnService chatTurns;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setResultAccess(com.easyshell.server.ai.repository.AiChatSessionRepository sessions,
@@ -38,6 +39,11 @@ public class AiDelegatedSessionService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setTerminalNotifications(SubagentTerminalNotificationService terminalNotifications) {
         this.terminalNotifications = terminalNotifications;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setChatTurns(ChatTurnService chatTurns) {
+        this.chatTurns = chatTurns;
     }
 
     public AiDelegatedSessionService(AiDelegatedSessionWriter writer, AiChatRuns runs,
@@ -119,6 +125,9 @@ public class AiDelegatedSessionService {
         try {
             started = runs.start(child.sessionId(), source, finalized, () -> lifetime, runId -> {
                 registered.set(runId);
+                if (chatTurns != null) {
+                    chatTurns.onRunStarted(child.sessionId(), parent.userId(), runId, null, null, true);
+                }
                 // Install before source admission. A queued stop must persist the child terminal message too.
                 lifetime.quiescence().whenComplete((ignored, failure) -> {
                     String notificationId = null;
@@ -126,6 +135,7 @@ public class AiDelegatedSessionService {
                         String status = lifetime.isFailed() ? "failed" : lifetime.isCancelled() ? "cancelled" : "success";
                         Long messageId = writer.complete(child, lifetime.response(), status);
                         runs.bindAssistantMessage(runId, messageId);
+                        if (chatTurns != null) chatTurns.bindAssistantMessage(runId, messageId);
                         if (async && !lifetime.isWaitingInput() && terminalNotifications != null) {
                             String terminalStatus = lifetime.isFailed() ? "FAILED"
                                     : lifetime.isCancelled() ? "CANCELLED" : "COMPLETED";

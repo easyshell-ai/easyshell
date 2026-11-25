@@ -5,7 +5,8 @@ export type ChatNotificationKind =
   | 'RUN_COMPLETED'
   | 'RUN_FAILED'
   | 'QUESTION_PENDING'
-  | 'APPROVAL_PENDING';
+  | 'APPROVAL_PENDING'
+  | 'SECURITY_ALERT';
 
 export interface ChatNotification {
   id: string;
@@ -26,6 +27,28 @@ export interface ChatNotification {
 export interface ChatNotificationList {
   items: ChatNotification[];
   unread: number;
+}
+
+/**
+ * Resolves the destination path for a security in-app notification (`SECURITY_ALERT` or
+ * `security-scan:<id>` / `security-finding:<id>` requestId). Returns null for regular chat notifications.
+ */
+export function resolveSecurityNotificationPath(
+  item: Pick<ChatNotification, 'kind' | 'requestId' | 'sessionId'>,
+): string | null {
+  const req = item.requestId?.trim() ?? '';
+  const scanMatch = /^security-scan:(\d+)$/.exec(req);
+  if (scanMatch) {
+    return `/security/scans/${scanMatch[1]}`;
+  }
+  const findingMatch = /^security-finding:(\d+)$/.exec(req);
+  if (findingMatch) {
+    return `/security?findingId=${findingMatch[1]}`;
+  }
+  if (item.kind === 'SECURITY_ALERT') {
+    return '/security';
+  }
+  return null;
 }
 
 export function getChatNotifications(excludeSessionId?: string | null): Promise<ApiResponse<ChatNotificationList>> {

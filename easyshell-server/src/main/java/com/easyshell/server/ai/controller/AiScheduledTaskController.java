@@ -9,6 +9,7 @@ import com.easyshell.server.ai.model.vo.AiScheduledTaskVO;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
 import com.easyshell.server.ai.service.AiAlertResponder;
 import com.easyshell.server.ai.service.AiSchedulerService;
+import com.easyshell.server.ai.service.SecurityScanPlanKey;
 import com.easyshell.server.ai.service.AiScheduleOccurrenceService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
@@ -297,7 +298,8 @@ public class AiScheduledTaskController {
                 .aiPrompt(task.getAiPrompt())
                 .enabled(task.getEnabled())
                 .lastRunAt(task.getLastRunAt())
-                .nextRunAt(task.getNextRunAt())
+                .nextRunAt(task.isSecurityScan()
+                        ? SecurityScanPlanKey.nextRunAt(task, java.time.Instant.now()) : task.getNextRunAt())
                 .timeZone(task.getTimeZone() == null ? "Asia/Shanghai" : task.getTimeZone())
                 .createdBy(task.getCreatedBy())
                 .executionUserId(task.executionActor())

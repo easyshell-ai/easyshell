@@ -44,6 +44,19 @@ vi.mock('../../../api/workspaceStatus', () => ({ getWorkspaceStatus: () => Promi
 }) }));
 vi.mock('../../../api/resourceAgent', () => ({ getResourceChatSessionDetail: (id: string) => state.detail(id) }));
 vi.mock('../../../api/request', () => ({
+  default: {
+    get: (url: string) => {
+      if (url.includes('/auto-approve')) return Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [] } });
+      if (url.includes('/snapshot')) return Promise.resolve({ code: 200, data: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: false } });
+      if (url.includes('/ai/usage')) return Promise.resolve({ code: 200, data: { totals: { complete: false, knownInputTokens: 0, knownOutputTokens: 0, inputTokens: null, outputTokens: null }, own: null, descendants: null, items: [] } });
+      if (url.includes('/turn-stats')) return Promise.resolve({ code: 200, data: null });
+      if (url.includes('/questions')) return Promise.resolve({ code: 200, data: [] });
+      if (url.includes('/work')) return Promise.resolve({ code: 200, data: [] });
+      return Promise.resolve({ code: 200, data: [] });
+    },
+    put: () => Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [] } }),
+    post: () => Promise.resolve({ code: 200, data: {} }),
+  },
   getSessionEpoch: () => state.epoch,
   subscribeSessionEpoch: (listener: () => void) => {
     state.listeners.add(listener);
@@ -51,7 +64,10 @@ vi.mock('../../../api/request', () => ({
   },
 }));
 vi.mock('../../../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: state.mobile }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }), initReactI18next: { type: '3d', init: () => {} } }));
+vi.mock('react-i18next', () => {
+  const t = (key: string) => key;
+  return { useTranslation: () => ({ t }), initReactI18next: { type: '3d', init: () => {} } };
+});
 vi.mock('../../../hooks/useAiChat', () => ({
   useAiChat: (options: unknown) => {
     state.admission = options;

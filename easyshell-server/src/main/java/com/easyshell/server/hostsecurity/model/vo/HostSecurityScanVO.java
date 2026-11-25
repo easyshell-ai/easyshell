@@ -1,5 +1,6 @@
 package com.easyshell.server.hostsecurity.model.vo;
 
+import com.easyshell.server.hostsecurity.model.HostSecurityLaunchState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -15,8 +16,15 @@ public record HostSecurityScanVO(
         HostSecurityScanType scanType,
         Long actorUserId,
         String aiSessionId,
+        String aiRunId,
+        String aiTurnId,
         HostSecurityScanStatus status,
+        HostSecurityLaunchState launchState,
+        boolean canStart,
+        boolean canStop,
         String coverage,
+        String objective,
+        String scope,
         JsonNode requestSnapshot,
         JsonNode definitionSnapshot,
         List<HostSecurityScanTargetVO> targets,
@@ -26,8 +34,12 @@ public record HostSecurityScanVO(
         String occurrenceId,
         String reportState,
         String notificationState,
+        String latestStep,
+        String waitingSummary,
+        int inFlightTasks,
         LocalDateTime createdAt,
         LocalDateTime startedAt,
         LocalDateTime finishedAt,
+        LocalDateTime updatedAt,
         Long version) {
 }

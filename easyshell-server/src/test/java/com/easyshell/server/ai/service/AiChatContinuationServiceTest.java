@@ -215,6 +215,23 @@ class AiChatContinuationServiceTest {
         assertThat(changedAgent).isNotEqualTo(base);
     }
 
+    @Test void runtimeToolAndAgentDriftKeepsTheAuthorizationDigestStable() {
+        var context = new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ip", "chat_1",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+        var base = service.fingerprintParts(context, "expert", "agent-1",
+                List.of("askUser", "listHosts"), "provider", "model");
+        var toolsChanged = service.fingerprintParts(context, "expert", "agent-1",
+                List.of("askUser"), "provider", "model");
+        var agentChanged = service.fingerprintParts(context, "expert", "agent-2",
+                List.of("askUser", "listHosts"), "provider", "model");
+
+        assertThat(toolsChanged.authorizationDigest()).isEqualTo(base.authorizationDigest());
+        assertThat(agentChanged.authorizationDigest()).isEqualTo(base.authorizationDigest());
+        assertThat(toolsChanged.runtimeDigest()).isNotEqualTo(base.runtimeDigest());
+        assertThat(agentChanged.runtimeDigest()).isNotEqualTo(base.runtimeDigest());
+        assertThat(toolsChanged.combined()).isNotEqualTo(base.combined());
+    }
+
     @Test void sessionCannotHaveTwoActiveWaitRecords() {
         create("chat_1", "q1");
         assertThatThrownBy(() -> create("chat_1", "q2")).hasMessage("SESSION_ALREADY_WAITING");

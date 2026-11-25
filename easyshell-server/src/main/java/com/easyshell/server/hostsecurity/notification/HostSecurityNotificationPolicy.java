@@ -3,48 +3,79 @@ package com.easyshell.server.hostsecurity.notification;
 import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.EnumMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * Typed notification policy from {@code ai_scheduled_task.security_policy_json.notifications}
- * (or {@code notifyPolicy}): {@code {"minSeverity":"HIGH|MEDIUM|LOW","channels":[...],"events":[...]}}.
- * {@code minimumSeverity} is accepted as the UI/legacy alias. Severity is a threshold, never a
- * model-supplied free text. Missing event list means all five routable events; an empty channel
- * list means no notification at all.
+ * (or {@code notifyPolicy}). Supports both:
+ * <ul>
+ *   <li>Per-severity channel routing: {@code {"channelsBySeverity":{"HIGH":["a","b"],"MEDIUM":["a"],"LOW":[]},"events":[...]}}
+ *       (and legacy severity-map {@code {"HIGH":["a","b"],"MEDIUM":["a"]}}), where an empty list
+ *       means board-only (no notification delivery) for that severity.</li>
+ *   <li>Threshold routing: {@code {"minSeverity":"HIGH|MEDIUM|LOW","channels":[...],"events":[...]}}
+ *       ({@code minimumSeverity} accepted as UI alias).</li>
+ * </ul>
  */
 public record HostSecurityNotificationPolicy(HostSecuritySeverity minSeverity,
                                              Set<String> channels,
-                                             Set<String> events) {
+                                             Set<String> events,
+                                             Map<HostSecuritySeverity, Set<String>> channelsBySeverity) {
 
     private static final int MAX_CHANNELS = 8;
 
+    public HostSecurityNotificationPolicy(HostSecuritySeverity minSeverity,
+                                          Set<String> channels,
+                                          Set<String> events) {
+        this(minSeverity, channels, events, Map.of());
+    }
+
     public static HostSecurityNotificationPolicy none() {
         return new HostSecurityNotificationPolicy(HostSecuritySeverity.HIGH, Set.of(),
-                HostSecurityNotificationEvent.POLICY_EVENTS);
+                HostSecurityNotificationEvent.POLICY_EVENTS, Map.of());
     }
 
     /** Manual scans have no plan row; in-app is internal and safe, external delivery is opt-in. */
     public static HostSecurityNotificationPolicy inAppOnly() {
         return new HostSecurityNotificationPolicy(HostSecuritySeverity.HIGH, Set.of("inapp"),
-                HostSecurityNotificationEvent.POLICY_EVENTS);
+                HostSecurityNotificationEvent.POLICY_EVENTS, Map.of());
     }
 
     public boolean allows(HostSecuritySeverity severity, String eventType) {
         if (severity == null || eventType == null || !events.contains(eventType)) return false;
+        if (channelsBySeverity != null && !channelsBySeverity.isEmpty()) {
+            Set<String> mapped = channelsBySeverity.get(severity);
+            return mapped != null && !mapped.isEmpty();
+        }
         return rank(severity) >= rank(minSeverity);
+    }
+
+    /** Exact channels to deliver for one (severity, eventType) pair. */
+    public Set<String> channelsFor(HostSecuritySeverity severity, String eventType) {
+        if (severity == null || eventType == null || !events.contains(eventType)) return Set.of();
+        if (channelsBySeverity != null && !channelsBySeverity.isEmpty()) {
+            Set<String> mapped = channelsBySeverity.get(severity);
+            return mapped == null ? Set.of() : mapped;
+        }
+        return rank(severity) >= rank(minSeverity) ? channels : Set.of();
     }
 
     public static HostSecurityNotificationPolicy parse(JsonNode node) {
         if (node == null || node.isNull()) return none();
         if (!node.isObject()) return none();
 
-        // H-3A examples used {"HIGH":["inapp"]}; keep that shape usable while the typed form
-        // {"minSeverity":...,"channels":[...],"events":[...]} is the canonical contract.
+        if (node.has("channelsBySeverity") && node.get("channelsBySeverity").isObject()) {
+            Set<String> events = parseEvents(node.get("events"));
+            return fromSeverityMap(node.get("channelsBySeverity"), events);
+        }
+
+        // H-3A legacy examples used {"MEDIUM":["telegram"]} as a threshold map.
         if (!node.has("minSeverity") && !node.has("minimumSeverity")
                 && !node.has("channels") && !node.has("events")) {
-            return parseSeverityMap(node);
+            return parseLegacyThresholdMap(node);
         }
 
         JsonNode severityNode = node.has("minSeverity")
@@ -52,26 +83,46 @@ public record HostSecurityNotificationPolicy(HostSecuritySeverity minSeverity,
         HostSecuritySeverity min = parseSeverity(severityNode, HostSecuritySeverity.HIGH);
         Set<String> channels = parseChannels(node.get("channels"));
         Set<String> events = parseEvents(node.get("events"));
-        return new HostSecurityNotificationPolicy(min, channels, events);
+        return new HostSecurityNotificationPolicy(min, channels, events, Map.of());
     }
 
-    private static HostSecurityNotificationPolicy parseSeverityMap(JsonNode node) {
+    private static HostSecurityNotificationPolicy fromSeverityMap(JsonNode mapNode, Set<String> events) {
         HostSecuritySeverity min = null;
-        Set<String> channels = new LinkedHashSet<>();
-        var fields = node.fields();
+        Set<String> union = new LinkedHashSet<>();
+        Map<HostSecuritySeverity, Set<String>> bySeverity = new EnumMap<>(HostSecuritySeverity.class);
+        for (HostSecuritySeverity sev : HostSecuritySeverity.values()) {
+            bySeverity.put(sev, Set.of());
+        }
+        var fields = mapNode.fields();
+        while (fields.hasNext()) {
+            var field = fields.next();
+            HostSecuritySeverity severity = parseSeverity(field.getKey());
+            if (severity == null) continue;
+            Set<String> sevChannels = parseChannels(field.getValue());
+            bySeverity.put(severity, sevChannels);
+            if (!sevChannels.isEmpty()) {
+                if (min == null || rank(severity) < rank(min)) min = severity;
+                union.addAll(sevChannels);
+            }
+        }
+        if (min == null) min = HostSecuritySeverity.HIGH;
+        return new HostSecurityNotificationPolicy(min, Set.copyOf(union), events, Map.copyOf(bySeverity));
+    }
+
+    private static HostSecurityNotificationPolicy parseLegacyThresholdMap(JsonNode mapNode) {
+        HostSecuritySeverity min = null;
+        Set<String> union = new LinkedHashSet<>();
+        var fields = mapNode.fields();
         while (fields.hasNext()) {
             var field = fields.next();
             HostSecuritySeverity severity = parseSeverity(field.getKey());
             if (severity == null) continue;
             if (min == null || rank(severity) < rank(min)) min = severity;
-            JsonNode values = field.getValue();
-            if (values != null && values.isArray()) {
-                for (JsonNode value : values) addChannel(channels, value);
-            }
+            union.addAll(parseChannels(field.getValue()));
         }
         if (min == null) min = HostSecuritySeverity.HIGH;
-        return new HostSecurityNotificationPolicy(min, Set.copyOf(channels),
-                HostSecurityNotificationEvent.POLICY_EVENTS);
+        return new HostSecurityNotificationPolicy(min, Set.copyOf(union),
+                HostSecurityNotificationEvent.POLICY_EVENTS, Map.of());
     }
 
     private static Set<String> parseChannels(JsonNode node) {
@@ -98,8 +149,6 @@ public record HostSecurityNotificationPolicy(HostSecuritySeverity minSeverity,
             for (JsonNode value : node) {
                 if (value == null || !value.isTextual()) continue;
                 String event = value.asText().trim().toUpperCase(Locale.ROOT);
-                // The security UI historically offered "REOPENED"; the wire event is
-                // FINDING_REOPENED. Accept both so an existing saved policy keeps working.
                 if ("REOPENED".equals(event)) event = HostSecurityNotificationEvent.FINDING_REOPENED;
                 if (HostSecurityNotificationEvent.POLICY_EVENTS.contains(event)) events.add(event);
             }

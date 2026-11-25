@@ -31,7 +31,11 @@ public interface HostSecurityScanRepository extends JpaRepository<HostSecuritySc
     @Query("update HostSecurityScan s set s.reportState = :state where s.id = :id")
     int updateReportState(@Param("id") Long id, @Param("state") String state);
 
+    boolean existsByAiSessionIdIn(Collection<String> aiSessionIds);
+
     Optional<HostSecurityScan> findByActiveSessionId(String activeSessionId);
+
+    Optional<HostSecurityScan> findByAiTurnId(String aiTurnId);
 
     boolean existsByScheduledTaskIdAndStatusIn(Long scheduledTaskId,
                                                Collection<HostSecurityScanStatus> statuses);
@@ -45,6 +49,8 @@ public interface HostSecurityScanRepository extends JpaRepository<HostSecuritySc
 
     @Query("select s from HostSecurityScan s where (:status is null or s.status = :status)")
     Page<HostSecurityScan> search(@Param("status") HostSecurityScanStatus status, Pageable pageable);
+
+    Page<HostSecurityScan> findByStatusIn(Collection<HostSecurityScanStatus> statuses, Pageable pageable);
 
     long countByStatusIn(Collection<HostSecurityScanStatus> statuses);
 }

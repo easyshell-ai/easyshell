@@ -12,7 +12,9 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
+import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.User;
+import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
@@ -44,6 +46,7 @@ class AiSecurityScanScheduleServiceTest {
     private final AiChatService chatService = mock(AiChatService.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final AuditLogService audit = mock(AuditLogService.class);
+    private final AgentRepository agents = mock(AgentRepository.class);
     private final AiSecurityScanScheduleService service = new AiSecurityScanScheduleService(
             scheduledTasks, occurrences, targetResolver, identities, scans, scanRepository,
             sessions, workspaces, chatService, users, audit,
@@ -51,6 +54,12 @@ class AiSecurityScanScheduleServiceTest {
 
     @BeforeEach
     void setup() {
+        service.setAgents(agents);
+        Agent host1 = new Agent();
+        host1.setId("host-1");
+        host1.setHostname("prod-sec-01");
+        host1.setIp("10.10.0.12");
+        when(agents.findAllById(anyCollection())).thenReturn(List.of(host1));
         User user = new User();
         user.setId(7L);
         user.setUsername("alice");
@@ -61,9 +70,9 @@ class AiSecurityScanScheduleServiceTest {
         when(occurrences.claimSecurity(anyLong(), anyString(), any(), anyInt(), anyString(), anyString()))
                 .thenReturn("occ-1");
         AiChatSession session = new AiChatSession();
-        session.setId("scan_5_7");
+        session.setId("scan_occ-1");
         session.setUserId(7L);
-        when(sessions.findById("scan_5_7")).thenReturn(Optional.of(session));
+        when(sessions.findById("scan_occ-1")).thenReturn(Optional.of(session));
         HostSecurityScan scan = new HostSecurityScan();
         scan.setId(88L);
         scan.setScanType(HostSecurityScanType.SCHEDULED);
@@ -71,12 +80,12 @@ class AiSecurityScanScheduleServiceTest {
                 anyString(), anyString(), anyList(), anyString()))
                 .thenReturn(new HostSecurityScanService.ScheduledAdmission(scan, true));
         when(chatService.startRun(any(AiChatRequest.class), eq(7L), eq("scheduler")))
-                .thenReturn(new AiChatRuns.Snapshot("run-1", "scan_5_7", "RUNNING", 0, 0,
+                .thenReturn(new AiChatRuns.Snapshot("run-1", "scan_occ-1", "RUNNING", 0, 0,
                         "", false, List.of(), "RUN"));
     }
 
     @Test
-    @DisplayName("one stable occurrence starts exactly one existing chat run")
+    @DisplayName("one stable occurrence starts exactly one run in its own chat session")
     void startsOneStableOccurrence() {
         AiScheduledTask task = task();
         service.execute(task, false, null);
@@ -87,14 +96,15 @@ class AiSecurityScanScheduleServiceTest {
         verify(occurrences).claimSecurity(eq(5L), key.capture(), any(Instant.class), eq(1),
                 definition.capture(), targets.capture());
         assertThat(key.getValue()).startsWith("security:5:").endsWith(":v1");
-        assertThat(definition.getValue()).contains("HOST_SECURITY_H3", "\"objective\":\"check ssh\"");
-        assertThat(targets.getValue()).contains("\"generation\":9");
+        assertThat(definition.getValue()).contains("HOST_SECURITY_H3", "\"objective\":\"check ssh\"",
+                "\"hostname\":\"prod-sec-01\"", "\"ip\":\"10.10.0.12\"");
+        assertThat(targets.getValue()).contains("\"generation\":9", "\"hostname\":\"prod-sec-01\"");
         verify(identities, times(1)).activeGeneration("host-1");
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<HostSecurityScanAdmissionWriter.TargetGeneration>> frozen =
                 ArgumentCaptor.forClass(List.class);
-        verify(scans).admitScheduled(eq(7L), eq("alice"), eq("scan_5_7"), eq(5L), eq("occ-1"),
+        verify(scans).admitScheduled(eq(7L), eq("alice"), eq("scan_occ-1"), eq(5L), eq("occ-1"),
                 anyString(), anyString(), anyString(), frozen.capture(), eq("scheduler"));
         assertThat(frozen.getValue()).extracting(HostSecurityScanAdmissionWriter.TargetGeneration::agentId)
                 .containsExactly("host-1");
@@ -103,13 +113,13 @@ class AiSecurityScanScheduleServiceTest {
 
         ArgumentCaptor<AiChatRequest> chat = ArgumentCaptor.forClass(AiChatRequest.class);
         verify(chatService).startRun(chat.capture(), eq(7L), eq("scheduler"));
-        assertThat(chat.getValue().getSessionId()).isEqualTo("scan_5_7");
+        assertThat(chat.getValue().getSessionId()).isEqualTo("scan_occ-1");
         assertThat(chat.getValue().getTargetAgentIds()).containsExactly("host-1");
         assertThat(chat.getValue().getProvider()).isEqualTo("provider-a");
         assertThat(chat.getValue().getModel()).isEqualTo("model-a");
         assertThat(chat.getValue().getMessage()).contains("check ssh", "Scope: linux");
         verify(occurrences).sentScan("occ-1", 88L, null);
-        verify(scans).markScheduledRunning(88L, 7L, "scheduler");
+        verify(scans).markScheduledRunning(88L, 7L, "run-1", "scheduler");
         verify(occurrences).attachRun("occ-1", "run-1");
         assertThat(task.getLastRunAt()).isNotNull();
     }

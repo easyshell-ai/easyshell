@@ -122,7 +122,7 @@ describe('configured model composer', () => {
         {...props()}
         reasoningEffort=""
         onReasoningEffortChange={onEffort}
-        autoApprove={{ enabled: false, levels: ['LOW', 'MEDIUM'] }}
+        autoApprove={{ enabled: false, levels: ['LOW', 'MEDIUM'], mode: 'frontend' }}
         onAutoApproveChange={onAutoApprove}
       />,
     );
@@ -136,7 +136,7 @@ describe('configured model composer', () => {
     fireEvent.click(autoApproveTrigger);
     const toggle = await screen.findByRole('switch', { name: 'workspace.autoApprove.toggle' });
     fireEvent.click(toggle);
-    expect(onAutoApprove).toHaveBeenCalledWith({ enabled: true, levels: ['LOW', 'MEDIUM'] });
+    expect(onAutoApprove).toHaveBeenCalledWith({ enabled: true, levels: ['LOW', 'MEDIUM'], mode: 'frontend' });
     fireEvent.click(screen.getByRole('button', { name: /workspace\.autoApprove\.openRiskSettings/ }));
     expect(openSpy).toHaveBeenCalledWith('/system/risk', '_blank', 'noopener,noreferrer');
     openSpy.mockRestore();

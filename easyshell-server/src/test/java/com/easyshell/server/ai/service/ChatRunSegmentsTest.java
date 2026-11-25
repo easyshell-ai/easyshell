@@ -47,6 +47,8 @@ class ChatRunSegmentsTest {
                 .containsExactly("I will inspect. ", null, "Now delegate. ", null, "Done.");
         assertThat(segments.get(1).getToolName()).isEqualTo("listHosts");
         assertThat(segments.get(1).getToolResult()).isEqualTo("host-a");
+        assertThat(segments.get(1).getPartStatus()).isEqualTo("COMPLETED");
+        assertThat(segments.get(3).getPartStatus()).isEqualTo("COMPLETED");
         assertThat(segments.get(3).getToolName()).isEqualTo("delegateTask");
         assertThat(segments.get(3).getToolResult()).contains("childSessionId");
     }
@@ -106,6 +108,7 @@ class ChatRunSegmentsTest {
         assertThat(segments.get(1).getKind()).isEqualTo("tool");
         assertThat(segments.get(1).getToolCallId()).isEqualTo("call-risk-1");
         assertThat(segments.get(1).getApprovalTaskId()).isEqualTo("task_2db013a7858e45e4");
+        assertThat(segments.get(1).getPartStatus()).isEqualTo("WAITING_APPROVAL");
     }
 
     @Test
@@ -126,5 +129,7 @@ class ChatRunSegmentsTest {
         assertThat(segments).hasSize(2);
         assertThat(segments.get(0).getApprovalTaskId()).isEqualTo("task_0e325e78945645eb");
         assertThat(segments.get(1).getApprovalTaskId()).isEqualTo("task_3142597b8c334a6c");
+        assertThat(segments.get(0).getPartStatus()).isEqualTo("WAITING_APPROVAL");
+        assertThat(segments.get(1).getPartStatus()).isEqualTo("COMPLETED");
     }
 }

@@ -17,6 +17,7 @@ import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.security.ScriptAccess;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
@@ -55,6 +56,8 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     private com.easyshell.server.ai.service.ChatNotificationService notifications;
     private com.easyshell.server.ai.service.AiChatContinuationService continuations;
     private com.easyshell.server.ai.service.ContinuationResumer continuationResumer;
+    private com.easyshell.server.ai.service.ChatApprovalOutcomeService approvalOutcomes;
+    private ApplicationEventPublisher events;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setProvenanceService(DispatchProvenanceService provenanceService) { this.provenanceService = provenanceService; }
@@ -73,6 +76,16 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     @org.springframework.context.annotation.Lazy
     void setContinuationResumer(com.easyshell.server.ai.service.ContinuationResumer continuationResumer) {
         this.continuationResumer = continuationResumer;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setApprovalOutcomes(com.easyshell.server.ai.service.ChatApprovalOutcomeService approvalOutcomes) {
+        this.approvalOutcomes = approvalOutcomes;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEventPublisher(ApplicationEventPublisher events) {
+        this.events = events;
     }
 
     public DispatchConfirmationService(DispatchConfirmationRepository confirmations, TaskRepository tasks,
@@ -185,6 +198,11 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
                 "confirmation=" + c.getId() + ", risk=" + c.getRiskLevel(), ip, "pending");
         if (notifications != null) notifications.approvalPending(actor, null, pending.getId(), c.getId(),
                 c.getRiskLevel(), ids.size());
+        if (events != null) {
+            // AFTER_COMMIT listener: backend auto-approve can act immediately without a poll.
+            events.publishEvent(new DispatchConfirmationCreatedEvent(
+                    pending.getId(), actor, c.getRiskLevel(), c.getSource()));
+        }
         return pending;
     }
 
@@ -235,8 +253,10 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         tasks.save(pending);
         audit.logSync(actor, username, "DISPATCH_CONFIRMATION_APPROVE", "task", pendingTaskId,
                 "confirmation=" + c.getId() + ", dispatchedTask=" + executed.getId(), null, "success");
-        resumeRiskAfterCommit(pendingTaskId, "{\"status\":\"DISPATCHED\",\"taskId\":\""
-                + executed.getId() + "\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}");
+        String answerJson = "{\"status\":\"DISPATCHED\",\"taskId\":\""
+                + executed.getId() + "\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
+        resumeRiskAfterCommit(pendingTaskId, answerJson);
+        patchApprovalOutcome(pendingTaskId, answerJson);
         if (notifications != null) notifications.resolveRequest(c.getId());
         return executed;
     }
@@ -266,8 +286,10 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         tasks.save(task);
         audit.logSync(actor, username, "DISPATCH_CONFIRMATION_REJECT", "task", pendingTaskId,
                 "confirmation=" + c.getId(), null, "success");
-        resumeRiskAfterCommit(pendingTaskId, "{\"status\":\"REJECTED\",\"confirmationTaskId\":\""
-                + pendingTaskId + "\"}");
+        String answerJson = "{\"status\":\"REJECTED\",\"confirmationTaskId\":\""
+                + pendingTaskId + "\"}";
+        resumeRiskAfterCommit(pendingTaskId, answerJson);
+        patchApprovalOutcome(pendingTaskId, answerJson);
         if (notifications != null) notifications.resolveRequest(c.getId());
     }
 
@@ -286,10 +308,16 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
             });
             audit.logSync(c.getSubmittedBy(), c.getSubmittedUsername(), "DISPATCH_CONFIRMATION_EXPIRE", "task",
                     c.getPendingTaskId(), "confirmation=" + c.getId() + ", source=system_expiry", null, "expired");
-            resumeRiskAfterCommit(c.getPendingTaskId(), "{\"status\":\"EXPIRED\",\"confirmationTaskId\":\""
-                    + c.getPendingTaskId() + "\"}");
+            String answerJson = "{\"status\":\"EXPIRED\",\"confirmationTaskId\":\""
+                    + c.getPendingTaskId() + "\"}";
+            resumeRiskAfterCommit(c.getPendingTaskId(), answerJson);
+            patchApprovalOutcome(c.getPendingTaskId(), answerJson);
             if (notifications != null) notifications.resolveRequest(c.getId());
         }
+    }
+
+    private void patchApprovalOutcome(String pendingTaskId, String answerJson) {
+        if (approvalOutcomes != null) approvalOutcomes.patchPendingToolResult(pendingTaskId, answerJson);
     }
 
     /** Same transaction marks the suspended run READY; the new run starts only after commit. */

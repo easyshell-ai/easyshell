@@ -23,15 +23,18 @@
 }
 
 .security-console .ant-tabs-tab {
-  padding: 10px 2px;
-  font-family: var(--es-font-family-code);
-  font-size: 11px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  padding: 10px 6px;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.security-console .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
+  font-weight: 600;
 }
 
 .security-console .ant-tabs-tab + .ant-tabs-tab {
-  margin-inline-start: 22px;
+  margin-inline-start: 24px;
 }
 
 .security-kicker {
@@ -39,12 +42,11 @@
   align-items: center;
   gap: 6px;
   color: var(--security-muted, var(--es-color-text-tertiary));
-  font-family: var(--es-font-family-code);
-  font-size: 10px;
+  font-family: inherit;
+  font-size: 12px;
   font-weight: 500;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.02em;
   line-height: 1.4;
-  text-transform: uppercase;
 }
 
 .security-threat-board {
@@ -157,12 +159,22 @@
 .security-metric > span {
   overflow: hidden;
   color: var(--security-muted);
-  font-family: var(--es-font-family-code);
-  font-size: 10px;
-  letter-spacing: 0.04em;
+  font-size: 12px;
+  font-weight: 500;
   text-overflow: ellipsis;
-  text-transform: uppercase;
   white-space: nowrap;
+}
+
+.security-metric[role='button'] {
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.security-metric[role='button']:hover,
+.security-metric[role='button']:focus-visible {
+  background: var(--security-soft);
+  outline: 2px solid var(--security-active);
+  outline-offset: -2px;
 }
 
 .security-metric > strong {
@@ -215,10 +227,9 @@
 .security-command-label {
   margin-inline-end: 4px;
   color: var(--security-muted);
-  font-family: var(--es-font-family-code);
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font-family: inherit;
+  font-size: 12px;
+  letter-spacing: 0.01em;
 }
 
 .security-command-reset {
@@ -259,15 +270,14 @@
 .security-section-title {
   margin: 1px 0 0;
   color: var(--es-color-text);
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
 }
 
 .security-panel-count {
   color: var(--security-muted);
-  font-family: var(--es-font-family-code);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -565,8 +575,7 @@
 
 .security-run-head time {
   color: var(--security-muted);
-  font-family: var(--es-font-family-code);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1327,4 +1336,86 @@
   50% {
     opacity: 1;
   }
+}
+
+.security-host-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.security-host-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.security-host-name {
+  color: var(--es-color-text);
+  font-weight: 600;
+}
+
+.security-host-ip {
+  color: var(--es-color-text-secondary);
+  font-family: var(--es-font-family-code);
+  font-size: 12px;
+}
+
+.security-host-online {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--es-color-text-secondary);
+}
+
+.security-host-online > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--es-color-text-quaternary);
+}
+
+.security-host-online[data-online='true'] > i {
+  background: var(--es-color-success);
+}
+
+.security-active-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--security-line);
+  border-inline-start: 3px solid var(--security-active);
+  border-radius: 4px;
+  background: var(--security-panel);
+}
+
+.security-active-row,
+.security-scan-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--security-line);
+}
+
+.security-scan-row:last-child {
+  border-bottom: 0;
+}
+
+.security-scan-row-main {
+  flex: 1 1 320px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.security-scan-row-main:focus-visible {
+  outline: 2px solid var(--security-active);
+  outline-offset: 2px;
 }

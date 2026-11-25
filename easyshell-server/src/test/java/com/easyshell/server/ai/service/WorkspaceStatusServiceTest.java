@@ -28,13 +28,15 @@ class WorkspaceStatusServiceTest {
     private final UserRepository accounts = mock(UserRepository.class);
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
-    private final WorkspaceStatusService service = new WorkspaceStatusService(new LiteUserAccess(accounts), sessions, jdbc);
+    private final ChatTurnService turns = mock(ChatTurnService.class);
+    private final WorkspaceStatusService service = new WorkspaceStatusService(new LiteUserAccess(accounts), sessions, jdbc, turns);
     private final Authentication auth = new UsernamePasswordAuthenticationToken(9L, null, List.of());
 
     @BeforeEach void active() {
         User user = new User();
         user.setStatus(1);
         when(accounts.findById(9L)).thenReturn(Optional.of(user));
+        when(turns.latestBySession()).thenReturn(Map.of());
     }
 
     @Test void rejectsAnonymousAgentAndDisabledBeforeReadingAnything() {
@@ -123,8 +125,53 @@ class WorkspaceStatusServiceTest {
         assertTrue(snapshot.sessions().stream().allMatch(status -> "RUNNING".equals(status.aggregateRunStatus())));
     }
 
+    @Test void turnOverridesStaleWaitingRunAndKeepsResumeAttemptInRunning() {
+        var root = session("root", null, 1L);
+        var child = session("child", "root", 2L);
+        when(sessions.findAll()).thenReturn(List.of(root, child));
+        when(jdbc.query(eq(WorkspaceStatusService.RUN_FACTS), org.mockito.ArgumentMatchers.<RowMapper<WorkspaceStatusService.RunFact>>any()))
+                .thenReturn(List.of(fact("root", "WAITING_INPUT", false), fact("child", "RUNNING", false)));
+        when(turns.latestBySession()).thenReturn(Map.of(
+                "root", turn("root", "FAILED"),
+                "child", turn("child", "RESUMING")));
+
+        var snapshot = service.snapshot(auth);
+        var rootStatus = snapshot.sessions().get(0);
+        var childStatus = snapshot.sessions().get(1);
+
+        assertEquals("FAILED", rootStatus.runStatus());
+        assertTrue(rootStatus.active()); // an active descendant keeps the parent row active
+        assertTrue(rootStatus.finalized());
+        assertEquals("RUNNING", rootStatus.aggregateRunStatus());
+        assertEquals("RUNNING", childStatus.runStatus());
+        assertTrue(childStatus.active());
+        assertEquals("RUNNING", childStatus.aggregateRunStatus());
+    }
+
+    @Test void waitingApprovalAndQuestionAreProjectedAsWaitingInput() {
+        when(sessions.findAll()).thenReturn(List.of(session("approval", null, 1L), session("question", null, 2L)));
+        when(jdbc.query(eq(WorkspaceStatusService.RUN_FACTS), org.mockito.ArgumentMatchers.<RowMapper<WorkspaceStatusService.RunFact>>any()))
+                .thenReturn(List.of());
+        when(turns.latestBySession()).thenReturn(Map.of(
+                "approval", turn("approval", "WAITING_APPROVAL"),
+                "question", turn("question", "WAITING_QUESTION")));
+
+        var snapshot = service.snapshot(auth);
+        assertEquals("WAITING_INPUT", snapshot.sessions().get(0).runStatus());
+        assertEquals("WAITING_INPUT", snapshot.sessions().get(1).runStatus());
+        assertTrue(snapshot.sessions().get(0).active());
+        assertFalse(snapshot.sessions().get(0).finalized());
+    }
+
     private static WorkspaceStatusService.RunFact fact(String id, String status, boolean finalized) {
         return new WorkspaceStatusService.RunFact(id, "run-" + id, status, finalized, 3, java.time.LocalDateTime.parse("2026-11-17T10:00:00"));
+    }
+
+    private static ChatTurnService.Turn turn(String sessionId, String status) {
+        return new ChatTurnService.Turn("turn-" + sessionId, sessionId, 9L, status,
+                "RUNNING".equals(status) ? "run-" + sessionId : null, null, null,
+                null, java.time.LocalDateTime.parse("2026-11-17T10:00:00"),
+                java.time.LocalDateTime.parse("2026-11-17T10:00:00"), null);
     }
 
     private static AiChatSession session(String id, String parent, Long project) {

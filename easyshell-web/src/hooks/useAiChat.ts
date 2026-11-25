@@ -1858,6 +1858,7 @@ export function useAiChat(options?: {
                 toolName: seg.call.toolName,
                 toolArgs: seg.call.toolArgs,
                 toolResult: seg.call.toolResult,
+                ...(seg.call.partStatus ? { partStatus: seg.call.partStatus } : {}),
                 ...(seg.approvalTaskId ? { approvalTaskId: seg.approvalTaskId } : {}),
               })
             : undefined;

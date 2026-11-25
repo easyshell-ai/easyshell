@@ -36,7 +36,9 @@ public final class FinalSchemaContract {
                 "ai_chat_context_revision",Set.of("session_id","revision","operation","created_by","created_at"),
                 "ai_chat_context_entry",Set.of("session_id","revision","ordinal","source_session_id","source_message_id"),
                 "ai_chat_context_fork_key",Set.of("actor_user_id","key_digest","request_digest","result_session_id"),
-                "ai_chat_continuation",Set.of("id","session_id","user_id","suspended_run_id","loop_kind","wait_kind","wait_ref","pending_tool_call_id","pending_tool_name","state","version","payload_version","payload_json","context_fingerprint","answer_json","parent_continuation_id","created_at","expires_at","resolved_at"));
+                "ai_chat_turn",Set.of("id","session_id","user_id","status","active_run_id","approval_task_id","question_id","authorization_digest","runtime_digest","last_error","created_at","updated_at","finished_at","version"),
+                "ai_chat_run_attempt",Set.of("run_id","turn_id","session_id","attempt_no","status","assistant_message_id","last_error","started_at","finished_at"),
+                "ai_chat_continuation",Set.of("id","session_id","user_id","suspended_run_id","loop_kind","wait_kind","wait_ref","pending_tool_call_id","pending_tool_name","state","version","payload_version","payload_json","context_fingerprint","authorization_digest","runtime_digest","answer_json","parent_continuation_id","created_at","expires_at","resolved_at"));
         chatColumns.forEach((table,names)->{
             var found=columns.getOrDefault(table,Set.of());
             names.stream().sorted().filter(name->!found.contains(name)).forEach(name->failures.add("MISSING_COLUMN:"+table+"."+name));

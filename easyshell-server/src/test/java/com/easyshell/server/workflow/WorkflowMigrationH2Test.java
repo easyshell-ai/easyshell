@@ -201,11 +201,11 @@ class WorkflowMigrationH2Test {
     @DisplayName("flyway_schema_history 每个 version 可追溯 SQL 资源或 Java migration 类（F3-③）")
     void schemaHistory_versionsResolveToScriptFiles() throws Exception {
         assertThat(java.util.Arrays.stream(flyway.info().applied())
-                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(39);
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(43);
         assertThat(java.util.Arrays.stream(flyway.info().applied())
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
                 .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38", "1.2.39", "1.2.40", "1.2.41", "1.2.42", "1.2.43");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.57");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.61");
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;
@@ -407,6 +407,27 @@ class WorkflowMigrationH2Test {
             }
             if ("V1_2_18__team_tool_provision_references.sql".equals(script.getFilename())) {
                 String approved = "ALTER TABLE ai_team_tool_call ADD CONSTRAINT uk_tool_internal_parent UNIQUE (parent_call_id,id);";
+                assertThat(withoutApprovedAdditions).contains(approved);
+                withoutApprovedAdditions = withoutApprovedAdditions.replace(approved, "");
+            }
+            if ("V1_2_58__host_security_usability.sql".equals(script.getFilename())) {
+                for (String approved : List.of(
+                        "ALTER TABLE host_security_scan ADD COLUMN ai_run_id VARCHAR(64) NULL;",
+                        "ALTER TABLE host_security_finding ADD COLUMN severity_rationale MEDIUMTEXT NULL;")) {
+                    assertThat(withoutApprovedAdditions).contains(approved);
+                    withoutApprovedAdditions = withoutApprovedAdditions.replace(approved, "");
+                }
+            }
+            if ("V1_2_59__chat_continuation_fingerprint_split.sql".equals(script.getFilename())) {
+                for (String approved : List.of(
+                        "ALTER TABLE ai_chat_continuation ADD COLUMN authorization_digest CHAR(64) NULL;",
+                        "ALTER TABLE ai_chat_continuation ADD COLUMN runtime_digest CHAR(64) NULL;")) {
+                    assertThat(withoutApprovedAdditions).contains(approved);
+                    withoutApprovedAdditions = withoutApprovedAdditions.replace(approved, "");
+                }
+            }
+            if ("V1_2_61__host_security_turn_binding.sql".equals(script.getFilename())) {
+                String approved = "ALTER TABLE host_security_scan ADD COLUMN ai_turn_id VARCHAR(64) NULL;";
                 assertThat(withoutApprovedAdditions).contains(approved);
                 withoutApprovedAdditions = withoutApprovedAdditions.replace(approved, "");
             }

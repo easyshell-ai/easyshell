@@ -78,6 +78,10 @@ public class HostSecurityFinding extends BaseEntity {
     private String attackScenario;
 
     @Lob
+    @Column(name = "severity_rationale", columnDefinition = "MEDIUMTEXT")
+    private String severityRationale;
+
+    @Lob
     @Column(name = "verification_json", columnDefinition = "MEDIUMTEXT")
     private String verificationJson;
 

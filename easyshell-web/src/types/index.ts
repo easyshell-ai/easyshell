@@ -518,6 +518,8 @@ export interface AiToolCall {
   toolName: string;
   toolArgs: string;
   toolResult?: string;
+  /** Server-owned part state; live SSE rows have no status until the snapshot arrives. */
+  partStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
   workflowDraftResult?: WorkflowDraftResultEnvelope;
 }
 
@@ -554,6 +556,7 @@ export interface AiChatSegment {
   toolArgs?: string;
   toolResult?: string;
   approvalTaskId?: string | null;
+  partStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 }
 
 export interface AiChatMessage {

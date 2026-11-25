@@ -80,6 +80,7 @@ function setupTimeline() {
     '/v1/ai/workspace/status': { serverTime: '', sessions: [] },
     '/v1/ai/chat/work': [],
     '/v1/ai/chat/queue': [],
+    '/v1/ai/auto-approve': { mode: 'OFF', levels: [] },
     '/ai/usage': null,
     [`/v1/ai/chat/context/${sessionId}`]: { sessionId, revision: 7, canRestore: false, activeMessages: messages, revertedMessages: [] },
     [sessionsPath]: [session],

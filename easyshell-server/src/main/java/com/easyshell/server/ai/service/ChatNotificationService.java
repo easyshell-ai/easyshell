@@ -90,9 +90,42 @@ public class ChatNotificationService {
     public boolean securityEvent(Long userId, String sessionId, String title, String body,
                                  String dedupeKey) {
         if (userId == null || userId <= 0 || dedupeKey == null || dedupeKey.isBlank()) return false;
-        return create(userId, sessionId, null, null, null, "SECURITY_ALERT",
+        String requestId = extractSecurityRequestId(dedupeKey);
+        return create(userId, sessionId, null, null, requestId, "SECURITY_ALERT",
                 title == null || title.isBlank() ? "主机安全提醒" : title,
                 body == null ? "" : body, dedupeKey);
+    }
+
+    /**
+     * In-app investigation lifecycle notification (completed, partial, failed, waiting) linked
+     * directly to {@code /security/scans/:scanId} via {@code requestId = "security-scan:<id>"}.
+     */
+    public boolean securityScanLifecycle(Long userId, String sessionId, Long scanId,
+                                         String title, String body, String dedupeKey) {
+        if (userId == null || userId <= 0 || scanId == null || scanId <= 0
+                || dedupeKey == null || dedupeKey.isBlank()) {
+            return false;
+        }
+        return create(userId, sessionId, null, null, "security-scan:" + scanId, "SECURITY_ALERT",
+                title == null || title.isBlank() ? "主机安全调查动态" : title,
+                body == null ? "" : body, dedupeKey);
+    }
+
+    private static String extractSecurityRequestId(String dedupeKey) {
+        if (dedupeKey == null) return null;
+        if (dedupeKey.startsWith("security:scan:")) {
+            String rest = dedupeKey.substring("security:scan:".length());
+            int colon = rest.indexOf(':');
+            String id = colon > 0 ? rest.substring(0, colon) : rest;
+            if (id.matches("\\d+")) return "security-scan:" + id;
+        }
+        if (dedupeKey.startsWith("security:finding:")) {
+            String rest = dedupeKey.substring("security:finding:".length());
+            int colon = rest.indexOf(':');
+            String id = colon > 0 ? rest.substring(0, colon) : rest;
+            if (id.matches("\\d+")) return "security-finding:" + id;
+        }
+        return null;
     }
 
     public List<NotificationView> list(Long userId, String excludeSessionId, int limit) {

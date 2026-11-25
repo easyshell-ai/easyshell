@@ -171,7 +171,7 @@ class ContinuationEngineTest {
 
         assertThat(events).extracting(AgentEvent::getType)
                 .contains(AgentEvent.Type.AWAITING_INPUT);
-        verify(continuations).createWaiting(eq("child"), eq(1L), eq("run-child"), eq("SUBAGENT"),
+        verify(continuations).createWaitingWithFingerprint(eq("child"), eq(1L), eq("run-child"), eq("SUBAGENT"),
                 eq("QUESTION"), eq("q1"), eq("call-1"), eq("askUser"), any(), any(), any(),
                 eq("parent-1"));
     }
@@ -184,7 +184,7 @@ class ContinuationEngineTest {
                 "child-c1", "child", 1L, "run-child", "SUBAGENT", "QUESTION", "q1", "call-1",
                 "askUser", "WAITING", 1L, 1, "{}", "fp", null, null,
                 LocalDateTime.now(), LocalDateTime.now().plusMinutes(10)));
-        when(continuations.createWaiting(any(), any(), any(), any(), any(), any(), any(), any(),
+        when(continuations.createWaitingWithFingerprint(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any())).thenReturn("parent-c1");
         var plan = ExecutionPlan.builder().summary("plan").steps(List.of(
                 ExecutionPlan.PlanStep.builder().index(2).description("step").agent("operations").build())).build();
@@ -198,8 +198,8 @@ class ContinuationEngineTest {
                 .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
         assertThat(request.getRun().isWaitingInput()).isTrue();
         verify(continuations).linkParent("child-c1", "parent-c1");
-        verify(continuations).createWaiting(eq("chat_1"), eq(1L), any(), eq("MAIN"), eq("QUESTION"),
-                eq("child:child-c1"), eq("plan-step-2"), eq("delegateTask"), any(), eq("fingerprint"),
+        verify(continuations).createWaitingWithFingerprint(eq("chat_1"), eq(1L), any(), eq("MAIN"), eq("QUESTION"),
+                eq("child:child-c1"), eq("plan-step-2"), eq("delegateTask"), any(), any(AiChatContinuationService.Fingerprint.class),
                 any(), isNull());
     }
 
@@ -223,9 +223,9 @@ class ContinuationEngineTest {
                 .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
         assertThat(events.get(0).getCallId()).isEqualTo("stream-inv-1");
         assertThat(request.getRun().isWaitingInput()).isTrue();
-        verify(continuations).createWaiting(eq("chat_1"), eq(1L), eq("run-1"), eq("MAIN"),
+        verify(continuations).createWaitingWithFingerprint(eq("chat_1"), eq(1L), eq("run-1"), eq("MAIN"),
                 eq("RISK_CONFIRMATION"), eq("task_1"), eq("call-1"), eq("executeScript"),
-                any(), eq("fingerprint"), any());
+                any(), any(AiChatContinuationService.Fingerprint.class), any());
     }
 
     @Test void toolLoopChildWaitSuspendsParentAndLinksChildContinuation() throws Exception {
@@ -235,9 +235,9 @@ class ContinuationEngineTest {
                 "child-c1", "child", 1L, "run-child", "SUBAGENT", "RISK_CONFIRMATION", "task_1", "call-child",
                 "executeScript", "WAITING", 1L, 1, "{}", "fp", null, null,
                 LocalDateTime.now(), LocalDateTime.now().plusMinutes(10)));
-        when(continuations.createWaiting(eq("chat_1"), eq(1L), eq("run-parent"), eq("MAIN"),
+        when(continuations.createWaitingWithFingerprint(eq("chat_1"), eq(1L), eq("run-parent"), eq("MAIN"),
                 eq("QUESTION"), eq("child:child-c1"), eq("call-del"), eq("delegateTask"),
-                any(), eq("fingerprint"), any())).thenReturn("parent-c1");
+                any(), any(AiChatContinuationService.Fingerprint.class), any())).thenReturn("parent-c1");
         var request = request();
         var messages = new ArrayList<Message>(List.of(new UserMessage("delegate it")));
         var suspension = new ToolDispatchLoop.Suspension("QUESTION", "child:child-c1",
@@ -278,8 +278,8 @@ class ContinuationEngineTest {
         assertThat(events).extracting(AgentEvent::getType)
                 .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
         assertThat(request.getRun().isWaitingInput()).isTrue();
-        verify(continuations).createWaiting(eq("chat_1"), eq(1L), eq("run-1"), eq("MAIN"),
-                eq("QUESTION"), eq("q1"), eq("call-1"), eq("askUser"), any(), eq("fingerprint"),
+        verify(continuations).createWaitingWithFingerprint(eq("chat_1"), eq(1L), eq("run-1"), eq("MAIN"),
+                eq("QUESTION"), eq("q1"), eq("call-1"), eq("askUser"), any(), any(AiChatContinuationService.Fingerprint.class),
                 any());
     }
 }

@@ -1,0 +1,524 @@
+package com.easyshell.server.hostsecurity;
+
+import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.repository.AiChatSubmissionRepository;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.AiChatRuns;
+import com.easyshell.server.ai.service.AiChatService;
+import com.easyshell.server.ai.service.AiChatSubmissionService;
+import com.easyshell.server.ai.service.ChatNotificationService;
+import com.easyshell.server.ai.tool.HostSecurityFindingTool;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.exception.GlobalExceptionHandler;
+import com.easyshell.server.hostsecurity.controller.HostSecurityController;
+import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
+import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
+import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
+import com.easyshell.server.hostsecurity.entity.HostSecurityScanTargetId;
+import com.easyshell.server.hostsecurity.model.HostSecurityConfidence;
+import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
+import com.easyshell.server.hostsecurity.model.HostSecurityFindingType;
+import com.easyshell.server.hostsecurity.model.HostSecurityLaunchState;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanTargetState;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
+import com.easyshell.server.hostsecurity.model.HostSecurityScriptCoverage;
+import com.easyshell.server.hostsecurity.model.HostSecurityScriptKind;
+import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingCommand;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptVersionVO;
+import com.easyshell.server.hostsecurity.notification.HostSecurityNotificationEvent;
+import com.easyshell.server.hostsecurity.notification.HostSecurityNotificationPolicy;
+import com.easyshell.server.hostsecurity.report.HostSecurityReportSnapshotBuilder;
+import com.easyshell.server.hostsecurity.report.HostSecurityReportTransactionService;
+import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityReportRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventRepository;
+import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
+import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
+import com.easyshell.server.hostsecurity.service.HostSecurityFindingUpsertResult;
+import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
+import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
+import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
+import com.easyshell.server.hostsecurity.service.HostSecurityScriptService;
+import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUserArgumentResolver;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.HostIdentityService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@DisplayName("Host security usability optimization — manual start/stop, #11/#12 verification, identity, AI scripts, per-severity routing")
+class HostSecurityUsabilityTest {
+
+    private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+    private final HostSecurityScanRepository scans = mock(HostSecurityScanRepository.class);
+    private final HostSecurityScanTargetRepository targets = mock(HostSecurityScanTargetRepository.class);
+    private final HostSecurityFindingRepository findings = mock(HostSecurityFindingRepository.class);
+    private final HostSecurityObservationRepository observations = mock(HostSecurityObservationRepository.class);
+    private final HostSecurityStateEventRepository stateEvents = mock(HostSecurityStateEventRepository.class);
+    private final HostIdentityService identities = mock(HostIdentityService.class);
+    private final HostSecurityScanAdmissionWriter writer = mock(HostSecurityScanAdmissionWriter.class);
+    private final LiteUserAccess users = mock(LiteUserAccess.class);
+    private final AuditLogService audit = mock(AuditLogService.class);
+    private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
+    private final AgentRepository agents = mock(AgentRepository.class);
+    private final AiChatSubmissionService chatSubmissions = mock(AiChatSubmissionService.class);
+    private final AiChatSubmissionRepository submissionRepo = mock(AiChatSubmissionRepository.class);
+    private final AiChatService chatService = mock(AiChatService.class);
+    private final AiChatRuns chatRuns = mock(AiChatRuns.class);
+    private final ChatNotificationService chatNotifications = mock(ChatNotificationService.class);
+
+    private HostSecurityScanService scanService;
+    private HostSecurityQueryService queryService;
+    private final ActiveUser alice = new ActiveUser(7L, "alice");
+
+    @BeforeEach
+    void setup() {
+        User user = new User();
+        user.setId(7L);
+        user.setUsername("alice");
+        user.setStatus(1);
+        when(users.requireActive(7L)).thenReturn(user);
+
+        scanService = new HostSecurityScanService(scans, targets, identities, writer, json, users, audit, sessions);
+        scanService.setAgents(agents);
+        scanService.setObservations(observations);
+        scanService.setChatSubmissions(chatSubmissions);
+        scanService.setChatService(chatService);
+        scanService.setChatRuns(chatRuns);
+        scanService.setChatNotifications(chatNotifications);
+
+        queryService = new HostSecurityQueryService(scans, targets, findings, observations, stateEvents, json);
+        queryService.setAgents(agents);
+        queryService.setIdentities(identities);
+        queryService.setSubmissions(submissionRepo);
+        queryService.setChatRuns(chatRuns);
+        queryService.setSensitive(new SensitiveDataFilter());
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    @DisplayName("manual empty scan (#11/#12 style) explicitly starts once, marks RUNNING, and zero-finding completion closes cleanly with in-app feedback")
+    void manualStartAndZeroFindingCompletion() {
+        HostSecurityScan scan = manualScan(11L, "chat_ca531cc0d4d5476d");
+        scan.setDefinitionSnapshotJson("{\"agentKey\":\"operations\",\"agentDisplayName\":\"My Operations\"}");
+        HostSecurityScanTarget target = scanTarget(11L, "host-1", 3L);
+        when(scans.findById(11L)).thenReturn(Optional.of(scan));
+        when(scans.save(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(targets.findByScanId(11L)).thenReturn(List.of(target));
+        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(3L));
+        AiChatSession session = new AiChatSession();
+        session.setId("chat_ca531cc0d4d5476d");
+        session.setUserId(7L);
+        session.setMessageCount(0);
+        when(sessions.findById("chat_ca531cc0d4d5476d")).thenReturn(Optional.of(session));
+        when(chatSubmissions.lookup(7L, "security-scan-start:11"))
+                .thenThrow(new BusinessException(404, "Chat submission not found"));
+        when(chatSubmissions.submit(any(), eq(7L), eq("security-scan-start:11"), any()))
+                .thenReturn(new AiChatSubmissionService.Result("ASSOCIATED", false, "run-11",
+                        "chat_ca531cc0d4d5476d", null));
+
+        // Before start: query service reports NOT_STARTED and canStart=true
+        HostSecurityScanVO beforeStart = queryService.scanDetail(scan);
+        assertThat(beforeStart.launchState()).isEqualTo(HostSecurityLaunchState.NOT_STARTED);
+        assertThat(beforeStart.canStart()).isTrue();
+        assertThat(beforeStart.canStop()).isFalse();
+
+        HostSecurityScan started = scanService.start(11L, alice, "127.0.0.1");
+        assertThat(started.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
+        assertThat(started.getAiRunId()).isEqualTo("run-11");
+        assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.RUNNING);
+        var request = ArgumentCaptor.forClass(com.easyshell.server.ai.model.dto.AiChatRequest.class);
+        verify(chatSubmissions).submit(request.capture(), eq(7L), eq("security-scan-start:11"), any());
+        assertThat(request.getValue().getAgentKey()).isEqualTo("operations");
+
+        // Zero-finding completion via closeScan
+        when(observations.countDistinctFindingIdsByScanId(11L)).thenReturn(0L);
+        HostSecurityScan completed = scanService.closeScan(11L, HostSecurityScanStatus.COMPLETED,
+                "run-11", "chat-run:COMPLETED", "chat-event");
+        assertThat(completed.getStatus()).isEqualTo(HostSecurityScanStatus.COMPLETED);
+        assertThat(completed.getActiveSessionId()).isNull();
+        assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.COMPLETED);
+        verify(chatNotifications).securityScanLifecycle(eq(7L), eq("chat_ca531cc0d4d5476d"),
+                eq(11L), contains("已完成"), contains("未登记风险"), eq("security:scan:11:completed"));
+    }
+
+    @Test
+    @DisplayName("UNKNOWN submission outcome is never re-dispatched and sets launchState=UNKNOWN, canStart=false")
+    void unknownSubmissionNeverRedispatches() {
+        HostSecurityScan scan = manualScan(12L, "chat_918c931f7ce84782");
+        when(scans.findById(12L)).thenReturn(Optional.of(scan));
+        when(chatSubmissions.lookup(7L, "security-scan-start:12"))
+                .thenReturn(new AiChatSubmissionService.Result("UNKNOWN", false, null, null, null));
+
+        HostSecurityScan result = scanService.start(12L, alice, "127.0.0.1");
+        assertThat(result.getStatus()).isEqualTo(HostSecurityScanStatus.PENDING);
+        verify(chatSubmissions, never()).submit(any(), anyLong(), anyString(), any());
+
+        when(submissionRepo.find(eq(7L), anyString()))
+                .thenReturn(Optional.of(new AiChatSubmissionRepository.Entry("req", "UNKNOWN", null, null)));
+        HostSecurityScanVO vo = queryService.scanDetail(scan);
+        assertThat(vo.launchState()).isEqualTo(HostSecurityLaunchState.UNKNOWN);
+        assertThat(vo.canStart()).isFalse();
+    }
+
+    @Test
+    @DisplayName("starting a historical scan rejects retired or generation-changed targets fail-closed")
+    void startRejectsGenerationChangedTarget() {
+        HostSecurityScan scan = manualScan(11L, "chat_empty");
+        HostSecurityScanTarget target = scanTarget(11L, "host-1", 2L);
+        when(scans.findById(11L)).thenReturn(Optional.of(scan));
+        when(targets.findByScanId(11L)).thenReturn(List.of(target));
+        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(3L));
+        AiChatSession session = new AiChatSession();
+        session.setId("chat_empty");
+        session.setUserId(7L);
+        session.setMessageCount(0);
+        when(sessions.findById("chat_empty")).thenReturn(Optional.of(session));
+        when(chatSubmissions.lookup(7L, "security-scan-start:11"))
+                .thenThrow(new BusinessException(404, "not found"));
+
+        assertThatThrownBy(() -> scanService.start(11L, alice, "127.0.0.1"))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo(409);
+                    assertThat(ex.getMessage()).contains("TARGET_GENERATION_CHANGED");
+                });
+        verify(chatSubmissions, never()).submit(any(), anyLong(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("stop signals chat cancellation and leaves scan RUNNING if run has not yet reached quiescence")
+    void stopDistinguishesStillRunningQuiescenceFromClosedScan() {
+        HostSecurityScan scan = manualScan(20L, "session-20");
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        scan.setAiRunId("run-20");
+        when(scans.findById(20L)).thenReturn(Optional.of(scan));
+        when(chatRuns.activeRunId("session-20")).thenReturn("run-20");
+
+        HostSecurityScan result = scanService.stop(20L, alice, "127.0.0.1");
+        verify(chatService).stopRun("run-20", 7L);
+        assertThat(result.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
+
+        // Once activeRunId clears, stop closes as CANCELLED immediately
+        when(chatRuns.activeRunId("session-20")).thenReturn("run-20", (String) null);
+        when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(targets.findByScanId(20L)).thenReturn(List.of(scanTarget(20L, "host-1", 3L)));
+        HostSecurityScan closed = scanService.stop(20L, alice, "127.0.0.1");
+        assertThat(closed.getStatus()).isEqualTo(HostSecurityScanStatus.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("query service projects current host identity without fabricating missing historical snapshots and filters by hostname/IP")
+    void hostIdentityProjectionAndSearch() {
+        Agent web1 = new Agent();
+        web1.setId("agent-aaa111");
+        web1.setHostname("prod-web-01");
+        web1.setIp("10.0.1.15");
+        web1.setStatus(1);
+        when(agents.findAllById(anyCollection())).thenReturn(List.of(web1));
+        when(agents.findById("agent-aaa111")).thenReturn(Optional.of(web1));
+        when(agents.findIdsMatching("%10.0.1%")).thenReturn(List.of("agent-aaa111"));
+        when(identities.activeGeneration("agent-aaa111")).thenReturn(OptionalLong.of(4L));
+
+        // Legacy scan without hostname/ip in definitionSnapshot keeps snapshotHostname=null
+        HostSecurityScan legacyScan = manualScan(30L, "session-30");
+        legacyScan.setStatus(HostSecurityScanStatus.COMPLETED);
+        legacyScan.setDefinitionSnapshotJson("{\"schemaVersion\":1,\"targets\":[{\"agentId\":\"agent-aaa111\",\"generation\":3}]}");
+        when(targets.findByScanId(30L)).thenReturn(List.of(scanTarget(30L, "agent-aaa111", 3L)));
+
+        HostSecurityScanVO scanVo = queryService.scanDetail(legacyScan);
+        assertThat(scanVo.targets()).hasSize(1);
+        assertThat(scanVo.targets().get(0).hostname()).isEqualTo("prod-web-01");
+        assertThat(scanVo.targets().get(0).ip()).isEqualTo("10.0.1.15");
+        assertThat(scanVo.targets().get(0).online()).isTrue();
+        assertThat(scanVo.targets().get(0).snapshotHostname()).isNull();
+        assertThat(scanVo.targets().get(0).snapshotIp()).isNull();
+        assertThat(scanVo.targets().get(0).generationCurrent()).isFalse();
+
+        // Finding host search matches IP via AgentRepository
+        HostSecurityFinding f = new HostSecurityFinding();
+        f.setId(55L);
+        f.setFingerprint("f".repeat(64));
+        f.setAgentId("agent-aaa111");
+        f.setGeneration(4L);
+        f.setSeverity(HostSecuritySeverity.MEDIUM);
+        f.setType(HostSecurityFindingType.CONFIGURATION);
+        f.setConfidence(HostSecurityConfidence.CONFIRMED);
+        f.setDisposition(HostSecurityDisposition.OPEN);
+        f.setTitle("SSH password auth enabled");
+        f.setSeverityRationale("PasswordAuthentication yes observed on internal interface only");
+        when(findings.searchByHostMatch(isNull(), isNull(), eq("%10.0.1%"), eq(List.of("agent-aaa111")),
+                isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(f), PageRequest.of(0, 20), 1));
+
+        var page = queryService.findings(null, null, "10.0.1", null, null, 0, 20);
+        assertThat(page.items()).hasSize(1);
+        assertThat(page.items().get(0).hostname()).isEqualTo("prod-web-01");
+        assertThat(page.items().get(0).hostIp()).isEqualTo("10.0.1.15");
+        assertThat(page.items().get(0).generationCurrent()).isTrue();
+
+        var detail = queryService.findingDetail(f);
+        assertThat(detail.severityRationale()).contains("PasswordAuthentication yes");
+    }
+
+    @Test
+    @DisplayName("AI finding tool captures severityRationale/attackScenario and pins script versions without executing")
+    void aiToolCapturesRationaleAndPinsScriptsWithoutExecution() {
+        HostSecurityFindingService findingSvc = mock(HostSecurityFindingService.class);
+        HostSecurityScriptService scriptSvc = mock(HostSecurityScriptService.class);
+        HostSecurityFindingTool tool = new HostSecurityFindingTool(
+                findingSvc, queryService, scans, findings, observations, stateEvents,
+                sessions, users, new SensitiveDataFilter(), json);
+        tool.setScriptService(scriptSvc);
+
+        AiChatSession topSession = new AiChatSession();
+        topSession.setId("session-1");
+        topSession.setUserId(7L);
+        when(sessions.findById("session-1")).thenReturn(Optional.of(topSession));
+        HostSecurityScan activeScan = manualScan(50L, "session-1");
+        activeScan.setStatus(HostSecurityScanStatus.RUNNING);
+        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(activeScan));
+
+        AiToolContext ctx = new AiToolContext(7L, "127.0.0.1", "session-1",
+                new AiToolContext.Global(), ChatExecutionMode.BUILD);
+        assertThat(tool.hasActiveScan(ctx)).isTrue();
+
+        HostSecurityFinding savedFinding = new HostSecurityFinding();
+        savedFinding.setId(301L);
+        savedFinding.setSeverity(HostSecuritySeverity.MEDIUM);
+        savedFinding.setDisposition(HostSecurityDisposition.OPEN);
+        savedFinding.setVersion(1L);
+        when(findingSvc.createOrUpdate(any())).thenReturn(new HostSecurityFindingUpsertResult(savedFinding, 401L, true));
+        when(scriptSvc.createVersion(eq(301L), any(), any(), any())).thenReturn(
+                new HostSecurityScriptVersionVO(901L, 301L, HostSecurityScriptKind.VERIFY, 1,
+                        "a".repeat(64), "Verify sshd", null, null,
+                        HostSecurityScriptCoverage.FINDING, null, true, 7L, LocalDateTime.now()));
+
+        ToolCallback upsert = Arrays.stream(tool.writeCallbacks(ctx))
+                .filter(c -> c.getToolDefinition().name().equals("createOrUpdateSecurityFinding"))
+                .findFirst().orElseThrow();
+
+        ServerToolInvocation.call("tc-1", () -> upsert.call("""
+                {"title":"SSH PermitRootLogin prohibit-password","description":"sshd -T checked",
+                 "severity":"MEDIUM","type":"CONFIGURATION","confidence":"CONFIRMED","agentId":"host-1",
+                 "attackScenario":"Requires stolen root SSH private key","severityRationale":"Key-only root login, not password-enabled",
+                 "evidenceSummary":"permitrootlogin prohibit-password","evidenceTaskId":"task-1",
+                 "verification":{"content":"sshd -T | grep -i permitrootlogin","coverage":"FINDING","purpose":"Check effective sshd PermitRootLogin"}}
+                """));
+
+        ArgumentCaptor<HostSecurityFindingCommand> cmd = ArgumentCaptor.forClass(HostSecurityFindingCommand.class);
+        verify(findingSvc).createOrUpdate(cmd.capture());
+        assertThat(cmd.getValue().severityRationale()).contains("Key-only root login");
+        assertThat(cmd.getValue().attackScenario()).contains("Requires stolen root SSH private key");
+        verify(scriptSvc).createVersion(eq(301L), argThat(r ->
+                r.getKind() == HostSecurityScriptKind.VERIFY
+                        && r.getCoverage() == HostSecurityScriptCoverage.FINDING
+                        && r.getContent().contains("sshd -T")), any(), eq("127.0.0.1"));
+
+        // Post-scan session (no active scan) still exposes saveSecurityFindingScript for user-requested AI script generation
+        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.empty());
+        assertThat(tool.hasActiveScan(ctx)).isFalse();
+        ToolCallback pinScript = Arrays.stream(tool.scriptCallbacks(ctx))
+                .filter(c -> c.getToolDefinition().name().equals("saveSecurityFindingScript"))
+                .findFirst().orElseThrow();
+        String pinOut = ServerToolInvocation.call("tc-2", () -> pinScript.call("""
+                {"findingId":301,"kind":"REMEDIATE","coverage":"FINDING",
+                 "content":"sed -i 's/^PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config",
+                 "purpose":"Disable root SSH login","preconditions":"Ensure sudo admin account works","impact":"Reloads sshd; existing root keys blocked"}
+                """));
+        assertThat(pinOut).contains("\"executed\":false");
+    }
+
+    @Test
+    @DisplayName("per-severity notification policy routes HIGH->A+B, MEDIUM->A, LOW->board-only")
+    void perSeverityNotificationPolicyRouting() throws Exception {
+        var policy = HostSecurityNotificationPolicy.parse(json.readTree("""
+                {"channelsBySeverity":{"HIGH":["telegram","wecom"],"MEDIUM":["telegram"],"LOW":[]},
+                 "events":["FINDING_NEW","SCAN_FAILED"]}
+                """));
+        assertThat(policy.channelsFor(HostSecuritySeverity.HIGH, HostSecurityNotificationEvent.FINDING_NEW))
+                .containsExactlyInAnyOrder("telegram", "wecom");
+        assertThat(policy.channelsFor(HostSecuritySeverity.MEDIUM, HostSecurityNotificationEvent.FINDING_NEW))
+                .containsExactly("telegram");
+        assertThat(policy.channelsFor(HostSecuritySeverity.LOW, HostSecurityNotificationEvent.FINDING_NEW))
+                .isEmpty();
+        assertThat(policy.allows(HostSecuritySeverity.LOW, HostSecurityNotificationEvent.FINDING_NEW)).isFalse();
+    }
+
+    @Test
+    @DisplayName("unstarted PENDING scan cannot generate a conclusion report (409 SCAN_NOT_STARTED)")
+    void unstartedPendingScanRejectsReportGeneration() {
+        HostSecurityReportRepository reportRepo = mock(HostSecurityReportRepository.class);
+        HostSecurityReportTransactionService reportTx = new HostSecurityReportTransactionService(
+                scans, targets, findings, observations, stateEvents, reportRepo,
+                new HostSecurityReportSnapshotBuilder(new SensitiveDataFilter()));
+
+        HostSecurityScan unstarted = manualScan(11L, "chat_empty");
+        when(scans.lockById(11L)).thenReturn(Optional.of(unstarted));
+        when(targets.findByScanId(11L)).thenReturn(List.of(scanTarget(11L, "host-1", 3L)));
+        when(observations.findFindingIdsByScanId(11L)).thenReturn(List.of());
+
+        assertThatThrownBy(() -> reportTx.prepare(11L, 7L, false))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo(409);
+                    assertThat(ex.getMessage()).contains("SCAN_NOT_STARTED");
+                });
+    }
+
+    @Test
+    @DisplayName("controller exposes /scans/{id}/start, /scans/{id}/stop and active filter with access checks")
+    void controllerStartStopAndActiveEndpoints() throws Exception {
+        HostSecurityAccess access = mock(HostSecurityAccess.class);
+        var controller = new HostSecurityController(scanService, mock(HostSecurityFindingService.class),
+                queryService, access, mock(HostSecurityScriptService.class), mock(com.easyshell.server.hostsecurity.report.HostSecurityReportService.class));
+        User bob = new User();
+        bob.setId(8L);
+        bob.setUsername("bob");
+        bob.setStatus(1);
+        when(users.requireActive(8L)).thenReturn(bob);
+
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setCustomArgumentResolvers(new CurrentUserArgumentResolver(users))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+
+        // Unauthenticated -> 401
+        mvc.perform(post("/api/v1/security/scans/11/start"))
+                .andExpect(status().isUnauthorized());
+
+        // Authenticated actor mismatch on start -> 403
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(8L, null, List.of(new SimpleGrantedAuthority("ROLE_USER"))));
+        HostSecurityScan scan = manualScan(11L, "s-11");
+        when(access.requireScan(eq(11L), any())).thenReturn(scan);
+        when(scans.findById(11L)).thenReturn(Optional.of(scan));
+        mvc.perform(post("/api/v1/security/scans/11/start"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
+
+        // Active filter on GET /scans
+        when(scans.findByStatusIn(anyCollection(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
+        mvc.perform(get("/api/v1/security/scans").param("active", "true").param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(0));
+    }
+
+    @Test
+    @DisplayName("active security scan sessions and scan_* sessions omit delegateTask from OrchestratorEngine callbacks")
+    void orchestratorOmitsDelegateTaskForSecurityInvestigationSessions() throws Exception {
+        var ctor = com.easyshell.server.ai.orchestrator.OrchestratorEngine.class.getDeclaredConstructors()[0];
+        var engine = (com.easyshell.server.ai.orchestrator.OrchestratorEngine) ctor.newInstance(
+                Arrays.stream(ctor.getParameterTypes()).map(type -> mock(type)).toArray());
+        var delegate = new com.easyshell.server.ai.agent.DelegateTaskTool(
+                mock(com.easyshell.server.ai.agent.AgentDefinitionRepository.class),
+                mock(com.easyshell.server.ai.agent.BackgroundTaskManager.class),
+                engine,
+                mock(com.easyshell.server.ai.service.ChatModelFactory.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(engine, "delegateTaskTool", delegate);
+
+        var reads = mock(com.easyshell.server.ai.tool.scope.ScopedReadToolFactory.class);
+        var access = mock(com.easyshell.server.ai.tool.scope.ScopedToolAccess.class);
+        engine.setScopedReadTools(reads);
+        engine.setScopedToolAccess(access);
+        when(reads.createBound(any())).thenReturn(new ToolCallback[0]);
+
+        HostSecurityFindingTool tool = mock(HostSecurityFindingTool.class);
+        when(tool.readCallbacks(any())).thenReturn(new ToolCallback[0]);
+        when(tool.writeCallbacks(any())).thenReturn(new ToolCallback[0]);
+        when(tool.scriptCallbacks(any())).thenReturn(new ToolCallback[0]);
+        engine.setHostSecurityFindingTool(tool);
+
+        var scope = new AiToolContext.Resource(new com.easyshell.server.ai.resource.ResourceScope(
+                "res", com.easyshell.server.ai.resource.ResourceType.CLUSTER, "1", 0, 7L, "127.0.0.1",
+                List.of(new com.easyshell.server.ai.resource.ResourceScope.HostTarget("host-1", 1)), 1));
+
+        // 1) Normal chat session without active scan -> includes delegateTask
+        AiToolContext normalCtx = new AiToolContext(7L, "127.0.0.1", "chat_normal", scope, ChatExecutionMode.BUILD);
+        when(tool.hasActiveScan(normalCtx)).thenReturn(false);
+        assertThat(Arrays.stream(engine.executionCallbacks(normalCtx, false))
+                .map(cb -> cb.getToolDefinition().name()))
+                .contains("delegateTask");
+
+        // 2) Manual session with active scan -> omits delegateTask
+        AiToolContext manualScanCtx = new AiToolContext(7L, "127.0.0.1", "chat_sec_active", scope, ChatExecutionMode.BUILD);
+        when(tool.hasActiveScan(manualScanCtx)).thenReturn(true);
+        assertThat(Arrays.stream(engine.executionCallbacks(manualScanCtx, false))
+                .map(cb -> cb.getToolDefinition().name()))
+                .doesNotContain("delegateTask");
+
+        // 3) Scheduled scan_* session -> omits delegateTask
+        AiToolContext scheduledScanCtx = new AiToolContext(7L, "127.0.0.1", "scan_occ-1", scope, ChatExecutionMode.BUILD);
+        assertThat(Arrays.stream(engine.executionCallbacks(scheduledScanCtx, false))
+                .map(cb -> cb.getToolDefinition().name()))
+                .doesNotContain("delegateTask");
+    }
+
+    private static HostSecurityScan manualScan(Long id, String sessionId) {
+        HostSecurityScan scan = new HostSecurityScan();
+        scan.setId(id);
+        scan.setScanType(HostSecurityScanType.MANUAL);
+        scan.setActorUserId(7L);
+        scan.setAiSessionId(sessionId);
+        scan.setActiveSessionId(sessionId);
+        scan.setStatus(HostSecurityScanStatus.PENDING);
+        scan.setCoverage("NOT_STARTED");
+        scan.setRequestSnapshotJson("{\"schemaVersion\":1,\"objective\":\"Inspect SSH\",\"targetAgentIds\":[\"host-1\"]}");
+        scan.setDefinitionSnapshotJson("{\"schemaVersion\":1,\"targets\":[{\"agentId\":\"host-1\",\"generation\":3,\"hostname\":\"web-1\",\"ip\":\"10.0.0.5\"}]}");
+        scan.setVersion(0L);
+        return scan;
+    }
+
+    private static HostSecurityScanTarget scanTarget(Long scanId, String agentId, Long generation) {
+        HostSecurityScanTarget target = new HostSecurityScanTarget();
+        target.setId(new HostSecurityScanTargetId(scanId, agentId, generation));
+        target.setState(HostSecurityScanTargetState.PENDING);
+        return target;
+    }
+}

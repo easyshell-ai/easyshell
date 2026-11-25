@@ -99,12 +99,23 @@ public class HostSecurityPdfRenderer {
         Canvas canvas = new Canvas(document, font, trueTypeFont);
         canvas.newPage();
         canvas.title("EasyShell 主机安全报告");
-        canvas.subtitle("扫描 #" + scanId + " · 报告版本 v" + report.path("version").asInt());
+        boolean stageSnapshot = scan.path("stageSnapshot").asBoolean(false);
+        canvas.subtitle("扫描 #" + scanId + " · 报告版本 v" + report.path("version").asInt()
+                + (stageSnapshot ? " · 阶段快照（调查未结束，非最终结论）" : ""));
         canvas.blank(4);
 
+        if (stageSnapshot) {
+            canvas.label("报告性质", "阶段快照（调查进行或等待处理中，不代表最终调查结论）");
+        }
         canvas.label("扫描类型", statusValue(scan.path("type").asText(null)));
         canvas.label("扫描状态", scanStatus(scan.path("status").asText(null)));
         canvas.label("覆盖范围", coverage(scan.path("coverage").asText(null)));
+        if (!scan.path("objective").isMissingNode() && !scan.path("objective").isNull()) {
+            canvas.label("调查目标", bounded(scan.path("objective").asText(null), 200));
+        }
+        if (!scan.path("scope").isMissingNode() && !scan.path("scope").isNull()) {
+            canvas.label("调查范围", bounded(scan.path("scope").asText(null), 200));
+        }
         canvas.label("生成时间", time(report.path("generatedAt").asText(null)));
         canvas.label("开始时间", time(scan.path("startedAt").asText(null)));
         canvas.label("完成时间", time(scan.path("finishedAt").asText(null)));
@@ -139,8 +150,14 @@ public class HostSecurityPdfRenderer {
             canvas.paragraph("本次扫描没有冻结目标。", 10.5f, 0);
         } else {
             for (JsonNode target : targets) {
-                canvas.bullet(target.path("agentId").asText("unknown")
-                        + "（代次 " + target.path("generation").asLong() + "）— 状态："
+                String hostname = target.path("hostname").asText(null);
+                String ip = target.path("ip").asText(null);
+                String aid = target.path("agentId").asText("unknown");
+                String identity = (hostname != null && !hostname.isBlank() ? hostname : aid)
+                        + (ip != null && !ip.isBlank() ? " / " + ip : "")
+                        + "（ID: " + aid + "，代次 " + target.path("generation").asLong()
+                        + (hostname == null && ip == null ? "，调查时未记录名称/IP快照" : "") + "）";
+                canvas.bullet(identity + " — 状态："
                         + targetState(target.path("state").asText(null))
                         + "；最后活动：" + time(target.path("lastSeenAt").asText(null)), 10, 10);
             }
@@ -161,6 +178,7 @@ public class HostSecurityPdfRenderer {
                 canvas.blank(6);
                 canvas.findingTitle(index, severity(finding.path("severity").asText(null)),
                         finding.path("title").asText("未命名风险"));
+                canvas.label("等级来源", "AI 评估（非 CVSS 或独立标准扫描认证）");
                 canvas.label("类型 / 置信 / 处置",
                         type(finding.path("type").asText(null)) + " / "
                                 + confidence(finding.path("confidence").asText(null)) + " / "
@@ -179,6 +197,8 @@ public class HostSecurityPdfRenderer {
                 }
                 canvas.paragraph("描述：" + blankIfNull(finding.path("description").asText(null),
                         "未提供"), 10, 10);
+                canvas.paragraph("定级理由：" + blankIfNull(finding.path("severityRationale").asText(null),
+                        "AI 未单独登记定级理由（旧记录）"), 10, 10);
                 canvas.paragraph("攻击场景：" + blankIfNull(finding.path("attackScenario").asText(null),
                         "未提供"), 10, 10);
                 canvas.paragraph("自动验证：" + (finding.path("verificationProvided").asBoolean(false)
@@ -406,7 +426,7 @@ public class HostSecurityPdfRenderer {
         if (value == null) return "无";
         return switch (value) {
             case "OPEN" -> "待处理";
-            case "ACKNOWLEDGED" -> "已确认";
+            case "ACKNOWLEDGED" -> "已知悉/处理中";
             case "ACCEPTED" -> "已接受风险";
             case "FALSE_POSITIVE" -> "误报";
             case "RESOLVED" -> "已解决";
@@ -445,9 +465,9 @@ public class HostSecurityPdfRenderer {
     }
 
     private static String coverage(String value) {
-        if (value == null || value.isBlank()) return "未记录";
+        if (value == null || value.isBlank()) return "AI 自由探索（未测量固定清单覆盖率）";
         return switch (value) {
-            case "NOT_STARTED" -> "未开始";
+            case "NOT_STARTED" -> "AI 自由探索（未测量固定清单覆盖率）";
             case "COMPLETE" -> "已完成";
             case "PARTIAL" -> "部分完成";
             default -> value;

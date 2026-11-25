@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -14,55 +14,79 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getHostList } from '../../api/host';
 import { createChatSession } from '../../api/ai';
+import { getAgentDefaults, type WorkspaceAgentSettings } from '../../api/agent';
 import {
   createSecurityScan,
-  finishSecurityScan,
+  getSecurityScan,
   securityRequestError,
+  startSecurityScan,
   type SecurityScan,
-  type SecurityScanFinishStatus,
-  type SecurityScanStatus,
 } from '../../api/security';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
 import type { Agent, AiChatSession } from '../../types';
+import HostIdentity from './HostIdentity';
+import {
+  agentToPeer,
+  buildHostIdentityMap,
+  matchesHostQuery,
+  resolveHostIdentity,
+  targetToPeer,
+} from './hostIdentity';
+import { resolveScanStatusPresentation } from './scanStatus';
+import { securityScanDetailPath } from './securityNavigation';
 
 export interface ScanLaunchDialogProps {
   open: boolean;
   onClose: () => void;
   /** Optional preloaded hosts, otherwise the existing host API is used. */
   hosts?: Agent[];
-  /**
-   * Reserved for host embeddings. The launch flow always creates a dedicated
-   * investigation session, so no session picker is rendered.
-   */
+  /** Reserved for host embeddings; launch always creates a dedicated session. */
   sessions?: AiChatSession[];
   /** Reserved for host embeddings; not required by the launch flow. */
   defaultAiSessionId?: string | null;
-  /** Host application callback for "进入调查对话"; falls back to `/ai/chat?session=...`. */
+  /** Optional callback for legacy host embeddings. */
   onOpenChat?: (scan: SecurityScan) => void;
   onLaunched?: (scan: SecurityScan) => void;
 }
 
-type SubmitStage = 'SESSION' | 'SCAN' | null;
+type SubmitStage = 'SESSION' | 'SCAN' | 'START' | null;
 
-function hostLabel(host: Agent, offlineText: string): string {
-  const name = host.hostname ? `${host.hostname} (${host.id})` : host.id;
-  return host.status === 1 ? name : `${name} · ${offlineText}`;
-}
-
-function isFinishedScan(status: SecurityScanStatus): boolean {
-  return status === 'COMPLETED' || status === 'PARTIAL' || status === 'FAILED' || status === 'CANCELLED';
-}
+const FOCUS_TEMPLATE_KEYS = [
+  'ssh',
+  'exposure',
+  'privilege',
+  'baseline',
+  'process',
+] as const;
 
 function sessionTitle(base: string, objective: string): string {
   const compact = objective.replace(/\s+/g, ' ').trim();
   return (compact ? `${base} · ${compact}` : base).slice(0, 128);
 }
 
+function isStartConfirmed(scan: SecurityScan): boolean {
+  if (scan.launchState === 'UNKNOWN' || scan.launchState === 'NOT_STARTED') {
+    return false;
+  }
+  return (
+    scan.launchState === 'STARTED' ||
+    scan.launchState === 'SUBMITTED' ||
+    scan.status === 'RUNNING' ||
+    scan.status === 'WAITING' ||
+    scan.status === 'COMPLETED'
+  );
+}
+
+function isUnknownStartOutcome(error: unknown, message: string): boolean {
+  const code = (error as { code?: unknown })?.code;
+  if (code === 'ECONNABORTED') return true;
+  return message.toUpperCase().includes('UNKNOWN');
+}
+
 export default function ScanLaunchDialog({
   open,
   onClose,
   hosts,
-  onOpenChat,
   onLaunched,
 }: ScanLaunchDialogProps) {
   const { t } = useTranslation();
@@ -73,19 +97,21 @@ export default function ScanLaunchDialog({
   const [targetAgentIds, setTargetAgentIds] = useState<string[]>([]);
   const [objective, setObjective] = useState('');
   const [scope, setScope] = useState('');
+  const [agentKey, setAgentKey] = useState('');
+  const [agentSettings, setAgentSettings] = useState<WorkspaceAgentSettings | null>(null);
+  const [agentSettingsLoading, setAgentSettingsLoading] = useState(false);
+  const [agentSettingsError, setAgentSettingsError] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitErrorDetail, setSubmitErrorDetail] = useState<string | null>(null);
   const [submitStage, setSubmitStage] = useState<SubmitStage>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [launched, setLaunched] = useState<SecurityScan | null>(null);
-  const [finishing, setFinishing] = useState(false);
-  const [finishStatus, setFinishStatus] = useState<SecurityScanFinishStatus | null>(null);
-  const [finishError, setFinishError] = useState<string | null>(null);
+  const [recoveryScan, setRecoveryScan] = useState<SecurityScan | null>(null);
+  const [recoveryUnknown, setRecoveryUnknown] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [rechecking, setRechecking] = useState(false);
   const inFlightRef = useRef(false);
-  const finishInFlightRef = useRef(false);
   const idempotencyKeyRef = useRef<string | null>(null);
   const createdSessionIdRef = useRef<string | null>(null);
-  const chatOpenedRef = useRef(false);
   const openRef = useRef(open);
 
   const loadHosts = useCallback(async () => {
@@ -111,19 +137,39 @@ export default function ScanLaunchDialog({
     setTargetAgentIds([]);
     setObjective('');
     setScope('');
+    setAgentKey('');
     setSubmitError(null);
     setSubmitErrorDetail(null);
     setSubmitStage(null);
-    setLaunched(null);
     setSubmitting(false);
-    setFinishing(false);
-    setFinishStatus(null);
-    setFinishError(null);
+    setRecoveryScan(null);
+    setRecoveryUnknown(false);
+    setRecoveryError(null);
+    setRechecking(false);
     inFlightRef.current = false;
-    finishInFlightRef.current = false;
     idempotencyKeyRef.current = null;
     createdSessionIdRef.current = null;
-    chatOpenedRef.current = false;
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    setAgentSettings(null);
+    setAgentSettingsLoading(true);
+    setAgentSettingsError(false);
+    void (async () => {
+      try {
+        const response = await getAgentDefaults();
+        if (!current) return;
+        if (response.code === 200 && response.data) setAgentSettings(response.data);
+        else setAgentSettingsError(true);
+      } catch {
+        if (current) setAgentSettingsError(true);
+      } finally {
+        if (current) setAgentSettingsLoading(false);
+      }
+    })();
+    return () => { current = false; };
   }, [open]);
 
   useEffect(() => {
@@ -131,34 +177,120 @@ export default function ScanLaunchDialog({
     void loadHosts();
   }, [open, hosts, loadHosts]);
 
-  const hostChoices = hosts ?? loadedHosts;
+  const hostChoices = useMemo(() => hosts ?? loadedHosts, [hosts, loadedHosts]);
+  const hostPeerMap = useMemo(
+    () => buildHostIdentityMap(hostChoices.map(agentToPeer)),
+    [hostChoices],
+  );
+  const onlineHosts = useMemo(
+    () => hostChoices.filter((host) => host.status === 1),
+    [hostChoices],
+  );
 
   const resetKey = () => {
     idempotencyKeyRef.current = null;
   };
 
   const handleClose = () => {
-    if (submitting || finishing) return;
+    if (submitting || rechecking) return;
     onClose();
   };
 
+  const openDetailPage = (scanId: number) => {
+    if (submitting) return;
+    onClose();
+    navigate(securityScanDetailPath(scanId));
+  };
+
+  const applyTemplate = (promptText: string) => {
+    setObjective((current) => {
+      const trimmed = current.trim();
+      if (!trimmed) return promptText;
+      if (trimmed.includes(promptText)) return current;
+      return `${trimmed}\n${promptText}`;
+    });
+    resetKey();
+  };
+
+  const selectAllOnline = () => {
+    const ids = onlineHosts.slice(0, 50).map((host) => host.id);
+    setTargetAgentIds(ids);
+    resetKey();
+  };
+
+  const startAdmittedScan = async (admitted: SecurityScan) => {
+    setSubmitStage('START');
+    try {
+      const startResponse = await startSecurityScan(admitted.id);
+      if (startResponse.code === 200 && startResponse.data) {
+        const updated = startResponse.data;
+        onLaunched?.(updated);
+        if (isStartConfirmed(updated)) {
+          if (!openRef.current) return;
+          onClose();
+          navigate(securityScanDetailPath(updated.id));
+          return;
+        }
+        if (!openRef.current) return;
+        setRecoveryScan(updated);
+        setRecoveryUnknown(updated.launchState === 'UNKNOWN');
+        setRecoveryError(
+          updated.launchState === 'UNKNOWN'
+            ? null
+            : startResponse.message || t('security.invest.detail.startFailed'),
+        );
+        return;
+      }
+
+      const errMsg = startResponse.message || t('security.invest.detail.startFailed');
+      const unknownFlag = isUnknownStartOutcome(null, errMsg);
+      let latest = admitted;
+      try {
+        const refreshed = await Promise.resolve(getSecurityScan(admitted.id));
+        if (refreshed?.code === 200 && refreshed.data) {
+          latest = refreshed.data;
+        }
+      } catch {
+        // Keep admitted scan record when status re-query fails.
+      }
+      if (!openRef.current) return;
+      setRecoveryScan(latest);
+      setRecoveryUnknown(unknownFlag || latest.launchState === 'UNKNOWN');
+      setRecoveryError(errMsg);
+    } catch (error) {
+      const errMsg = securityRequestError(error, t('security.invest.detail.startFailed'));
+      const unknownFlag = isUnknownStartOutcome(error, errMsg);
+      let latest = admitted;
+      try {
+        const refreshed = await Promise.resolve(getSecurityScan(admitted.id));
+        if (refreshed?.code === 200 && refreshed.data) {
+          latest = refreshed.data;
+        }
+      } catch {
+        // Keep admitted scan record when status re-query fails.
+      }
+      if (!openRef.current) return;
+      setRecoveryScan(latest);
+      setRecoveryUnknown(unknownFlag || latest.launchState === 'UNKNOWN');
+      setRecoveryError(unknownFlag ? null : errMsg);
+    }
+  };
+
   const submit = async () => {
-    if (inFlightRef.current || submitting) return;
+    if (inFlightRef.current || submitting || recoveryScan) return;
     const targets = Array.from(new Set(targetAgentIds));
     if (targets.length === 0 || !objective.trim()) {
       setSubmitError(t('security.scan.errors.required'));
       setSubmitErrorDetail(null);
       return;
     }
+
     inFlightRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
     setSubmitErrorDetail(null);
 
     try {
-      // A dedicated transcript is created first. If scan admission fails afterwards,
-      // the same session and idempotency key are reused on retry; no duplicate session
-      // or scan is created by a double click.
       let sessionId = createdSessionIdRef.current;
       if (!sessionId) {
         setSubmitStage('SESSION');
@@ -184,39 +316,46 @@ export default function ScanLaunchDialog({
       if (!idempotencyKeyRef.current) idempotencyKeyRef.current = newIdempotencyKey();
       const idempotencyKey = idempotencyKeyRef.current;
       setSubmitStage('SCAN');
+      let admittedScan: SecurityScan | null = null;
       try {
         const response = await createSecurityScan(
           {
             aiSessionId: sessionId,
             objective: objective.trim(),
             scope: scope.trim() || undefined,
+            ...(agentKey ? { agentKey } : {}),
             targetAgentIds: targets,
           },
           idempotencyKey,
         );
         if (response.code === 200 && response.data) {
-          if (!openRef.current) return;
-          setLaunched(response.data);
-          onLaunched?.(response.data);
-          return;
-        }
-        const message = response.message || t('security.scan.errors.failed');
-        if (message.includes('SESSION_ALREADY_SCANNING')) {
-          setSubmitError(t('security.scan.errors.sessionAlreadyScanning'));
-        } else if (message.includes('TARGET_NOT_ACTIVE')) {
-          const agentId = /TARGET_NOT_ACTIVE:\s*(\S+)/.exec(message)?.[1];
-          setSubmitError(
-            agentId
-              ? t('security.scan.errors.targetNotActive', { agentId })
-              : t('security.scan.errors.targetNotActiveGeneric'),
-          );
-        } else if (message.includes('IDEMPOTENCY_CONFLICT')) {
-          setSubmitError(t('security.scan.errors.idempotencyConflict'));
+          admittedScan = response.data;
+          onLaunched?.(admittedScan);
         } else {
-          setSubmitError(message);
+          const message = response.message || t('security.scan.errors.failed');
+          if (message.includes('SESSION_ALREADY_SCANNING')) {
+            setSubmitError(t('security.scan.errors.sessionAlreadyScanning'));
+          } else if (message.includes('TARGET_NOT_ACTIVE')) {
+            const agentId = /TARGET_NOT_ACTIVE:\s*(\S+)/.exec(message)?.[1];
+            setSubmitError(
+              agentId
+                ? t('security.scan.errors.targetNotActive', { agentId })
+                : t('security.scan.errors.targetNotActiveGeneric'),
+            );
+          } else if (message.includes('IDEMPOTENCY_CONFLICT')) {
+            setSubmitError(t('security.scan.errors.idempotencyConflict'));
+          } else {
+            setSubmitError(message);
+          }
+          return;
         }
       } catch (error) {
         setSubmitError(securityRequestError(error, t('security.scan.errors.failed')));
+        return;
+      }
+
+      if (admittedScan) {
+        await startAdmittedScan(admittedScan);
       }
     } finally {
       inFlightRef.current = false;
@@ -225,87 +364,121 @@ export default function ScanLaunchDialog({
     }
   };
 
-  const finish = async (status: SecurityScanFinishStatus) => {
-    if (!launched || finishInFlightRef.current) return;
-    finishInFlightRef.current = true;
-    setFinishing(true);
-    setFinishStatus(status);
-    setFinishError(null);
+  const retryStartExistingScan = async () => {
+    if (
+      !recoveryScan ||
+      inFlightRef.current ||
+      submitting ||
+      recoveryUnknown ||
+      recoveryScan.launchState === 'UNKNOWN' ||
+      recoveryScan.canStart !== true
+    ) {
+      return;
+    }
+    inFlightRef.current = true;
+    setSubmitting(true);
+    setRecoveryError(null);
     try {
-      const response = await finishSecurityScan(launched.id, status);
-      if (response.code === 200 && response.data) {
-        setLaunched(response.data);
-        return;
-      }
-      setFinishError(response.message || t('security.scan.finishFailed'));
-    } catch (error) {
-      setFinishError(securityRequestError(error, t('security.scan.finishFailed')));
+      await startAdmittedScan(recoveryScan);
     } finally {
-      finishInFlightRef.current = false;
-      setFinishing(false);
-      setFinishStatus(null);
+      inFlightRef.current = false;
+      setSubmitting(false);
+      setSubmitStage(null);
     }
   };
 
-  const openChat = () => {
-    if (!launched || chatOpenedRef.current || finishing) return;
-    chatOpenedRef.current = true;
-    if (onOpenChat) onOpenChat(launched);
-    else navigate(`/ai/chat?session=${encodeURIComponent(launched.aiSessionId)}`);
+  const recheckExistingScan = async () => {
+    if (!recoveryScan || rechecking || submitting) return;
+    setRechecking(true);
+    try {
+      const response = await Promise.resolve(getSecurityScan(recoveryScan.id));
+      if (response?.code === 200 && response.data) {
+        const refreshed = response.data;
+        setRecoveryScan(refreshed);
+        setRecoveryUnknown(refreshed.launchState === 'UNKNOWN');
+        onLaunched?.(refreshed);
+        if (isStartConfirmed(refreshed)) {
+          onClose();
+          navigate(securityScanDetailPath(refreshed.id));
+        }
+      }
+    } catch {
+      // Keep current recovery state if re-query fails.
+    } finally {
+      setRechecking(false);
+    }
   };
 
-  const launchedFinished = launched !== null && isFinishedScan(launched.status);
   const submitStatus =
     submitStage === 'SESSION'
-      ? t('security.scan.creatingSession')
+      ? t('security.invest.launch.stageSession')
       : submitStage === 'SCAN'
-        ? t('security.scan.admittingScan')
-        : null;
+        ? t('security.invest.launch.stageAdmit')
+        : submitStage === 'START'
+          ? t('security.invest.launch.stageStart')
+          : null;
+
+  const isUnknownRecovery =
+    recoveryScan !== null &&
+    (recoveryUnknown || recoveryScan.launchState === 'UNKNOWN');
+  const canOfferExplicitStart =
+    recoveryScan !== null &&
+    !isUnknownRecovery &&
+    recoveryScan.canStart === true;
+
+  const recoveryStatusInfo = recoveryScan
+    ? resolveScanStatusPresentation(recoveryScan)
+    : null;
+  const recoveryTargetPeers = useMemo(
+    () => (recoveryScan ? recoveryScan.targets.map(targetToPeer) : []),
+    [recoveryScan],
+  );
 
   return (
     <Modal
       open={open}
-      title={t('security.scan.title')}
+      title={t('security.invest.launch.title')}
       width={720}
       onCancel={handleClose}
-      closable={!submitting && !finishing}
-      mask={{ closable: !submitting && !finishing }}
+      closable={!submitting && !rechecking}
+      mask={{ closable: !submitting && !rechecking }}
       footer={
-        launched ? (
+        recoveryScan ? (
           <Space wrap>
-            <Button onClick={handleClose} disabled={finishing} aria-label={t('security.scan.close')}>
+            <Button
+              onClick={handleClose}
+              disabled={submitting || rechecking}
+              aria-label={t('security.scan.close')}
+            >
               {t('security.scan.close')}
             </Button>
-            {!launchedFinished && (
+            {isUnknownRecovery && (
               <Button
-                danger
-                aria-label={t('security.scan.cancelScan')}
-                loading={finishing && finishStatus === 'CANCELLED'}
-                disabled={finishing}
-                onClick={() => void finish('CANCELLED')}
+                loading={rechecking}
+                disabled={submitting}
+                onClick={() => void recheckExistingScan()}
               >
-                {t('security.scan.cancelScan')}
+                {t('security.invest.launch.recovery.recheckStatus')}
               </Button>
             )}
-            {!launchedFinished && (
+            {canOfferExplicitStart && (
               <Button
-                aria-label={t('security.scan.finish')}
-                loading={finishing && finishStatus === 'COMPLETED'}
-                disabled={finishing}
-                onClick={() => void finish('COMPLETED')}
+                type="primary"
+                loading={submitting}
+                disabled={rechecking}
+                onClick={() => void retryStartExistingScan()}
+                data-testid="security-recovery-start"
               >
-                {t('security.scan.finish')}
+                {t('security.invest.launch.recovery.startExisting')}
               </Button>
             )}
             <Button
-              key="open-chat"
-              type="primary"
-              size="large"
-              aria-label={t('security.scan.openChat')}
-              disabled={finishing}
-              onClick={openChat}
+              type={canOfferExplicitStart ? 'default' : 'primary'}
+              disabled={submitting}
+              onClick={() => openDetailPage(recoveryScan.id)}
+              data-testid="security-recovery-open-detail"
             >
-              {t('security.scan.openChat')}
+              {t('security.invest.launch.recovery.openDetail')}
             </Button>
           </Space>
         ) : (
@@ -316,71 +489,84 @@ export default function ScanLaunchDialog({
             <Button
               type="primary"
               loading={submitting}
-              aria-label={t('security.scan.submit')}
+              aria-label={t('security.invest.launch.submit')}
               onClick={() => void submit()}
+              data-testid="security-launch-submit"
             >
-              {t('security.scan.submit')}
+              {t('security.invest.launch.submit')}
             </Button>
           </Space>
         )
       }
       destroyOnHidden
     >
-      {launched ? (
-        <div className="security-launch-result">
+      {recoveryScan ? (
+        <div className="security-launch-result" data-testid="security-launch-recovery">
           <Alert
-            type="success"
+            type="warning"
             showIcon
-            title={t('security.scan.success')}
-            description={t('security.scan.successHint')}
+            title={
+              isUnknownRecovery
+                ? t('security.invest.launch.recovery.unknownTitle', { id: recoveryScan.id })
+                : t('security.invest.launch.recovery.failedTitle', { id: recoveryScan.id })
+            }
+            description={
+              isUnknownRecovery
+                ? t('security.invest.launch.recovery.unknownDesc')
+                : t('security.invest.launch.recovery.failedDesc', { id: recoveryScan.id })
+            }
           />
-          {launchedFinished && (
-            <Alert
-              type={launched.status === 'CANCELLED' ? 'warning' : 'success'}
-              showIcon
-              title={t('security.scan.finished')}
-              description={t('security.scan.finishedHint')}
-            />
+          {recoveryError && !isUnknownRecovery && (
+            <Alert type="error" showIcon title={recoveryError} />
           )}
-          {finishError && <Alert type="error" showIcon title={finishError} />}
-          <div className="security-launch-cta">
-            <span className="security-kicker">{t('security.scan.chatKicker')}</span>
-            <Typography.Text strong>{t('security.scan.chatReady')}</Typography.Text>
-          </div>
+
           <Descriptions size="small" column={1} bordered>
             <Descriptions.Item label={t('security.scan.scanId')}>
               <Typography.Text strong data-testid="security-scan-id">
-                {launched.id}
+                #{recoveryScan.id}
               </Typography.Text>
             </Descriptions.Item>
             <Descriptions.Item label={t('security.scan.status')}>
-              {t(`security.scanStatus.${launched.status}`)}
+              {recoveryStatusInfo && (
+                <Tag color={recoveryStatusInfo.tagColor}>{t(recoveryStatusInfo.labelKey)}</Tag>
+              )}
             </Descriptions.Item>
             <Descriptions.Item label={t('security.scan.session')}>
-              {launched.aiSessionId}
+              <Typography.Text code>{recoveryScan.aiSessionId}</Typography.Text>
             </Descriptions.Item>
           </Descriptions>
-          <div>
-            <Typography.Text strong>{t('security.scan.frozenTargets')}</Typography.Text>
-            <ul className="security-launch-targets" data-testid="security-scan-targets">
-              {launched.targets.map((target) => (
-                <li key={`${target.agentId}:${target.generation ?? 'unknown'}`}>
-                  <Space size={4} wrap>
-                    <Typography.Text>{target.agentId}</Typography.Text>
-                    <Tag>{t('security.scan.generation', { generation: target.generation ?? '—' })}</Tag>
-                    <Tag>{t(`security.scanTargetState.${target.state}`)}</Tag>
-                  </Space>
-                </li>
-              ))}
-            </ul>
-          </div>
+
+          {recoveryScan.targets.length > 0 && (
+            <div>
+              <Typography.Text strong>{t('security.scan.targets')}</Typography.Text>
+              <ul className="security-launch-targets" data-testid="security-scan-targets">
+                {recoveryScan.targets.map((target) => {
+                  const identity = resolveHostIdentity(
+                    targetToPeer(target),
+                    recoveryTargetPeers,
+                  );
+                  return (
+                    <li key={`${target.agentId}:${target.generation ?? 'unknown'}`}>
+                      <Space size={6} wrap>
+                        <HostIdentity identity={identity} compact />
+                        <Tag>{t(`security.scanTargetState.${target.state}`)}</Tag>
+                      </Space>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </div>
       ) : (
         <div className="security-launch-form">
-          <div className="security-launch-note">
-            <span className="security-kicker">{t('security.scan.autoSessionKicker')}</span>
-            <Typography.Text>{t('security.scan.autoSessionNote')}</Typography.Text>
-          </div>
+          <Alert
+            type="info"
+            showIcon
+            title={t('security.invest.launch.safetyNote')}
+            description={t('security.invest.launch.autoSessionNote')}
+            data-testid="security-launch-safety-notice"
+          />
 
           {submitError && (
             <Alert
@@ -397,27 +583,87 @@ export default function ScanLaunchDialog({
           )}
 
           <div className="security-launch-field">
-            <label htmlFor="security-scan-targets">{t('security.scan.targets')}</label>
+            <div className="security-launch-field-head">
+              <label htmlFor="security-scan-targets">
+                {t('security.invest.launch.targetsLabel')}
+              </label>
+              <Space size={8} wrap>
+                {targetAgentIds.length > 0 && (
+                  <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                    {t('security.invest.launch.selectedCount', {
+                      count: targetAgentIds.length,
+                    })}
+                  </Typography.Text>
+                )}
+                {onlineHosts.length > 1 && (
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={selectAllOnline}
+                    data-testid="security-select-all-online"
+                  >
+                    {t('security.invest.launch.selectAllOnline', {
+                      count: Math.min(onlineHosts.length, 50),
+                    })}
+                  </Button>
+                )}
+                {targetAgentIds.length > 0 && (
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={() => {
+                      setTargetAgentIds([]);
+                      resetKey();
+                    }}
+                  >
+                    {t('security.invest.launch.clearSelectedHosts')}
+                  </Button>
+                )}
+              </Space>
+            </div>
+
             <Select
               id="security-scan-targets"
-              aria-label={t('security.scan.targets')}
+              aria-label={t('security.invest.launch.targetsLabel')}
               mode="multiple"
+              showSearch
               maxCount={50}
               style={{ width: '100%' }}
               loading={hostsLoading}
               value={targetAgentIds}
-              placeholder={t('security.scan.targetsPlaceholder')}
-              options={hostChoices.map((host) => ({
-                value: host.id,
-                label: hostLabel(host, t('security.scan.offline')),
-              }))}
+              placeholder={t('security.invest.launch.targetsPlaceholder')}
+              filterOption={(input, option) => {
+                const rawHost = hostChoices.find((item) => item.id === option?.value);
+                if (!rawHost) return false;
+                return matchesHostQuery(agentToPeer(rawHost), input);
+              }}
+              options={hostChoices.map((host) => {
+                const identity =
+                  hostPeerMap.get(host.id) ?? resolveHostIdentity(agentToPeer(host));
+                const statusWord =
+                  host.status === 1
+                    ? t('security.invest.host.online')
+                    : t('security.invest.host.offline');
+                return {
+                  value: host.id,
+                  disabled: host.status !== 1,
+                  label: `${identity.primaryText} · ${statusWord}`,
+                };
+              })}
+              optionRender={(option) => {
+                const rawHost = hostChoices.find((item) => item.id === option.value);
+                if (!rawHost) return option.label;
+                const identity =
+                  hostPeerMap.get(rawHost.id) ?? resolveHostIdentity(agentToPeer(rawHost));
+                return <HostIdentity identity={identity} />;
+              }}
               onChange={(values: string[]) => {
                 setTargetAgentIds(values);
                 resetKey();
               }}
             />
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {t('security.scan.targetsHint')}
+            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+              {t('security.invest.launch.targetsOnlineHint')}
             </Typography.Text>
           </div>
 
@@ -435,14 +681,69 @@ export default function ScanLaunchDialog({
           )}
 
           <div className="security-launch-field">
-            <label htmlFor="security-scan-objective">{t('security.scan.objective')}</label>
+            <label htmlFor="security-scan-agent">{t('security.invest.launch.agentLabel')}</label>
+            <Select
+              id="security-scan-agent"
+              aria-label={t('security.invest.launch.agentLabel')}
+              value={agentKey}
+              disabled={submitting}
+              loading={agentSettingsLoading}
+              options={[
+                {
+                  value: '',
+                  label: agentSettings
+                    ? t('security.invest.launch.agentDefaultNamed', {
+                      name: agentSettings.slots.find((slot) => slot.key === agentSettings.defaultAgentKey)?.displayName
+                        ?? agentSettings.defaultAgentKey,
+                    })
+                    : t('security.invest.launch.agentDefault'),
+                },
+                ...(agentSettings?.slots.filter((slot) => slot.canBePrimary)
+                  .map((slot) => ({ value: slot.key, label: slot.displayName })) ?? []),
+              ]}
+              onChange={(value: string) => { setAgentKey(value); resetKey(); }}
+            />
+            {agentSettingsError && <Typography.Text type="secondary">{t('security.invest.launch.agentLoadFailed')}</Typography.Text>}
+          </div>
+
+          <div className="security-launch-field">
+            <span>{t('security.invest.launch.templatesLabel')}</span>
+            <div className="security-prompt-chips" role="group" aria-label={t('security.invest.launch.templatesLabel')}>
+              {FOCUS_TEMPLATE_KEYS.map((templateKey) => {
+                const label = t(`security.invest.launch.templates.${templateKey}.label`);
+                const prompt = t(`security.invest.launch.templates.${templateKey}.prompt`);
+                const selected = objective.includes(prompt);
+                return (
+                  <button
+                    key={templateKey}
+                    type="button"
+                    className="security-prompt-chip"
+                    data-selected={selected ? 'true' : undefined}
+                    aria-pressed={selected}
+                    onClick={() => applyTemplate(prompt)}
+                    data-testid={`security-template-${templateKey}`}
+                  >
+                    + {label}
+                  </button>
+                );
+              })}
+            </div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {t('security.invest.launch.templatesHint')}
+            </Typography.Text>
+          </div>
+
+          <div className="security-launch-field">
+            <label htmlFor="security-scan-objective">
+              {t('security.invest.launch.objectiveLabel')}
+            </label>
             <Input.TextArea
               id="security-scan-objective"
-              aria-label={t('security.scan.objective')}
-              rows={3}
+              aria-label={t('security.invest.launch.objectiveLabel')}
+              rows={4}
               maxLength={2000}
               value={objective}
-              placeholder={t('security.scan.objectivePlaceholder')}
+              placeholder={t('security.invest.launch.objectivePlaceholder')}
               onChange={(event) => {
                 setObjective(event.target.value);
                 resetKey();
@@ -451,14 +752,16 @@ export default function ScanLaunchDialog({
           </div>
 
           <div className="security-launch-field">
-            <label htmlFor="security-scan-scope">{t('security.scan.scope')}</label>
+            <label htmlFor="security-scan-scope">
+              {t('security.invest.launch.scopeLabel')}
+            </label>
             <Input.TextArea
               id="security-scan-scope"
-              aria-label={t('security.scan.scope')}
+              aria-label={t('security.invest.launch.scopeLabel')}
               rows={2}
               maxLength={2000}
               value={scope}
-              placeholder={t('security.scan.scopePlaceholder')}
+              placeholder={t('security.invest.launch.scopePlaceholder')}
               onChange={(event) => {
                 setScope(event.target.value);
                 resetKey();

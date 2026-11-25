@@ -6,6 +6,12 @@
  */
 export type SecurityPolicySeverity = 'HIGH' | 'MEDIUM' | 'LOW';
 
+export const SECURITY_POLICY_SEVERITIES: readonly SecurityPolicySeverity[] = [
+  'HIGH',
+  'MEDIUM',
+  'LOW',
+] as const;
+
 export const SECURITY_POLICY_EVENTS = [
   'FINDING_NEW',
   'REOPENED',
@@ -16,11 +22,14 @@ export const SECURITY_POLICY_EVENTS = [
 
 export type SecurityPolicyEvent = (typeof SECURITY_POLICY_EVENTS)[number];
 
+export type SecurityChannelsBySeverity = Partial<Record<SecurityPolicySeverity, string[]>>;
+
 export interface SecurityPolicyValues {
   objective?: string;
   scope?: string;
   minimumSeverity?: SecurityPolicySeverity;
   channels?: string[];
+  channelsBySeverity?: SecurityChannelsBySeverity;
   events?: SecurityPolicyEvent[];
 }
 
@@ -38,7 +47,8 @@ export interface SecurityPolicyDraft {
   objective: string;
   scope?: string;
   minimumSeverity?: SecurityPolicySeverity;
-  channels: string[];
+  channels?: string[];
+  channelsBySeverity?: SecurityChannelsBySeverity;
   events: SecurityPolicyEvent[];
   base?: Record<string, unknown>;
   notifyBase?: Record<string, unknown>;
@@ -58,9 +68,64 @@ function isEvent(value: unknown): value is SecurityPolicyEvent {
   return typeof value === 'string' && (SECURITY_POLICY_EVENTS as readonly string[]).includes(value);
 }
 
+function cleanChannels(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
 function stringList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
+}
+
+function parseChannelsBySeverity(value: unknown): SecurityChannelsBySeverity | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: SecurityChannelsBySeverity = {};
+  let hasAny = false;
+  for (const severity of SECURITY_POLICY_SEVERITIES) {
+    const channels = cleanChannels(value[severity]);
+    if (channels !== undefined) {
+      result[severity] = channels;
+      hasAny = true;
+    }
+  }
+  return hasAny ? result : undefined;
+}
+
+function serializeChannelsBySeverity(
+  value: SecurityChannelsBySeverity,
+): Record<string, string[]> {
+  const serialized: Record<string, string[]> = {};
+  for (const severity of SECURITY_POLICY_SEVERITIES) {
+    const list = value[severity];
+    if (Array.isArray(list)) {
+      serialized[severity] = cleanChannels(list) ?? [];
+    }
+  }
+  return serialized;
+}
+
+function unionChannelsFromSeverityMap(map: Record<string, string[]>): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const severity of SECURITY_POLICY_SEVERITIES) {
+    for (const channel of map[severity] ?? []) {
+      if (!seen.has(channel)) {
+        seen.add(channel);
+        merged.push(channel);
+      }
+    }
+  }
+  return merged;
 }
 
 function eventList(value: unknown): SecurityPolicyEvent[] | undefined {
@@ -112,14 +177,15 @@ export function parseSecurityPolicy(raw?: string | null): ParsedSecurityPolicy {
       ? parsed.severityNotifyPolicy
       : {};
 
+  const rawMinSeverity = notifyPolicy.minimumSeverity ?? notifyPolicy.minSeverity;
+
   return {
     values: {
       objective: typeof parsed.objective === 'string' ? parsed.objective : undefined,
       scope: typeof parsed.scope === 'string' ? parsed.scope : undefined,
-      minimumSeverity: isSeverity(notifyPolicy.minimumSeverity)
-        ? notifyPolicy.minimumSeverity
-        : undefined,
+      minimumSeverity: isSeverity(rawMinSeverity) ? rawMinSeverity : undefined,
       channels: stringList(notifyPolicy.channels),
+      channelsBySeverity: parseChannelsBySeverity(notifyPolicy.channelsBySeverity),
       events: eventList(notifyPolicy.events),
     },
     base: parsed,
@@ -129,7 +195,7 @@ export function parseSecurityPolicy(raw?: string | null): ParsedSecurityPolicy {
   };
 }
 
-/** Serializes exactly the H3A envelope; unknown top-level/notify fields are retained. */
+/** Serializes exactly the H3A/H3B envelope; unknown top-level/notify fields are retained. */
 export function buildSecurityPolicyJson(draft: SecurityPolicyDraft): string {
   const root: Record<string, unknown> = { ...(draft.base ?? {}) };
   root.objective = draft.objective.trim();
@@ -144,7 +210,17 @@ export function buildSecurityPolicyJson(draft: SecurityPolicyDraft): string {
 
   const notify: Record<string, unknown> = { ...(draft.notifyBase ?? {}) };
   if (draft.minimumSeverity) notify.minimumSeverity = draft.minimumSeverity;
-  notify.channels = [...draft.channels];
+
+  if (draft.channelsBySeverity !== undefined) {
+    const serializedMap = serializeChannelsBySeverity(draft.channelsBySeverity);
+    notify.channelsBySeverity = serializedMap;
+    notify.channels = draft.channels
+      ? [...draft.channels]
+      : unionChannelsFromSeverityMap(serializedMap);
+  } else {
+    notify.channels = draft.channels ? [...draft.channels] : [];
+  }
+
   notify.events = [...draft.events];
   root.notifyPolicy = notify;
 

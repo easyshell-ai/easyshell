@@ -49,6 +49,7 @@ public final class ChatRunSegments {
                             .toolCallId(callId)
                             .toolName(event.path("toolName").asText(""))
                             .toolArgs(event.path("toolArgs").asText(""))
+                            .partStatus("RUNNING")
                             .build();
                     segments.add(segment);
                     if (callId != null) pendingByCallId.put(callId, segment);
@@ -72,6 +73,7 @@ public final class ChatRunSegments {
                     if (segment != null) {
                         String toolResult = textOrNull(event, "toolResult");
                         segment.setToolResult(toolResult);
+                        segment.setPartStatus("COMPLETED");
                         if (segment.getApprovalTaskId() == null && isRiskApprovalTool(segment.getToolName())) {
                             String confirmationTaskId = extractApprovalTaskId(toolResult);
                             if (confirmationTaskId != null) segment.setApprovalTaskId(confirmationTaskId);
@@ -95,7 +97,10 @@ public final class ChatRunSegments {
                                     }
                                 }
                             }
-                            if (segment != null) segment.setApprovalTaskId(waitRef);
+                            if (segment != null) {
+                                segment.setApprovalTaskId(waitRef);
+                                if (segment.getToolResult() == null) segment.setPartStatus("WAITING_APPROVAL");
+                            }
                         }
                     }
                 }
@@ -110,6 +115,12 @@ public final class ChatRunSegments {
             }
         }
         flushText(segments, text);
+        for (AiChatSegmentVO segment : segments) {
+            if (!"tool".equals(segment.getKind()) || segment.getPartStatus() != null) continue;
+            if (segment.getToolResult() != null) segment.setPartStatus("COMPLETED");
+            else if (segment.getApprovalTaskId() != null) segment.setPartStatus("WAITING_APPROVAL");
+            else segment.setPartStatus("FAILED");
+        }
         return hasTool ? List.copyOf(segments) : List.of();
     }
 

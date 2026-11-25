@@ -4,6 +4,7 @@ import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import org.springframework.scheduling.support.CronExpression;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
@@ -39,6 +40,17 @@ public final class SecurityScanPlanKey {
                     : latest.toInstant();
         } catch (RuntimeException invalid) {
             return now.truncatedTo(ChronoUnit.SECONDS);
+        }
+    }
+
+    public static LocalDateTime nextRunAt(AiScheduledTask task, Instant now) {
+        if (!Boolean.TRUE.equals(task.getEnabled()) || task.getCronExpression() == null) return null;
+        try {
+            ZonedDateTime next = CronExpression.parse(task.getCronExpression().replace('?', '*'))
+                    .next(now.atZone(zone(task.getTimeZone())));
+            return next == null ? null : next.toLocalDateTime();
+        } catch (IllegalArgumentException invalidCron) {
+            return null;
         }
     }
 

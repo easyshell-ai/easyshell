@@ -63,6 +63,15 @@ public class OrchestratorRequest {
     private com.easyshell.server.ai.adaptive.TaskType continuationTaskType;
     @com.fasterxml.jackson.annotation.JsonIgnore
     private String continuationFingerprint;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String continuationAuthorizationDigest;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String continuationRuntimeDigest;
+
+    public com.easyshell.server.ai.service.AiChatContinuationService.Fingerprint continuationFingerprintParts() {
+        return new com.easyshell.server.ai.service.AiChatContinuationService.Fingerprint(
+                continuationAuthorizationDigest, continuationRuntimeDigest, continuationFingerprint);
+    }
     /** Set by PlanExecutor when a synchronous child stops for input. */
     @com.fasterxml.jackson.annotation.JsonIgnore
     private DelegationWait delegationWait;

@@ -1,5 +1,5 @@
 import React, { useId, useRef, useState } from 'react';
-import { Input, Select, TreeSelect, Button, Tooltip, Dropdown, Popover, Segmented, Switch, Checkbox, Tag, theme } from 'antd';
+import { Input, Select, TreeSelect, Button, Tooltip, Dropdown, Popover, Segmented, Switch, Checkbox, Tag, Modal, theme } from 'antd';
 import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, QuestionCircleOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons';
 import type { ReasoningEffort } from '../../../hooks/useAiChat';
 import { CHAT_ATTACHMENT_ACCEPT } from '../../../api/chatAttachments';
@@ -20,6 +20,8 @@ export type AutoApproveRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
 export interface AutoApprovePolicy {
   enabled: boolean;
   levels: AutoApproveRiskLevel[];
+  /** FRONTEND runs only while this page is open; BACKEND is persisted and executed by the server. */
+  mode: 'frontend' | 'backend';
 }
 
 const ALL_AUTO_APPROVE_LEVELS: AutoApproveRiskLevel[] = ['LOW', 'MEDIUM', 'HIGH'];
@@ -128,7 +130,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
         ? 'medium'
         : 'low';
   const autoApproveSummary = autoApprove?.enabled && autoApproveLevels.length > 0
-    ? `${isZh ? '自动' : 'Auto'}·${riskLevelItems.filter(i => autoApproveLevels.includes(i.level)).map(i => i.short).join('/')}`
+    ? `${isZh ? '自动' : 'Auto'}·${autoApprove.mode === 'backend' ? (isZh ? '后台' : 'Server') : (isZh ? '前台' : 'Page')}·${riskLevelItems.filter(i => autoApproveLevels.includes(i.level)).map(i => i.short).join('/')}`
     : (isZh ? '手动审批' : 'Manual');
 
   const toggleRiskLevel = (level: AutoApproveRiskLevel, checked: boolean) => {
@@ -137,6 +139,24 @@ const ChatInput: React.FC<ChatInputProps> = ({
       ? ALL_AUTO_APPROVE_LEVELS.filter(item => item === level || autoApprove.levels.includes(item))
       : autoApprove.levels.filter(item => item !== level);
     onAutoApproveChange({ ...autoApprove, levels: nextLevels });
+  };
+
+  const requestModeChange = (mode: 'frontend' | 'backend') => {
+    if (!onAutoApproveChange || !autoApprove || mode === autoApprove.mode) return;
+    if (mode === 'frontend') {
+      onAutoApproveChange({ ...autoApprove, mode, enabled: autoApprove.enabled });
+      return;
+    }
+    Modal.confirm({
+      title: isZh ? '开启后台自动审批？' : 'Enable server-side auto-approve?',
+      content: isZh
+        ? '后台自动审批由服务端执行，即使关闭页面、退出浏览器也会继续。勾选 HIGH 时，高风险命令可能在无人查看时被执行。只对开启后的新审批生效；封禁命令仍会硬拦截。'
+        : 'Server-side auto-approve continues after you close this page or browser. If HIGH is selected, destructive commands may run without anyone watching. It applies only to new approvals; BANNED commands remain blocked.',
+      okText: isZh ? '确认开启后台审批' : 'Enable server auto-approve',
+      cancelText: isZh ? '取消' : 'Cancel',
+      okButtonProps: { danger: true },
+      onOk: () => onAutoApproveChange({ ...autoApprove, mode: 'backend', enabled: true }),
+    });
   };
 
   return (
@@ -325,10 +345,25 @@ const ChatInput: React.FC<ChatInputProps> = ({
                       />
                     </div>
                     <p className="workspace-auto-approve-hint">
-                      {isZh
-                        ? '命中已勾选风险等级的待确认脚本将由当前账号自动确认放行。离开或关闭本页面后，自动审批会立即停止。'
-                        : 'Pending scripts matching checked levels are auto-confirmed by your account. Leaving or closing this page stops auto-approval immediately.'}
+                      {autoApprove.mode === 'backend'
+                        ? (isZh
+                          ? '后台模式：服务端会继续处理开启后的新审批，关闭页面也会执行。'
+                          : 'Server mode: the backend keeps handling new approvals after you leave this page.')
+                        : (isZh
+                          ? '前台模式：仅当前页面打开时自动确认；离开或关闭页面后立即停止。'
+                          : 'Page mode: auto-confirms only while this page is open; leaving or closing stops it.')}
                     </p>
+                    <Segmented
+                      block
+                      size="small"
+                      className="workspace-auto-approve-mode"
+                      value={autoApprove.mode}
+                      onChange={value => requestModeChange(value as 'frontend' | 'backend')}
+                      options={[
+                        { value: 'frontend', label: isZh ? '仅当前页面' : 'This page' },
+                        { value: 'backend', label: isZh ? '后台持续' : 'Server' },
+                      ]}
+                    />
                     <div className={`workspace-auto-approve-levels${autoApprove.enabled ? '' : ' is-disabled'}`}>
                       {riskLevelItems.map(item => (
                         <label key={item.level} className="workspace-auto-approve-row">

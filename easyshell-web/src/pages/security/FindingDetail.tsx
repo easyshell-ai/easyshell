@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
+  Collapse,
   DatePicker,
   Descriptions,
   Drawer,
@@ -12,8 +13,8 @@ import {
   Tag,
   Tooltip,
   Typography,
-  theme,
 } from 'antd';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs, { type Dayjs } from 'dayjs';
 import FindingScripts from './FindingScripts';
@@ -27,6 +28,9 @@ import {
   type SecurityObservationSource,
   type SecurityStateEvent,
 } from '../../api/security';
+import { resolveHostIdentity } from './hostIdentity';
+import { securityFindingChatPath, securityScanDetailPath } from './securityNavigation';
+import './findingDetail.css';
 
 const severityColor: Record<SecurityFindingDetail['severity'], string> = {
   HIGH: 'red',
@@ -51,17 +55,11 @@ const observationSourceColor: Record<SecurityObservationSource, string> = {
   SYSTEM: 'default',
 };
 
-const severityLabelKey = (severity: SecurityFindingDetail['severity']) => `security.severity.${severity}`;
-const dispositionLabelKey = (disposition: SecurityDisposition) => `security.disposition.${disposition}`;
-const typeLabelKey = (type: SecurityFindingDetail['type']) => `security.type.${type}`;
-const observationSourceLabelKey = (source: SecurityObservationSource) => `security.observationSource.${source}`;
-
 export interface FindingDetailProps {
   findingId: number | null;
   open: boolean;
   onClose: () => void;
   onChanged?: (finding: SecurityFindingDetail) => void;
-  /** Injected by the host application once the chat request contract (Lane B) exists. */
   onAddToChat?: (findingId: number, title: string) => void;
 }
 
@@ -75,35 +73,6 @@ function formatTime(value: string | null, fallback: string): string {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : fallback;
 }
 
-function renderJson(value: unknown): string {
-  if (typeof value === 'string') return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function JsonBlock({ value }: { value: unknown }) {
-  return (
-    <pre
-      style={{
-        margin: 0,
-        padding: 12,
-        maxHeight: 320,
-        overflow: 'auto',
-        whiteSpace: 'pre-wrap',
-        wordBreak: 'break-word',
-        background: 'var(--es-color-bg-layout)',
-        borderRadius: 8,
-        fontSize: 12,
-      }}
-    >
-      {renderJson(value)}
-    </pre>
-  );
-}
-
 function safeHttpUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -112,10 +81,15 @@ function safeHttpUrl(value: unknown): string | null {
 
 function References({ value }: { value: unknown }) {
   const { t } = useTranslation();
-  if (value == null) return <Typography.Text type="secondary">{t('security.detail.noReferences')}</Typography.Text>;
-  if (!Array.isArray(value)) return <JsonBlock value={value} />;
-  if (value.length === 0) {
-    return <Typography.Text type="secondary">{t('security.detail.noReferences')}</Typography.Text>;
+  if (value == null || (Array.isArray(value) && value.length === 0)) {
+    return (
+      <Typography.Text type="secondary">{t('security.findingUx.refs.empty')}</Typography.Text>
+    );
+  }
+  if (!Array.isArray(value)) {
+    return (
+      <pre className="finding-ux-code">{JSON.stringify(value, null, 2)}</pre>
+    );
   }
   return (
     <ul style={{ margin: 0, paddingInlineStart: 20 }}>
@@ -131,7 +105,7 @@ function References({ value }: { value: unknown }) {
                 {label || url}
               </a>
             ) : (
-              <Typography.Text>{label || t('security.detail.reference')}</Typography.Text>
+              <Typography.Text>{label || t('security.findingUx.refs.untitled')}</Typography.Text>
             )}
             {note && (
               <div>
@@ -145,32 +119,53 @@ function References({ value }: { value: unknown }) {
   );
 }
 
-function ObservationItem({ observation }: { observation: SecurityObservation }) {
+function ObservationItem({
+  observation,
+  onOpenScan,
+}: {
+  observation: SecurityObservation;
+  onOpenScan: (scanId: number) => void;
+}) {
   const { t } = useTranslation();
-  const fallback = t('security.detail.never');
+  const fallback = t('security.findingUx.never');
+  const resultLabel =
+    observation.resultCode === 0 || observation.resultCode === 1 || observation.resultCode === 2
+      ? t(`security.findingUx.evidence.resultMeaning.${observation.resultCode}`)
+      : observation.resultCode != null
+        ? t('security.findingUx.evidence.resultMeaningOther', { code: observation.resultCode })
+        : null;
+
   return (
     <li style={{ marginBottom: 12 }}>
       <Space size={4} wrap>
         <Tag color={observationSourceColor[observation.source]}>
-          {t(observationSourceLabelKey(observation.source))}
+          {t(`security.findingUx.evidence.source.${observation.source}`)}
         </Tag>
-        {observation.late && <Tag color="orange">{t('security.detail.late')}</Tag>}
-        <Typography.Text type="secondary">
+        {observation.late && (
+          <Tag color="orange">{t('security.findingUx.evidence.lateBadge')}</Tag>
+        )}
+        {resultLabel && <Tag>{resultLabel}</Tag>}
+        {observation.scanId != null && (
+          <Button
+            size="small"
+            type="link"
+            style={{ padding: 0, height: 'auto' }}
+            onClick={() => onOpenScan(observation.scanId!)}
+          >
+            {t('security.findingUx.evidence.scanLink', { scanId: observation.scanId })}
+          </Button>
+        )}
+        {observation.taskId && (
+          <Tag>
+            {t('security.findingUx.evidence.taskTag', { taskId: observation.taskId })}
+          </Tag>
+        )}
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           {formatTime(observation.observedAt ?? observation.receivedAt, fallback)}
         </Typography.Text>
-        {observation.findingRevision != null && (
-          <Typography.Text type="secondary">
-            {t('security.detail.revision', { revision: observation.findingRevision })}
-          </Typography.Text>
-        )}
-        {observation.resultCode != null && (
-          <Typography.Text type="secondary">
-            {t('security.detail.resultCode', { code: observation.resultCode })}
-          </Typography.Text>
-        )}
       </Space>
       <Typography.Paragraph style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap' }}>
-        {observation.evidenceSummary || t('security.detail.noEvidenceSummary')}
+        {observation.evidenceSummary || t('security.findingUx.evidence.noSummary')}
       </Typography.Paragraph>
     </li>
   );
@@ -183,30 +178,27 @@ function StateEventItem({ event }: { event: SecurityStateEvent }) {
       <Space size={4} wrap>
         <Tag color={event.fromDisposition ? dispositionColor[event.fromDisposition] : 'default'}>
           {event.fromDisposition
-            ? t(dispositionLabelKey(event.fromDisposition))
-            : t('security.detail.initialState')}
+            ? t(`security.findingUx.rating.disposition.${event.fromDisposition}`)
+            : t('security.findingUx.timeline.initial')}
         </Tag>
         <span aria-hidden="true">→</span>
         <Tag color={dispositionColor[event.toDisposition]}>
-          {t(dispositionLabelKey(event.toDisposition))}
+          {t(`security.findingUx.rating.disposition.${event.toDisposition}`)}
         </Tag>
         <Tag color={observationSourceColor[event.source]}>
-          {t(observationSourceLabelKey(event.source))}
+          {t(`security.findingUx.timeline.sourceLabel.${event.source}`)}
         </Tag>
-        <Typography.Text type="secondary">
-          {formatTime(event.createdAt, t('security.detail.never'))}
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          {formatTime(event.createdAt, t('security.findingUx.never'))}
         </Typography.Text>
       </Space>
       <div>
-        <Typography.Text>{event.reason || t('security.detail.noReason')}</Typography.Text>
+        <Typography.Text>{event.reason || t('security.findingUx.timeline.noReason')}</Typography.Text>
       </div>
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         {event.actorUserId == null
-          ? t('security.detail.actorSystem')
-          : t('security.detail.actor', { id: event.actorUserId })}
-        {event.expectedVersion != null
-          ? ` · ${t('security.detail.expectedVersion', { version: event.expectedVersion })}`
-          : ''}
+          ? t('security.findingUx.timeline.actorSystem')
+          : t('security.findingUx.timeline.actorUser', { id: event.actorUserId })}
       </Typography.Text>
     </li>
   );
@@ -220,7 +212,7 @@ export default function FindingDetail({
   onAddToChat,
 }: FindingDetailProps) {
   const { t } = useTranslation();
-  const { token } = theme.useToken();
+  const navigate = useNavigate();
   const [detail, setDetail] = useState<SecurityFindingDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -233,7 +225,6 @@ export default function FindingDetail({
   const [stale, setStale] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [addedToChat, setAddedToChat] = useState(false);
-  const [hasScriptVersions, setHasScriptVersions] = useState(false);
   const addedRef = useRef(false);
 
   useEffect(() => {
@@ -242,7 +233,8 @@ export default function FindingDetail({
     setLoading(true);
     setLoadError(null);
     setDetail(null);
-    setHasScriptVersions(false);
+    addedRef.current = false;
+    setAddedToChat(false);
     getSecurityFinding(findingId)
       .then((response) => {
         if (disposed) return;
@@ -250,12 +242,12 @@ export default function FindingDetail({
           setDetail(response.data);
           setStale(false);
         } else {
-          setLoadError(response.message || t('security.detail.fetchFailed'));
+          setLoadError(response.message || t('security.findingUx.fetchFailed'));
         }
       })
       .catch((error: unknown) => {
         if (!disposed) {
-          setLoadError(securityRequestError(error, t('security.detail.fetchFailed')));
+          setLoadError(securityRequestError(error, t('security.findingUx.fetchFailed')));
         }
       })
       .finally(() => {
@@ -285,6 +277,30 @@ export default function FindingDetail({
     [detail],
   );
 
+  const latestScanId = useMemo(
+    () => observations.find((obs) => obs.scanId != null)?.scanId ?? null,
+    [observations],
+  );
+
+  const resolvedHost = useMemo(() => {
+    if (!detail) return null;
+    return resolveHostIdentity({
+      agentId: detail.agentId,
+      hostname: detail.hostname,
+      ip: detail.hostIp,
+      online: detail.hostOnline,
+      generationCurrent: detail.generationCurrent,
+    });
+  }, [detail]);
+
+  const latestResolveSource = useMemo(() => {
+    if (detail?.disposition !== 'RESOLVED') return null;
+    for (let i = stateEvents.length - 1; i >= 0; i -= 1) {
+      if (stateEvents[i].toDisposition === 'RESOLVED') return stateEvents[i].source;
+    }
+    return null;
+  }, [detail, stateEvents]);
+
   const refresh = () => {
     setConflict(false);
     setStale(false);
@@ -305,7 +321,7 @@ export default function FindingDetail({
     if (!detail || !disposeAction || submitting) return;
     const trimmedReason = reason.trim();
     if (!trimmedReason) {
-      setActionError(t('security.detail.dispose.reasonRequired'));
+      setActionError(t('security.findingUx.dispose.reasonRequired'));
       return;
     }
     setSubmitting(true);
@@ -330,44 +346,66 @@ export default function FindingDetail({
       if (response.code === 409) {
         setConflict(true);
         setStale(true);
-        setActionError(t('security.detail.versionConflict'));
+        setActionError(t('security.findingUx.versionConflict'));
         return;
       }
-      setActionError(response.message || t('security.detail.dispose.failed'));
+      setActionError(response.message || t('security.findingUx.dispose.failed'));
     } catch (error) {
-      setActionError(securityRequestError(error, t('security.detail.dispose.failed')));
+      setActionError(securityRequestError(error, t('security.findingUx.dispose.failed')));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const addToChat = () => {
-    if (!detail || addedRef.current || !onAddToChat) return;
-    addedRef.current = true;
-    setAddedToChat(true);
-    onAddToChat(detail.id, detail.title);
+  const triggerChatDraft = (draftText?: string) => {
+    if (!detail) return;
+    if (onAddToChat) {
+      addedRef.current = true;
+      setAddedToChat(true);
+      onAddToChat(detail.id, draftText || detail.title);
+      return;
+    }
+    navigate(securityFindingChatPath(detail.id, draftText || detail.title));
+  };
+
+  const handleReEvaluate = () => {
+    if (!detail) return;
+    const hostDesc = resolvedHost?.identityUnknown
+      ? detail.agentId
+      : resolvedHost?.primaryText ?? detail.agentId;
+    const latestEvidence = observations[0]?.evidenceSummary ?? '—';
+    const prompt = t('security.findingUx.rating.reEvaluatePrompt', {
+      id: detail.id,
+      title: detail.title,
+      host: hostDesc,
+      severity: t(`security.findingUx.rating.severity.${detail.severity}`),
+      confidence: t(`security.findingUx.rating.confidence.${detail.confidence}`),
+      evidence: latestEvidence.slice(0, 200),
+    });
+    triggerChatDraft(prompt);
   };
 
   const actionButtons: { key: SecurityDisposition; label: string }[] = [
-    { key: 'RESOLVED', label: t('security.detail.dispose.resolve') },
-    { key: 'ACCEPTED', label: t('security.detail.dispose.accept') },
-    { key: 'FALSE_POSITIVE', label: t('security.detail.dispose.falsePositive') },
-    { key: 'REOPENED', label: t('security.detail.dispose.reopen') },
+    { key: 'RESOLVED', label: t('security.findingUx.dispose.resolveManual') },
+    { key: 'ACKNOWLEDGED', label: t('security.findingUx.dispose.acknowledge') },
+    { key: 'ACCEPTED', label: t('security.findingUx.dispose.accept') },
+    { key: 'FALSE_POSITIVE', label: t('security.findingUx.dispose.falsePositive') },
+    { key: 'REOPENED', label: t('security.findingUx.dispose.reopen') },
   ];
 
-  const mutedText = { color: token.colorTextSecondary };
+  const isProvisional = detail?.confidence === 'NEEDS_REVIEW';
 
   return (
     <Drawer
       open={open}
       onClose={onClose}
-      width={760}
-      title={t('security.detail.title')}
+      size="large"
+      title={t('security.findingUx.drawerTitle')}
       destroyOnHidden
     >
       {loading && (
         <div style={{ padding: 32, textAlign: 'center' }}>
-          <Spin tip={t('security.detail.loading')}>
+          <Spin description={t('security.findingUx.loading')}>
             <div style={{ minHeight: 80 }} />
           </Spin>
         </div>
@@ -377,174 +415,246 @@ export default function FindingDetail({
         <Alert
           type="error"
           showIcon
-          title={t('security.detail.fetchFailed')}
+          title={t('security.findingUx.fetchFailed')}
           description={loadError}
           action={
             <Button size="small" onClick={refresh}>
-              {t('security.detail.refresh')}
+              {t('security.findingUx.refresh')}
             </Button>
           }
         />
       )}
 
-      {!loading && !loadError && detail && (
-        <Space orientation="vertical" size="large" style={{ width: '100%' }}>
+      {!loading && !loadError && detail && resolvedHost && (
+        <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+          <div className="finding-ux-host-bar" data-testid="finding-host-bar">
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <Space size={8} wrap>
+                <Typography.Text type="secondary">
+                  {t('security.findingUx.host.sectionLabel')}:
+                </Typography.Text>
+                {resolvedHost.identityUnknown ? (
+                  <>
+                    <Typography.Text code>{detail.agentId}</Typography.Text>
+                    <Tag>{t('security.findingUx.host.unknownIdentity')}</Tag>
+                  </>
+                ) : (
+                  <>
+                    {resolvedHost.hostname && (
+                      <Typography.Text strong>{resolvedHost.hostname}</Typography.Text>
+                    )}
+                    {resolvedHost.ip && (
+                      <Typography.Text code>{resolvedHost.ip}</Typography.Text>
+                    )}
+                    {resolvedHost.needsShortId && (
+                      <Tag>
+                        {t('security.findingUx.host.shortId', { id: resolvedHost.shortId })}
+                      </Tag>
+                    )}
+                    <Tag color={detail.hostOnline ? 'green' : detail.hostOnline === false ? 'default' : 'blue'}>
+                      {detail.hostOnline === true
+                        ? t('security.findingUx.host.online')
+                        : detail.hostOnline === false
+                          ? t('security.findingUx.host.offline')
+                          : t('security.findingUx.host.statusUnknown')}
+                    </Tag>
+                  </>
+                )}
+              </Space>
+              {latestScanId != null && (
+                <Button
+                  size="small"
+                  type="link"
+                  onClick={() => {
+                    onClose();
+                    navigate(securityScanDetailPath(latestScanId));
+                  }}
+                >
+                  {t('security.findingUx.host.openRelatedScan', { scanId: latestScanId })}
+                </Button>
+              )}
+            </div>
+
+            {detail.generationCurrent === false && (
+              <Alert
+                style={{ marginTop: 8 }}
+                type="warning"
+                showIcon
+                title={t('security.findingUx.host.historicalGenerationTag')}
+                description={t('security.findingUx.host.historicalGenerationDesc')}
+              />
+            )}
+          </div>
+
           <div>
             <Typography.Title level={4} style={{ margin: '0 0 8px' }}>
               {detail.title}
             </Typography.Title>
-            <Space size={4} wrap>
-              <Tag color={severityColor[detail.severity]}>{t(severityLabelKey(detail.severity))}</Tag>
-              <Tag>{t(typeLabelKey(detail.type))}</Tag>
-              <Tag color={dispositionColor[detail.disposition]}>
-                {t(dispositionLabelKey(detail.disposition))}
+            <Space size={6} wrap>
+              <Tag color={severityColor[detail.severity]}>
+                {t(
+                  isProvisional
+                    ? 'security.findingUx.rating.aiBadgeProvisional'
+                    : 'security.findingUx.rating.aiBadge',
+                  {
+                    severity: t(`security.findingUx.rating.severity.${detail.severity}`),
+                  },
+                )}
               </Tag>
-              <Tag>{t('security.detail.versionTag', { version: detail.version ?? '—' })}</Tag>
+              <Tag>{t(`security.findingUx.rating.type.${detail.type}`)}</Tag>
+              <Tag color={isProvisional ? 'orange' : 'green'}>
+                {t('security.findingUx.rating.confidenceLabel')}:{' '}
+                {t(`security.findingUx.rating.confidence.${detail.confidence}`)}
+              </Tag>
+              <Tag color={dispositionColor[detail.disposition]}>
+                {detail.disposition === 'ACCEPTED' && detail.acceptedUntil
+                  ? t('security.findingUx.rating.disposition.ACCEPTED_UNTIL', {
+                      time: formatTime(detail.acceptedUntil, ''),
+                    })
+                  : t(`security.findingUx.rating.disposition.${detail.disposition}`)}
+              </Tag>
+              {detail.disposition === 'RESOLVED' && latestResolveSource === 'USER' && (
+                <Tag color="gold">{t('security.findingUx.rating.resolvedByUserNote')}</Tag>
+              )}
+              {detail.disposition === 'RESOLVED' && latestResolveSource === 'VERIFY' && (
+                <Tag color="cyan">{t('security.findingUx.rating.resolvedByVerifyNote')}</Tag>
+              )}
             </Space>
+            <div style={{ marginTop: 6 }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {t('security.findingUx.rating.disclaimer')}
+              </Typography.Text>
+            </div>
           </div>
+
+          {isProvisional && (
+            <Alert
+              type="warning"
+              showIcon
+              title={t('security.findingUx.rating.provisionalTitle')}
+              description={t('security.findingUx.rating.provisionalDesc')}
+            />
+          )}
 
           {stale && (
             <Alert
               type="warning"
               showIcon
-              title={t('security.detail.versionConflict')}
+              title={t('security.findingUx.versionConflict')}
               action={
                 <Button size="small" onClick={refresh}>
-                  {t('security.detail.refresh')}
+                  {t('security.findingUx.refresh')}
                 </Button>
               }
             />
           )}
 
-          <Descriptions size="small" column={2} bordered>
-            <Descriptions.Item label={t('security.list.host')}>
-              {detail.agentId}
-            </Descriptions.Item>
-            <Descriptions.Item label={t('security.detail.generation')}>
-              {detail.generation ?? t('security.list.generationUnknown')}
-            </Descriptions.Item>
-            <Descriptions.Item label={t('security.detail.asset')}>
-              {detail.assetKey || '—'}
-            </Descriptions.Item>
-            <Descriptions.Item label={t('security.detail.location')}>
-              {detail.location || '—'}
-            </Descriptions.Item>
-            <Descriptions.Item label={t('security.detail.confidence')}>
-              {t(`security.confidence.${detail.confidence}`)}
-            </Descriptions.Item>
-            <Descriptions.Item label={t('security.detail.version')}>
-              {detail.version ?? '—'}
-            </Descriptions.Item>
-            <Descriptions.Item label={t('security.detail.firstSeen')}>
-              {formatTime(detail.firstSeenAt, t('security.detail.never'))}
-            </Descriptions.Item>
-            <Descriptions.Item label={t('security.detail.lastSeen')}>
-              {formatTime(detail.lastSeenAt, t('security.detail.never'))}
-            </Descriptions.Item>
-            {detail.resolvedAt && (
-              <Descriptions.Item label={t('security.detail.resolvedAt')}>
-                {formatTime(detail.resolvedAt, t('security.detail.never'))}
-              </Descriptions.Item>
-            )}
-            {detail.acceptedUntil && (
-              <Descriptions.Item label={t('security.detail.acceptedUntil')}>
-                {formatTime(detail.acceptedUntil, t('security.detail.never'))}
-              </Descriptions.Item>
-            )}
-          </Descriptions>
+          <section className="finding-ux-card" data-testid="finding-ai-assessment">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <Typography.Title level={5} style={{ margin: 0 }}>
+                {t('security.findingUx.rating.sectionTitle')}
+              </Typography.Title>
+              <Tooltip title={t('security.findingUx.rating.reEvaluateHint')}>
+                <Button
+                  size="small"
+                  disabled={addedToChat}
+                  onClick={handleReEvaluate}
+                  aria-label={t('security.findingUx.rating.reEvaluateBtn')}
+                >
+                  {addedToChat
+                    ? t('security.findingUx.rating.reEvaluatePrepared')
+                    : t('security.findingUx.rating.reEvaluateBtn')}
+                </Button>
+              </Tooltip>
+            </div>
 
-          <Space wrap>
-            <Tooltip
-              title={!onAddToChat ? t('security.detail.addToChatUnavailable') : undefined}
-            >
-              <Button
-                disabled={!onAddToChat || addedToChat}
-                onClick={addToChat}
-                aria-label={t('security.detail.addToChat')}
-              >
-                {addedToChat ? t('security.detail.addedToChat') : t('security.detail.addToChat')}
-              </Button>
-            </Tooltip>
-            {actionButtons.map((action) => (
-              <Button
-                key={action.key}
-                disabled={stale || detail.disposition === action.key}
-                onClick={() => openDisposition(action.key)}
-              >
-                {action.label}
-              </Button>
-            ))}
-          </Space>
-
-          <section>
-            <Typography.Title level={5}>{t('security.detail.description')}</Typography.Title>
-            <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-              {detail.description || t('security.detail.noDescription')}
-            </Typography.Paragraph>
-          </section>
-
-          <section>
-            <Typography.Title level={5}>{t('security.detail.attackScenario')}</Typography.Title>
-            <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-              {detail.attackScenario || t('security.detail.noAttackScenario')}
-            </Typography.Paragraph>
-          </section>
-
-          <section>
-            <Typography.Title level={5}>{t('security.detail.verification')}</Typography.Title>
-            {detail.verification == null && !hasScriptVersions ? (
-              <Alert
-                type="info"
-                showIcon
-                title={t('security.detail.noVerification')}
-                description={t('security.detail.noVerificationHint')}
-              />
-            ) : detail.verification == null ? (
-              <Typography.Text type="secondary">
-                {t('security.detail.scripts.fixedVerificationAvailable')}
+            <div style={{ marginTop: 10 }}>
+              <Typography.Text strong>
+                {t('security.findingUx.rating.rationaleTitle')}
               </Typography.Text>
-            ) : (
-              <JsonBlock value={detail.verification} />
-            )}
-          </section>
+              <Typography.Paragraph style={{ margin: '4px 0 10px', whiteSpace: 'pre-wrap' }}>
+                {detail.severityRationale?.trim() || t('security.findingUx.rating.noRationale')}
+              </Typography.Paragraph>
 
-          <section>
-            <Typography.Title level={5}>{t('security.detail.remediation')}</Typography.Title>
-            {detail.remediation == null ? (
-              <Typography.Text type="secondary">{t('security.detail.noRemediation')}</Typography.Text>
-            ) : (
-              <JsonBlock value={detail.remediation} />
-            )}
+              <Typography.Text strong>
+                {t('security.findingUx.rating.descriptionTitle')}
+              </Typography.Text>
+              <Typography.Paragraph style={{ margin: '4px 0 10px', whiteSpace: 'pre-wrap' }}>
+                {detail.description || t('security.findingUx.rating.noDescription')}
+              </Typography.Paragraph>
+
+              <Space size={6} align="center">
+                <Typography.Text strong>
+                  {t('security.findingUx.rating.attackScenarioTitle')}
+                </Typography.Text>
+                <Tag>{t('security.findingUx.rating.attackScenarioBadge')}</Tag>
+              </Space>
+              <Typography.Paragraph style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap' }}>
+                {detail.attackScenario || t('security.findingUx.rating.noAttackScenario')}
+              </Typography.Paragraph>
+            </div>
           </section>
 
           <FindingScripts
             findingId={detail.id}
+            finding={detail}
             hasVerification={detail.verification != null}
-            onVersionsChange={setHasScriptVersions}
+            onAddToChat={triggerChatDraft}
+            onFindingShouldRefresh={refresh}
           />
 
           <section>
-            <Typography.Title level={5}>{t('security.detail.references')}</Typography.Title>
-            <References value={detail.references} />
+            <Typography.Title level={5} style={{ marginBottom: 8 }}>
+              {t('security.findingUx.dispose.sectionTitle')}
+            </Typography.Title>
+            <Space wrap>
+              {actionButtons.map((action) => (
+                <Button
+                  key={action.key}
+                  disabled={stale || detail.disposition === action.key}
+                  onClick={() => openDisposition(action.key)}
+                >
+                  {action.label}
+                </Button>
+              ))}
+            </Space>
           </section>
 
           <section>
-            <Typography.Title level={5}>{t('security.detail.observations')}</Typography.Title>
+            <Space size={8} wrap align="center" style={{ marginBottom: 6 }}>
+              <Typography.Title level={5} style={{ margin: 0 }}>
+                {t('security.findingUx.evidence.sectionTitle')}
+              </Typography.Title>
+              <Tag>{t('security.findingUx.evidence.retentionNote')}</Tag>
+            </Space>
             {observations.length === 0 ? (
-              <Typography.Text type="secondary">{t('security.detail.noObservations')}</Typography.Text>
+              <Typography.Text type="secondary">
+                {t('security.findingUx.evidence.empty')}
+              </Typography.Text>
             ) : (
               <ol style={{ margin: 0, paddingInlineStart: 20 }} data-testid="security-observations">
                 {observations.map((observation) => (
-                  <ObservationItem key={observation.id} observation={observation} />
+                  <ObservationItem
+                    key={observation.id}
+                    observation={observation}
+                    onOpenScan={(sid) => {
+                      onClose();
+                      navigate(securityScanDetailPath(sid));
+                    }}
+                  />
                 ))}
               </ol>
             )}
           </section>
 
           <section>
-            <Typography.Title level={5}>{t('security.detail.stateEvents')}</Typography.Title>
+            <Typography.Title level={5}>
+              {t('security.findingUx.timeline.sectionTitle')}
+            </Typography.Title>
             {stateEvents.length === 0 ? (
-              <Typography.Text type="secondary">{t('security.detail.noStateEvents')}</Typography.Text>
+              <Typography.Text type="secondary">
+                {t('security.findingUx.timeline.empty')}
+              </Typography.Text>
             ) : (
               <ol style={{ margin: 0, paddingInlineStart: 20 }} data-testid="security-state-events">
                 {stateEvents.map((event) => (
@@ -554,9 +664,58 @@ export default function FindingDetail({
             )}
           </section>
 
-          <Typography.Text type="secondary" style={mutedText}>
-            {t('security.detail.footerHint')}
-          </Typography.Text>
+          <section>
+            <Typography.Title level={5}>
+              {t('security.findingUx.refs.sectionTitle')}
+            </Typography.Title>
+            <References value={detail.references} />
+          </section>
+
+          <Collapse
+            ghost
+            size="small"
+            items={[
+              {
+                key: 'tech',
+                label: `${t('security.findingUx.tech.panelTitle')} · ${t('security.findingUx.tech.panelHint')}`,
+                children: (
+                  <Descriptions size="small" column={1} bordered>
+                    <Descriptions.Item label={t('security.findingUx.tech.findingId')}>
+                      #{detail.id}
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('security.findingUx.tech.agentId')}>
+                      <Typography.Text code copyable={{ text: detail.agentId }}>
+                        {detail.agentId}
+                      </Typography.Text>
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('security.findingUx.tech.generation')}>
+                      {detail.generation ?? t('security.findingUx.tech.generationUnknown')}
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('security.findingUx.host.location')}>
+                      {detail.location || '—'}
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('security.findingUx.host.asset')}>
+                      {detail.assetKey || '—'}
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('security.findingUx.tech.fingerprint')}>
+                      <Typography.Text code copyable={{ text: detail.fingerprint }} style={{ fontSize: 12 }}>
+                        {detail.fingerprint}
+                      </Typography.Text>
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('security.findingUx.tech.version')}>
+                      {detail.version ?? '—'}
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('security.findingUx.host.firstSeen')}>
+                      {formatTime(detail.firstSeenAt, t('security.findingUx.never'))}
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('security.findingUx.host.lastSeen')}>
+                      {formatTime(detail.lastSeenAt, t('security.findingUx.never'))}
+                    </Descriptions.Item>
+                  </Descriptions>
+                ),
+              },
+            ]}
+          />
         </Space>
       )}
 
@@ -564,11 +723,13 @@ export default function FindingDetail({
         open={disposeAction !== null}
         title={
           disposeAction
-            ? `${t('security.detail.dispose.title')} · ${t(dispositionLabelKey(disposeAction))}`
-            : t('security.detail.dispose.title')
+            ? t('security.findingUx.dispose.modalTitle', {
+                action: t(`security.findingUx.rating.disposition.${disposeAction}`),
+              })
+            : t('security.findingUx.dispose.sectionTitle')
         }
-        okText={t('security.detail.dispose.submit')}
-        cancelText={t('common.cancel')}
+        okText={t('security.findingUx.dispose.submit')}
+        cancelText={t('security.findingUx.dispose.cancel')}
         confirmLoading={submitting}
         okButtonProps={{ disabled: !reason.trim() || submitting }}
         onOk={() => void submitDisposition()}
@@ -581,6 +742,20 @@ export default function FindingDetail({
         destroyOnHidden
       >
         <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+          {disposeAction === 'RESOLVED' && (
+            <Alert
+              type="info"
+              showIcon
+              title={t('security.findingUx.dispose.unverifiedResolveNotice')}
+            />
+          )}
+          {disposeAction === 'ACKNOWLEDGED' && (
+            <Alert
+              type="info"
+              showIcon
+              title={t('security.findingUx.dispose.acknowledgeNotice')}
+            />
+          )}
           {actionError && (
             <Alert
               type={conflict ? 'warning' : 'error'}
@@ -589,7 +764,7 @@ export default function FindingDetail({
               action={
                 conflict ? (
                   <Button size="small" onClick={refresh}>
-                    {t('security.detail.refresh')}
+                    {t('security.findingUx.refresh')}
                   </Button>
                 ) : undefined
               }
@@ -597,38 +772,38 @@ export default function FindingDetail({
           )}
           <div>
             <label htmlFor="security-disposition-reason">
-              {t('security.detail.dispose.reason')}
+              {t('security.findingUx.dispose.reasonLabel')}
             </label>
             <Input.TextArea
               id="security-disposition-reason"
-              aria-label={t('security.detail.dispose.reason')}
+              aria-label={t('security.findingUx.dispose.reasonLabel')}
               rows={4}
               maxLength={2000}
               value={reason}
-              placeholder={t('security.detail.dispose.reasonPlaceholder')}
+              placeholder={t('security.findingUx.dispose.reasonPlaceholder')}
               onChange={(event) => setReason(event.target.value)}
             />
           </div>
           {disposeAction === 'ACCEPTED' && (
             <div>
               <label htmlFor="security-disposition-accepted-until">
-                {t('security.detail.dispose.acceptedUntil')}
+                {t('security.findingUx.dispose.acceptedUntilLabel')}
               </label>
               <DatePicker
                 id="security-disposition-accepted-until"
                 showTime
                 style={{ width: '100%' }}
                 value={acceptedUntil}
-                placeholder={t('security.detail.dispose.acceptedUntilPlaceholder')}
+                placeholder={t('security.findingUx.dispose.acceptedUntilPlaceholder')}
                 onChange={(value) => setAcceptedUntil(value)}
               />
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {t('security.detail.dispose.acceptedUntilHint')}
+                {t('security.findingUx.dispose.acceptedUntilHint')}
               </Typography.Text>
             </div>
           )}
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {t('security.detail.dispose.versionHint', { version: detail?.version ?? '—' })}
+            {t('security.findingUx.dispose.versionNote', { version: detail?.version ?? '—' })}
           </Typography.Text>
         </Space>
       </Modal>

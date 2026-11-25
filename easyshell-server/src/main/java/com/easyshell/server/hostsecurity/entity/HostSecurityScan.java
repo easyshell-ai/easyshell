@@ -30,7 +30,9 @@ import java.time.LocalDateTime;
                 @Index(name = "idx_hs_scan_status_created", columnList = "status,created_at"),
                 @Index(name = "idx_hs_scan_actor_created", columnList = "actor_user_id,created_at"),
                 @Index(name = "idx_hs_scan_session", columnList = "ai_session_id"),
-                @Index(name = "idx_hs_scan_scheduled", columnList = "scheduled_task_id,status")
+                @Index(name = "idx_hs_scan_scheduled", columnList = "scheduled_task_id,status"),
+                @Index(name = "idx_hs_scan_ai_run", columnList = "ai_run_id"),
+                @Index(name = "idx_hs_scan_ai_turn", columnList = "ai_turn_id")
         })
 public class HostSecurityScan extends BaseEntity {
 
@@ -52,6 +54,14 @@ public class HostSecurityScan extends BaseEntity {
     /** Null once the scan reaches a terminal state; unique while an admission is active. */
     @Column(name = "active_session_id", length = 64)
     private String activeSessionId;
+
+    /** Latest AI chat run bound to this investigation; null when registered but not yet started. */
+    @Column(name = "ai_run_id", length = 64)
+    private String aiRunId;
+
+    /** Authoritative user-visible turn; ai_run_id is the concrete attempt inside it. */
+    @Column(name = "ai_turn_id", length = 64)
+    private String aiTurnId;
 
     @Column(name = "submission_key_digest", nullable = false, length = 64, updatable = false)
     private String submissionKeyDigest;

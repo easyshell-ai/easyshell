@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.tool;
 
+import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
@@ -14,9 +15,14 @@ import com.easyshell.server.hostsecurity.entity.HostSecurityStateEvent;
 import com.easyshell.server.hostsecurity.model.HostSecurityConfidence;
 import com.easyshell.server.hostsecurity.model.HostSecurityFindingType;
 import com.easyshell.server.hostsecurity.model.HostSecurityObservationSource;
+import com.easyshell.server.hostsecurity.model.HostSecurityScriptCoverage;
+import com.easyshell.server.hostsecurity.model.HostSecurityScriptKind;
 import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingCommand;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityReference;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScriptVersionCreateRequest;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptVersionVO;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
@@ -24,17 +30,22 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventReposi
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingUpsertResult;
 import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
+import com.easyshell.server.hostsecurity.service.HostSecurityScriptService;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.ai.support.ToolCallbacks;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.ai.tool.metadata.ToolMetadata;
+import org.springframework.ai.support.ToolCallbacks;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -48,19 +59,21 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Read/write access to the H-1 security register from a chat run.
+ * Read/write access to the security register and pinned finding scripts from a top-level chat run.
  *
  * <p>A delegated child session never receives this origin. Read tools are available to any
- * top-level chat session; the write tool is only registered when that session has an active
- * scan. The model cannot supply actor, scan, generation or observation source: those come from
- * the trusted {@link AiToolContext}, the scan row and the frozen scan target.</p>
+ * top-level chat session; finding writes require an active scan bound to that session; script
+ * version pinning ({@code saveSecurityFindingScript}) is available to top-level BUILD sessions so
+ * the AI can supply verification/remediation scripts for user preview without ever executing them.</p>
  */
+@Slf4j
 @Component
 public class HostSecurityFindingTool {
     private static final int MAX_PAGE_SIZE = 50;
     private static final int DEFAULT_PAGE_SIZE = 20;
     private static final int MAX_DESCRIPTION = 4_000;
     private static final int MAX_ATTACK_SCENARIO = 2_000;
+    private static final int MAX_SEVERITY_RATIONALE = 2_000;
     private static final int MAX_EVIDENCE_SUMMARY = 1_000;
     private static final int MAX_EVENT_REASON = 1_000;
     private static final int MAX_REFERENCE_TEXT = 500;
@@ -73,8 +86,13 @@ public class HostSecurityFindingTool {
 
     private static final Map<String, Set<String>> WRITE_ARGUMENTS = Map.of(
             "createOrUpdateSecurityFinding", Set.of("title", "description", "severity", "type",
-                    "confidence", "agentId", "location", "evidenceSummary", "evidenceTaskId", "jobId",
+                    "confidence", "agentId", "location", "attackScenario", "severityRationale",
+                    "evidenceSummary", "evidenceTaskId", "jobId",
                     "verification", "remediation", "references"));
+
+    private static final Map<String, Set<String>> SCRIPT_ARGUMENTS = Map.of(
+            "saveSecurityFindingScript", Set.of("findingId", "kind", "coverage", "content",
+                    "purpose", "preconditions", "impact", "resultContract"));
 
     private final HostSecurityFindingService findings;
     private final HostSecurityQueryService queries;
@@ -86,6 +104,8 @@ public class HostSecurityFindingTool {
     private final LiteUserAccess users;
     private final ObjectMapper json;
     private final ScopedToolOutput output;
+
+    private HostSecurityScriptService scriptService;
 
     public HostSecurityFindingTool(HostSecurityFindingService findings,
                                    HostSecurityQueryService queries,
@@ -111,17 +131,44 @@ public class HostSecurityFindingTool {
         this.output = new ScopedToolOutput(json, sensitive);
     }
 
+    @Autowired(required = false)
+    public void setScriptService(HostSecurityScriptService scriptService) {
+        this.scriptService = scriptService;
+    }
+
+    /** True when the session has an active security scan (used to block background sub-agent delegation). */
+    public boolean hasActiveScan(AiToolContext context) {
+        if (context == null || context.sessionId() == null || context.sessionId().isBlank()) {
+            return false;
+        }
+        return scans.findByActiveSessionId(context.sessionId())
+                .filter(scan -> scan.getStatus() == null || !scan.getStatus().terminal())
+                .isPresent();
+    }
+
     public ToolCallback[] readCallbacks(AiToolContext context) {
         if (!topLevel(context)) return new ToolCallback[0];
         return checked(ToolCallbacks.from(new Read(context)), READ_ARGUMENTS);
     }
 
     public ToolCallback[] writeCallbacks(AiToolContext context) {
-        if (context.executionMode() != com.easyshell.server.ai.context.ChatExecutionMode.BUILD) {
+        if (context.executionMode() != ChatExecutionMode.BUILD) {
             return new ToolCallback[0];
         }
         if (writableScan(context).isEmpty()) return new ToolCallback[0];
         return checked(ToolCallbacks.from(new Write(context)), WRITE_ARGUMENTS);
+    }
+
+    /**
+     * Pinned script version creation for existing findings. Available in any top-level BUILD
+     * session when {@link HostSecurityScriptService} is wired; never executes scripts.
+     */
+    public ToolCallback[] scriptCallbacks(AiToolContext context) {
+        if (scriptService == null || context.executionMode() != ChatExecutionMode.BUILD) {
+            return new ToolCallback[0];
+        }
+        if (!topLevel(context)) return new ToolCallback[0];
+        return checked(ToolCallbacks.from(new ScriptWrite(context)), SCRIPT_ARGUMENTS);
     }
 
     private ToolCallback[] checked(ToolCallback[] callbacks, Map<String, Set<String>> arguments) {
@@ -145,6 +192,7 @@ public class HostSecurityFindingTool {
     }
 
     private void validateArguments(String name, String input, Map<String, Set<String>> arguments) {
+        if (input == null || input.isBlank()) return;
         try {
             JsonNode args = json.readTree(input);
             if (args == null || !args.isObject()) throw new IllegalArgumentException();
@@ -169,11 +217,11 @@ public class HostSecurityFindingTool {
                 && Objects.equals(context.userId(), session.get().getUserId());
     }
 
-    private void requireTopLevel(AiToolContext context) {
+    private User requireTopLevelUser(AiToolContext context) {
         if (!topLevel(context)) {
             throw new BusinessException(403, "SECURITY_TOOL_DELEGATED_SESSION_DENIED");
         }
-        users.requireActive(context.userId());
+        return users.requireActive(context.userId());
     }
 
     /** Registration predicate: only an active scan bound to this top-level session gets writes. */
@@ -186,7 +234,7 @@ public class HostSecurityFindingTool {
 
     /** The write call resolves the scan again; the model never supplies a scan id. */
     private HostSecurityScan requireActiveScan(AiToolContext context) {
-        requireTopLevel(context);
+        requireTopLevelUser(context);
         HostSecurityScan scan = scans.findByActiveSessionId(context.sessionId())
                 .filter(candidate -> candidate.getStatus() == null || !candidate.getStatus().terminal())
                 .orElseThrow(() -> new BusinessException(409,
@@ -235,6 +283,46 @@ public class HostSecurityFindingTool {
         }
     }
 
+    private void tryAutoPinScript(Long findingId, HostSecurityScriptKind kind,
+                                  Map<String, Object> material, AiToolContext context) {
+        if (scriptService == null || findingId == null || material == null || material.isEmpty()) {
+            return;
+        }
+        Object rawContent = material.get("content");
+        if (rawContent == null) rawContent = material.get("script");
+        if (!(rawContent instanceof String content) || content.isBlank()) {
+            return;
+        }
+        try {
+            User user = users.requireActive(context.userId());
+            ActiveUser actor = new ActiveUser(user.getId(), user.getUsername());
+            HostSecurityScriptVersionCreateRequest req = new HostSecurityScriptVersionCreateRequest();
+            req.setKind(kind);
+            req.setContent(content);
+            Object cov = material.get("coverage");
+            HostSecurityScriptCoverage coverage = HostSecurityScriptCoverage.FINDING;
+            if (cov instanceof String cs && "SYMPTOM".equalsIgnoreCase(cs.trim())) {
+                coverage = HostSecurityScriptCoverage.SYMPTOM;
+            }
+            req.setCoverage(coverage);
+            if (material.get("purpose") instanceof String s) req.setPurpose(s);
+            else if (material.get("action") instanceof String s) req.setPurpose(s);
+            if (material.get("preconditions") instanceof String s) req.setPreconditions(s);
+            if (material.get("impact") instanceof String s) req.setImpact(s);
+            if (material.get("resultContract") instanceof Map<?, ?> rc) {
+                Map<String, Object> copy = new LinkedHashMap<>();
+                rc.forEach((k, v) -> {
+                    if (k != null) copy.put(String.valueOf(k), v);
+                });
+                req.setResultContract(copy);
+            }
+            scriptService.createVersion(findingId, req, actor, context.sourceIp());
+        } catch (RuntimeException failure) {
+            log.debug("Auto-pin script version skipped finding={} kind={} reason={}",
+                    findingId, kind, failure.getMessage());
+        }
+    }
+
     private final class Read {
         private final AiToolContext context;
 
@@ -246,27 +334,29 @@ public class HostSecurityFindingTool {
         public String listSecurityFindings(
                 @ToolParam(description = "Severity filter: HIGH, MEDIUM or LOW", required = false) String severity,
                 @ToolParam(description = "Disposition filter such as OPEN, RESOLVED, ACCEPTED or FALSE_POSITIVE", required = false) String status,
-                @ToolParam(description = "Exact host agent id filter", required = false) String host,
+                @ToolParam(description = "Host filter matching agent id, hostname or IP", required = false) String host,
                 @ToolParam(description = "Keyword matched against title, asset and location", required = false) String keyword,
-                @ToolParam(description = "Zero-based page index", required = false) Integer page,
-                @ToolParam(description = "Page size, 1 to 50", required = false) Integer size) {
-            requireTopLevel(context);
+                @ToolParam(description = "Zero-based page number", required = false) Integer page,
+                @ToolParam(description = "Page size, capped at 50", required = false) Integer size) {
+            requireTopLevelUser(context);
             int safePage = page == null ? 0 : Math.max(page, 0);
             int safeSize = size == null ? DEFAULT_PAGE_SIZE : Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
-            return output.encode(queries.findings(severity, status, host, keyword, null, safePage, safeSize));
+            HostSecurityFindingPageVO result = queries.findings(
+                    severity, status, host, keyword, null, safePage, safeSize);
+            return output.encode(result);
         }
 
-        @Tool(description = "Read one host security finding with bounded description, evidence summaries and the newest observations/state events. Full task logs and verification/remediation scripts are never returned.")
-        public String getSecurityFinding(@ToolParam(description = "Finding id") Long id) {
-            requireTopLevel(context);
+        @Tool(description = "Read one host security finding with bounded description, AI rating rationale, references and recent observation summaries. Never returns script bodies or full task output.")
+        public String getSecurityFinding(
+                @ToolParam(description = "Numeric finding id") Long id) {
+            requireTopLevelUser(context);
             if (id == null || id <= 0) throw new BusinessException(400, "id is required");
             HostSecurityFinding finding = findingRepository.findById(id)
                     .orElseThrow(() -> new BusinessException(404, "FINDING_NOT_FOUND"));
-
-            List<HostSecurityObservation> latest = observations
-                    .findTop5ByFindingIdOrderByReceivedAtDescIdDesc(id);
-            List<HostSecurityStateEvent> latestEvents = stateEvents
-                    .findTop10ByFindingIdOrderByCreatedAtDescIdAsc(id);
+            List<HostSecurityObservation> latest =
+                    observations.findTop5ByFindingIdOrderByReceivedAtDescIdDesc(finding.getId());
+            List<HostSecurityStateEvent> latestEvents =
+                    stateEvents.findTop10ByFindingIdOrderByCreatedAtDescIdAsc(finding.getId());
 
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("id", finding.getId());
@@ -281,6 +371,7 @@ public class HostSecurityFindingTool {
             view.put("title", finding.getTitle());
             view.put("description", bounded(finding.getDescription(), MAX_DESCRIPTION));
             view.put("attackScenario", bounded(finding.getAttackScenario(), MAX_ATTACK_SCENARIO));
+            view.put("severityRationale", bounded(finding.getSeverityRationale(), MAX_SEVERITY_RATIONALE));
             view.put("hasVerification", hasJson(finding.getVerificationJson()));
             view.put("hasRemediation", hasJson(finding.getRemediationJson()));
             view.put("references", references(finding.getReferencesJson()));
@@ -376,7 +467,7 @@ public class HostSecurityFindingTool {
             this.context = context;
         }
 
-        @Tool(description = "Create or update a finding in the security register of the active scan bound to this chat session. Server injects actor, scan, host generation and source. Provide evidenceTaskId whenever the observation came from a Shell task; it may be omitted only for a LOW+INFORMATION reminder without a script. This tool never generates or executes scripts.")
+        @Tool(description = "Create or update a finding in the security register of the active scan bound to this chat session. Server injects actor, scan, host generation and source. Provide evidenceTaskId whenever the observation came from a Shell task; it may be omitted only for a LOW+INFORMATION reminder without a script. Always explain severityRationale and attackScenario based on actual host evidence; use confidence=NEEDS_REVIEW when key evidence is missing. Never executes scripts.")
         public String createOrUpdateSecurityFinding(
                 @ToolParam(description = "Finding title, at most 255 characters") String title,
                 @ToolParam(description = "What was observed and why it matters") String description,
@@ -385,11 +476,13 @@ public class HostSecurityFindingTool {
                 @ToolParam(description = "Confidence: CONFIRMED, LIKELY or NEEDS_REVIEW", required = false) String confidence,
                 @ToolParam(description = "Exact host agent id from the frozen scan targets") String agentId,
                 @ToolParam(description = "Service, port, path or process location", required = false) String location,
+                @ToolParam(description = "Concrete attack scenario, preconditions and business impact", required = false) String attackScenario,
+                @ToolParam(description = "Why this severity was chosen (effective config, reachability, auth factors, missing evidence)", required = false) String severityRationale,
                 @ToolParam(description = "Bounded evidence summary; never paste full logs or secrets") String evidenceSummary,
                 @ToolParam(description = "Completed task id that produced the evidence", required = false) String evidenceTaskId,
                 @ToolParam(description = "Job id inside the evidence task", required = false) String jobId,
-                @ToolParam(description = "Optional verification description as structured data; stored, never executed", required = false) Map<String, Object> verification,
-                @ToolParam(description = "Optional remediation description as structured data; stored, never executed", required = false) Map<String, Object> remediation,
+                @ToolParam(description = "Optional verification plan/material (may include content/script, coverage=FINDING|SYMPTOM, purpose, preconditions, impact); stored for user review, never executed", required = false) Map<String, Object> verification,
+                @ToolParam(description = "Optional remediation plan/material (may include content/script, purpose, preconditions, impact); stored for user review, never executed", required = false) Map<String, Object> remediation,
                 @ToolParam(description = "Optional external references", required = false) List<HostSecurityReference> references) {
             HostSecurityScan scan = requireActiveScan(context);
             HostSecuritySeverity parsedSeverity = severity(severity);
@@ -413,7 +506,8 @@ public class HostSecurityFindingTool {
                     parsedConfidence,
                     null,
                     location,
-                    null,
+                    attackScenario,
+                    severityRationale,
                     references,
                     verification,
                     remediation,
@@ -424,14 +518,68 @@ public class HostSecurityFindingTool {
                     null,
                     HostSecurityObservationSource.AI);
             HostSecurityFindingUpsertResult result = findings.createOrUpdate(command);
+            Long findingId = result.finding().getId();
+            tryAutoPinScript(findingId, HostSecurityScriptKind.VERIFY, verification, context);
+            tryAutoPinScript(findingId, HostSecurityScriptKind.REMEDIATE, remediation, context);
 
             Map<String, Object> view = new LinkedHashMap<>();
-            view.put("findingId", result.finding().getId());
+            view.put("findingId", findingId);
             view.put("created", result.created());
             view.put("observationId", result.observationId());
             view.put("disposition", result.finding().getDisposition());
             view.put("severity", result.finding().getSeverity());
             view.put("version", result.finding().getVersion());
+            return output.encode(view);
+        }
+    }
+
+    private final class ScriptWrite {
+        private final AiToolContext context;
+
+        private ScriptWrite(AiToolContext context) {
+            this.context = context;
+        }
+
+        @Tool(description = "Save an immutable, SHA-256-pinned VERIFY or REMEDIATE shell script version on an existing host security finding so the user can preview and execute it in the UI without copy-pasting. For VERIFY scripts, write structured result json via EASYSHELL_RESULT_PATH if applicable (resultCode 0=issue still present, 1=issue not found, 2=inconclusive). This tool ONLY stores the script version and NEVER executes it.")
+        public String saveSecurityFindingScript(
+                @ToolParam(description = "Existing numeric finding id") Long findingId,
+                @ToolParam(description = "Script kind: VERIFY or REMEDIATE") String kind,
+                @ToolParam(description = "Coverage: FINDING (verifies whole issue) or SYMPTOM (checks local symptom only)") String coverage,
+                @ToolParam(description = "Shell script content to pin for user review") String content,
+                @ToolParam(description = "Plain-language purpose shown to the user", required = false) String purpose,
+                @ToolParam(description = "Plain-language preconditions before running", required = false) String preconditions,
+                @ToolParam(description = "Plain-language impact and rollback limitations", required = false) String impact,
+                @ToolParam(description = "Optional map describing outcomes 0, 1, 2", required = false) Map<String, Object> resultContract) {
+            User user = requireTopLevelUser(context);
+            if (findingId == null || findingId <= 0) {
+                throw new BusinessException(400, "findingId is required");
+            }
+            HostSecurityScriptKind parsedKind = enumValue(HostSecurityScriptKind.class, kind, "kind");
+            HostSecurityScriptCoverage parsedCoverage = coverage == null || coverage.isBlank()
+                    ? HostSecurityScriptCoverage.FINDING
+                    : enumValue(HostSecurityScriptCoverage.class, coverage, "coverage");
+
+            HostSecurityScriptVersionCreateRequest req = new HostSecurityScriptVersionCreateRequest();
+            req.setKind(parsedKind);
+            req.setCoverage(parsedCoverage);
+            req.setContent(content);
+            req.setPurpose(purpose);
+            req.setPreconditions(preconditions);
+            req.setImpact(impact);
+            req.setResultContract(resultContract);
+
+            HostSecurityScriptVersionVO saved = scriptService.createVersion(
+                    findingId, req, new ActiveUser(user.getId(), user.getUsername()), context.sourceIp());
+
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("versionId", saved.id());
+            view.put("findingId", saved.findingId());
+            view.put("kind", saved.kind());
+            view.put("version", saved.version());
+            view.put("sha256", saved.sha256());
+            view.put("coverage", saved.coverage());
+            view.put("active", saved.active());
+            view.put("executed", false);
             return output.encode(view);
         }
     }

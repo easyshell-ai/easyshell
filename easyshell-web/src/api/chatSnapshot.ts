@@ -10,6 +10,7 @@ export interface ChatSnapshot {
   questions: ChatQuestion[];
   history: ChatQuestion[];
   workStates: ChatWorkView[];
+  securityInvestigation?: boolean;
 }
 
 export function getChatSnapshot(sessionId: string): Promise<ApiResponse<ChatSnapshot>> {
