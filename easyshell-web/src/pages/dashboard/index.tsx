@@ -1,93 +1,172 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Alert, Button, Drawer, Empty, Input, Select, Spin, Tag, theme } from 'antd';
-import { ArrowRightOutlined, MessageOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Alert, Button, Empty, Spin, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { getDashboardStats, getHostList } from '../../api/host';
 import { getClusterDetail, getClusterList } from '../../api/cluster';
-import { getHostGeo } from '../../api/hostGeo';
-import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
-import type { HostGeo } from '../../types/hostGeo';
+import type { SecurityOverview } from '../../api/security';
+import request, { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import type { Agent, ApiResponse, ClusterDetailVO, ClusterVO, DashboardStats, Task } from '../../types';
-import { buildOffice, conversationUrl, hostHeat, hostMetrics, hostState, needsAttention, summarizeOffice } from './officeModel';
+import {
+  activeTaskHostIds,
+  buildOffice,
+  computeBossMood,
+  conversationUrl,
+  hostHeat,
+  hostState,
+  needsAttention,
+  sortHosts,
+  summarizeOffice,
+  summarizeZone,
+} from './officeModel';
+import type { HostFilterKey } from './officeModel';
+import type { PropKind } from './officeFloorplan';
 import { officeMessages } from './officeMessages';
+import type { OfficeKey } from './officeMessages';
+import { GameHud } from './components/GameHud';
+import type { DashboardViewMode } from './components/GameHud';
+import { OfficeWorld } from './components/OfficeWorld';
+import type { ScreenPoint } from './components/OfficeWorld';
+import { CardBoardView } from './components/CardBoardView';
+import { EmployeeDesk } from './components/EmployeeDesk';
+import { OpsBulletin } from './components/OpsBulletin';
+import { AnchoredPopup } from './components/AnchoredPopup';
+import type { AnchorPoint, PopupTarget } from './components/AnchoredPopup';
+import { InspectorDrawer } from './components/InspectorDrawer';
+import type { HostAddress } from './components/InspectorDrawer';
 import './office.css';
 
-type Snapshot = { hosts: Agent[]; clusters: ClusterVO[]; details: Map<number, ClusterDetailVO>; stats: DashboardStats | null; statsError: boolean; updated: number };
-type Selection = { kind: 'host'; id: string } | { kind: 'cluster'; id: number };
-type HostAddress = Agent & { reportedIp?: string | null; connectionIp?: string | null; ipSource?: string | null };
-type OfficeKey = keyof typeof officeMessages['zh-CN'];
-const addressSources: Record<string, OfficeKey> = { agent_report: 'sourceAgent', connection: 'sourceConnection', legacy: 'sourceLegacy', unknown: 'unavailable' };
-const addressScopes: Record<HostGeo['addressScope'], OfficeKey> = { public: 'scopePublic', private: 'scopePrivate', loopback: 'scopeLoopback', link_local: 'scopeLinkLocal', reserved: 'scopeReserved', invalid: 'scopeInvalid', unknown: 'unavailable' };
-const geoReasons: Record<NonNullable<HostGeo['unknownReason']>, OfficeKey> = { NO_ADDRESS: 'geoNoAddress', INVALID_ADDRESS: 'geoInvalidAddress', NON_PUBLIC_ADDRESS: 'geoNonPublic', NO_OFFLINE_DATABASE: 'geoNoDatabase', UNTRUSTED_ADDRESS: 'geoUntrusted' };
-const taskStates: Record<number, OfficeKey> = { 0: 'taskPending', 1: 'taskRunning', 2: 'taskSuccess', 3: 'taskPartial', 4: 'taskFailed', 5: 'taskTimeout', 6: 'taskConfirmation' };
-const taskTones: Record<number, string> = { 0: 'pending', 1: 'running', 2: 'success', 3: 'partial', 4: 'failed', 5: 'timeout', 6: 'pending' };
-const stateTones: Record<string, string> = { online: 'online', offline: 'failed', unstable: 'warning', stale: 'warning', unknown: 'neutral' };
-const ringRadius = 52;
-const ringCircumference = 2 * Math.PI * ringRadius;
-const clampPercent = (value: number) => Math.max(0, Math.min(100, value));
+type Snapshot = {
+  hosts: Agent[];
+  clusters: ClusterVO[];
+  details: Map<number, ClusterDetailVO>;
+  stats: DashboardStats | null;
+  statsError: boolean;
+  updated: number;
+};
 
-function HostGeography({ host }: { host: HostAddress }) {
-  const { t, i18n } = useTranslation();
-  const text = (key: OfficeKey) => t(`office.${key}`, { defaultValue: officeMessages[i18n?.language?.startsWith('en') ? 'en-US' : 'zh-CN'][key] });
-  const [result, setResult] = useState<{ geo: HostGeo | null; status: 'loading' | 'ready' | 'unavailable' }>({ geo: null, status: 'loading' });
-  useEffect(() => {
-    let disposed = false;
-    const accountEpoch = getSessionEpoch();
-    const unsubscribe = subscribeSessionEpoch(() => {
-      disposed = true;
-      setResult({ geo: null, status: 'unavailable' });
-    });
-    void getHostGeo(host.id).then(response => {
-      if (disposed || accountEpoch !== getSessionEpoch()) return;
-      if (response.code !== 200 || !response.data || response.data.agentId !== host.id) throw new Error();
-      setResult({ geo: response.data, status: 'ready' });
-    }).catch(() => {
-      if (!disposed && accountEpoch === getSessionEpoch()) setResult({ geo: null, status: 'unavailable' });
-    });
-    return () => { disposed = true; unsubscribe(); };
-  }, [host.id]);
-  const geo = result.geo;
-  const located = geo?.source === 'offline_geoip' && geo.unknownReason === null;
-  return <section className="office-geo" aria-label={text('location')}>
-    <p>{text('reportedIp')}: {typeof host.reportedIp === 'string' && host.reportedIp || text('unavailable')}</p>
-    <p>{text('connectionIp')}: {typeof host.connectionIp === 'string' && host.connectionIp || text('unavailable')}</p>
-    <p>{text('ipSource')}: {text(addressSources[host.ipSource ?? ''] ?? 'unavailable')}</p>
-    {result.status === 'loading' && <p role="status">{text('geoLoading')}</p>}
-    {result.status === 'unavailable' && <p role="alert">{text('geoRequestUnavailable')}</p>}
-    {geo && <>
-      <p>{text('addressSource')}: {text(addressSources[geo.addressSource] ?? 'unavailable')}</p>
-      <p>{text('addressScope')}: {text(addressScopes[geo.addressScope] ?? 'unavailable')}</p>
-      <p>{text('location')}: {located ? [geo.countryCode, geo.region, geo.city].filter(Boolean).join(' / ') || text('unavailable') : text('unavailable')}</p>
-      {!located && <p>{text(geo.unknownReason ? geoReasons[geo.unknownReason] ?? 'geoUnknown' : 'geoUnknown')}</p>}
-    </>}
-  </section>;
+type Selection = { kind: 'host'; id: string } | { kind: 'cluster'; id: number } | { kind: 'boss' };
+
+const MOTION_STORAGE_KEY = 'easyshell.studio.motion';
+const VIEW_STORAGE_KEY = 'easyshell.studio.view';
+
+function readInitialMotion(): boolean {
+  try {
+    const saved = window.localStorage?.getItem(MOTION_STORAGE_KEY);
+    if (saved === 'off') return false;
+    if (saved === 'on') return true;
+  } catch {
+    // Ignore storage errors.
+  }
+  return true;
 }
+
+function readInitialView(): DashboardViewMode {
+  try {
+    const saved = window.localStorage?.getItem(VIEW_STORAGE_KEY);
+    if (saved === 'board' || saved === 'list' || saved === 'scene') return saved;
+  } catch {
+    // Ignore storage errors.
+  }
+  return 'scene';
+}
+
 function data<T>(response: ApiResponse<T>): T {
   if (response.code !== 200 || response.data == null) throw new Error('Dashboard request failed');
   return response.data;
 }
+
 export default function Dashboard() {
   const { token } = theme.useToken();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const text = (key: OfficeKey, options?: Record<string, unknown>) => t(`office.${key}`, { defaultValue: officeMessages[i18n?.language?.startsWith('en') ? 'en-US' : 'zh-CN'][key], ...options });
+
+  const text = useCallback(
+    (key: OfficeKey, options?: Record<string, unknown>) =>
+      t(`office.${key}`, {
+        defaultValue: officeMessages[i18n?.language?.startsWith('en') ? 'en-US' : 'zh-CN'][key],
+        ...options,
+      }),
+    [i18n?.language, t],
+  );
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [pending, setPending] = useState(true);
   const [error, setError] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState<HostFilterKey>('all');
   const [visibleCount, setVisibleCount] = useState(48);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [popupTarget, setPopupTarget] = useState<PopupTarget | null>(null);
+  const [petCatSeq, setPetCatSeq] = useState(0);
   const [statsPending, setStatsPending] = useState(false);
-  const detailTrigger = useRef<HTMLButtonElement | null>(null);
-  const [view, setView] = useState('scene');
+  const [view, setView] = useState<DashboardViewMode>(readInitialView);
+  const [motionEnabled, setMotionEnabled] = useState<boolean>(readInitialMotion);
+  const [bulletinOpen, setBulletinOpen] = useState(false);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState<number | null>(null);
+  const [securityOverview, setSecurityOverview] = useState<SecurityOverview | null>(null);
+  const [cameraRequest, setCameraRequest] = useState<{
+    kind: 'fit' | 'boss' | 'lounge' | 'restroom' | 'zone' | 'host';
+    id?: string;
+    seq: number;
+  } | null>(null);
+
+  const detailTrigger = useRef<HTMLElement | null>(null);
+  const popupTrigger = useRef<HTMLElement | null>(null);
   const epoch = useRef(0);
   const active = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
   const statsInFlight = useRef<Promise<void> | null>(null);
+
+  const computeAnchor = useCallback((trigger: HTMLElement | null, point?: ScreenPoint): AnchorPoint => {
+    const rootRect = rootRef.current?.getBoundingClientRect();
+    const containerW = rootRect && rootRect.width > 0 ? rootRect.width : window.innerWidth || 1280;
+    const containerH = rootRect && rootRect.height > 0 ? rootRect.height : window.innerHeight || 800;
+    if (point && rootRect) {
+      return {
+        x: point.clientX - rootRect.left,
+        y: point.clientY - rootRect.top,
+        containerW,
+        containerH,
+      };
+    }
+    const btnRect = trigger?.getBoundingClientRect();
+    if (!rootRect || !btnRect || (btnRect.width === 0 && btnRect.height === 0)) {
+      return { x: containerW / 2, y: containerH / 3, containerW, containerH };
+    }
+    return {
+      x: btnRect.right - rootRect.left,
+      y: btnRect.top - rootRect.top + btnRect.height / 2,
+      containerW,
+      containerH,
+    };
+  }, []);
+
+  const loadOptionalBossInbox = useCallback((generation: number) => {
+    const accountEpoch = getSessionEpoch();
+    void Promise.resolve(
+      request.get('/v1/ai/chat/pending-approvals', { params: { status: 'pending' } }) as Promise<ApiResponse<Task[]>>,
+    )
+      .then(res => {
+        if (!active.current || epoch.current !== generation || accountEpoch !== getSessionEpoch()) return;
+        if (res?.code === 200 && Array.isArray(res.data)) setPendingApprovalsCount(res.data.length);
+      })
+      .catch(() => {
+        // Optional enhancement.
+      });
+    void Promise.resolve(request.get('/v1/security/overview') as Promise<ApiResponse<SecurityOverview>>)
+      .then(res => {
+        if (!active.current || epoch.current !== generation || accountEpoch !== getSessionEpoch()) return;
+        if (res?.code === 200 && res.data) setSecurityOverview(res.data);
+      })
+      .catch(() => {
+        // Optional enhancement.
+      });
+  }, []);
+
   const reload = useCallback(() => {
     if (!active.current) return Promise.resolve();
     if (inFlight.current) return inFlight.current;
@@ -95,37 +174,60 @@ export default function Dashboard() {
     setPending(true);
     const job = (async () => {
       try {
-        const [hostsResult, clustersResult, statsResult] = await Promise.allSettled([getHostList().then(response => ({ response, observedAt: Date.now() })), getClusterList(), getDashboardStats()]);
+        const [hostsResult, clustersResult, statsResult] = await Promise.allSettled([
+          getHostList().then(response => ({ response, observedAt: Date.now() })),
+          getClusterList(),
+          getDashboardStats(),
+        ]);
         if (hostsResult.status !== 'fulfilled' || clustersResult.status !== 'fulfilled') throw new Error('Fleet unavailable');
-        const hosts = data(hostsResult.value.response).map(host => ({ ...host, heartbeatObservedAt: hostsResult.value.observedAt }));
+        const hosts = data(hostsResult.value.response).map(host => ({
+          ...host,
+          heartbeatObservedAt: hostsResult.value.observedAt,
+        }));
         const clusters = data(clustersResult.value);
         const details = new Map<number, ClusterDetailVO>();
         let cursor = 0;
-        await Promise.all(Array.from({ length: Math.min(4, clusters.length) }, async () => {
-          while (cursor < clusters.length && active.current && epoch.current === generation) {
-            const cluster = clusters[cursor++];
-            try { const detail = data(await getClusterDetail(cluster.id)); if (detail.id === cluster.id) details.set(cluster.id, detail); } catch { /* Membership remains unconfirmed. */ }
-          }
-        }));
+        await Promise.all(
+          Array.from({ length: Math.min(4, clusters.length) }, async () => {
+            while (cursor < clusters.length && active.current && epoch.current === generation) {
+              const cluster = clusters[cursor++];
+              try {
+                const detail = data(await getClusterDetail(cluster.id));
+                if (detail.id === cluster.id) details.set(cluster.id, detail);
+              } catch {
+                /* Membership remains unconfirmed. */
+              }
+            }
+          }),
+        );
         if (!active.current || epoch.current !== generation) return;
         let stats: DashboardStats | null = null;
         let statsError = false;
         try {
           if (statsResult.status === 'fulfilled') stats = data(statsResult.value);
           else statsError = true;
-        } catch { statsError = true; }
+        } catch {
+          statsError = true;
+        }
         setSnapshot({ hosts, clusters, details, stats, statsError, updated: Date.now() });
         setError(false);
+        loadOptionalBossInbox(generation);
       } catch {
         if (active.current && epoch.current === generation) setError(true);
       } finally {
-        if (active.current && epoch.current === generation) { setPending(false); setNow(Date.now()); }
+        if (active.current && epoch.current === generation) {
+          setPending(false);
+          setNow(Date.now());
+        }
       }
     })();
     inFlight.current = job;
-    void job.finally(() => { if (inFlight.current === job) inFlight.current = null; });
+    void job.finally(() => {
+      if (inFlight.current === job) inFlight.current = null;
+    });
     return job;
-  }, []);
+  }, [loadOptionalBossInbox]);
+
   const retryStats = useCallback(() => {
     if (!active.current || statsInFlight.current) return statsInFlight.current ?? Promise.resolve();
     const generation = epoch.current;
@@ -134,17 +236,20 @@ export default function Dashboard() {
       try {
         const stats = data(await getDashboardStats());
         if (!active.current || epoch.current !== generation) return;
-        setSnapshot(current => current ? { ...current, stats, statsError: false, updated: Date.now() } : current);
+        setSnapshot(current => (current ? { ...current, stats, statsError: false, updated: Date.now() } : current));
       } catch {
-        if (active.current && epoch.current === generation) setSnapshot(current => current ? { ...current, statsError: true } : current);
+        if (active.current && epoch.current === generation) setSnapshot(current => (current ? { ...current, statsError: true } : current));
       } finally {
         if (active.current && epoch.current === generation) setStatsPending(false);
       }
     })();
     statsInFlight.current = job;
-    void job.finally(() => { if (statsInFlight.current === job) statsInFlight.current = null; });
+    void job.finally(() => {
+      if (statsInFlight.current === job) statsInFlight.current = null;
+    });
     return job;
   }, []);
+
   useEffect(() => {
     active.current = true;
     const generation = ++epoch.current;
@@ -157,200 +262,505 @@ export default function Dashboard() {
       inFlight.current = null;
       statsInFlight.current = null;
       detailTrigger.current = null;
-      setSnapshot(null); setSelection(null);
-      setPending(false); setError(false); setStatsPending(false);
+      popupTrigger.current = null;
+      setSnapshot(null);
+      setSelection(null);
+      setPopupTarget(null);
+      setPending(false);
+      setError(false);
+      setStatsPending(false);
+      setPendingApprovalsCount(null);
+      setSecurityOverview(null);
     });
-    const poll = async () => { await reload(); if (!disposed && active.current) timer = setTimeout(poll, 10_000); };
+    const poll = async () => {
+      await reload();
+      if (!disposed && active.current) timer = setTimeout(poll, 10_000);
+    };
     void poll();
-    return () => { disposed = true; active.current = false; epoch.current = generation + 1; inFlight.current = null; statsInFlight.current = null; clearTimeout(timer); unsubscribe(); };
+    return () => {
+      disposed = true;
+      active.current = false;
+      epoch.current = generation + 1;
+      inFlight.current = null;
+      statsInFlight.current = null;
+      clearTimeout(timer);
+      unsubscribe();
+    };
   }, [reload]);
-  const office = buildOffice(snapshot?.hosts ?? [], snapshot?.clusters ?? [], snapshot?.details ?? new Map());
-  const summary = summarizeOffice(office.hosts, now);
-  const matches = office.hosts.filter(host => {
-    const search = query.trim().toLocaleLowerCase();
-    return (!search || [host.id, host.hostname, host.ip, ...(office.memberships.get(host.id) ?? []).map(cluster => cluster.name)].some(value => value?.toLocaleLowerCase().includes(search))) &&
-      (filter === 'all' || (filter === 'attention' ? needsAttention(host, now) : filter === 'notOnline' ? hostState(host, now) !== 'online' : hostState(host, now) === filter));
-  });
-  const visible = new Set(matches.slice(0, visibleCount).map(host => host.id));
-  const selectedHost = selection?.kind === 'host' ? office.hosts.find(host => host.id === selection.id) : undefined;
-  const selectedZone = selection?.kind === 'cluster' ? office.zones.find(zone => zone.id === selection.id) : undefined;
-  const metricNames = [text('cpu'), text('memory'), text('disk')];
-  const taskMoment = (value: string) => {
-    const parsed = Date.parse(value);
-    if (!Number.isFinite(parsed)) return null;
-    const elapsed = Math.max(0, now - parsed);
-    const relative = elapsed < 60_000 ? text('justNow')
-      : elapsed < 3_600_000 ? text('minutesAgo', { count: Math.floor(elapsed / 60_000) })
-        : elapsed < 86_400_000 ? text('hoursAgo', { count: Math.floor(elapsed / 3_600_000) })
-          : text('daysAgo', { count: Math.floor(elapsed / 86_400_000) });
-    return { relative, absolute: new Date(parsed).toLocaleString() };
+
+  const changeView = (next: DashboardViewMode) => {
+    setView(next);
+    setPopupTarget(null);
+    try {
+      window.localStorage?.setItem(VIEW_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors.
+    }
   };
-  const metrics = (host: Agent) => hostMetrics(host, now).map((value, index) => {
-    const tone = value === null ? 'unknown' : value >= 80 ? 'hot' : value >= 50 ? 'warm' : 'cool';
-    return <span key={index} className="office-meter" data-tone={tone}>
-      <span className="office-meter-label">{metricNames[index]}</span>
-      <span className="office-meter-track" aria-hidden="true"><i style={{ width: `${value === null ? 0 : value}%` }} /></span>
-      <strong className="office-meter-value">{value === null ? text('unavailable') : `${Number(value.toFixed(1))}%`}</strong>
-    </span>;
-  });
+
+  const toggleMotion = () => {
+    setMotionEnabled(prev => {
+      const next = !prev;
+      try {
+        window.localStorage?.setItem(MOTION_STORAGE_KEY, next ? 'on' : 'off');
+      } catch {
+        // Ignore storage errors.
+      }
+      return next;
+    });
+  };
+
+  const office = useMemo(
+    () => buildOffice(snapshot?.hosts ?? [], snapshot?.clusters ?? [], snapshot?.details ?? new Map()),
+    [snapshot?.clusters, snapshot?.details, snapshot?.hosts],
+  );
+  const summary = useMemo(() => summarizeOffice(office.hosts, now), [office.hosts, now]);
   const missionStats = snapshot && !snapshot.statsError ? snapshot.stats : null;
   const recentTasks: Task[] | null = missionStats?.tasksAvailable === true ? missionStats.recentTasks : null;
-  const readiness = snapshot && office.hosts.length ? Math.round(summary.online / office.hosts.length * 100) : null;
-  const stateLabel = !snapshot ? text('syncing') : !office.hosts.length ? text('emptyBase') : summary.attention ? text('stateAttention', { count: summary.attention }) : text('stateNominal');
+  const activeTaskHosts = useMemo(() => activeTaskHostIds(recentTasks), [recentTasks]);
+  const bossMood = useMemo(() => computeBossMood(office.hosts, summary, recentTasks), [office.hosts, recentTasks, summary]);
+  const hotCount = useMemo(
+    () => office.hosts.filter(host => (hostHeat(host, now) ?? -1) >= 80).length,
+    [office.hosts, now],
+  );
+
+  const orderedZones = useMemo(() => {
+    const decorated = office.zones.map(zone => ({ zone, summary: summarizeZone(zone, now) }));
+    decorated.sort((a, b) => Number(b.zone.hosts.length > 0) - Number(a.zone.hosts.length > 0));
+    return decorated;
+  }, [office.zones, now]);
+
+  const matches = useMemo(() => {
+    const search = query.trim().toLocaleLowerCase();
+    const filtered = office.hosts.filter(host => {
+      const matchesSearch =
+        !search ||
+        [host.id, host.hostname, host.ip, ...(office.memberships.get(host.id) ?? []).map(cluster => cluster.name)].some(
+          value => value?.toLocaleLowerCase().includes(search),
+        );
+      if (!matchesSearch) return false;
+      if (filter === 'all') return true;
+      if (filter === 'attention') return needsAttention(host, now);
+      if (filter === 'notOnline') return hostState(host, now) !== 'online';
+      if (filter === 'hot') return (hostHeat(host, now) ?? -1) >= 80;
+      return hostState(host, now) === filter;
+    });
+    return sortHosts(filtered, 'attention', now);
+  }, [filter, now, office.hosts, office.memberships, query]);
+
+  const visibleSlice = useMemo(() => matches.slice(0, visibleCount), [matches, visibleCount]);
+  const visibleSet = useMemo(() => new Set(visibleSlice.map(host => host.id)), [visibleSlice]);
+
+  const visibleZones = useMemo(
+    () =>
+      orderedZones
+        .filter(
+          ({ zone }) =>
+            zone.hosts.some(host => visibleSet.has(host.id)) ||
+            (!zone.hosts.length && !query.trim() && filter === 'all'),
+        )
+        .map(({ zone, summary: zoneSummary }) => ({
+          zone,
+          summary: zoneSummary,
+          visibleHosts: sortHosts(
+            zone.hosts.filter(host => visibleSet.has(host.id)),
+            'attention',
+            now,
+          ),
+        })),
+    [filter, now, orderedZones, query, visibleSet],
+  );
+
+  const selectedHost =
+    selection?.kind === 'host' ? (office.hosts.find(host => host.id === selection.id) as HostAddress | undefined) : undefined;
+  const selectedZone = selection?.kind === 'cluster' ? office.zones.find(zone => zone.id === selection.id) : undefined;
+  const selectedBoss = selection?.kind === 'boss';
+
+  const activeHostId =
+    selection?.kind === 'host' ? selection.id : popupTarget?.kind === 'host' ? popupTarget.hostId : null;
+  const activeClusterId =
+    selection?.kind === 'cluster' ? selection.id : popupTarget?.kind === 'cluster' ? popupTarget.clusterId : null;
+
+  const isDarkSurface = (() => {
+    const bg = (token.colorBgContainer || '').trim().toLowerCase();
+    return bg.startsWith('#1') || bg.startsWith('#2') || bg.startsWith('#0');
+  })();
+
+  const themeTokens = useMemo(
+    () => ({
+      paper: token.colorBgContainer,
+      ink: token.colorText,
+      muted: token.colorTextSecondary,
+      line: token.colorBorderSecondary,
+      primary: token.colorPrimary,
+      cool: token.colorSuccess,
+      warm: token.colorWarning,
+      hot: token.colorError,
+      info: token.colorInfo,
+    }),
+    [token],
+  );
+
   const styles = {
-    '--office-paper': token.colorBgContainer, '--office-elevated': token.colorBgElevated, '--office-floor': token.colorFillQuaternary,
-    '--office-ink': token.colorText, '--office-muted': token.colorTextSecondary, '--office-faint': token.colorTextTertiary,
-    '--office-line': token.colorBorderSecondary, '--office-primary': token.colorPrimary, '--office-info': token.colorInfo,
-    '--office-cool': token.colorSuccess, '--office-warm': token.colorWarning, '--office-hot': token.colorError,
-    '--office-cool-bg': token.colorSuccessBg, '--office-cool-border': token.colorSuccessBorder,
-    '--office-warm-bg': token.colorWarningBg, '--office-warm-border': token.colorWarningBorder,
-    '--office-hot-bg': token.colorErrorBg, '--office-hot-border': token.colorErrorBorder,
-    '--office-info-bg': token.colorInfoBg, '--office-info-border': token.colorInfoBorder,
+    '--office-paper': token.colorBgContainer,
+    '--office-elevated': token.colorBgElevated,
+    '--office-floor': token.colorFillQuaternary,
+    '--office-ink': token.colorText,
+    '--office-muted': token.colorTextSecondary,
+    '--office-faint': token.colorTextTertiary,
+    '--office-line': token.colorBorderSecondary,
+    '--office-primary': token.colorPrimary,
+    '--office-info': token.colorInfo,
+    '--office-cool': token.colorSuccess,
+    '--office-warm': token.colorWarning,
+    '--office-hot': token.colorError,
+    '--office-cool-bg': token.colorSuccessBg,
+    '--office-cool-border': token.colorSuccessBorder,
+    '--office-warm-bg': token.colorWarningBg,
+    '--office-warm-border': token.colorWarningBorder,
+    '--office-hot-bg': token.colorErrorBg,
+    '--office-hot-border': token.colorErrorBorder,
+    '--office-info-bg': token.colorInfoBg,
+    '--office-info-border': token.colorInfoBorder,
     '--office-mono': token.fontFamilyCode,
   } as CSSProperties;
-  return <div className="office" style={styles} data-view={view}>
-    <header className="office-header">
-      <div className="office-header-main">
-        <div className="office-eyebrow"><span className="office-live-dot" />{text('live')}<span className="office-eyebrow-sep">/</span>{snapshot ? text('updated', { time: new Date(snapshot.updated).toLocaleTimeString() }) : text('loadingBase')}</div>
-        <h1>{text('baseTitle')}</h1>
-        <p>{text('baseSubtitle')}</p>
-      </div>
-      <div className="office-header-side">
-        <div className="office-command-state" data-tone={!snapshot ? 'neutral' : summary.attention ? 'warning' : 'online'}>
-          <i aria-hidden="true" />
-          <div><span>{text('fleetStatus')}</span><strong>{stateLabel}</strong></div>
+
+  const triggerJump = (kind: 'fit' | 'boss' | 'lounge' | 'restroom' | 'zone' | 'host', id?: string) => {
+    setCameraRequest(prev => ({ kind, id, seq: (prev?.seq ?? 0) + 1 }));
+  };
+
+  const openPropPopup = (prop: PropKind, trigger: HTMLElement | null, point?: ScreenPoint) => {
+    popupTrigger.current = trigger;
+    setSelection(null);
+    setPopupTarget({ kind: 'prop', prop, anchor: computeAnchor(trigger, point) });
+  };
+
+  const openBossPopup = (trigger: HTMLElement | null, point?: ScreenPoint) => {
+    popupTrigger.current = trigger;
+    setSelection(null);
+    setPopupTarget({ kind: 'boss', anchor: computeAnchor(trigger, point) });
+  };
+
+  const openHostPopup = (hostId: string, trigger: HTMLElement | null, point?: ScreenPoint) => {
+    popupTrigger.current = trigger;
+    setSelection(null);
+    setPopupTarget({ kind: 'host', hostId, anchor: computeAnchor(trigger, point) });
+  };
+
+  const openClusterPopup = (clusterId: number, trigger: HTMLElement | null, point?: ScreenPoint) => {
+    popupTrigger.current = trigger;
+    setSelection(null);
+    setPopupTarget({ kind: 'cluster', clusterId, anchor: computeAnchor(trigger, point) });
+  };
+
+  const closePopup = useCallback(() => {
+    const trigger = popupTrigger.current;
+    setPopupTarget(null);
+    trigger?.focus();
+    if (trigger && typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        if (!document.activeElement || document.activeElement === document.body) {
+          trigger.focus();
+        }
+      });
+    }
+  }, []);
+
+  return (
+    <div
+      ref={rootRef}
+      className="office studio floor-app"
+      style={styles}
+      data-view={view}
+      data-motion={motionEnabled ? 'on' : 'off'}
+      data-surface={isDarkSurface ? 'dark' : 'light'}
+    >
+      {/* Minimal Floating Top Game HUD (with Game View / Card Board / Roster switcher) */}
+      <GameHud
+        hasSnapshot={Boolean(snapshot)}
+        updatedAt={snapshot?.updated ?? null}
+        pending={pending}
+        totalHosts={office.hosts.length}
+        visibleCount={visibleCount}
+        matchedCount={matches.length}
+        summary={summary}
+        hotCount={hotCount}
+        pendingApprovalsCount={pendingApprovalsCount}
+        securityOverview={securityOverview}
+        query={query}
+        filter={filter}
+        view={view}
+        motionEnabled={motionEnabled}
+        onQueryChange={val => {
+          setQuery(val);
+          setVisibleCount(48);
+        }}
+        onFilterChange={next => {
+          setFilter(next);
+          setVisibleCount(48);
+        }}
+        onViewChange={changeView}
+        onToggleMotion={toggleMotion}
+        onRefresh={() => void reload()}
+        onJump={kind => triggerJump(kind)}
+        onOpenGlobalAi={() => navigate('/ai/chat')}
+        text={text}
+      />
+
+      {(error || (snapshot && snapshot.details.size !== snapshot.clusters.length)) && (
+        <div className="floor-alerts">
+          {error && (
+            <Alert
+              type="warning"
+              showIcon
+              title={text('error')}
+              action={<Button size="small" onClick={() => void reload()}>{text('retry')}</Button>}
+            />
+          )}
+          {snapshot && snapshot.details.size !== snapshot.clusters.length && (
+            <Alert type="warning" showIcon title={text('partial')} />
+          )}
         </div>
-        <Button className="office-refresh" icon={<ReloadOutlined />} loading={pending} onClick={() => void reload()}>{text('refreshBase')}</Button>
-      </div>
-    </header>
-    {error && <Alert type="warning" showIcon title={text('error')} action={<Button size="small" onClick={() => void reload()}>{text('retry')}</Button>} />}
-    {snapshot && snapshot.details.size !== snapshot.clusters.length && <Alert type="warning" showIcon title={text('partial')} />}
-    <section className="office-hero" aria-label={text('overview')}>
-      <div className="office-readiness office-hud" data-tone={readiness === null ? 'neutral' : summary.attention ? 'warning' : 'online'}>
-        <div className="office-ring">
-          <svg viewBox="0 0 120 120" aria-hidden="true">
-            <circle className="office-ring-track" cx="60" cy="60" r={ringRadius} />
-            <circle className="office-ring-ticks" cx="60" cy="60" r="61" />
-            <circle className="office-ring-value" cx="60" cy="60" r={ringRadius} style={{ strokeDasharray: `${readiness === null ? 0 : readiness / 100 * ringCircumference} ${ringCircumference}` }} />
-          </svg>
-          <div className="office-ring-label"><span>{text('readiness')}</span><strong>{readiness === null ? '—' : readiness}<small>{readiness === null ? '' : '%'}</small></strong><em>{snapshot ? `${summary.online} / ${office.hosts.length}` : text('syncing')}</em></div>
-        </div>
-        <div className="office-readiness-copy"><span className="office-kicker">{text('fleetStatus')}</span><strong>{stateLabel}</strong><span>{text('attention')} · {snapshot ? summary.attention : '—'}</span></div>
-      </div>
-      <div className="office-fleet-stats">
-        <div className="office-fleet-stat office-hud" data-tone="online"><span>{text('fleetOnline')}</span><strong>{snapshot ? summary.online : '—'}<small>{snapshot ? ` / ${office.hosts.length}` : ''}</small></strong><div className="office-mini-bar"><i style={{ width: `${readiness ?? 0}%` }} /></div></div>
-        <div className="office-fleet-stat office-hud" data-tone={summary.attention ? 'warning' : 'neutral'}><span>{text('attention')}</span><strong>{snapshot ? summary.attention : '—'}</strong><div className="office-mini-bar"><i style={{ width: `${snapshot && office.hosts.length ? summary.attention / office.hosts.length * 100 : 0}%` }} /></div></div>
-        <div className="office-fleet-stat office-hud" data-tone="info"><span>{text('sectors')}</span><strong>{snapshot ? snapshot.clusters.length : '—'}</strong><div className="office-mini-bar"><i style={{ width: snapshot ? '100%' : '0%' }} /></div></div>
-      </div>
-      <div className="office-resources">
-        {summary.averages.map((average, index) => {
-          const value = average === null ? null : clampPercent(average);
-          const tone = value === null ? 'unknown' : value >= 80 ? 'hot' : value >= 50 ? 'warm' : 'cool';
-          return <div key={metricNames[index]} className="office-resource office-hud" data-tone={tone}>
-            <span className="office-resource-label">{metricNames[index]}</span>
-            <strong>{snapshot && value !== null ? `${Number(value.toFixed(1))}%` : text('unavailable')}</strong>
-            <span className="office-bar" aria-hidden="true"><i style={{ width: `${value ?? 0}%` }} /></span>
-            <small>{text('samples', { count: summary.counts[index] })}</small>
-          </div>;
-        })}
-      </div>
-    </section>
-    <div className="office-deck">
-      <main className="office-map" aria-busy={pending}>
-        <div className="office-toolbar">
-          <Input.Search className="office-search" aria-label={text('searchHosts')} placeholder={text('searchHosts')} value={query} onChange={event => { setQuery(event.target.value); setVisibleCount(48); }} />
-          <Select id="office-status-filter" className="office-status-filter" aria-label={text('filterStatus')} value={filter} onChange={value => { setFilter(value); setVisibleCount(48); }} options={[
-            { value: 'all', label: text('allHosts') }, { value: 'online', label: text('online') }, { value: 'notOnline', label: text('notOnline') }, { value: 'attention', label: text('attention') },
-          ]} />
-          <span className="office-filter-count">{text('showingHosts', { visible: Math.min(visibleCount, matches.length), total: matches.length })}</span>
-          <div className="office-view-toggle" role="group" aria-label={text('viewMode')}>
-            <button type="button" aria-pressed={view === 'scene'} onClick={() => setView('scene')}>{text('sceneView')}</button>
-            <button type="button" aria-pressed={view === 'list'} onClick={() => setView('list')}>{text('listView')}</button>
+      )}
+
+      {/* Main Stage: Game View (2D Living Floorplan) | Card Board (Metric Big-Screen) | Roster */}
+      <main className="office-map floor-main" aria-busy={pending}>
+        {!snapshot && pending ? (
+          <div className="floor-center-state">
+            <Spin />
+            <p>{text('loadingBase')}</p>
           </div>
-        </div>
-        <div className="office-map-heading"><span>{text('resourceUsage')}</span><div className="office-legend">{(['cool', 'warm', 'hot', 'noMetrics'] as const).map((key, index) => <span key={key}><i data-tone={key} />{text((['usageLow', 'usageMedium', 'usageHigh', 'noMetrics'] as const)[index])}</span>)}</div></div>
-        {!snapshot && pending ? <div className="office-loading"><Spin /><p>{text('loadingBase')}</p></div> : null}
-        {snapshot && !office.zones.length && <Empty className="office-empty-base" description={text('emptyBase')}><Button href="/host" type="primary">{text('start')}</Button></Empty>}
-        <div className="office-sectors">{office.zones.filter(zone => zone.hosts.some(host => visible.has(host.id)) || (!zone.hosts.length && !query.trim() && filter === 'all')).sort((a, b) => Number(b.hosts.length > 0) - Number(a.hosts.length > 0)).map((zone, index) => {
-          const zoneLabel = zone.id === null ? text('ungrouped') : zone.name;
-          return <section key={zone.id ?? 'ungrouped'} className="office-zone" data-empty={!zone.hosts.length} data-testid={`office-zone-${zone.id ?? 'ungrouped'}`}>
-            <header className="office-zone-header">
-              <div className="office-sector-id"><span className="office-sector-code">{zone.id === null ? '—' : `${text('sector')} ${String(index + 1).padStart(2, '0')}`}</span><div><h2>{zoneLabel}</h2><small>{text('rackCount', { count: zone.hosts.length })}</small></div></div>
-              {zone.id !== null ? <button type="button" className="office-zone-entry" onClick={event => { detailTrigger.current = event.currentTarget; setSelection({ kind: 'cluster', id: zone.id! }); }} aria-label={`${zone.name} · ${text('zoneDetails')}`}><span className="office-zone-number">#{zone.id}</span><ArrowRightOutlined /></button> : <span className="office-zone-number">—</span>}
-            </header>
-            {!zone.membershipKnown && <Tag className="office-unconfirmed">{text('unconfirmed')}</Tag>}
-            <div className="office-fleet-grid">
-              {zone.hosts.filter(host => visible.has(host.id)).map(host => {
-                const heat = hostHeat(host, now);
-                const tone = heat === null ? 'unknown' : heat >= 80 ? 'hot' : heat >= 50 ? 'warm' : 'cool';
-                const state = hostState(host, now);
-                const memberships = office.memberships.get(host.id) ?? [];
-                const others = memberships.slice(1);
-                return <button type="button" className="office-host-card" title={`${host.hostname || host.id}\n${text('ip')}: ${host.ip || text('unavailable')}\n${text(state)} · ${zoneLabel}`} data-tone={tone} data-state={state} data-selected={selection?.kind === 'host' && selection.id === host.id} data-testid={`office-host-${host.id}`} key={host.id} onClick={event => { detailTrigger.current = event.currentTarget; setSelection({ kind: 'host', id: host.id }); }}>
-                  <span className="office-host-card-head">
-                    <span className="office-host-state" data-tone={stateTones[state] ?? 'neutral'}><i />{text(state)}</span>
-                    <span className="office-host-heat" data-tone={tone}>{heat === null ? '—' : `${Math.round(heat)}%`}<small>{text('peak')}</small></span>
-                  </span>
-                  <span className="office-host-identity"><strong className="office-hostname">{host.hostname || host.id}</strong><span className="office-host-ip">{host.ip || text('unavailable')}</span></span>
-                  <span className="office-meters">{metrics(host)}</span>
-                  <span className="office-host-card-foot"><span className="office-host-sector">{zoneLabel}</span>{others.length > 0 && <span className="office-host-more" title={text('otherClusters', { names: others.map(cluster => cluster.name).join(', ') })}>+{others.length}</span>}<ArrowRightOutlined /></span>
-                </button>;
-              })}
-            </div>
-            {!zone.hosts.length && <div className="office-empty-room"><span className="office-empty-reticle" aria-hidden="true" />{text('emptyZone')}</div>}
-          </section>;
-        })}</div>
-        {snapshot && matches.length === 0 && office.hosts.length > 0 && <Empty description={text('noMatches')} />}
-        {visibleCount < matches.length && <div className="office-load-more-wrap"><Button className="office-load-more" onClick={() => setVisibleCount(count => count + 48)}>{text('showMore')}</Button></div>}
-        <p className="office-metrics-hint">{text('metricsHint')}</p>
-      </main>
-      <aside className="office-events" data-testid="recent-tasks-card">
-        <div className="office-feed-heading">
-          <div><span className="office-kicker">{text('eventsHint')}</span><h2>{text('taskActivity')}</h2></div>
-          <span className="office-feed-live"><i />{text('live')}</span>
-        </div>
-        {missionStats && recentTasks ? <>
-          <div className="office-feed-stats">
-            <div className="office-feed-stat"><span>{text('todayMissions')}</span><strong>{missionStats.todayTasks ?? '—'}</strong></div>
-            <div className="office-feed-stat"><span>{text('successRate')}</span><strong>{missionStats.taskSuccessRate == null ? '—' : `${Number(missionStats.taskSuccessRate.toFixed(1))}%`}</strong></div>
+        ) : snapshot && !office.zones.length ? (
+          <div className="floor-center-state">
+            <Empty description={text('emptyBase')}>
+              <Button href="/host" type="primary">{text('start')}</Button>
+            </Empty>
           </div>
-          {recentTasks.length ? <ol className="office-event-list">{recentTasks.slice(0, 8).map(task => {
-            const tone = taskTones[task.status] ?? 'unknown';
-            const moment = taskMoment(task.createdAt);
-            return <li key={task.id} className="office-event" data-tone={tone} data-failed={task.status === 4} data-testid={`task-event-${task.id}`}>
-              <span className="office-event-rail" aria-hidden="true" />
-              <div className="office-event-body">
-                <div className="office-event-top"><span className="office-event-chip">{text(taskStates[task.status] ?? 'taskUnknown')}</span><time dateTime={task.createdAt} title={moment?.absolute}>{moment?.relative ?? text('unavailable')}</time></div>
-                <a href={`/task?taskId=${encodeURIComponent(task.id)}`}>{task.name || task.id}</a>
-                <small className="office-event-absolute">{moment?.absolute ?? text('unavailable')}</small>
+        ) : view === 'scene' ? (
+          <>
+            <OfficeWorld
+              zones={visibleZones}
+              allVisibleHosts={visibleSlice}
+              memberships={office.memberships}
+              activeTaskHosts={activeTaskHosts}
+              bossMood={bossMood}
+              summary={summary}
+              totalHosts={office.hosts.length}
+              stats={missionStats}
+              recentTasks={recentTasks}
+              pendingApprovalsCount={pendingApprovalsCount}
+              securityUnresolved={securityOverview?.unresolvedFindings ?? null}
+              selectedHostId={activeHostId}
+              selectedClusterId={activeClusterId}
+              bossSelected={selectedBoss || popupTarget?.kind === 'boss'}
+              petCatSeq={petCatSeq}
+              now={now}
+              isDark={isDarkSurface}
+              motionEnabled={motionEnabled}
+              themeTokens={themeTokens}
+              cameraRequest={cameraRequest}
+              onSelectBoss={openBossPopup}
+              onSelectProp={openPropPopup}
+              onSelectZone={openClusterPopup}
+              onChatZone={clusterId => navigate(conversationUrl('cluster', clusterId))}
+              onSelectHost={openHostPopup}
+              onDismissPopup={() => {
+                if (popupTarget) closePopup();
+              }}
+              text={text}
+            />
+            {snapshot && matches.length === 0 && office.hosts.length > 0 && (
+              <div className="floor-empty-filter">
+                <Empty description={text('noMatches')} />
               </div>
-            </li>;
-          })}</ol> : <div className="office-feed-empty"><p>{text('noEvents')}</p></div>}
-        </> : null}
-        {!snapshot && pending ? <div className="office-feed-loading"><Spin size="small" /><p>{text('loadingBase')}</p></div> : null}
-        {!snapshot && !pending ? <div className="office-feed-state" data-tone="error" role="status"><strong>{text('eventsUnavailable')}</strong><Button size="small" icon={<ReloadOutlined />} onClick={() => void reload()} data-testid="task-activity-retry">{text('retry')}</Button></div> : null}
-        {snapshot?.statsError ? <div className="office-feed-state" data-tone="error" role="status"><strong>{text('eventsFailed')}</strong><Button size="small" icon={<ReloadOutlined />} loading={statsPending} onClick={() => void retryStats()} data-testid="task-activity-retry">{text('retry')}</Button></div> : null}
-        {snapshot && !snapshot.statsError && !recentTasks ? <div className="office-feed-state" data-tone="warning" role="status"><strong>{text('eventsUnavailable')}</strong><Button size="small" icon={<ReloadOutlined />} loading={statsPending} onClick={() => void retryStats()} data-testid="task-activity-retry">{text('retry')}</Button></div> : null}
-        <a className="office-all-events" href="/task"><span>{text('allEvents')}</span><ArrowRightOutlined /></a>
-      </aside>
+            )}
+            {visibleCount < matches.length && (
+              <div className="floor-more-dock">
+                <Button size="small" onClick={() => setVisibleCount(count => count + 48)}>
+                  {text('showMore')} ({Math.min(visibleCount, matches.length)}/{matches.length})
+                </Button>
+              </div>
+            )}
+          </>
+        ) : view === 'board' ? (
+          <CardBoardView
+            hasSnapshot={Boolean(snapshot)}
+            hosts={office.hosts}
+            zones={visibleZones}
+            memberships={office.memberships}
+            summary={summary}
+            stats={missionStats}
+            recentTasks={recentTasks}
+            pendingApprovalsCount={pendingApprovalsCount}
+            securityOverview={securityOverview}
+            activeFilter={filter}
+            visibleCount={visibleCount}
+            matchedCount={matches.length}
+            now={now}
+            onFilterChange={next => {
+              setFilter(next);
+              setVisibleCount(48);
+            }}
+            onSelectHost={(hostId, trigger) => {
+              detailTrigger.current = trigger;
+              setSelection({ kind: 'host', id: hostId });
+            }}
+            onSelectCluster={(clusterId, trigger) => {
+              detailTrigger.current = trigger;
+              setSelection({ kind: 'cluster', id: clusterId });
+            }}
+            onNavigate={url => navigate(url)}
+            onShowMore={() => setVisibleCount(count => count + 48)}
+            text={text}
+          />
+        ) : (
+          <div className="floor-roster-view">
+            {visibleZones.map(({ zone, visibleHosts }) => {
+              const zoneKey = zone.id === null ? 'ungrouped' : String(zone.id);
+              const zoneLabel = zone.id === null ? text('ungrouped') : zone.name;
+              return (
+                <section key={zoneKey} className="floor-roster-group" data-testid={`office-zone-${zoneKey}`}>
+                  <header className="floor-roster-head office-zone-header">
+                    <h2>{zoneLabel}</h2>
+                    {zone.id !== null && (
+                      <button
+                        type="button"
+                        className="floor-sup-btn"
+                        aria-label={`${zone.name} · ${text('zoneDetails')}`}
+                        onClick={event => {
+                          detailTrigger.current = event.currentTarget;
+                          setSelection({ kind: 'cluster', id: zone.id! });
+                        }}
+                      >
+                        <span>#{zone.id}</span>
+                      </button>
+                    )}
+                  </header>
+                  <div className="office-fleet-grid">
+                    {visibleHosts.map(host => (
+                      <EmployeeDesk
+                        key={host.id}
+                        host={host}
+                        now={now}
+                        zoneLabel={zoneLabel}
+                        otherClusters={(office.memberships.get(host.id) ?? []).slice(1)}
+                        selected={selection?.kind === 'host' && selection.id === host.id}
+                        hasActiveTask={activeTaskHosts.has(host.id)}
+                        onSelect={trigger => {
+                          detailTrigger.current = trigger;
+                          setSelection({ kind: 'host', id: host.id });
+                        }}
+                        text={text}
+                      />
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+            {snapshot && matches.length === 0 && office.hosts.length > 0 && <Empty description={text('noMatches')} />}
+            {visibleCount < matches.length && (
+              <div className="office-load-more-wrap">
+                <Button className="office-load-more" onClick={() => setVisibleCount(count => count + 48)}>
+                  {text('showMore')}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Unified In-Place Anchored Mini-Window right beside clicked Desk / Supervisor / Prop / Boss */}
+      <AnchoredPopup
+        target={popupTarget}
+        hosts={office.hosts}
+        zones={orderedZones}
+        memberships={office.memberships}
+        activeTaskHosts={activeTaskHosts}
+        bossMood={bossMood}
+        summary={summary}
+        stats={missionStats}
+        recentTasks={recentTasks}
+        pendingApprovalsCount={pendingApprovalsCount}
+        securityOverview={securityOverview}
+        motionEnabled={motionEnabled}
+        now={now}
+        onClose={closePopup}
+        onNavigate={url => navigate(url)}
+        onSelectHost={hostId => {
+          setPopupTarget(prev =>
+            prev
+              ? { kind: 'host', hostId, anchor: prev.anchor }
+              : { kind: 'host', hostId, anchor: computeAnchor(null) },
+          );
+        }}
+        onSelectCluster={clusterId => {
+          setPopupTarget(prev =>
+            prev
+              ? { kind: 'cluster', clusterId, anchor: prev.anchor }
+              : { kind: 'cluster', clusterId, anchor: computeAnchor(null) },
+          );
+        }}
+        onSwitchToBoard={() => changeView('board')}
+        onOpenBulletin={() => setBulletinOpen(true)}
+        onToggleMotion={toggleMotion}
+        onPetCat={() => setPetCatSeq(seq => seq + 1)}
+        onExpandBossDrawer={() => {
+          detailTrigger.current = popupTrigger.current;
+          setPopupTarget(null);
+          setSelection({ kind: 'boss' });
+        }}
+        onExpandHostDrawer={hostId => {
+          detailTrigger.current = popupTrigger.current;
+          setPopupTarget(null);
+          setSelection({ kind: 'host', id: hostId });
+        }}
+        onExpandClusterDrawer={clusterId => {
+          detailTrigger.current = popupTrigger.current;
+          setPopupTarget(null);
+          setSelection({ kind: 'cluster', id: clusterId });
+        }}
+        text={text}
+      />
+
+      {/* Floating Compact Bottom-Left Company Bulletin Dock */}
+      <div className="floor-bulletin-dock" data-open={bulletinOpen}>
+        <OpsBulletin
+          hasSnapshot={Boolean(snapshot)}
+          pending={pending}
+          statsError={Boolean(snapshot?.statsError)}
+          statsPending={statsPending}
+          missionStats={missionStats}
+          recentTasks={recentTasks}
+          now={now}
+          expanded={bulletinOpen}
+          onToggleExpanded={() => setBulletinOpen(prev => !prev)}
+          onReload={() => void reload()}
+          onRetryStats={() => void retryStats()}
+          text={text}
+        />
+      </div>
+
+      {/* Right Slide-in Full Profile Drawer (Expanded 1h Sparkline / Card Board / Roster Inspector) */}
+      <InspectorDrawer
+        selectedHost={selectedHost}
+        selectedZone={selectedZone}
+        selectedBoss={selectedBoss}
+        bossMood={bossMood}
+        summary={summary}
+        totalHosts={office.hosts.length}
+        stats={missionStats}
+        pendingApprovalsCount={pendingApprovalsCount}
+        securityOverview={securityOverview}
+        memberships={office.memberships}
+        activeTaskHosts={activeTaskHosts}
+        now={now}
+        onClose={() => setSelection(null)}
+        onClosedFocus={() => detailTrigger.current?.focus()}
+        onNavigate={url => navigate(url)}
+        onSelectHost={hostId => setSelection({ kind: 'host', id: hostId })}
+        onSelectCluster={clusterId => setSelection({ kind: 'cluster', id: clusterId })}
+        text={text}
+      />
     </div>
-    <Drawer open={Boolean(selectedHost ?? selectedZone)} onClose={() => setSelection(null)} title={selectedHost?.hostname || selectedZone?.name} size={400} closeIcon={<span aria-label={text('close')}>×</span>}
-      afterOpenChange={open => { if (!open) detailTrigger.current?.focus(); }}>
-      {selectedHost && <div className="office-detail">
-        <div className="office-detail-head"><Tag className="office-state-tag" data-tone={stateTones[hostState(selectedHost, now)] ?? 'neutral'}>{text(hostState(selectedHost, now))}</Tag><p>{text('ip')}: {selectedHost.ip || text('unavailable')}</p></div>
-        <HostGeography key={selectedHost.id} host={selectedHost} />
-        <div className="office-detail-metrics">{metrics(selectedHost)}</div>
-        <div className="office-detail-meta"><p>{text('heartbeat')}: {selectedHost.lastHeartbeat || text('unavailable')}</p><p>{text('metricsHint')}</p></div>
-        {(office.memberships.get(selectedHost.id)?.length ?? 0) > 1 && <p className="office-detail-other">{text('otherClusters', { names: office.memberships.get(selectedHost.id)!.slice(1).map(cluster => cluster.name).join(', ') })}</p>}
-        <p>{text('analysisHint')}</p>
-        <div className="office-detail-actions"><Button type="primary" icon={<MessageOutlined />} onClick={() => navigate(conversationUrl('host', selectedHost.id))}>{text('analyzeResource')}</Button><Button href={`/host/${encodeURIComponent(selectedHost.id)}`}>{text('details')}</Button></div>
-      </div>}
-      {selectedZone && <div className="office-detail">
-        <div className="office-detail-head"><span className="office-kicker">{text('sector')} #{selectedZone.id}</span><p>{text('rackCount', { count: selectedZone.hosts.length })}</p></div>
-        {!selectedZone.membershipKnown && <Tag>{text('unconfirmed')}</Tag>}
-        <p>{text('analysisHint')}</p>
-        <div className="office-detail-actions"><Button type="primary" icon={<MessageOutlined />} onClick={() => navigate(conversationUrl('cluster', selectedZone.id!))}>{text('analyzeResource')}</Button><Button href="/cluster">{text('details')}</Button></div>
-      </div>}
-    </Drawer>
-  </div>;
+  );
 }

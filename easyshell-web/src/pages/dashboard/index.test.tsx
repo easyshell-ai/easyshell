@@ -32,7 +32,12 @@ beforeEach(() => {
   vi.mocked(getClusterDetail).mockImplementation(async id => response({ id, name: String(id), agents: [host] }) as never);
   vi.mocked(getDashboardStats).mockResolvedValue(response({ tasksAvailable: false, recentTasks: null }) as never);
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  window.localStorage.removeItem('easyshell.studio.view');
+  window.localStorage.removeItem('easyshell.studio.motion');
+});
 
 describe('office dashboard', () => {
   it('preselects a host in the workspace without resolving a resource agent', async () => {
@@ -174,5 +179,65 @@ describe('office dashboard', () => {
     expect(getHostList).toHaveBeenCalledTimes(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(getHostList).toHaveBeenCalledTimes(2);
+  });
+  it('renders Boss Office, patrolling cluster supervisor, motion toggle and terminal action in drawer', async () => {
+    window.localStorage.removeItem('easyshell.studio.motion');
+    mount();
+    await screen.findByTestId('office-host-h1');
+    const boss = screen.getByTestId('boss-office');
+    expect(boss.getAttribute('data-mood')).toBe('focused');
+    const patrol = screen.getByTestId('office-supervisor-1');
+    expect(patrol.getAttribute('data-patrolling')).toBe('true');
+
+    // Toggle motion off pauses patrol across the studio.
+    fireEvent.click(screen.getByRole('button', { name: /office.motionOn/ }));
+    expect(screen.getByTestId('office-supervisor-1').getAttribute('data-patrolling')).toBe('false');
+
+    // Clicking the patrolling supervisor opens cluster details drawer with member roster.
+    fireEvent.click(within(patrol).getByRole('button'));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('office.departmentRoster')).toBeTruthy();
+
+    // Clicking a member inside supervisor drawer switches to host inspector with Terminal entry.
+    fireEvent.click(within(dialog).getByRole('button', { name: /Real host/ }));
+    const terminalBtn = await within(dialog).findByRole('button', { name: /office.openTerminal/ });
+    expect(terminalBtn.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(terminalBtn);
+    expect(screen.getByTestId('location').textContent).toBe('/terminal/h1');
+    window.localStorage.removeItem('easyshell.studio.motion');
+  });
+  it('opens in-place popups for interactive office furniture and switches to Card Board view', async () => {
+    mount();
+    await screen.findByTestId('office-host-h1');
+
+    // Click newspaper on lounge coffee table -> opens anchored mini-window right beside it.
+    fireEvent.click(screen.getByTestId('office-prop-newspaper'));
+    const newspaper = await screen.findByTestId('prop-popover-newspaper');
+    expect(within(newspaper).getByText('office.propNewspaperTitle')).toBeTruthy();
+
+    // Press Escape dismisses the anchored popup.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('prop-popover-newspaper')).toBeNull();
+
+    // Click Boss bookshelf -> shows scripts & automation quick links.
+    fireEvent.click(screen.getByTestId('office-prop-bookshelf'));
+    expect(await screen.findByTestId('prop-popover-bookshelf')).toBeTruthy();
+
+    // Click office cat -> opens cat mini-window with pet button without losing scene state.
+    fireEvent.click(screen.getByTestId('office-prop-cat'));
+    const catPop = await screen.findByTestId('prop-popover-cat');
+    expect(within(catPop).getByRole('button', { name: /office.petCatBtn/ })).toBeTruthy();
+    fireEvent.click(within(catPop).getByRole('button', { name: /office.petCatBtn/ }));
+
+    // Click desk -> opens in-place host mini-window, and Expand escalates to full drawer with 1h trend.
+    fireEvent.click(screen.getByTestId('office-host-h1'));
+    const hostPop = await screen.findByTestId('prop-popover-host');
+    fireEvent.click(within(hostPop).getByRole('button', { name: 'office.openFullDrawer' }));
+    expect(screen.queryByTestId('prop-popover-host')).toBeNull();
+    expect(await screen.findByText('office.trendTitle')).toBeTruthy();
+
+    // Switch to Card Board big-screen view.
+    fireEvent.click(screen.getByRole('button', { name: /office.boardView/ }));
+    expect(await screen.findByTestId('card-board-view')).toBeTruthy();
   });
 });
