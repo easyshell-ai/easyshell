@@ -12,14 +12,14 @@ export interface BootstrapHooks {
 }
 
 /** token + 主题 + locale 的会话 stub（站点把 token 放在 sessionStorage，见 src/api/request.ts:10-18） */
-async function bootstrapSession(page: Page, theme: 'dark' | 'light'): Promise<void> {
-  await page.addInitScript((t) => {
+async function bootstrapSession(page: Page, theme: 'dark' | 'light', locale = 'zh-CN'): Promise<void> {
+  await page.addInitScript(({ t, locale }) => {
     sessionStorage.setItem('token', 'stub-token');
-    localStorage.setItem('locale', 'zh-CN');
+    localStorage.setItem('locale', locale);
     localStorage.setItem('easyshell-theme-mode', t);
     localStorage.setItem('easyshell.studio.view.version', 'charts-default-v2');
     localStorage.setItem('easyshell.studio.view', 'scene');
-  }, theme);
+  }, { t: theme, locale });
   // 防误报：钉死 prefers-reduced-motion，避免运行环境（操作系统"减少动态效果"）泄漏进截图。
   // config 的 use 里没有这个键（1.49 的 UseOptions 不含 reducedMotion），只能在页面级 emulate。
   await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -54,8 +54,8 @@ async function stubApi(page: Page): Promise<void> {
  * 只 stub HTTP API，不碰 WebSocket。ws-intercept.spec.ts 用它复现"没有 routeWebSocket 时
  * WebSocket 直连预览服务器"的对照组。
  */
-export async function bootstrapApiOnly(page: Page, theme: 'dark' | 'light' = 'dark'): Promise<void> {
-  await bootstrapSession(page, theme);
+export async function bootstrapApiOnly(page: Page, theme: 'dark' | 'light' = 'dark', locale = 'zh-CN'): Promise<void> {
+  await bootstrapSession(page, theme, locale);
   await stubApi(page);
 }
 
@@ -64,8 +64,8 @@ export async function bootstrapApiOnly(page: Page, theme: 'dark' | 'light' = 'da
  * 主题键说明：ThemeContext.tsx 用 `easyshell-theme-mode`（值 'dark'/'light'，设计文档 §8.2-W1
  * 起替换旧键 `easyshell-theme`；旧键由 ThemeProvider 一次性迁移清除，不再读取）。
  */
-export async function bootstrap(page: Page, theme: 'dark' | 'light', hooks: BootstrapHooks = {}): Promise<void> {
-  await bootstrapSession(page, theme);
+export async function bootstrap(page: Page, theme: 'dark' | 'light', hooks: BootstrapHooks = {}, locale = 'zh-CN'): Promise<void> {
+  await bootstrapSession(page, theme, locale);
 
   // ★ C-3 修复：page.route('**/ws/**') 拦不住 WebSocket（复核官实测：WS OPENED、handler 0 命中）。
   // 模式匹配的坑（实测）：'/ws/**' 不命中（glob 匹配完整 URL ws://host:port/ws/...），必须写 '**/ws/**'。

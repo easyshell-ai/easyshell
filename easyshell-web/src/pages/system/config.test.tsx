@@ -9,7 +9,10 @@ import type { SettingDefinitionVO, SystemConfigVO } from '../../types';
 const auth = vi.hoisted(() => ({ epoch: 0, listeners: new Set<() => void>() }));
 vi.mock('../../api/request', () => ({ getSessionEpoch: () => auth.epoch, subscribeSessionEpoch: (fn: () => void) => { auth.listeners.add(fn); return () => auth.listeners.delete(fn); } }));
 vi.mock('../../api/system', () => ({ getSettingCatalog: vi.fn(), getSystemConfigList: vi.fn(), saveSystemConfig: vi.fn() }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? key }) }));
+vi.mock('react-i18next', async () => {
+  const { translateForTest } = await import('../../i18n/testTranslate');
+  return { useTranslation: () => ({ i18n: { language: 'en-US', resolvedLanguage: 'en-US' }, t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
+});
 
 const definition = (key: string, extra: Partial<SettingDefinitionVO> = {}): SettingDefinitionVO => ({ key, type: 'string', minimum: null, maximum: null, allowedValues: [], consumer: 'Test consumer', applicationTiming: 'NEXT_READ', secret: false, supportStatus: 'SUPPORTED', writeSurfaces: ['GENERIC'], applicability: null, ...extra });
 const config = (key: string, value: string): SystemConfigVO => ({ id: 1, configKey: key, configValue: value, configGroup: 'system', description: key === 'literal.setting' ? 'Literal setting' : undefined } as SystemConfigVO);
@@ -52,11 +55,11 @@ describe('sectioned system settings', () => {
     const input = await screen.findByRole('textbox', { name: 'Literal setting' });
     fireEvent.change(input, { target: { value: 'draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Literal setting' }));
-    await screen.findByText('Could not save. Your draft is retained.');
+    await screen.findByText('Failed to save configuration');
     expect((input as HTMLInputElement).value).toBe('draft');
     fireEvent.click(screen.getByRole('button', { name: 'Save Literal setting' }));
     await waitFor(() => expect(saveSystemConfig).toHaveBeenCalledTimes(2));
-    await screen.findByText('Saved');
+    await screen.findByText('Configuration saved');
   });
 
   it('uses typed controls and rejects fractional integers and empty numeric drafts', async () => {
@@ -67,7 +70,7 @@ describe('sectioned system settings', () => {
     const input = screen.getByRole('spinbutton', { name: 'Host heartbeat interval' });
     fireEvent.change(input, { target: { value: '1.5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Host heartbeat interval' }));
-    await screen.findByText('Enter a value within the supported constraints.');
+    await screen.findByText('This value does not meet the catalog type, range or allowed-value constraints.');
     expect(saveSystemConfig).not.toHaveBeenCalled();
     fireEvent.change(input, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Host heartbeat interval' }));
@@ -98,7 +101,7 @@ describe('sectioned system settings', () => {
     vi.mocked(getSystemConfigList).mockResolvedValue({ code: 200, data: [config('literal.setting', 'old')] } as never);
     vi.mocked(getSettingCatalog).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ code: 200, data: [definition('literal.setting')] } as never);
     render(<MemoryRouter><SystemConfig /></MemoryRouter>);
-    await screen.findByText('Could not load the settings catalog. Editing is disabled.');
+    await screen.findByText('Settings metadata could not be verified. Editing is disabled until a successful reload.');
     expect(screen.queryByRole('textbox')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('textbox', { name: 'Literal setting' })).toBeTruthy();

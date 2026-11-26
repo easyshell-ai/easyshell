@@ -7,7 +7,10 @@ import { getHostGeo } from '../../api/hostGeo';
 import { setToken } from '../../api/request';
 import type { HostGeo } from '../../types/hostGeo';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (_key: string, options: { defaultValue: string }) => options.defaultValue }) }));
+vi.mock('react-i18next', async () => {
+  const { translateForTest } = await import('../../i18n/testTranslate');
+  return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('zh-CN', key, options), i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' } }) };
+});
 vi.mock('../../api/host', () => ({
   getHostList: vi.fn(async () => ({ code: 200, data: [
     { id: 'h1', hostname: 'One', ip: '10.0.0.1', reportedIp: '10.0.0.2', connectionIp: '192.0.2.1', ipSource: 'agent_report' },

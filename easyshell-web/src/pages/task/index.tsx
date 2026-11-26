@@ -360,7 +360,7 @@ const TaskPage: React.FC = () => {
       title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 120,
       render: (status: string) => {
         const s = runStatusMap[status] || { color: 'default', text: 'workflow.nodeStatus.pending' };
-        return <Tag className="ops-chip" color={s.color}>{t(s.text, { defaultValue: status })}</Tag>;
+        return <Tag className="ops-chip" color={s.color}>{t(s.text, { defaultValue: t('common.unknown') })}</Tag>;
       },
     },
     {
@@ -615,7 +615,7 @@ const TaskPage: React.FC = () => {
 
             {taskDetail.confirmation && <Alert style={{ marginTop: 16 }} showIcon
               type={taskDetail.confirmation.dispatchedTaskId ? 'success' : taskDetail.confirmation.confirmable ? 'warning' : 'info'}
-              title={t('task.confirmation.status', { status: t(`task.confirmation.${taskDetail.confirmation.status}`, { defaultValue: taskDetail.confirmation.status }) })}
+              title={t('task.confirmation.status', { status: t(`task.confirmation.${taskDetail.confirmation.status}`, { defaultValue: t('common.unknown') }) })}
               description={<Space direction="vertical">
                 <span>{t('task.confirmation.expiresAt')}: {dayjs(taskDetail.confirmation.expiresAt).format('YYYY-MM-DD HH:mm:ss Z')}</span>
                 {taskDetail.confirmation.dispatchedTaskId ? <Button onClick={() => handleViewDetail(taskDetail.confirmation!.dispatchedTaskId!)}>{t('task.confirmation.openDispatched')}</Button>

@@ -1,4 +1,5 @@
 import request from './request';
+import i18n from 'i18next';
 import type { ApiResponse } from '../types';
 
 /**
@@ -603,9 +604,19 @@ export function getSecurityScriptAttempt(
 
 /** Best-effort message from a rejected axios call; never includes response bodies. */
 export function securityRequestError(error: unknown, fallback: string): string {
-  const candidate = error as { response?: { data?: { message?: unknown } }; message?: unknown };
-  const message = candidate?.response?.data?.message;
-  if (typeof message === 'string' && message.trim()) return message;
+  const candidate = error as {
+    response?: { data?: { message?: unknown; errorCode?: unknown } };
+    message?: unknown;
+  };
+  const data = candidate?.response?.data;
+  const code = typeof data?.errorCode === 'string' ? data.errorCode : '';
+  if (code && i18n.exists(`errors.${code}`)) return i18n.t(`errors.${code}`);
+  const message = data?.message;
+  if (typeof message === 'string' && message.trim()) {
+    const language = i18n.resolvedLanguage || i18n.language || 'en-US';
+    if (!language.startsWith('zh') && /[\u4e00-\u9fff]/.test(message)) return fallback;
+    return message;
+  }
   const generic = candidate?.message;
   return typeof generic === 'string' && generic.trim() ? generic : fallback;
 }

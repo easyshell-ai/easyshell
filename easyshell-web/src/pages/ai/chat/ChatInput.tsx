@@ -83,8 +83,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   followUpMode = 'queue', onFollowUpModeChange,
 }) => {
   const { token } = theme.useToken();
-  const { t, i18n } = useTranslation();
-  const isZh = (i18n?.language || 'zh-CN').toLowerCase().startsWith('zh');
+  const { t } = useTranslation();
   const { isMobile } = useResponsive();
   const modeHelpId = useId();
   const [targetsOpen, setTargetsOpen] = useState(false);
@@ -100,23 +99,23 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const riskLevelItems: Array<{ level: AutoApproveRiskLevel; label: string; short: string; desc: string; tagColor: string }> = [
     {
       level: 'LOW',
-      label: isZh ? '低风险' : 'Low risk',
-      short: isZh ? '低' : 'L',
-      desc: isZh ? '只读查询类命令（后台默认直接执行）' : 'Read-only checks (auto-run by default)',
+      label: t('workspace.autoApprove.risk.low.label'),
+      short: t('workspace.autoApprove.risk.low.short'),
+      desc: t('workspace.autoApprove.risk.low.desc'),
       tagColor: 'success',
     },
     {
       level: 'MEDIUM',
-      label: isZh ? '中风险' : 'Medium risk',
-      short: isZh ? '中' : 'M',
-      desc: isZh ? '常规变更或未归类命令' : 'State changes or unclassified commands',
+      label: t('workspace.autoApprove.risk.medium.label'),
+      short: t('workspace.autoApprove.risk.medium.short'),
+      desc: t('workspace.autoApprove.risk.medium.desc'),
       tagColor: 'warning',
     },
     {
       level: 'HIGH',
-      label: isZh ? '高风险' : 'High risk',
-      short: isZh ? '高' : 'H',
-      desc: isZh ? '破坏性或敏感系统操作，请谨慎开启' : 'Destructive or sensitive operations',
+      label: t('workspace.autoApprove.risk.high.label'),
+      short: t('workspace.autoApprove.risk.high.short'),
+      desc: t('workspace.autoApprove.risk.high.desc'),
       tagColor: 'error',
     },
   ];
@@ -130,8 +129,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
         ? 'medium'
         : 'low';
   const autoApproveSummary = autoApprove?.enabled && autoApproveLevels.length > 0
-    ? `${isZh ? '自动' : 'Auto'}·${autoApprove.mode === 'backend' ? (isZh ? '后台' : 'Server') : (isZh ? '前台' : 'Page')}·${riskLevelItems.filter(i => autoApproveLevels.includes(i.level)).map(i => i.short).join('/')}`
-    : (isZh ? '手动审批' : 'Manual');
+    ? `${t('workspace.autoApprove.summaryAuto')}·${autoApprove.mode === 'backend' ? t('workspace.autoApprove.modeServerShort') : t('workspace.autoApprove.modePageShort')}·${riskLevelItems.filter(i => autoApproveLevels.includes(i.level)).map(i => i.short).join('/')}`
+    : t('workspace.autoApprove.summaryManual');
 
   const toggleRiskLevel = (level: AutoApproveRiskLevel, checked: boolean) => {
     if (!onAutoApproveChange || !autoApprove) return;
@@ -148,12 +147,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
     Modal.confirm({
-      title: isZh ? '开启后台自动审批？' : 'Enable server-side auto-approve?',
-      content: isZh
-        ? '后台自动审批由服务端执行，即使关闭页面、退出浏览器也会继续。勾选 HIGH 时，高风险命令可能在无人查看时被执行。只对开启后的新审批生效；封禁命令仍会硬拦截。'
-        : 'Server-side auto-approve continues after you close this page or browser. If HIGH is selected, destructive commands may run without anyone watching. It applies only to new approvals; BANNED commands remain blocked.',
-      okText: isZh ? '确认开启后台审批' : 'Enable server auto-approve',
-      cancelText: isZh ? '取消' : 'Cancel',
+      title: t('workspace.autoApprove.serverConfirmTitle'),
+      content: t('workspace.autoApprove.serverConfirmContent'),
+      okText: t('workspace.autoApprove.serverConfirmOk'),
+      cancelText: t('common.cancel'),
       okButtonProps: { danger: true },
       onOk: () => onAutoApproveChange({ ...autoApprove, mode: 'backend', enabled: true }),
     });
@@ -250,11 +247,11 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   onClick: ({ key }) => onAgentChange(key),
                 }}>
                 <Button type="text" size="small" icon={<RobotOutlined />}
-                  aria-label={t('workspace.agent', { defaultValue: 'Agent' })}
-                  title={t('workspace.agent', { defaultValue: 'Agent' })} />
+                  aria-label={t('workspace.agent')}
+                  title={t('workspace.agent')} />
               </Dropdown>
               : <Select
-                aria-label={t('workspace.agent', { defaultValue: 'Agent' })}
+                aria-label={t('workspace.agent')}
                 value={agentKey} options={agentOptions} onChange={onAgentChange}
                 size="small" variant="borderless" popupMatchSelectWidth={false}
                 className="workspace-agent-select"
@@ -335,23 +332,19 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     <div className="workspace-auto-approve-header">
                       <span className="workspace-auto-approve-title">
                         <SafetyCertificateOutlined />
-                        <span>{t('workspace.autoApprove.title', { defaultValue: isZh ? '自动审批' : 'Auto-approve' })}</span>
+                        <span>{t('workspace.autoApprove.title')}</span>
                       </span>
                       <Switch
                         size="small"
-                        aria-label={t('workspace.autoApprove.toggle', { defaultValue: isZh ? '开启自动审批' : 'Enable auto-approve' })}
+                        aria-label={t('workspace.autoApprove.toggle')}
                         checked={autoApprove.enabled}
                         onChange={enabled => onAutoApproveChange({ ...autoApprove, enabled })}
                       />
                     </div>
                     <p className="workspace-auto-approve-hint">
                       {autoApprove.mode === 'backend'
-                        ? (isZh
-                          ? '后台模式：服务端会继续处理开启后的新审批，关闭页面也会执行。'
-                          : 'Server mode: the backend keeps handling new approvals after you leave this page.')
-                        : (isZh
-                          ? '前台模式：仅当前页面打开时自动确认；离开或关闭页面后立即停止。'
-                          : 'Page mode: auto-confirms only while this page is open; leaving or closing stops it.')}
+                        ? t('workspace.autoApprove.hintServer')
+                        : t('workspace.autoApprove.hintPage')}
                     </p>
                     <Segmented
                       block
@@ -360,8 +353,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
                       value={autoApprove.mode}
                       onChange={value => requestModeChange(value as 'frontend' | 'backend')}
                       options={[
-                        { value: 'frontend', label: isZh ? '仅当前页面' : 'This page' },
-                        { value: 'backend', label: isZh ? '后台持续' : 'Server' },
+                        { value: 'frontend', label: t('workspace.autoApprove.modePage') },
+                        { value: 'backend', label: t('workspace.autoApprove.modeServer') },
                       ]}
                     />
                     <div className={`workspace-auto-approve-levels${autoApprove.enabled ? '' : ' is-disabled'}`}>
@@ -386,9 +379,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     </div>
                     <div className="workspace-auto-approve-footer">
                       <span className="workspace-auto-approve-banned-note">
-                        {isZh
-                          ? '封禁命令 (BANNED) 始终硬拦截，不可自动审批。'
-                          : 'BANNED commands are always blocked.'}
+                        {t('workspace.autoApprove.bannedNote')}
                       </span>
                       <Button
                         type="link"
@@ -397,7 +388,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                         className="workspace-auto-approve-settings-btn"
                         onClick={() => window.open('/system/risk', '_blank', 'noopener,noreferrer')}
                       >
-                        {t('workspace.autoApprove.openRiskSettings', { defaultValue: isZh ? '风险规则设置' : 'Risk rules' })}
+                        {t('workspace.autoApprove.openRiskSettings')}
                       </Button>
                     </div>
                   </div>
@@ -406,7 +397,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 <button
                   type="button"
                   className="workspace-codex-trigger workspace-auto-approve-trigger"
-                  aria-label={t('workspace.autoApprove.title', { defaultValue: isZh ? '自动审批' : 'Auto-approve' })}
+                  aria-label={t('workspace.autoApprove.title')}
                   aria-expanded={autoApproveOpen}
                   data-tone={autoApproveTone}
                 >

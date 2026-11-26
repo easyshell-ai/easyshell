@@ -65,7 +65,7 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
     </Tooltip>
     <Dropdown autoFocus trigger={['click']} placement="bottomRight" popupRender={menu => <div ref={accountMenuRef}>{menu}</div>} onOpenChange={open => focusMenu(open, accountMenuRef, accountButtonRef)} menu={{ items: [
       ...(isMobile ? [{ key: 'language', label: t('header.language'), icon: <GlobalOutlined />, children: languageItems }] : []),
-      ...(onOpenSettings ? [{ key: 'settings', label: t('settingsDialog.title', { defaultValue: 'Settings' }), icon: <SettingOutlined />, onClick: onOpenSettings }] : []),
+      ...(onOpenSettings ? [{ key: 'settings', label: t('settingsDialog.title'), icon: <SettingOutlined />, onClick: onOpenSettings }] : []),
       { key: 'reset-theme', label: t('header.reset_theme_default'), icon: <ReloadOutlined />, onClick: onResetTheme },
       { key: 'logout', label: t('header.logout'), icon: <LogoutOutlined />, onClick: onLogout },
     ] }}>

@@ -34,7 +34,7 @@ it('locks create against duplicate submit and close/reopen until failure is visi
 it('uses authoritative card counts without inferred health', async () => {
   show(); await screen.findByText('First');
   fireEvent.click(screen.getByText('Cards'));
-  expect(screen.getByText('7 hosts')).toBeTruthy();
+  expect(screen.getByText('Hosts: 7')).toBeTruthy();
   expect(screen.queryByText(/healthy/i)).toBeNull();
 });
 it('ignores stale details and never renders a failed detail as an empty cluster', async () => {

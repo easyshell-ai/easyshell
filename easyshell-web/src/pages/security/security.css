@@ -2067,3 +2067,15 @@
   display: block;
   margin-bottom: 3px;
 }
+
+/* Security names, metadata and action rows tolerate long translations. */
+.security-plan-name strong,
+.security-plan-cell code,
+.security-plan-cell small,
+.security-scan-hero-desc,
+.security-finding-title,
+.security-finding-meta { min-width: 0; overflow-wrap: anywhere; }
+.security-plan-name strong { white-space: normal; }
+.security-plan-cell code { white-space: normal; }
+.security-plan-head { align-items: flex-start; }
+.security-scan-hero-actions { justify-content: flex-start; }

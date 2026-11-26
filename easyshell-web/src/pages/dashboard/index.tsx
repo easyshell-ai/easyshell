@@ -22,8 +22,7 @@ import {
 } from './officeModel';
 import type { HostFilterKey } from './officeModel';
 import type { PropKind } from './officeFloorplan';
-import { officeMessages } from './officeMessages';
-import type { OfficeKey } from './officeMessages';
+import type { OfficeKey } from './officeKeys';
 import { GameHud } from './components/GameHud';
 import DashboardOverview from './components/DashboardOverview';
 import type { DashboardViewMode } from './components/GameHud';
@@ -87,16 +86,12 @@ function data<T>(response: ApiResponse<T>): T {
 
 export default function Dashboard() {
   const { token } = theme.useToken();
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const navigate = useNavigate();
 
   const text = useCallback(
-    (key: OfficeKey, options?: Record<string, unknown>) =>
-      t(`office.${key}`, {
-        defaultValue: officeMessages[i18n?.language?.startsWith('en') ? 'en-US' : 'zh-CN'][key],
-        ...options,
-      }),
-    [i18n?.language, t],
+    (key: OfficeKey, options?: Record<string, unknown>) => t(`office.${key}`, options),
+    [t],
   );
 
   const rootRef = useRef<HTMLDivElement | null>(null);

@@ -27,7 +27,7 @@ import {
   needsAttention,
 } from '../officeModel';
 import type { PropKind } from '../officeFloorplan';
-import type { OfficeKey } from '../officeMessages';
+import type { OfficeKey } from '../officeKeys';
 import { EmployeeDeskSprite, SupervisorWalkSprite } from './PixelSprites';
 import { HostGeography } from './InspectorDrawer';
 import type { HostAddress } from './InspectorDrawer';

@@ -3,6 +3,7 @@ import type { WorkflowDraftResultEnvelope } from '../pages/ai/chat/workflowToolR
 export interface ApiResponse<T> {
   code: number;
   message: string;
+  errorCode?: string | null;
   data: T;
 }
 

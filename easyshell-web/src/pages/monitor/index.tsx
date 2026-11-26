@@ -25,26 +25,26 @@ import {
 
 const kinds: MonitorKind[] = ['PING', 'TCP', 'HTTP', 'BANDWIDTH', 'SHELL'];
 const kindColor: Record<MonitorKind, string> = { PING: 'blue', TCP: 'cyan', HTTP: 'green', BANDWIDTH: 'purple', SHELL: 'magenta' };
-const defaultMetrics: Record<Exclude<MonitorKind, 'SHELL'>, Array<{ key: string; label: string; unit: string }>> = {
+const defaultMetrics: Record<Exclude<MonitorKind, 'SHELL'>, Array<{ key: string; labelKey: string; unit: string }>> = {
   PING: [
-    { key: 'packet_loss_percent', label: 'Packet loss', unit: '%' },
-    { key: 'rtt_avg_ms', label: 'RTT avg', unit: 'ms' },
-    { key: 'rtt_max_ms', label: 'RTT max', unit: 'ms' },
+    { key: 'packet_loss_percent', labelKey: 'monitor.metrics.packetLoss', unit: '%' },
+    { key: 'rtt_avg_ms', labelKey: 'monitor.metrics.rttAvg', unit: 'ms' },
+    { key: 'rtt_max_ms', labelKey: 'monitor.metrics.rttMax', unit: 'ms' },
   ],
   TCP: [
-    { key: 'success_percent', label: 'Success', unit: '%' },
-    { key: 'connect_ms_avg', label: 'Connect avg', unit: 'ms' },
-    { key: 'connect_ms_max', label: 'Connect max', unit: 'ms' },
+    { key: 'success_percent', labelKey: 'monitor.metrics.success', unit: '%' },
+    { key: 'connect_ms_avg', labelKey: 'monitor.metrics.connectAvg', unit: 'ms' },
+    { key: 'connect_ms_max', labelKey: 'monitor.metrics.connectMax', unit: 'ms' },
   ],
   HTTP: [
-    { key: 'response_ms', label: 'Response', unit: 'ms' },
-    { key: 'status_code', label: 'Status code', unit: '' },
-    { key: 'body_bytes', label: 'Body', unit: 'bytes' },
+    { key: 'response_ms', labelKey: 'monitor.metrics.response', unit: 'ms' },
+    { key: 'status_code', labelKey: 'monitor.metrics.statusCode', unit: '' },
+    { key: 'body_bytes', labelKey: 'monitor.metrics.body', unit: 'bytes' },
   ],
   BANDWIDTH: [
-    { key: 'mbps', label: 'Bandwidth', unit: 'Mbps' },
-    { key: 'duration_ms', label: 'Duration', unit: 'ms' },
-    { key: 'bytes', label: 'Bytes', unit: 'bytes' },
+    { key: 'mbps', labelKey: 'monitor.metrics.bandwidth', unit: 'Mbps' },
+    { key: 'duration_ms', labelKey: 'monitor.metrics.duration', unit: 'ms' },
+    { key: 'bytes', labelKey: 'monitor.metrics.bytes', unit: 'bytes' },
   ],
 };
 const shellTemplate = `bytes=$(curl -sS --max-time 10 -o /dev/null -w '%{size_download} %{time_total}' https://www.baidu.com)
@@ -64,12 +64,12 @@ function parseJson(value: string | null | undefined): Record<string, unknown> {
   } catch { return {}; }
 }
 
-function contractMetric(probe: MonitorProbe): { key: string; label: string; unit: string } {
+function contractMetric(probe: MonitorProbe): { key: string; unit: string } {
   if (probe.kind !== 'SHELL') return defaultMetrics[probe.kind][0];
   const contract = parseJson(probe.resultContractJson);
   const metrics = Array.isArray(contract.metrics) ? contract.metrics : [];
   const first = metrics.find((item): item is { key: string; unit?: string } => Boolean(item) && typeof (item as { key?: unknown }).key === 'string');
-  return first ? { key: first.key, label: first.key, unit: first.unit || '' } : { key: 'value', label: 'value', unit: '' };
+  return first ? { key: first.key, unit: first.unit || '' } : { key: 'value', unit: '' };
 }
 
 function Sparkline({ points }: { points: MonitorPoint[] }) {
@@ -277,7 +277,7 @@ export default function MonitorPage() {
   }), [hosts]);
   const metricOptions = useMemo(() => {
     if (!detail) return [];
-    if (detail.kind !== 'SHELL') return defaultMetrics[detail.kind];
+    if (detail.kind !== 'SHELL') return defaultMetrics[detail.kind].map(item => ({ ...item, label: t(item.labelKey) }));
     const contract = parseJson(detail.resultContractJson);
     const declared = Array.isArray(contract.metrics) ? contract.metrics
       .filter((item): item is { key: string; unit?: string } => Boolean(item) && typeof (item as { key?: unknown }).key === 'string')

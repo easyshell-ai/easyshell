@@ -175,44 +175,35 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-const ZH_WEEKDAYS: Record<number, string> = {
-  1: '周一',
-  2: '周二',
-  3: '周三',
-  4: '周四',
-  5: '周五',
-  6: '周六',
-  7: '周日',
-};
+type ScheduleTranslate = (key: string, options?: Record<string, unknown>) => string;
 
-const EN_WEEKDAYS: Record<number, string> = {
-  1: 'Mon',
-  2: 'Tue',
-  3: 'Wed',
-  4: 'Thu',
-  5: 'Fri',
-  6: 'Sat',
-  7: 'Sun',
-};
+function weekdayNames(days: number[], language: string): string {
+  const formatter = new Intl.DateTimeFormat(language, { weekday: 'short', timeZone: 'UTC' });
+  // 2024-01-01 is a Monday; shift by ISO weekday so the label follows the locale.
+  const monday = Date.UTC(2024, 0, 1);
+  const names = days.map((day) => formatter.format(new Date(monday + (day - 1) * 86_400_000)));
+  try {
+    return new Intl.ListFormat(language, { style: 'short', type: 'conjunction' }).format(names);
+  } catch {
+    return names.join(', ');
+  }
+}
 
 export function describeCronSchedule(
   cron: string | null | undefined,
-  locale: 'zh' | 'en' = 'zh',
+  t: ScheduleTranslate,
+  language = 'en-US',
 ): string {
   const parsed = parseCronSchedule(cron);
   const hhmm = `${pad2(parsed.hour)}:${pad2(parsed.minute)}`;
   if (parsed.mode === 'daily') {
-    return locale === 'zh' ? `每天 ${hhmm}` : `Daily at ${hhmm}`;
+    return t('cron.describe.daily', { time: hhmm });
   }
   if (parsed.mode === 'everyHours') {
-    return locale === 'zh'
-      ? `每 ${parsed.everyHours} 小时（:${pad2(parsed.minute)} 分）`
-      : `Every ${parsed.everyHours}h (at :${pad2(parsed.minute)})`;
+    return t('cron.describe.everyHours', { count: parsed.everyHours, minute: pad2(parsed.minute) });
   }
   if (parsed.mode === 'weekly') {
-    const map = locale === 'zh' ? ZH_WEEKDAYS : EN_WEEKDAYS;
-    const labels = parsed.weekdays.map((d) => map[d] || String(d)).join(locale === 'zh' ? '、' : ', ');
-    return locale === 'zh' ? `每周 ${labels} ${hhmm}` : `Weekly ${labels} at ${hhmm}`;
+    return t('cron.describe.weekly', { days: weekdayNames(parsed.weekdays, language), time: hhmm });
   }
   return parsed.rawCron;
 }

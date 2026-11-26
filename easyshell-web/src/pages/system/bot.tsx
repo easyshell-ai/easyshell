@@ -28,13 +28,13 @@ import { settingEditable } from './settingMetadata';
 
 const { Title } = Typography;
 
-const CHANNEL_LABELS: Record<string, string> = {
-  telegram: 'Telegram',
-  discord: 'Discord',
-  dingtalk: '钉钉',
-  feishu: '飞书',
-  slack: 'Slack',
-  'wechat-work': '企业微信',
+const CHANNEL_KEYS: Record<string, string> = {
+  telegram: 'aiConfig.channel.telegram',
+  discord: 'aiConfig.channel.discord',
+  dingtalk: 'aiConfig.channel.dingtalk',
+  feishu: 'aiConfig.channel.feishu',
+  slack: 'aiConfig.channel.slack',
+  'wechat-work': 'aiConfig.channel.wechatWork',
 };
 
 // Channel settings metadata - uses i18n key references resolved at render time
@@ -317,7 +317,7 @@ const BotConfig: React.FC = () => {
             style={{ borderRadius: 8 }}
           >
             <Tabs
-              items={Object.keys(CHANNEL_LABELS).map((key) => ({
+              items={Object.keys(CHANNEL_KEYS).map((key) => ({
                 key,
                 label: t(`aiConfig.channel.${key === 'wechat-work' ? 'wechatWork' : key}`),
                 children: renderChannelTab(key),

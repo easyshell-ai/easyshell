@@ -88,7 +88,7 @@ const DagPlanView: React.FC<DagPlanViewProps> = ({
               </div>
               {step.condition && (
                 <div style={{ fontSize: 11, color: token.colorTextSecondary }}>
-                  {t('dag.step.condition', 'Condition')}: {step.condition}
+                  {t('dag.step.condition')}: {step.condition}
                 </div>
               )}
               {isCheckpoint && (
@@ -98,14 +98,14 @@ const DagPlanView: React.FC<DagPlanViewProps> = ({
                     loading={checkpointLoading === step.index}
                     onClick={(e) => { e.stopPropagation(); onApproveCheckpoint(step.index); }}
                   >
-                    {t('dag.checkpoint.approve', 'Approve')}
+                    {t('dag.checkpoint.approve')}
                   </Button>
                   <Button
                     size="small" danger
                     loading={checkpointLoading === step.index}
                     onClick={(e) => { e.stopPropagation(); onRejectCheckpoint(step.index); }}
                   >
-                    {t('dag.checkpoint.reject', 'Reject')}
+                    {t('dag.checkpoint.reject')}
                   </Button>
                 </Space>
               )}

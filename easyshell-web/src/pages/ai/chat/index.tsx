@@ -1381,10 +1381,7 @@ const AiChat: React.FC = () => {
             style={{ margin: '12px 16px 0' }}
             title={t(admission.status === 'loading' ? 'workspace.resourceSessionLoading'
               : admission.status === 'blocked' ? 'workspace.resourceSessionUnavailable'
-                : resourceBlocked ? 'workspace.resourceSessionReadOnly' : 'workspace.resourceExecutionUnavailable', {
-                  defaultValue: admission.status === 'bound' && !resourceBlocked
-                    ? '当前工作空间仅支持对话，暂不可执行操作' : undefined,
-                })}
+                : resourceBlocked ? 'workspace.resourceSessionReadOnly' : 'workspace.resourceExecutionUnavailable')}
             description={resource ? <>
               <div>{t(`workspace.resourceQualificationReasons.${resource.qualification.reason}`)}</div>
             </> : undefined}

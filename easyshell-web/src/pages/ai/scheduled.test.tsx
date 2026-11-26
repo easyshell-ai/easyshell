@@ -37,7 +37,7 @@ vi.mock('../../api/tag', () => ({ getTagList: vi.fn() }));
 vi.mock('../../api/script', () => ({ getScriptList: vi.fn() }));
 vi.mock('../../api/system', () => ({ getUserDirectory: vi.fn(), getUserList: vi.fn() }));
 vi.mock('../../api/auth', () => ({ getMe: vi.fn() }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' } }) }));
 vi.mock('@uiw/react-codemirror', () => ({ default: () => null }));
 vi.mock('react-js-cron', () => ({ Cron: () => null }));
 

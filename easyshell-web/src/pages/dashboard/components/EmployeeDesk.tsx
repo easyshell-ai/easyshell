@@ -11,7 +11,7 @@ import {
   hostState,
   hostTone,
 } from '../officeModel';
-import type { OfficeKey } from '../officeMessages';
+import type { OfficeKey } from '../officeKeys';
 import { EmployeeDeskSprite } from './PixelSprites';
 
 const STATE_TONES: Record<string, string> = {

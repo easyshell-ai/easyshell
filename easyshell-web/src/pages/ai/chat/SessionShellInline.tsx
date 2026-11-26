@@ -115,18 +115,19 @@ function parseStatus(value?: string): ParsedToolResult {
     const parsed = JSON.parse(value);
     const taskId = typeof parsed?.taskId === 'string' ? parsed.taskId : undefined;
     const confirmationTaskId = typeof parsed?.confirmationTaskId === 'string' ? parsed.confirmationTaskId : undefined;
-    if (typeof parsed?.status === 'string') return { status: parsed.status, taskId, confirmationTaskId };
+    if (typeof parsed?.status === 'string') {
+      const status = /^[A-Z][A-Z0-9_]*$/.test(parsed.status) ? parsed.status : 'RECORDED';
+      return { status, taskId, confirmationTaskId };
+    }
     if (typeof parsed?.status === 'number') {
       return { status: taskStatusLabel(parsed.status), taskId, confirmationTaskId };
     }
     return { status: 'RECORDED', taskId, confirmationTaskId };
   } catch {
+    // Plain-text tool output has no stable status contract. The task id remains a stable
+    // reference, and live task detail hydration below is the only status source.
     const match = value.match(TASK_ID_RE);
-    const taskId = match ? match[0] : undefined;
-    if (value.includes('待确认')) return { status: 'PENDING_CONFIRMATION', taskId };
-    if (value.includes('被拒绝') || value.includes('失败')) return { status: 'FAILED', taskId };
-    if (value.includes('已自动执行') || value.includes('创建成功')) return { status: 'RUNNING', taskId };
-    return { status: 'RECORDED', taskId };
+    return { status: 'RECORDED', taskId: match ? match[0] : undefined };
   }
 }
 
@@ -148,25 +149,27 @@ function statusDotState(status: string): 'done' | 'failed' | 'pending' {
   return 'pending';
 }
 
-function formatShellStatus(status: string, isZh: boolean): string {
-  switch (status) {
-    case 'PENDING': return isZh ? '等待执行' : 'Pending';
-    case 'RUNNING':
-    case 'DISPATCHED': return isZh ? '执行中' : 'Running';
-    case 'SUCCESS':
-    case 'COMPLETED': return isZh ? '执行成功' : 'Succeeded';
-    case 'PARTIAL': return isZh ? '部分成功' : 'Partial';
-    case 'FAILED': return isZh ? '执行失败' : 'Failed';
-    case 'CANCELLED': return isZh ? '已取消' : 'Cancelled';
-    case 'REJECTED': return isZh ? '已拒绝' : 'Rejected';
-    case 'EXPIRED': return isZh ? '已过期' : 'Expired';
-    case 'PENDING_CONFIRMATION':
-    case 'WAITING_CONFIRMATION':
-    case 'NOT_EXECUTED': return isZh ? '待确认' : 'Awaiting approval';
-    case 'UNKNOWN': return isZh ? '状态未知' : 'Unknown';
-    case 'RECORDED': return isZh ? '已记录' : 'Recorded';
-    default: return status;
-  }
+const SHELL_STATUS_KEYS: Record<string, string> = {
+  PENDING: 'workspace.shellStatus.pending',
+  RUNNING: 'workspace.shellStatus.running',
+  DISPATCHED: 'workspace.shellStatus.running',
+  SUCCESS: 'workspace.shellStatus.success',
+  COMPLETED: 'workspace.shellStatus.success',
+  PARTIAL: 'workspace.shellStatus.partial',
+  FAILED: 'workspace.shellStatus.failed',
+  CANCELLED: 'workspace.shellStatus.cancelled',
+  REJECTED: 'workspace.shellStatus.rejected',
+  EXPIRED: 'workspace.shellStatus.expired',
+  PENDING_CONFIRMATION: 'workspace.shellStatus.awaitingApproval',
+  WAITING_CONFIRMATION: 'workspace.shellStatus.awaitingApproval',
+  NOT_EXECUTED: 'workspace.shellStatus.awaitingApproval',
+  UNKNOWN: 'workspace.shellStatus.unknown',
+  RECORDED: 'workspace.shellStatus.recorded',
+};
+
+function formatShellStatus(status: string, t: (key: string) => string): string {
+  const key = SHELL_STATUS_KEYS[status];
+  return key ? t(key) : status;
 }
 
 function stateTone(state?: string | null) {
@@ -187,8 +190,7 @@ const SessionShellInline = React.memo(function SessionShellInline({
   onApprove: (taskId: string) => void;
   onReject: (taskId: string) => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const isZh = (i18n?.language || 'zh-CN').toLowerCase().startsWith('zh');
+  const { t } = useTranslation();
   const cachedInitial = sessionId ? sessionShellCache.get(sessionId) : undefined;
   const [rows, setRows] = useState<ShellRow[]>(() => cachedInitial?.rows ?? []);
   const [history, setHistory] = useState<ApprovalHistoryItem[]>(() => cachedInitial?.history ?? []);
@@ -380,7 +382,7 @@ const SessionShellInline = React.memo(function SessionShellInline({
         : <div className="workspace-shell-list">{rows.map(row => <div className="workspace-shell-item" key={`${row.id}-${row.taskId || ''}`}>
           <div className="workspace-shell-meta">
             <span className="workspace-shell-status" data-state={statusDotState(row.status)} />
-            <span>{formatShellStatus(row.status, isZh)}</span>
+            <span>{formatShellStatus(row.status, t)}</span>
             {row.source && <span className="workspace-shell-source">{row.source}</span>}
           </div>
           <pre className="workspace-shell-command">{row.command}</pre>
@@ -445,7 +447,7 @@ const SessionShellInline = React.memo(function SessionShellInline({
       { key: 'approvals', label: `${t('workspace.approvalsTab')} ${approvals.length + approved.length}`, children: approvalsPane },
       { key: 'children', label: `${t('workspace.childAgents')} ${childRows.length}`, children: childrenPane },
     ];
-  }, [rows, approvals, approved, childRows, approvalLoading, decidingTaskIds, onApprove, onReject, t, isZh]);
+  }, [rows, approvals, approved, childRows, approvalLoading, decidingTaskIds, onApprove, onReject, t]);
 
   return <aside className="workspace-info-panel workspace-shell-column" aria-label={t('workspace.shellExecution')}>
     <div className="workspace-info-heading">

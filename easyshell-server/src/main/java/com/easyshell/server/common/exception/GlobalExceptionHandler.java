@@ -1,5 +1,8 @@
 package com.easyshell.server.common.exception;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 import com.easyshell.server.common.exception.WorkflowRiskBlockedException;
 import com.easyshell.server.common.exception.WorkflowValidationFailedException;
 import com.easyshell.server.common.exception.WorkflowVersionConflictException;
@@ -24,6 +27,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+    /** Existing services prefix stable codes before a human-readable detail; expose the code separately. */
+    private static final Pattern LEADING_ERROR_CODE = Pattern.compile("^([A-Z][A-Z0-9_]{2,})(?::|\\b)");
+
     /**
      * Business failures carry the HTTP status they should surface with. Returning HTTP 200
      * with code=401 in the body hides brute force and authorization failures from any
@@ -33,7 +39,8 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<R<Void>> handleBusinessException(BusinessException e) {
         log.warn("Business exception: {}", e.getMessage());
-        R<Void> body = R.fail(e.getCode(), e.getMessage());
+        String errorCode = e.getErrorCode() != null ? e.getErrorCode() : deriveErrorCode(e.getMessage());
+        R<Void> body = R.fail(e.getCode(), e.getMessage(), errorCode);
         HttpStatus status = resolveStatus(e.getCode());
         // Pre-stream failures are JSON errors even when the caller accepts SSE only.
         // Without an explicit type, MVC tries to negotiate the error envelope as SSE.
@@ -44,7 +51,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(AuthorizationDeniedException.class)
     public ResponseEntity<R<Void>> handleAuthorizationDenied(AuthorizationDeniedException e) {
         log.warn("Authorization denied: {}", e.getMessage());
-        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(R.fail(403, "Access denied"));
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(R.fail(403, "Access denied", "ACCESS_DENIED"));
     }
 
     /**
@@ -55,8 +62,10 @@ public class GlobalExceptionHandler {
     public ResponseEntity<R<WorkflowVersionConflictVO>> handleVersionConflict(
             WorkflowVersionConflictException e) {
         log.warn("Workflow draft version conflict: {}", e.getMessage());
-        return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(R.of(409, "VERSION_CONFLICT: " + e.getConflict().getMessage(), e.getConflict()));
+        R<WorkflowVersionConflictVO> body = R.of(409,
+                "VERSION_CONFLICT: " + e.getConflict().getMessage(), e.getConflict());
+        body.setErrorCode("VERSION_CONFLICT");
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 
     /**
@@ -66,8 +75,9 @@ public class GlobalExceptionHandler {
     public ResponseEntity<R<WorkflowValidateResultVO>> handleValidationFailed(
             WorkflowValidationFailedException e) {
         log.warn("Workflow validation failed: {}", e.getMessage());
-        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
-                .body(R.of(422, e.getMessage(), e.getResult()));
+        R<WorkflowValidateResultVO> body = R.of(422, e.getMessage(), e.getResult());
+        body.setErrorCode("WORKFLOW_VALIDATION_FAILED");
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(body);
     }
 
     /**
@@ -77,7 +87,15 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(WorkflowRiskBlockedException.class)
     public ResponseEntity<R<WorkflowRiskBlockedVO>> handleRiskBlocked(WorkflowRiskBlockedException e) {
         log.warn("Workflow risk gate blocked: {}", e.getMessage());
-        return ResponseEntity.ok(R.of(449, e.getMessage(), e.getBlocked()));
+        R<WorkflowRiskBlockedVO> body = R.of(449, e.getMessage(), e.getBlocked());
+        body.setErrorCode("WORKFLOW_RISK_BLOCKED");
+        return ResponseEntity.ok(body);
+    }
+
+    private static String deriveErrorCode(String message) {
+        if (message == null) return null;
+        Matcher matcher = LEADING_ERROR_CODE.matcher(message.trim());
+        return matcher.find() ? matcher.group(1) : null;
     }
 
     private static HttpStatus resolveStatus(int code) {
@@ -94,7 +112,7 @@ public class GlobalExceptionHandler {
     /** Unknown path or endpoint: 404, not an internal error. */
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<R<Void>> handleNoResource(NoResourceFoundException e) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(R.fail(404, "Not found"));
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(R.fail(404, "Not found", "NOT_FOUND"));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

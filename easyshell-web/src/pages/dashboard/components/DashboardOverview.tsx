@@ -159,10 +159,10 @@ export default function DashboardOverview({
                       <strong>{host.hostname || host.id}</strong>
                       <span>{host.ip || '—'}</span>
                     </div>
-                    <span className="dash-host-status"><i />{onlineHost ? t('dashboard.charts.online', { defaultValue: 'Online' }) : t('dashboard.charts.offline', { defaultValue: 'Offline' })}</span>
+                    <span className="dash-host-status"><i />{onlineHost ? t('dashboard.charts.online') : t('dashboard.charts.offline')}</span>
                   </div>
                   <div className="dash-host-sub">
-                    <span>{cluster || t('dashboard.charts.ungrouped', { defaultValue: 'Ungrouped' })}</span>
+                    <span>{cluster || t('dashboard.charts.ungrouped')}</span>
                     <span>{host.os || '—'} · {host.arch || '—'}</span>
                   </div>
                   <div className="dash-host-metrics">
@@ -176,7 +176,7 @@ export default function DashboardOverview({
                       <span className="dash-bar"><i style={{ width: `${clampPercent(metric.value)}%` }} /></span>
                     </div>)}
                   </div>
-                  <span className="dash-host-open">{t('dashboard.charts.openHost', { defaultValue: 'Open host' })} <ArrowRightOutlined /></span>
+                  <span className="dash-host-open">{t('dashboard.charts.openHost')} <ArrowRightOutlined /></span>
                 </button>;
               })}
             </div>
@@ -203,7 +203,7 @@ export default function DashboardOverview({
                   <span className={`dash-task-dot is-${taskState(task.status)}`} />
                   <span className="dash-task-name">{task.name || task.id}</span>
                   <Tag color={task.status === 3 ? 'error' : task.status === 1 ? 'processing' : 'default'}>
-                    {t(`status.task.${taskState(task.status)}`, { defaultValue: taskState(task.status) })}
+                    {t(`status.task.${taskState(task.status)}`, { defaultValue: t('common.unknown') })}
                   </Tag>
                 </Link>)}
               </div>)}

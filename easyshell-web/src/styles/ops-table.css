@@ -246,3 +246,9 @@
 
 .script-table-wrap { width: 100%; overflow-x: auto; }
 .script-table-wrap .script-table { min-width: 940px; }
+
+/* Long translated action labels wrap inside the existing column instead of widening the table. */
+.ops-table .ant-table-cell { overflow-wrap: anywhere; }
+.ops-table .ant-table-cell .ant-space { flex-wrap: wrap; row-gap: 4px; }
+.ops-table .ant-table-cell .ant-btn,
+.ops-table .ant-table-cell a { max-width: 100%; white-space: normal; height: auto; min-height: 24px; text-align: start; }

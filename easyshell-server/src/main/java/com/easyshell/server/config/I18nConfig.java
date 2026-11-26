@@ -19,6 +19,7 @@ public class I18nConfig {
         source.setBasenames("messages/ai", "messages/common");
         source.setDefaultEncoding("UTF-8");
         source.setFallbackToSystemLocale(false);
+        source.setDefaultLocale(Locale.ENGLISH);
         return source;
     }
 
@@ -26,7 +27,11 @@ public class I18nConfig {
     public LocaleResolver localeResolver() {
         AcceptHeaderLocaleResolver resolver = new AcceptHeaderLocaleResolver();
         resolver.setDefaultLocale(Locale.SIMPLIFIED_CHINESE);
-        resolver.setSupportedLocales(List.of(Locale.SIMPLIFIED_CHINESE, Locale.ENGLISH));
+        resolver.setSupportedLocales(List.of(
+                Locale.ENGLISH, Locale.SIMPLIFIED_CHINESE, Locale.TRADITIONAL_CHINESE,
+                Locale.JAPANESE, Locale.KOREAN, Locale.GERMAN, Locale.FRENCH,
+                Locale.forLanguageTag("es-ES"), Locale.forLanguageTag("pt-BR"),
+                Locale.forLanguageTag("ru-RU")));
         return resolver;
     }
 }

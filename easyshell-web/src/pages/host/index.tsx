@@ -704,10 +704,10 @@ const Host: React.FC = () => {
               {record.agentStatus === 0 && (
                 <Button type="link" size="small" icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>
               )}
-              <Tooltip title={t('host.remoteUninstallUnavailable', { defaultValue: 'Remote uninstall is temporarily unavailable. Deleting a record does not uninstall the remote agent.' })}>
+              <Tooltip title={t('host.remoteUninstallUnavailable')}>
                 <span><Button type="link" size="small" danger disabled icon={<DisconnectOutlined />}>{t('host.uninstall')}</Button></span>
               </Tooltip>
-              {<Popconfirm title={t('host.confirmDeleteHost')} description={<span>{t('host.deleteDoesNotUninstall', { defaultValue: 'Deleting this record does not uninstall the remote agent.' })}<br />{t('host.deleteRevokesCredentials')}</span>} onConfirm={() => handleDeleteHost(record.agentId!)} okText={t('common.confirm')} cancelText={t('common.cancel')} okButtonProps={{ danger: true }}>
+              {<Popconfirm title={t('host.confirmDeleteHost')} description={<span>{t('host.deleteDoesNotUninstall')}<br />{t('host.deleteRevokesCredentials')}</span>} onConfirm={() => handleDeleteHost(record.agentId!)} okText={t('common.confirm')} cancelText={t('common.cancel')} okButtonProps={{ danger: true }}>
                 <Button type="link" size="small" danger icon={<DeleteOutlined />}>{t('host.deleteHost')}</Button>
               </Popconfirm>}
             </Space>
@@ -1019,7 +1019,7 @@ const Host: React.FC = () => {
       >
         <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={t('host.credentialOwnershipUnknown')} />
         {historyState === 'loading' ? (
-          <Spin tip={t('host.loadingHistory', { defaultValue: 'Loading deployment history...' })}><div style={{ minHeight: 80 }} /></Spin>
+          <Spin tip={t('host.loadingHistory')}><div style={{ minHeight: 80 }} /></Spin>
         ) : historyState === 'error' ? (
           <Alert type="error" showIcon message={t('host.loadHistoryFailed')} action={<Button size="small" onClick={loadProvisionHistory}>{t('common.retry')}</Button>} />
         ) : historyState === 'success' && provisionRecords.length === 0 ? (
@@ -1099,7 +1099,7 @@ const Host: React.FC = () => {
                       {!record.archived && !ACTIVE_PROVISION_STATES.has(record.provisionStatus) && record.id && (
                         <Popconfirm
                           title={t('host.confirmDeleteRecord')}
-                          description={t('host.deleteDoesNotUninstall', { defaultValue: 'Deleting this record does not uninstall the remote agent.' })}
+                          description={t('host.deleteDoesNotUninstall')}
                           onConfirm={() => handleDelete(record.id!)}
                           okText={t('common.confirm')}
                           cancelText={t('common.cancel')}

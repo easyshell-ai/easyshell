@@ -94,7 +94,6 @@ export interface SecuritySchedulesProps {
 
 export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps) {
   const { t, i18n } = useTranslation();
-  const isZh = !i18n?.language || i18n.language.startsWith('zh');
   const navigate = useNavigate();
   const [tasks, setTasks] = useState<SecurityTask[]>([]);
   const [latest, setLatest] = useState<Record<number, SecurityOccurrence | null>>({});
@@ -317,7 +316,7 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
           <Tooltip title={reason || undefined}>
             <Tag color={occurrenceColor[occurrence.state] || 'default'}>
               {t(`security.occurrenceState.${occurrence.state}`, {
-                defaultValue: occurrence.state,
+                defaultValue: t('common.unknown'),
               })}
             </Tag>
           </Tooltip>
@@ -386,7 +385,8 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
             const zone = task.timeZone || 'Asia/Shanghai';
             const friendlyFreq = describeCronSchedule(
               task.cronExpression,
-              isZh ? 'zh' : 'en',
+              t,
+              i18n.language,
             );
             const nextRun = task.nextRunAt?.slice(0, 16).replace('T', ' ');
 
@@ -438,7 +438,7 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
                     <span>{t('security.schedules.targets')}</span>
                     <Tag>
                       {t(`scheduled.targetType.${task.targetType}`, {
-                        defaultValue: task.targetType,
+                        defaultValue: t('common.unknown'),
                       })}
                     </Tag>
                     <small>{t('security.schedules.targetSummary', { count: targetCount })}</small>

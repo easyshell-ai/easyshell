@@ -21,6 +21,7 @@ import {
 } from '@ant-design/icons';
 import type { ApprovalRequest } from './types';
 import type { ExecutionPlan, TaskDetail } from '../../../types';
+import { THINKING_MARKERS, thinkingDisplayText } from './thinkingMarkers';
 
 const TASK_DETAIL_CACHE_MAX = 64;
 const taskDetailCache = new Map<string, TaskDetail>();
@@ -335,10 +336,6 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
   const { token } = theme.useToken();
   if (messages.length === 0) return null;
 
-  // Helper: check if msg starts with any of the given bracketed keywords
-  const bracketMatch = (msg: string, ...keywords: string[]): boolean =>
-    keywords.some(k => msg.startsWith(`[${k}]`) || msg.startsWith(`[${k}:`));
-
   const getEntryStyle = (msg: string, isLatest: boolean): {
     icon: React.ReactNode;
     color: string;
@@ -354,79 +351,63 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
         borderBottom: `1px solid ${token.colorPrimaryBorder}`,
       };
     }
-    // [反思] / [Reflection]
-    if (bracketMatch(msg, '反思', 'Reflection')) {
+    // Stable markers are locale-independent and take precedence over legacy prose.
+    if (msg.startsWith(THINKING_MARKERS.reflection)) {
       return {
         icon: <ExclamationCircleOutlined style={{ color: token.colorWarning, fontSize: 10, flexShrink: 0 }} />,
         color: token.colorWarning,
       };
     }
-    // [子任务完成] / [Subtask completed] — must check before subtask started
-    if (bracketMatch(msg, '子任务完成', 'Subtask completed')) {
+    if (msg.startsWith(THINKING_MARKERS.subtaskCompleted)) {
       return {
         icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 10, flexShrink: 0 }} />,
         color: token.colorSuccess,
       };
     }
-    // [子任务进度] / [Subtask progress]
-    if (bracketMatch(msg, '子任务进度', 'Subtask progress')) {
+    if (msg.startsWith(THINKING_MARKERS.subtaskProgress)) {
       return {
         icon: <SyncOutlined spin={isLatest} style={{ color: token.colorTextTertiary, fontSize: 10, flexShrink: 0 }} />,
         color: token.colorTextTertiary,
       };
     }
-    // [子任务: ...] / [Subtask: ...]
-    if (bracketMatch(msg, '子任务', 'Subtask')) {
+    if (msg.startsWith(THINKING_MARKERS.subtaskStarted)) {
       return {
         icon: <RobotOutlined style={{ color: token.colorPrimary, fontSize: 10, flexShrink: 0 }} />,
         color: token.colorPrimary,
       };
     }
-    // Phase 2: [计划已确认] / [Plan confirmed]
-    if (bracketMatch(msg, '计划已确认', 'Plan confirmed')) {
+    if (msg.startsWith(THINKING_MARKERS.planConfirmed) || msg.startsWith(THINKING_MARKERS.reviewStart)) {
       return {
         icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 10, flexShrink: 0 }} />,
         color: token.colorSuccess,
       };
     }
-    // Phase 2: [计划已拒绝] / [Plan rejected]
-    if (bracketMatch(msg, '计划已拒绝', 'Plan rejected')) {
+    if (msg.startsWith(THINKING_MARKERS.planRejected)) {
       return {
         icon: <StopOutlined style={{ color: token.colorError, fontSize: 10, flexShrink: 0 }} />,
         color: token.colorError,
       };
     }
-    // Phase 2: [步骤重试] / [Step retry]
-    if (bracketMatch(msg, '步骤重试', 'Step retry')) {
+    if (msg.startsWith(THINKING_MARKERS.stepRetry)) {
       return {
         icon: <ReloadOutlined style={{ color: token.colorWarning, fontSize: 10, flexShrink: 0 }} />,
         color: token.colorWarning,
       };
     }
-    // Phase 2: [开始审查] / [Review started]
-    if (bracketMatch(msg, '开始审查', 'Review started')) {
-      return {
-        icon: <AuditOutlined style={{ color: token.colorPrimary, fontSize: 10, flexShrink: 0 }} />,
-        color: token.colorPrimary,
-      };
-    }
-    // Phase 2: [审查完成] / [Review complete]
-    if (bracketMatch(msg, '审查完成', 'Review complete')) {
-      const pass = msg.includes('PASS') || msg.includes('通过');
+    if (msg.startsWith(THINKING_MARKERS.reviewComplete)) {
+      const pass = msg.includes('PASS');
       return {
         icon: <AuditOutlined style={{ color: pass ? token.colorSuccess : token.colorError, fontSize: 10, flexShrink: 0 }} />,
         color: pass ? token.colorSuccess : token.colorError,
       };
     }
-    // Phase 2: [并行任务开始] / [Parallel tasks started]
-    if (bracketMatch(msg, '并行任务开始', 'Parallel tasks started')) {
+    if (msg.startsWith(THINKING_MARKERS.parallelStart)) {
       return {
         icon: <ThunderboltOutlined style={{ color: token.colorPrimary, fontSize: 10, flexShrink: 0 }} />,
         color: token.colorPrimary,
       };
     }
-    // Phase 2: [并行任务完成] / [Parallel tasks complete]
-    if (bracketMatch(msg, '并行任务完成', 'Parallel tasks complete')) {
+    if (msg.startsWith(THINKING_MARKERS.parallelComplete)) {
       return {
         icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 10, flexShrink: 0 }} />,
         color: token.colorSuccess,
@@ -473,7 +454,7 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
               color: style.color,
               fontStyle: style.fontWeight ? 'normal' : 'italic',
               fontWeight: style.fontWeight || 'normal',
-            }}>{maskChatSecrets(msg)}</span>
+            }}>{maskChatSecrets(thinkingDisplayText(msg))}</span>
           </div>
         );
       })}

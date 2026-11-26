@@ -92,7 +92,7 @@ describe('SessionShellInline', () => {
     expect(view.container.querySelector('.ant-spin')).toBeNull();
     await waitFor(() => {
       expect(screen.getByText('df -h /')).toBeTruthy();
-      expect(screen.getByText('执行成功')).toBeTruthy();
+      expect(screen.getByText('workspace.shellStatus.success')).toBeTruthy();
     });
     expect(screen.queryByText('NOT_EXECUTED')).toBeNull();
     expect(screen.queryByText('DISPATCHED')).toBeNull();

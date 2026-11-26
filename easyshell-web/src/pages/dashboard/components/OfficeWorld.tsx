@@ -12,7 +12,7 @@ import type { BossMood, OfficeSummary, OfficeZone, ZoneSummary } from '../office
 import { employeeLocation, employeeMood, hostHeat, hostMetrics, hostState, hostTone } from '../officeModel';
 import { buildFloorplan } from '../officeFloorplan';
 import type { OfficeFloorplan, PropKind } from '../officeFloorplan';
-import type { OfficeKey } from '../officeMessages';
+import type { OfficeKey } from '../officeKeys';
 import { OfficeSimulation } from '../officeSim';
 import { drawOfficeWorld, hitTestWorld, resolvePalette } from './officeCanvasDraw';
 import type { StudioPalette } from './officeCanvasDraw';
@@ -257,8 +257,9 @@ export function OfficeWorld({
 
   // Sync latest React props into persistent simulation ref WITHOUT resetting positions or tearing down RAF!
   useEffect(() => {
-    if (!simRef.current) simRef.current = new OfficeSimulation();
+    if (!simRef.current) simRef.current = new OfficeSimulation(text);
     const sim = simRef.current;
+    sim.setText(text);
     sim.sync(floorplan, bossMood, activeTaskHosts, now, compact);
     latestRef.current = {
       floorplan,
@@ -318,6 +319,7 @@ export function OfficeWorld({
   }, [
     activeTaskHosts,
     bossMood,
+    text,
     bossSelected,
     compact,
     effectiveMotion,
@@ -347,7 +349,7 @@ export function OfficeWorld({
     }
     if (!ctx) return;
 
-    if (!simRef.current) simRef.current = new OfficeSimulation();
+    if (!simRef.current) simRef.current = new OfficeSimulation(text);
     const sim = simRef.current;
 
     const dpr = Math.min(2, window.devicePixelRatio || 1);

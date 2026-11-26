@@ -438,7 +438,7 @@ export default function FindingScripts({
 
     try {
       const sessionRes = await createChatSession({
-        title: `安全方案生成 #${finding.id}`,
+        title: t('security.findingUx.scripts.sessionTitle', { id: finding.id }),
       });
       const sessionId = sessionRes.code === 200 ? sessionRes.data?.id ?? null : null;
       if (!sessionId) {
@@ -447,7 +447,7 @@ export default function FindingScripts({
           [kind]: {
             ...prev[kind],
             phase: 'FAILED',
-            error: sessionRes.message || 'Session creation failed',
+            error: sessionRes.message || t('security.findingUx.scripts.sessionCreateFailed'),
           },
         }));
         return;
@@ -1525,7 +1525,7 @@ export default function FindingScripts({
                   {attemptDetail.scriptSha256}
                 </Typography.Text>
               </Descriptions.Item>
-              <Descriptions.Item label="Task / Job">
+              <Descriptions.Item label={t('security.findingUx.scripts.tech.taskJob')}>
                 {t('security.findingUx.scripts.attempts.taskRef', {
                   task: attemptDetail.taskId ?? '—',
                   job: attemptDetail.jobId ?? '—',

@@ -6,7 +6,7 @@ import { getSettingCatalog, getSystemConfigList, saveSystemConfig } from '../../
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import type { SettingDefinitionVO, SystemConfigVO } from '../../types';
 import { settingEditable } from './settingMetadata';
-import SettingsSections, { settingsCopy } from './SettingsSections';
+import SettingsSections from './SettingsSections';
 
 interface Props {
   ownerPage?: 'system' | 'advanced' | 'all';
@@ -17,8 +17,7 @@ interface Props {
 
 /** Catalog-driven settings page. A persisted row is not needed for a supported default. */
 const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey, keys, compact = false }) => {
-  const { t, i18n } = useTranslation();
-  const copy = settingsCopy(i18n?.language);
+  const { t } = useTranslation();
   const [configs, setConfigs] = useState<SystemConfigVO[]>([]);
   const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -108,7 +107,7 @@ const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey, keys, 
       || definition.maximum != null && numeric > definition.maximum))
       || (definition.allowedValues?.length > 0 && !definition.allowedValues.includes(value))
       || (definition.type === 'boolean' && !['true', 'false'].includes(value))) {
-      message.error(t('config.constraintFailed', { defaultValue: copy.invalid })); return;
+      message.error(t('config.constraintFailed')); return;
     }
     const operation = Symbol();
     const epoch = getSessionEpoch();
@@ -119,29 +118,29 @@ const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey, keys, 
     try {
       const result = await saveSystemConfig({ configKey: key, configValue: value, configGroup: config.configGroup, description: config.description });
       if (!current()) return;
-      if (result.code !== 200) { message.error(t('config.saveError', { defaultValue: copy.saveError })); return; }
+      if (result.code !== 200) { message.error(t('config.saveError')); return; }
       setConfigs(previous => {
         const exists = previous.some(item => item.configKey === key);
         return exists ? previous.map(item => item.configKey === key ? { ...item, configValue: value } : item)
           : [...previous, { ...config, id: result.data?.id ?? 0, configValue: value }];
       });
       setDrafts(previous => { const next = { ...previous }; delete next[key]; return next; });
-      message.success(t('config.saveSuccess', { defaultValue: copy.saved }));
+      message.success(t('config.saveSuccess'));
     } catch {
-      if (current()) message.error(t('config.saveError', { defaultValue: copy.saveError }));
+      if (current()) message.error(t('config.saveError'));
     } finally {
       if (pending.current === operation) { pending.current = null; setSavingKey(null); }
     }
   };
 
   const title = ownerPage === 'system'
-    ? t('config.systemTitle', { defaultValue: copy.systemTitle })
-    : t('config.title', { defaultValue: copy.title });
+    ? t('config.systemTitle')
+    : t('config.title');
 
   return <div>
-    {!compact && <Typography.Title level={4}>{title}<HelpTip text={t('config.sections.intro', { defaultValue: copy.intro })} /></Typography.Title>}
-    {fetchError && <Alert type="error" title={t('config.catalogFailed', { defaultValue: copy.catalogFailed })}
-      action={<Button disabled={!!savingKey} onClick={fetchConfigs}>{t('common.retry', { defaultValue: copy.retry })}</Button>} />}
+    {!compact && <Typography.Title level={4}>{title}<HelpTip text={t('config.sections.intro')} /></Typography.Title>}
+    {fetchError && <Alert type="error" title={t('config.catalogFailed')}
+      action={<Button disabled={!!savingKey} onClick={fetchConfigs}>{t('common.retry')}</Button>} />}
     <Spin spinning={loading}>
       <SettingsSections configs={ownedConfigs} catalog={ownedCatalog} drafts={drafts} writable={writable}
         savingKey={savingKey} highlightKey={highlightKey}

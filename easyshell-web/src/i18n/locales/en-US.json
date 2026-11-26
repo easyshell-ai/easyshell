@@ -148,7 +148,37 @@
     "autoApprove": {
       "title": "Auto-approve",
       "toggle": "Enable auto-approve",
-      "saveFailed": "Could not save auto-approve settings; the previous setting was restored."
+      "saveFailed": "Could not save auto-approve settings; the previous setting was restored.",
+      "risk": {
+        "low": {
+          "label": "Low risk",
+          "short": "L",
+          "desc": "Read-only checks (auto-run by default)"
+        },
+        "medium": {
+          "label": "Medium risk",
+          "short": "M",
+          "desc": "State changes or unclassified commands"
+        },
+        "high": {
+          "label": "High risk",
+          "short": "H",
+          "desc": "Destructive or sensitive operations"
+        }
+      },
+      "summaryAuto": "Auto",
+      "summaryManual": "Manual",
+      "modePage": "This page",
+      "modeServer": "Server",
+      "modePageShort": "Page",
+      "modeServerShort": "Server",
+      "serverConfirmTitle": "Enable server-side auto-approve?",
+      "serverConfirmContent": "Server-side auto-approve continues after you close this page or browser. If HIGH is selected, destructive commands may run without anyone watching. It applies only to new approvals; BANNED commands remain blocked.",
+      "serverConfirmOk": "Enable server auto-approve",
+      "hintServer": "Server mode: the backend keeps handling new approvals after you leave this page.",
+      "hintPage": "Page mode: auto-confirms only while this page is open; leaving or closing stops it.",
+      "bannedNote": "BANNED commands are always blocked.",
+      "openRiskSettings": "Risk rules"
     },
     "queue": {
       "editTitle": "Edit queued message",
@@ -210,7 +240,11 @@
       "aiReadOnly": "The AI records these entries during conversations; they are read-only for you. Tell the AI when something should change.",
       "clusterScope": "Shared with conversations in this cluster; maintained by the AI and read-only for you.",
       "sessionScope": "This conversation has no cluster, so these notes belong only to it; maintained by the AI and read-only for you.",
-      "noSession": "Select a conversation to view AI notes."
+      "noSession": "Select a conversation to view AI notes.",
+      "todoReady": "Ready to start",
+      "todoWaiting": "Waiting for dependencies",
+      "todoCompleted": "Completed",
+      "todoIncomplete": "Not completed"
     },
     "shellExecution": "Shell execution",
     "shellHistoryFailed": "Unable to load shell records",
@@ -250,8 +284,8 @@
     "targetLoading": "Checking target…",
     "targetLoadFailed": "Could not load targets. Select valid hosts before sending.",
     "targetInvalid": "Target not found or has no available hosts. Select valid hosts before sending.",
-    "targetContext": "Current target: {{target}} · {{count}} hosts (send messages manually)",
-    "targetSelection": "{{count}} hosts selected",
+    "targetContext": "Current target: {{target}} · Hosts: {{count}} (send messages manually)",
+    "targetSelection": "Selected hosts: {{count}}",
     "welcomeTitle": "What shall we work through today?",
     "welcomeDescription": "Start with a question. Explore an issue, inspect your hosts, or break complex operations into clear next steps.",
     "you": "You",
@@ -405,12 +439,12 @@
     "exportDone": "Export started",
     "exportFailed": "Unable to export",
     "noMatchingSessions": "No matching conversations",
-    "scopeSummary": "This request: {{count}} hosts · Change",
+    "scopeSummary": "Hosts in request: {{count}} · Change",
     "targetScope": {
       "global": "All hosts",
       "cluster": "Current cluster",
       "explicit-empty": "No hosts selected, chat only",
-      "selected": "{{count}} hosts selected",
+      "selected": "Selected hosts: {{count}}",
       "reset": "Use default scope",
       "clear": "Clear selection"
     },
@@ -477,7 +511,31 @@
     "queuedTitle": "Pending messages",
     "queuedHint": "Steering applies on the next step; queued messages send after the current answer.",
     "sendNow": "Send now",
-    "removeQueued": "Remove queued message"
+    "removeQueued": "Remove queued message",
+    "reasoningEffort": {
+      "label": "Reasoning effort",
+      "default": "Default",
+      "defaultDesc": "Follow the model default reasoning strategy",
+      "low": "Low",
+      "lowDesc": "Faster responses for routine checks",
+      "medium": "Medium",
+      "mediumDesc": "Balanced speed and depth",
+      "high": "High",
+      "highDesc": "Deeper analysis for complex troubleshooting"
+    },
+    "shellStatus": {
+      "pending": "Pending",
+      "running": "Running",
+      "success": "Succeeded",
+      "partial": "Partially succeeded",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
+      "rejected": "Rejected",
+      "expired": "Expired",
+      "awaitingApproval": "Awaiting approval",
+      "unknown": "Unknown",
+      "recorded": "Recorded"
+    }
   },
   "setup": {
     "tokenLength": "Setup token must be at most 4096 characters",
@@ -541,8 +599,8 @@
         "unknownIdentity": "Current host info unknown",
         "historicalGeneration": "Historical generation",
         "shortId": "ID {{id}}",
-        "moreHosts": "+{{count}} hosts",
-        "targetCountFallback": "{{count}} target hosts",
+        "moreHosts": "+{{count}} more",
+        "targetCountFallback": "Target hosts: {{count}}",
         "snapshotRecorded": "Recorded at scan time: {{snapshot}}",
         "snapshotChanged": "Hostname or IP changed (recorded at scan time: {{snapshot}})",
         "snapshotMissing": "Current host info (no historical name snapshot recorded at scan time)",
@@ -640,13 +698,13 @@
       },
       "active": {
         "sectionLabel": "Active investigations & recent outcomes",
-        "activeTitle": "Active / pending investigations ({{count}})",
+        "activeTitle": "Active / pending investigations: {{count}}",
         "latestStep": "Latest step: {{step}}",
         "waitingReason": "Waiting on: {{summary}}",
         "viewDetail": "View detail",
         "handleWaiting": "Handle waiting item",
         "explicitStart": "Explicit start",
-        "expandMore": "Show {{count}} more",
+        "expandMore": "Show more: {{count}}",
         "collapse": "Show fewer",
         "recentTitle": "Recent investigation outcomes",
         "dismiss": "Dismiss",
@@ -694,7 +752,7 @@
         "targetProgress": "{{completed}} completed / {{total}} target hosts",
         "targetProgressDetail": "Investigating {{running}} · Waiting {{waiting}} · Failed {{failed}}",
         "updatedAt": "Last updated",
-        "targetsCardTitle": "Target servers ({{count}})",
+        "targetsCardTitle": "Target servers: {{count}}",
         "expandAllTargets": "Show all {{count}} target hosts",
         "collapseTargets": "Show fewer target hosts",
         "snapshotCol": "Historical snapshot & generation",
@@ -1030,7 +1088,8 @@
           "resultContract": "Result contract JSON",
           "defaultContract": "Default contract: 0 = present, 1 = not found / passed, 2 = inconclusive",
           "rawAiMaterial": "Raw AI material JSON",
-          "historicalVersions": "Historical versions ({{count}} inactive)"
+          "historicalVersions": "Historical versions ({{count}} inactive)",
+          "taskJob": "Task / Job"
         },
         "attempts": {
           "title": "Script Execution History",
@@ -1069,7 +1128,9 @@
           "contractInvalid": "Result contract must be a valid JSON object",
           "createFailed": "Failed to save script version",
           "fetchFailed": "Failed to fetch draft from URL"
-        }
+        },
+        "sessionTitle": "Security plan generation #{{id}}",
+        "sessionCreateFailed": "Could not create the plan session"
       }
     },
     "schedUx": {
@@ -1098,7 +1159,9 @@
           "5": "Fri",
           "6": "Sat",
           "7": "Sun"
-        }
+        },
+        "hourOption": "{{hour}}h",
+        "minuteOption": ":{{minute}}"
       },
       "templates": {
         "label": "Editable focus templates (click to insert, freely editable)",
@@ -1174,8 +1237,8 @@
       "planKicker": "Plans",
       "planList": "Scan plans",
       "filters": "Filters",
-      "records": "{{count}} records",
-      "findingsCount": "{{count}} risks"
+      "records": "Records: {{count}}",
+      "findingsCount": "Risks: {{count}}"
     },
     "overview": {
       "total": "Total findings",
@@ -1351,7 +1414,7 @@
       "enabled": "Enabled",
       "disabled": "Disabled",
       "targets": "Targets",
-      "targetSummary": "{{count}} targets",
+      "targetSummary": "Targets: {{count}}",
       "notifyPolicy": "Notification policy",
       "policyMissing": "No security policy configured",
       "policyInvalid": "Security policy JSON is invalid",
@@ -1665,8 +1728,8 @@
     "status": "Status",
     "enabled": "Enabled",
     "disabled": "Disabled",
-    "total": "{{count}} total",
-    "totalItems": "{{count}} total",
+    "total": "Total: {{count}}",
+    "totalItems": "Total items: {{count}}",
     "noData": "No data",
     "unknown": "Unknown",
     "seconds": "seconds",
@@ -1692,7 +1755,8 @@
     "copied": "Copied!",
     "copyFailed": "Copy failed",
     "pasteUnavailable": "Cannot read the clipboard. Use Ctrl+Shift+V to paste.",
-    "reset": "Reset"
+    "reset": "Reset",
+    "requestFailed": "The request could not be completed. Try again or contact an administrator."
   },
   "nav": {
     "monitor": "Monitoring",
@@ -1703,14 +1767,20 @@
       "completed": "Completed",
       "history": "History",
       "loadFailed": "Task data is temporarily unavailable. Try again.",
-      "pendingApprovals": "{{count}} pending confirmation/review item(s)",
+      "pendingApprovals": "Pending confirmations/reviews: {{count}}",
       "empty": "No tasks",
       "workflowRun": "Workflow run",
       "allHistory": "Open task history",
       "riskReview": "Review risks",
       "notifications": "Notifications",
       "readAll": "Mark all read",
-      "noNotifications": "No new notifications"
+      "noNotifications": "No new notifications",
+      "requestState": {
+        "pending": "Pending",
+        "expired": "Expired",
+        "answered": "Answered",
+        "handled": "Handled"
+      }
     },
     "script_library": "Script library",
     "ai_schedules": "AI schedules",
@@ -1932,7 +2002,25 @@
       "externalUrl": "Public server URL",
       "heartbeatLabel": "Host heartbeat interval",
       "aiEnabled": "Enable AI",
-      "defaultProvider": "Default model provider"
+      "defaultProvider": "Default model provider",
+      "diagnostics": "Diagnostic and retired entries",
+      "diagnosticsHint": "Read-only evidence for settings without an active editor. Do not treat these as supported controls.",
+      "defaultValue": "Using catalog default",
+      "configured": "Saved value",
+      "groups": {
+        "deployment": "Deployment",
+        "hosts": "Hosts & agents",
+        "runtime": "Runtime",
+        "memory": "Memory",
+        "sop": "SOP",
+        "embedding": "Embedding",
+        "context": "Context budget",
+        "tools": "Tool output",
+        "orchestration": "Planning & orchestration",
+        "adaptive": "Adaptive behaviour",
+        "agentsRuntime": "Agent runtime",
+        "misc": "Other"
+      }
     },
     "supportAndTiming": "Support / application timing",
     "dedicatedSettings": "Open dedicated settings",
@@ -2098,7 +2186,8 @@
       "ai_dag_max_concurrent_steps": "Max concurrent DAG steps",
       "ai_dag_step_timeout_sec": "Default step timeout (seconds)",
       "ai_dag_checkpoint_timeout_sec": "Checkpoint timeout (seconds)"
-    }
+    },
+    "systemTitle": "System & account"
   },
   "risk": {
     "behavior": {
@@ -2385,7 +2474,14 @@
       "enabledLabel": "Enabled",
       "replaceKey": "Replace API key (leave empty to keep)",
       "clearKey": "Clear stored credential",
-      "requiredModelHint": "At least one enabled model is required to use this as the default. A failed sync does not delete the old catalog."
+      "requiredModelHint": "At least one enabled model is required to use this as the default. A failed sync does not delete the old catalog.",
+      "embeddingDefault": "Embedding",
+      "baseUrl": "Base URL",
+      "apiKey": "API Key"
+    },
+    "protocol": {
+      "openaiCompatible": "OpenAI compatible",
+      "geminiCompatible": "Gemini compatible"
     }
   },
   "scheduled": {
@@ -2782,7 +2878,7 @@
     "create": "New Agent",
     "createTitle": "Create Agent",
     "editTitle": "Edit Agent",
-    "total": "{{count}} total",
+    "total": "Total: {{count}}",
     "builtIn": "Built-in",
     "inheritModel": "Inherit main model",
     "fetchError": "Failed to fetch agent list",
@@ -2876,7 +2972,7 @@
     "deleteSuccess": "Memory deleted",
     "deleteError": "Failed to delete memory",
     "fetchError": "Failed to fetch memory list",
-    "total": "{{count}} total",
+    "total": "Total: {{count}}",
     "col": {
       "id": "ID",
       "sessionId": "Session ID",
@@ -2909,7 +3005,7 @@
     "deleteSuccess": "SOP deleted",
     "deleteError": "Failed to delete SOP",
     "fetchError": "Failed to fetch SOP list",
-    "total": "{{count}} total",
+    "total": "Total: {{count}}",
     "col": {
       "id": "ID",
       "title": "Title",
@@ -2963,7 +3059,7 @@
   "dashboard": {
     "charts": {
       "fleet": "Fleet",
-      "onlineCount": "{{count}} online",
+      "onlineCount": "Online: {{count}}",
       "todayTasks": "Today's tasks",
       "unavailable": "Task statistics unavailable",
       "todayTasksHint": "Tasks created today",
@@ -2979,9 +3075,9 @@
       "memory": "Memory",
       "disk": "Disk",
       "average": "Online host average",
-      "highCpu": "High CPU {{count}}",
-      "highMemory": "High memory {{count}}",
-      "highDisk": "High disk {{count}}",
+      "highCpu": "High CPU: {{count}}",
+      "highMemory": "High memory: {{count}}",
+      "highDisk": "High disk: {{count}}",
       "topLoad": "Busiest hosts",
       "currentSnapshot": "Current snapshot",
       "noMetrics": "No host metrics available",
@@ -2993,12 +3089,16 @@
       "noTasks": "No task records",
       "security": "Security posture",
       "openSecurity": "Open security",
-      "reviewApprovals": "Review {{count}} pending",
+      "reviewApprovals": "Pending review: {{count}}",
       "clusterCoverage": "Cluster coverage",
       "viewClusters": "View clusters",
       "noClusters": "No clusters",
-      "clusterMembers": "{{count}} members",
-      "taskUnavailableHint": "Task statistics are disabled or unavailable; host and security metrics remain available."
+      "clusterMembers": "Members: {{count}}",
+      "taskUnavailableHint": "Task statistics are disabled or unavailable; host and security metrics remain available.",
+      "online": "Online",
+      "offline": "Offline",
+      "ungrouped": "Ungrouped",
+      "openHost": "Open host"
     }
   },
   "host": {
@@ -3267,14 +3367,15 @@
       "modifying": "Modify Mode",
       "modifyPlaceholder": "Describe how to modify the current script...",
       "applied": "Applied"
-    }
+    },
+    "generationFailed": "Generation failed"
   },
   "cluster": {
     "unresolvedChanges": "Unresolved membership changes",
     "pendingAdd": "Add",
     "pendingRemove": "Remove",
     "noDescription": "No description",
-    "memberCount": "{{count}} hosts",
+    "memberCount": "Hosts: {{count}}",
     "selectedCount": "{{count}} selected (including hidden matches)",
     "search": "Search clusters",
     "searchMembers": "Search hostname, address or ID",
@@ -3405,6 +3506,20 @@
       "healthy": "Healthy",
       "failing": "Failing",
       "alerting": "Alerting"
+    },
+    "metrics": {
+      "packetLoss": "Packet loss",
+      "rttAvg": "RTT avg",
+      "rttMax": "RTT max",
+      "success": "Success",
+      "connectAvg": "Connect avg",
+      "connectMax": "Connect max",
+      "response": "Response",
+      "statusCode": "Status code",
+      "body": "Body",
+      "bandwidth": "Bandwidth",
+      "duration": "Duration",
+      "bytes": "Bytes"
     }
   },
   "audit": {
@@ -3801,7 +3916,7 @@
       "exitCode": "Exit Code"
     },
     "parameters": "Script Parameters",
-    "parametersDetected": "{{count}} parameter(s) detected",
+    "parametersDetected": "Parameters detected: {{count}}",
     "parameterName": "Parameter",
     "parameterValue": "Value",
     "fillParameters": "Please fill in the script parameters",
@@ -4057,7 +4172,7 @@
       "deleteConfirm": "This removes {{nodes}} node(s) and {{edges}} edge(s). Ctrl+Z undoes it.",
       "deleteNodes": "Nodes affected",
       "deleted": "Deleted",
-      "copied": "Copied {{count}} node(s)",
+      "copied": "Copied nodes: {{count}}",
       "autoLayoutDone": "Re-laid out by depth",
       "fixedNodeOnly": "Start/End nodes are system-managed and cannot be dropped in",
       "empty": {
@@ -4200,8 +4315,8 @@
       "memoryOnlyWarning": "Local persistence and recovery are currently unavailable. Unsaved changes exist only in the current editing session’s memory and may be lost if you refresh or close the page.",
       "saved": "Saved",
       "lastSaved": "Saved at {{time}}",
-      "selectedCount": "{{count}} node(s) selected",
-      "selectedEdges": "{{count}} edge(s) selected",
+      "selectedCount": "Selected nodes: {{count}}",
+      "selectedEdges": "Selected edges: {{count}}",
       "undo": "Undo (Ctrl+Z)",
       "redo": "Redo (Ctrl+Shift+Z)",
       "autoLayout": "Auto layout",
@@ -4224,7 +4339,7 @@
       "blocked": "ERRORs present — cannot publish",
       "revalidate": "Re-validate",
       "noIssues": "Validation passed — ready to publish",
-      "errorCount": "{{count}} ERROR(s)",
+      "errorCount": "Errors: {{count}}",
       "errorHint": "Fix the structural issues on the canvas and retry; ERRORs block publishing.",
       "success": "Published",
       "failed": "Publish failed",
@@ -4756,7 +4871,7 @@
     "loadingBase": "Opening Ops Studio…",
     "racks": "Employees",
     "zones": "Departments",
-    "rackCount": "{{count}} hosts",
+    "rackCount": "Hosts: {{count}}",
     "resourceUsage": "Desk vitals",
     "usageLow": "Calm",
     "usageMedium": "Busy",
@@ -4825,7 +4940,7 @@
     "unconfirmed": "Membership unconfirmed",
     "supervisor": "Supervisor",
     "supervisorHint": "Department chat entry using your current account capabilities.",
-    "members": "{{count}} hosts",
+    "members": "Hosts: {{count}}",
     "emptyCluster": "No hosts",
     "empty": "No hosts or clusters connected.",
     "start": "Add your first host",
@@ -4868,7 +4983,7 @@
     "sectors": "Departments",
     "sector": "DEPT",
     "stateNominal": "All on duty, smooth sailing",
-    "stateAttention": "{{count}} need attention",
+    "stateAttention": "Needs attention: {{count}}",
     "syncing": "Syncing",
     "todayMissions": "Today",
     "successRate": "Success rate",
@@ -4943,10 +5058,10 @@
     "failedTasksFilter": "Failed",
     "latestTicker": "Latest",
     "loungeRoom": "Pantry & Lounge",
-    "loungeCount": "{{count}} chilling",
+    "loungeCount": "Relaxing: {{count}}",
     "loungeEmpty": "Everyone is busy",
     "restroomRoom": "Restroom",
-    "restroomCount": "{{count}} slacking",
+    "restroomCount": "Away: {{count}}",
     "restroomEmpty": "All at desks",
     "inLoungeHint": "Low load — relaxing with coffee in the Lounge & Pantry",
     "inRestroomHint": "Host is offline — hiding in the Restroom",
@@ -4996,12 +5111,39 @@
     "catPetted": "Purr~ The ginger cat nuzzled your hand happily!",
     "petCatBtn": "Pet cat again ♥",
     "allDepartments": "All departments",
-    "clickToInspect": "Click to inspect"
+    "clickToInspect": "Click to inspect",
+    "chartsView": "Charts",
+    "openOverview": "Open overview",
+    "overviewEyebrow": "EasyShell Operations",
+    "overviewTitle": "Operations overview",
+    "overviewSubtitle": "Fleet health, task throughput and security posture in one place.",
+    "overviewView": "Overview",
+    "bubbleLounge": "☕ Taking a break",
+    "bubbleRestroom": "🐟 Away from desk",
+    "bubbleHot": "🔥 Firefighting!",
+    "bubbleWork": "💻 Working",
+    "bubbleBossWatch": "⚠ Watching the big screen",
+    "bubbleBossCheck": "📊 Reviewing metrics",
+    "bubbleBossCat": "🐱 Petting the cat",
+    "bubbleBossStable": "📈 Running smoothly",
+    "bubbleBossScripts": "📚 Reading scripts",
+    "bubbleSupervisorCoffee": "☕ Refilling coffee",
+    "bubbleSupervisorCatch": "👀 Checking for idlers…",
+    "bubbleSupervisorWc": "📋 Checking the restroom",
+    "bubbleSupervisorCoffeeTrip": "☕ Getting coffee",
+    "bubbleInspectHot": "🔥 {{heat}}% — hang in there",
+    "bubbleInspectHotUnknown": "🔥 High load — hang in there",
+    "bubbleInspectTask": "⚡ Watching the task",
+    "bubbleInspectUnstable": "📶 Network jitter",
+    "bubbleInspectPuzzled": "❓ Heartbeat to verify",
+    "bubbleInspectRestroom": "🐟 Away from desk",
+    "bubbleInspectLounge": "☕ In the lounge",
+    "bubbleInspectStable": "✓ Running smoothly"
   },
   "process": {
     "title": "Execution process",
-    "thinkingProcess": "Reasoning and process ({{count}})",
-    "toolCalls": "Tool calls ({{count}})",
+    "thinkingProcess": "Reasoning and process: {{count}}",
+    "toolCalls": "Tool calls: {{count}}",
     "executionPlan": "Execution plan",
     "noData": "No process data to show"
   },
@@ -5166,6 +5308,46 @@
       "Oct",
       "Nov",
       "Dec"
-    ]
+    ],
+    "describe": {
+      "daily": "Daily at {{time}}",
+      "everyHours": "Every {{count}}h (at :{{minute}})",
+      "weekly": "Weekly on {{days}} at {{time}}"
+    }
+  },
+  "notifications": {
+    "runCompleted": {
+      "title": "Run completed",
+      "body": "The AI run has completed."
+    },
+    "runFailed": {
+      "title": "Run failed",
+      "body": "The AI run did not complete. Open the conversation to review the failure."
+    },
+    "questionPending": {
+      "title": "Your answer is needed"
+    },
+    "approvalPending": {
+      "title": "Risk confirmation required",
+      "body": "A high-risk operation needs confirmation. Open the task center to review it."
+    },
+    "security": {
+      "title": "Host security alert",
+      "scanBody": "Investigation #{{id}} has an update. Open the scan to review it.",
+      "findingBody": "A host security finding needs attention. Open the security console to review it.",
+      "body": "A host security event needs attention. Open the security console to review it."
+    },
+    "monitor": {
+      "title": "Monitor alert",
+      "body": "{{metric}} {{comparator}} {{threshold}}, current {{current}}",
+      "bodyGeneric": "A monitor threshold was crossed. Open monitoring to review it."
+    }
+  },
+  "errors": {
+    "ACCESS_DENIED": "You do not have permission to perform this action.",
+    "NOT_FOUND": "The requested resource was not found.",
+    "VERSION_CONFLICT": "The resource was changed by another session. Reload and try again.",
+    "WORKFLOW_VALIDATION_FAILED": "The workflow did not pass validation.",
+    "WORKFLOW_RISK_BLOCKED": "The workflow was blocked by the risk gate."
   }
 }

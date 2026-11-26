@@ -144,7 +144,7 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
       title: t('reports.postprocess'),
       dataIndex: 'postprocessState',
       key: 'postprocessState',
-      render: (state: string | null) => state ? t(`reports.postprocessStates.${state}`, { defaultValue: state }) : '-',
+      render: (state: string | null) => state ? t(`reports.postprocessStates.${state}`, { defaultValue: t('common.unknown') }) : '-',
     },
     {
       title: t('reports.col.createdAt'),
@@ -189,8 +189,8 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
 
       <Card styles={{ body: { padding: 0 } }}>
         {listError ? <Alert type="error" showIcon message={listError === 'identity'
-          ? t('resourceIdentity.unavailable', { defaultValue: 'Permissions or resource identity cannot currently be verified. Please contact an administrator.' })
-          : t('resourceIdentity.fetchFailed', { defaultValue: 'Unable to load data. Check your connection and retry; contact an administrator if the problem persists.' })} /> : <Table
+          ? t('resourceIdentity.unavailable')
+          : t('resourceIdentity.fetchFailed')} /> : <Table
           dataSource={reports}
           columns={columns}
           rowKey="id"
@@ -225,9 +225,9 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
           <Alert
             type="error"
             showIcon
-            message={t('reports.detailUnavailable', { defaultValue: 'Report details are unavailable. Please retry.' })}
+            message={t('reports.detailUnavailable')}
             action={<Button onClick={() => { if (detailId !== null) void handleViewDetail(detailId); }}>
-              {t('common.retry', { defaultValue: 'Retry' })}
+              {t('common.retry')}
             </Button>}
           />
         ) : detail ? (
@@ -246,7 +246,7 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
               <div style={{ color: token.colorTextSecondary, fontSize: 13 }}>
                 <div>{t('reports.detail.target')}: {detail.targetSummary || '-'}</div>
                 <div>{t('reports.detail.createdAt')}: {formatTime(detail.createdAt)}</div>
-                <div>{t('reports.postprocess')}: {detail.postprocessState ? t(`reports.postprocessStates.${detail.postprocessState}`, { defaultValue: detail.postprocessState }) : '-'}</div>
+                <div>{t('reports.postprocess')}: {detail.postprocessState ? t(`reports.postprocessStates.${detail.postprocessState}`, { defaultValue: t('common.unknown') }) : '-'}</div>
                 <div>{t('reports.deliveryHint')}</div>
               </div>
             </div>

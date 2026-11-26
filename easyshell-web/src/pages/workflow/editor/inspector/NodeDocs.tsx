@@ -53,10 +53,10 @@ export const NodeDocs: React.FC<NodeDocsProps> = ({ type }) => {
         <Alert type="warning" showIcon message={t(`workflow.inspector.docs.security.${type}`)} />
       )}
       {type === 'llm' && (
-        <Alert type="warning" showIcon message={t('workflow.inspector.docs.llmExecutionWarning', { defaultValue: 'LLM output cannot be raw script parameters; host execution uses script-exec and remains subject to the risk gate.' })} />
+        <Alert type="warning" showIcon message={t('workflow.inspector.docs.llmExecutionWarning')} />
       )}
       {(type === 'approval' || type === 'script-exec' || type === 'llm') && (
-        <Alert type="warning" showIcon message={t('workflow.inspector.docs.highRiskApprovalUnavailable', { defaultValue: 'High-risk approval binding is not implemented. An approval node does not authorize a high-risk command, which may still be blocked.' })} />
+        <Alert type="warning" showIcon message={t('workflow.inspector.docs.highRiskApprovalUnavailable')} />
       )}
     </div>
   );

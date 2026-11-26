@@ -9,6 +9,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 class GlobalExceptionHandlerTest {
     private final GlobalExceptionHandler handler = new GlobalExceptionHandler();
 
+    @Test void businessFailuresExposeAStableErrorCode() {
+        var response = handler.handleBusinessException(
+                new BusinessException(409, "SCAN_ACTIVE_STOP_FIRST: another scan is running"));
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().getErrorCode()).isEqualTo("SCAN_ACTIVE_STOP_FIRST");
+
+        var explicit = handler.handleBusinessException(
+                new BusinessException(400, "MONITOR_NAME_INVALID", "Name is invalid"));
+        assertThat(explicit.getBody()).isNotNull();
+        assertThat(explicit.getBody().getErrorCode()).isEqualTo("MONITOR_NAME_INVALID");
+    }
+
     @Test void missingOrMalformedQueryParametersAreCallerErrors() {
         var missing = handler.handleMissingParameter(
                 new MissingServletRequestParameterException("from", "Instant"));

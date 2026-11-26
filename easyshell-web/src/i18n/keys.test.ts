@@ -1,6 +1,27 @@
 import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
 import zhCN from './locales/zh-CN.json';
 import enUS from './locales/en-US.json';
+import zhTW from './locales/zh-TW.json';
+import jaJP from './locales/ja-JP.json';
+import koKR from './locales/ko-KR.json';
+import deDE from './locales/de-DE.json';
+import frFR from './locales/fr-FR.json';
+import esES from './locales/es-ES.json';
+import ptBR from './locales/pt-BR.json';
+import ruRU from './locales/ru-RU.json';
+
+const LOCALES: Record<string, Record<string, unknown>> = {
+  'zh-CN': zhCN, 'zh-TW': zhTW, 'en-US': enUS, 'ja-JP': jaJP, 'ko-KR': koKR,
+  'de-DE': deDE, 'fr-FR': frFR, 'es-ES': esES, 'pt-BR': ptBR, 'ru-RU': ruRU,
+};
+const CJK_LOCALES = new Set(['zh-CN', 'zh-TW']);
+const CJK = /[\u4e00-\u9fff]/;
+const CJK_ALLOWED_KEYS = new Set([
+  'header.switch_to_zh',
+  'aiConfig.channel.dingtalkStreamTip1',
+  'aiConfig.channel.dingtalkStreamTip2',
+]);
 
 const SOURCE_FILES = import.meta.glob('../**/*.{ts,tsx}', {
   query: '?raw',
@@ -18,20 +39,36 @@ function hasKey(bundle: Record<string, unknown>, key: string): boolean {
   return typeof current === 'string' || Array.isArray(current);
 }
 
-function flatKeys(bundle: Record<string, unknown>, prefix = '', out: string[] = []): string[] {
+function flatEntries(bundle: Record<string, unknown>, prefix = '', out = new Map<string, string | string[]>()): Map<string, string | string[]> {
   for (const [key, value] of Object.entries(bundle)) {
     const full = prefix ? `${prefix}.${key}` : key;
-    if (value && typeof value === 'object' && !Array.isArray(value)) flatKeys(value as Record<string, unknown>, full, out);
-    else out.push(full);
+    if (value && typeof value === 'object' && !Array.isArray(value)) flatEntries(value as Record<string, unknown>, full, out);
+    else if (typeof value === 'string') out.set(full, value);
+    else if (Array.isArray(value)) out.set(full, value.map(item => String(item)));
   }
   return out;
 }
 
-const STATIC_KEY = /\bt\(\s*(['"])([^'"]+)\1([\s\S]{0,400}?)\)/g;
-const CJK = /[\u4e00-\u9fff]/;
+function placeholders(value: string): string[] {
+  return [...value.matchAll(/\{\{\s*[^}]+\s*\}\}/g)].map(match => match[0].replace(/\s+/g, ''));
+}
 
-describe('i18n static keys', () => {
-  it('keeps every static t() key without defaultValue in both bundles', () => {
+const STATIC_KEY = /\bt\(\s*(['"])([^'"]+)\1([\s\S]{0,400}?)\)/g;
+
+describe('i18n bundles', () => {
+  const en = flatEntries(enUS);
+  const enKeys = [...en.keys()].sort();
+  const localeEntries = Object.fromEntries(Object.entries(LOCALES).map(([locale, bundle]) => [locale, flatEntries(bundle)]));
+
+  it('keeps all ten locales in exact key parity with en-US', () => {
+    for (const [locale, entries] of Object.entries(localeEntries)) {
+      const keys = [...entries.keys()].sort();
+      expect(keys.filter(key => !enKeys.includes(key)), `${locale} extra keys`).toEqual([]);
+      expect(enKeys.filter(key => !keys.includes(key)), `${locale} missing keys`).toEqual([]);
+    }
+  });
+
+  it('keeps every static t() key in every locale without a defaultValue fallback', () => {
     expect(Object.keys(SOURCE_FILES).length).toBeGreaterThan(50);
     const missing: string[] = [];
     for (const [file, source] of Object.entries(SOURCE_FILES)) {
@@ -39,31 +76,102 @@ describe('i18n static keys', () => {
       for (const match of source.matchAll(STATIC_KEY)) {
         const [, , key, tail] = match;
         if (tail.includes('defaultValue') || key.includes('${')) continue;
-        if (!hasKey(zhCN, key) || !hasKey(enUS, key)) {
-          missing.push(`${file}: ${key}`);
+        for (const [locale, bundle] of Object.entries(LOCALES)) {
+          if (!hasKey(bundle, key)) missing.push(`${locale} ${file}: ${key}`);
         }
       }
     }
     expect(missing).toEqual([]);
   });
 
-  it('keeps the two locale bundles in exact key parity', () => {
-    const zh = flatKeys(zhCN);
-    const en = flatKeys(enUS);
-    expect(zh.filter(key => !en.includes(key))).toEqual([]);
-    expect(en.filter(key => !zh.includes(key))).toEqual([]);
+  it('keeps nav.group structured and the office surface complete', () => {
+    for (const [locale, bundle] of Object.entries(LOCALES)) {
+      const nav = bundle.nav as Record<string, unknown>;
+      expect(nav.group, `${locale} nav.group`).toBeTypeOf('object');
+      expect(Array.isArray(nav.group), `${locale} nav.group array`).toBe(false);
+      const office = bundle.office as Record<string, unknown>;
+      expect(Object.keys(office).length, `${locale} office keys`).toBeGreaterThanOrEqual(251);
+    }
   });
 
-  it('never falls back to a Chinese defaultValue', () => {
+  it('never leaves an empty translation value', () => {
+    const empty: string[] = [];
+    for (const [locale, entries] of Object.entries(localeEntries)) {
+      for (const [key, value] of entries) {
+        const values = Array.isArray(value) ? value : [value];
+        if (values.some(item => !item.trim())) empty.push(`${locale} ${key}`);
+      }
+    }
+    expect(empty).toEqual([]);
+  });
+
+  it('keeps placeholders identical for every key', () => {
+    const mismatches: string[] = [];
+    for (const [key, enValue] of en) {
+      const expected = (Array.isArray(enValue) ? enValue : [enValue]).flatMap(placeholders).sort();
+      for (const [locale, entries] of Object.entries(localeEntries)) {
+        const value = entries.get(key);
+        if (!value) continue;
+        const actual = (Array.isArray(value) ? value : [value]).flatMap(placeholders).sort();
+        if (expected.join('|') !== actual.join('|')) mismatches.push(`${locale} ${key}: ${expected.join(',')} !== ${actual.join(',')}`);
+      }
+    }
+    expect(mismatches).toEqual([]);
+  });
+
+  it('never leaves Chinese UI copy in a non-Chinese locale', () => {
+    const offenders: string[] = [];
+    for (const [locale, entries] of Object.entries(localeEntries)) {
+      if (CJK_LOCALES.has(locale) || locale === 'ja-JP') continue;
+      for (const [key, value] of entries) {
+        if (CJK_ALLOWED_KEYS.has(key)) continue;
+        const text = Array.isArray(value) ? value.join(' ') : value;
+        if (CJK.test(text)) offenders.push(`${locale} ${key}: ${text.slice(0, 80)}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe('i18n source hygiene', () => {
+  it('has no isZh branch or officeMessages table in production code', () => {
     const offenders: string[] = [];
     for (const [file, source] of Object.entries(SOURCE_FILES)) {
       if (TEST_FILE.test(file)) continue;
-      for (const match of source.matchAll(/\bt\(\s*(['"])([^'"]+)\1\s*,\s*\{([\s\S]{0,400}?)\}\s*\)/g)) {
-        const fallback = /defaultValue\s*:\s*(['"])((?:\\.|(?!\1).)*)\1/.exec(match[3]);
-        if (fallback && CJK.test(fallback[2])) offenders.push(`${file}: ${fallback[2]}`);
-      }
-      for (const match of source.matchAll(/\bt\(\s*(['"])([^'"]+)\1\s*,\s*(['"])((?:\\.|(?!\3).)*)\3\s*\)/g)) {
-        if (CJK.test(match[4])) offenders.push(`${file}: ${match[4]}`);
+      if (/\bisZh\b/.test(source)) offenders.push(`${file}: isZh`);
+      if (/\bofficeMessages\b/.test(source)) offenders.push(`${file}: officeMessages`);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('has no hardcoded CJK string literals or JSX text in production code', () => {
+    const offenders: string[] = [];
+    for (const [file, source] of Object.entries(SOURCE_FILES)) {
+      if (TEST_FILE.test(file) || file.includes('/i18n/') || file.endsWith('/localeResources.ts')) continue;
+      const kind = file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+      const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+      const record = (node: ts.Node, text: string) => {
+        if (!CJK.test(text)) return;
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+        offenders.push(`${file}:${line + 1}: ${text.replace(/\s+/g, ' ').slice(0, 100)}`);
+      };
+      const visit = (node: ts.Node) => {
+        if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) record(node, node.text);
+        else if (ts.isJsxText(node)) record(node, node.text.trim());
+        else if (ts.isTemplateExpression(node)) record(node, node.getText(sf));
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('never uses a literal defaultValue table', () => {
+    const offenders: string[] = [];
+    for (const [file, source] of Object.entries(SOURCE_FILES)) {
+      if (TEST_FILE.test(file)) continue;
+      for (const match of source.matchAll(/defaultValue\s*:\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
+        offenders.push(`${file}: ${match[2]}`);
       }
     }
     expect(offenders).toEqual([]);

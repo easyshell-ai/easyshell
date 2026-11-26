@@ -1432,3 +1432,29 @@
     padding-inline: 8px;
   }
 }
+
+/* Longer translations: keep navigation single-line with ellipsis, let panels and controls wrap. */
+.workspace-menu .ant-menu-title-content,
+.workspace-sidebar-label,
+.workspace-info-heading > :first-child,
+.workspace-shell-meta,
+.workspace-approval-card > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workspace-menu .ant-menu-title-content { overflow: hidden; text-overflow: ellipsis; }
+.workspace-info-panel .ant-btn,
+.workspace-shell-tabs .ant-tabs-tab-btn,
+.workspace-auto-approve-trigger,
+.workspace-scope-summary {
+  min-height: 28px;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.workspace-auto-approve-row-text,
+.workspace-auto-approve-hint,
+.workspace-shell-command,
+.workspace-approval-card { min-width: 0; overflow-wrap: anywhere; }
+.workspace-model-trigger-effort > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90px; }

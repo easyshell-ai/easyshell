@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons';
 import type { SecurityOverview } from '../../../api/security';
 import type { HostFilterKey, OfficeSummary } from '../officeModel';
-import type { OfficeKey } from '../officeMessages';
+import type { OfficeKey } from '../officeKeys';
 
 export type DashboardViewMode = 'charts' | 'scene';
 

@@ -18,14 +18,18 @@ import type {
 } from '../../api/ai';
 
 const PROTOCOLS = [
-  { value: 'OPENAI_CHAT_COMPATIBLE', label: 'OpenAI 兼容', auth: 'API_KEY', base: 'https://api.openai.com/v1' },
+  { value: 'OPENAI_CHAT_COMPATIBLE', labelKey: 'aiConfig.protocol.openaiCompatible', auth: 'API_KEY', base: 'https://api.openai.com/v1' },
   { value: 'ANTHROPIC_MESSAGES', label: 'Anthropic Messages', auth: 'API_KEY', base: 'https://api.anthropic.com' },
-  { value: 'GEMINI_COMPATIBLE', label: 'Gemini 兼容', auth: 'API_KEY', base: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+  { value: 'GEMINI_COMPATIBLE', labelKey: 'aiConfig.protocol.geminiCompatible', auth: 'API_KEY', base: 'https://generativelanguage.googleapis.com/v1beta/openai' },
   { value: 'OLLAMA', label: 'Ollama', auth: 'NONE', base: 'http://localhost:11434' },
   { value: 'GITHUB_COPILOT', label: 'GitHub Copilot', auth: 'COPILOT_OAUTH', base: '' },
 ];
 
-const protocolLabel = (value: string) => PROTOCOLS.find(item => item.value === value)?.label || value;
+const protocolLabel = (value: string, t: (key: string) => string) => {
+  const protocol = PROTOCOLS.find(item => item.value === value);
+  if (!protocol) return value;
+  return protocol.labelKey ? t(protocol.labelKey) : protocol.label;
+};
 
 export default function ProviderConnections({ highlightKey }: { highlightKey?: string } = {}) {
   const { t } = useTranslation();
@@ -217,7 +221,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
             <Space direction="vertical" size={10} style={{ width: '100%' }}>
               <Space wrap>
                 <Typography.Text strong>{connection.displayName}</Typography.Text>
-                <Tag>{protocolLabel(connection.protocol)}</Tag>
+                <Tag>{protocolLabel(connection.protocol, t)}</Tag>
                 <Tag color={connection.enabled ? 'success' : 'default'}>
                   {connection.enabled ? t('aiConfig.connections.enabled') : t('aiConfig.connections.disabled')}
                 </Tag>
@@ -265,7 +269,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
                       </Button>
                       <Button size="small" type={defaultEmbedding?.connectionId === connection.id && defaultEmbedding.modelId === row.modelId ? 'primary' : 'default'}
                         onClick={() => setDefault(connection, row, 'embedding')}>
-                        {t('aiConfig.connections.embeddingDefault', { defaultValue: 'Embedding' })}
+                        {t('aiConfig.connections.embeddingDefault')}
                       </Button>
                     </Space> },
                   { title: '', width: 50, render: (_: unknown, row: AiProviderModel) =>
@@ -293,17 +297,17 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
           <Input maxLength={128} placeholder={t('aiConfig.connections.namePlaceholder')} />
         </Form.Item>
         <Form.Item name="protocol" label={t('aiConfig.connections.protocol')} rules={[{ required: true }]}>
-          <Select options={PROTOCOLS.map(item => ({ label: item.label, value: item.value }))}
+          <Select options={PROTOCOLS.map(item => ({ label: item.labelKey ? t(item.labelKey) : item.label, value: item.value }))}
             onChange={value => {
               const protocol = PROTOCOLS.find(item => item.value === value);
               addForm.setFieldsValue({ authType: protocol?.auth, baseUrl: protocol?.base });
             }} />
         </Form.Item>
         <Form.Item name="authType" hidden><Input /></Form.Item>
-        <Form.Item name="baseUrl" label={t('aiConfig.connections.baseUrl', { defaultValue: 'Base URL' })}>
+        <Form.Item name="baseUrl" label={t('aiConfig.connections.baseUrl')}>
           <Input placeholder="https://..." />
         </Form.Item>
-        <Form.Item name="apiKey" label={t('aiConfig.connections.apiKey', { defaultValue: 'API Key' })}>
+        <Form.Item name="apiKey" label={t('aiConfig.connections.apiKey')}>
           <Input.Password placeholder={t('aiConfig.connections.apiKeyPlaceholder')} />
         </Form.Item>
         <Form.Item name="modelId" label={t('aiConfig.connections.manualModel')}>
@@ -321,7 +325,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
         <Form.Item name="displayName" label={t('aiConfig.connections.name')} rules={[{ required: true, whitespace: true }]}>
           <Input maxLength={128} />
         </Form.Item>
-        <Form.Item name="baseUrl" label={t('aiConfig.connections.baseUrl', { defaultValue: 'Base URL' })}><Input /></Form.Item>
+        <Form.Item name="baseUrl" label={t('aiConfig.connections.baseUrl')}><Input /></Form.Item>
         <Form.Item name="apiKey" label={t('aiConfig.connections.replaceKey')}>
           <Input.Password autoComplete="new-password" />
         </Form.Item>

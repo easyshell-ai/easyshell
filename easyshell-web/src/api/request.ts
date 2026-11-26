@@ -1,4 +1,5 @@
 import axios from 'axios';
+import i18n from 'i18next';
 
 /**
  * Access tokens live in sessionStorage, never in localStorage:
@@ -74,6 +75,27 @@ const request = axios.create({
   timeout: 30000,
 });
 
+const CJK = /[\u4e00-\u9fff]/;
+
+/**
+ * Business failures cross the API boundary as stable codes. Translate known codes, and
+ * never leak a server-side Chinese sentence into a non-Chinese UI.
+ */
+function localizeEnvelope(body: { message?: unknown; errorCode?: unknown } | null | undefined): void {
+  if (!body || typeof body.message !== 'string') return;
+  const language = i18n.resolvedLanguage || i18n.language || 'en-US';
+  if (typeof body.errorCode === 'string' && body.errorCode) {
+    const key = `errors.${body.errorCode}`;
+    if (i18n.exists(key)) {
+      body.message = i18n.t(key);
+      return;
+    }
+  }
+  if (!language.startsWith('zh') && CJK.test(body.message)) {
+    body.message = i18n.t('common.requestFailed');
+  }
+}
+
 const requestEpochs = new WeakMap<object, number>();
 
 request.interceptors.request.use(
@@ -82,6 +104,10 @@ request.interceptors.request.use(
     const token = getToken();
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    const locale = localStorage.getItem('locale') || navigator.language;
+    if (locale) {
+      config.headers['Accept-Language'] = locale;
     }
     return config;
   },
@@ -123,6 +149,7 @@ request.interceptors.response.use(
     // "operation failed".
     const hasEnvelope =
       typeof body === 'object' && body !== null && (body.code !== undefined || body.data !== undefined);
+    if (hasEnvelope) localizeEnvelope(body);
     if (status && status >= 400 && status < 500 && hasEnvelope) {
       return Promise.resolve(body);
     }

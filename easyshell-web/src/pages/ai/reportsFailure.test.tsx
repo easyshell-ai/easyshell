@@ -1,7 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }) }));
+vi.mock('react-i18next', async () => {
+  const { translateForTest } = await import('../../i18n/testTranslate');
+  return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options), i18n: { language: 'en-US', resolvedLanguage: 'en-US' } }) };
+});
 vi.mock('../../api/ai', () => ({ getInspectReports: vi.fn(), getInspectReport: vi.fn() }));
 vi.mock('../../components/MarkdownContent', () => ({ default: () => null }));
 import AiReports from './reports';
@@ -22,9 +25,9 @@ describe('report detail failures', () => {
   it('shows a waiting confirmation with a link to its exact request task', async () => {
     vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: { ...report(1, 'waiting'), status: 'pending_confirmation', pendingTaskId: 'request/1', scriptOutput: '' } } as never);
     render(<AiReports />);
-    fireEvent.click((await screen.findAllByRole('button', { name: /reports.detail.viewDetail/ }))[0]);
-    expect(await screen.findByText('reports.pendingConfirmationHint')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'reports.reviewConfirmation' }).getAttribute('href')).toBe('/task?taskId=request%2F1');
+    fireEvent.click((await screen.findAllByRole('button', { name: /View Details/ }))[0]);
+    expect(await screen.findByText('This scheduled run is waiting for confirmation of its exact execution intent and targets. It has not failed or been dispatched.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Review pending confirmations' }).getAttribute('href')).toBe('/task?taskId=request%2F1');
   });
 
   it.each(['envelope', 'network'])('keeps %s failure visible and retries the current id', async (kind) => {
@@ -32,7 +35,7 @@ describe('report detail failures', () => {
     else vi.mocked(getInspectReport).mockRejectedValueOnce(new Error('offline'));
     vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: report(2, 'second') } as never);
     render(<AiReports />);
-    const buttons = await screen.findAllByRole('button', { name: /reports.detail.viewDetail/ });
+    const buttons = await screen.findAllByRole('button', { name: /View Details/ });
     fireEvent.click(buttons[1]);
     expect(await screen.findByText(unavailable)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -50,7 +53,7 @@ describe('report detail failures', () => {
       .mockResolvedValueOnce({ code: 200, data: report(1, 'first') } as never)
       .mockImplementationOnce(() => new Promise((resolve) => { resolveClosed = resolve; }));
     render(<AiReports />);
-    const buttons = await screen.findAllByRole('button', { name: /reports.detail.viewDetail/ });
+    const buttons = await screen.findAllByRole('button', { name: /View Details/ });
     fireEvent.click(buttons[0]);
     expect(await screen.findByText('secret 1')).toBeTruthy();
     fireEvent.click(buttons[1]);

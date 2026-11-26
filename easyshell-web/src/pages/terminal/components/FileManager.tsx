@@ -137,8 +137,8 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose }) 
             strokeColor={uploadPhase === 'transferring' ? token.colorWarning : undefined}
             format={(percent) =>
               uploadPhase === 'transferring'
-                ? t('terminal.files.transferring', 'Transferring to target server...')
-                : `${t('terminal.files.upload', 'Upload')} ${percent}%`
+                ? t('terminal.files.transferring')
+                : `${t('terminal.files.upload')} ${percent}%`
             }
           />
         </div>
@@ -147,7 +147,7 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose }) 
       {/* Download Progress */}
       {downloadProgress !== null && (
         <div style={{ padding: '8px 12px', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
-          <Progress percent={downloadProgress} size="small" status="active" strokeColor={token.colorSuccess} format={(percent) => `${t('terminal.files.download', 'Download')} ${percent}%`} />
+          <Progress percent={downloadProgress} size="small" status="active" strokeColor={token.colorSuccess} format={(percent) => `${t('terminal.files.download')} ${percent}%`} />
         </div>
       )}
 

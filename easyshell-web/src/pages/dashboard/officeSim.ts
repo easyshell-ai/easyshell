@@ -2,6 +2,7 @@ import type { Agent } from '../../types';
 import type { BossMood, EmployeeLocation, EmployeeMood, SupervisorMood } from './officeModel';
 import { employeeLocation, employeeMood, hostHeat } from './officeModel';
 import type { OfficeFloorplan, Point, RoomPlacement } from './officeFloorplan';
+import type { OfficeKey } from './officeKeys';
 
 export interface SupervisorSim {
   zoneKey: string;
@@ -137,6 +138,17 @@ function buildCorridorPath(
  * NEVER reset supervisor patrol positions or character animations!
  */
 export class OfficeSimulation {
+  private text: (key: OfficeKey, options?: Record<string, unknown>) => string;
+
+  constructor(text?: (key: OfficeKey, options?: Record<string, unknown>) => string) {
+    this.text = text ?? ((key) => key);
+  }
+
+  /** Language changes keep the running simulation but refresh its ambient bubble copy. */
+  public setText(text: (key: OfficeKey, options?: Record<string, unknown>) => string): void {
+    this.text = text;
+  }
+
   public simTime = 0;
   public supervisors = new Map<string, SupervisorSim>();
   public employees = new Map<string, EmployeeSim>();
@@ -284,8 +296,9 @@ export class OfficeSimulation {
           existing.waypoints = compact
             ? [targetPos]
             : buildCorridorPath({ x: existing.x, y: existing.y }, fromDoor, targetPos, toDoor, corridorY);
-          existing.bubble =
-            loc === 'lounge' ? '☕ 歇会儿' : loc === 'restroom' ? '🐟 去趟WC' : loc === 'desk_hot' ? '🔥 救火!' : '💻 开工';
+          existing.bubble = loc === 'lounge' ? this.text('bubbleLounge')
+            : loc === 'restroom' ? this.text('bubbleRestroom')
+              : loc === 'desk_hot' ? this.text('bubbleHot') : this.text('bubbleWork');
           existing.bubbleTimer = 2.6;
         }
       }
@@ -414,25 +427,25 @@ export class OfficeSimulation {
       b.state = 'wall_screen';
       b.waypoints = [screenPos];
       b.waitTimer = 4.2;
-      b.bubble = b.mood === 'alert' ? '⚠ 紧盯大屏' : '📊 核对体能';
+      b.bubble = b.mood === 'alert' ? this.text('bubbleBossWatch') : this.text('bubbleBossCheck');
       b.bubbleTimer = 3.2;
     } else if (roll < 0.4) {
       b.state = 'pet_cat';
       b.waypoints = [catPos];
       b.waitTimer = 3.6;
-      b.bubble = '🐱 摸摸猫';
+      b.bubble = this.text('bubbleBossCat');
       b.bubbleTimer = 2.8;
     } else if (roll < 0.72) {
       b.state = 'wall_screen';
       b.waypoints = [screenPos];
       b.waitTimer = 3.6;
-      b.bubble = '📈 运转平稳';
+      b.bubble = this.text('bubbleBossStable');
       b.bubbleTimer = 2.6;
     } else {
       b.state = 'bookshelf';
       b.waypoints = [shelfPos];
       b.waitTimer = 3.4;
-      b.bubble = '📚 翻阅脚本';
+      b.bubble = this.text('bubbleBossScripts');
       b.bubbleTimer = 2.5;
     }
   }
@@ -469,18 +482,18 @@ export class OfficeSimulation {
       if (arrived) {
         if (sup.state === 'coffee_break') {
           sup.waitTimer = 2.8;
-          sup.bubble = '☕ 续杯咖啡';
+          sup.bubble = this.text('bubbleSupervisorCoffee');
           sup.bubbleTimer = 2.6;
         } else if (sup.state === 'wc_check') {
           sup.waitTimer = 2.4;
-          sup.bubble = '👀 抓摸鱼…';
+          sup.bubble = this.text('bubbleSupervisorCatch');
           sup.bubbleTimer = 2.3;
         } else {
           sup.state = 'inspecting';
           sup.waitTimer = 2.6 + seedFrom(`${sup.zoneKey}-${Math.floor(this.simTime)}`) * 1.8;
           const inspected = room.desks.find(d => d.host.id === sup.inspectHostId);
           if (inspected) {
-            sup.bubble = supervisorInspectLine(inspected.host, now, activeTaskHosts.has(inspected.host.id));
+            sup.bubble = supervisorInspectLine(inspected.host, now, activeTaskHosts.has(inspected.host.id), this.text);
             sup.bubbleTimer = sup.waitTimer - 0.3;
           }
         }
@@ -513,7 +526,7 @@ export class OfficeSimulation {
         sup.state = 'wc_check';
         const wcDoorSpot = { x: floorplan.restroom.x + floorplan.restroom.w / 2, y: corridorY };
         sup.waypoints = buildCorridorPath({ x: sup.x, y: sup.y }, room.doorX, wcDoorSpot, null, corridorY);
-        sup.bubble = '📋 去WC看看';
+        sup.bubble = this.text('bubbleSupervisorWc');
         sup.bubbleTimer = 2.0;
         return;
       }
@@ -527,7 +540,7 @@ export class OfficeSimulation {
           floorplan.loungeRoom.x + 170,
           corridorY,
         );
-        sup.bubble = '☕ 去打杯咖啡';
+        sup.bubble = this.text('bubbleSupervisorCoffeeTrip');
         sup.bubbleTimer = 2.0;
         return;
       }
@@ -639,16 +652,25 @@ export class OfficeSimulation {
   }
 }
 
-function supervisorInspectLine(host: Agent, now: number, hasActiveTask: boolean): string {
+function supervisorInspectLine(
+  host: Agent,
+  now: number,
+  hasActiveTask: boolean,
+  text: (key: OfficeKey, options?: Record<string, unknown>) => string,
+): string {
   const loc = employeeLocation(host, now, hasActiveTask);
   const heat = hostHeat(host, now);
-  if (loc === 'desk_hot') return `🔥 ${heat !== null ? `${Math.round(heat)}%` : '高载'} 辛苦了`;
-  if (loc === 'desk_task') return '⚡ 盯着任务';
-  if (loc === 'desk_unstable') return '📶 网络抖动';
-  if (loc === 'desk_puzzled') return '❓ 心跳待核';
-  if (loc === 'restroom') return '🐟 人去WC了';
-  if (loc === 'lounge') return '☕ 在休息区';
-  return '✓ 状态平稳';
+  if (loc === 'desk_hot') {
+    return heat !== null
+      ? text('bubbleInspectHot', { heat: Math.round(heat) })
+      : text('bubbleInspectHotUnknown');
+  }
+  if (loc === 'desk_task') return text('bubbleInspectTask');
+  if (loc === 'desk_unstable') return text('bubbleInspectUnstable');
+  if (loc === 'desk_puzzled') return text('bubbleInspectPuzzled');
+  if (loc === 'restroom') return text('bubbleInspectRestroom');
+  if (loc === 'lounge') return text('bubbleInspectLounge');
+  return text('bubbleInspectStable');
 }
 
 function getLoungeWanderSpots(floorplan: OfficeFloorplan, compact: boolean): Point[] {

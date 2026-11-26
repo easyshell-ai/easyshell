@@ -45,11 +45,11 @@ export const TemplateGallery: React.FC<TemplateGalleryProps> = ({ open, definiti
               className="wf-template-card"
               title={
                 <Space>
-                  <span>{template.id === 'aiReview' ? t('workflow.template.aiReview.safeName', { defaultValue: 'Manual AI review' }) : t(`workflow.template.${template.id}.safeName`)}</span>
+                  <span>{template.id === 'aiReview' ? t('workflow.template.aiReview.safeName') : t(`workflow.template.${template.id}.safeName`)}</span>
                   <Tag color="blue">{t('workflow.template.badge')}</Tag>
                   <Tag color={template.id === 'restart' ? 'red' : template.id === 'aiReview' ? 'purple' : 'orange'}>
                     {template.id === 'aiReview'
-                      ? t('workflow.template.aiReview.realAiCall', { defaultValue: 'Real AI call' })
+                      ? t('workflow.template.aiReview.realAiCall')
                       : t(template.id === 'restart' ? 'workflow.template.realSideEffects' : 'workflow.template.simulated')}
                   </Tag>
                 </Space>
@@ -67,14 +67,14 @@ export const TemplateGallery: React.FC<TemplateGalleryProps> = ({ open, definiti
             >
               <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
                 {template.id === 'aiReview'
-                  ? t('workflow.template.aiReview.safeDesc', { defaultValue: 'Review a manually supplied observation with AI. The result is advisory and requires human review; no host commands or notifications are issued.' })
+                  ? t('workflow.template.aiReview.safeDesc')
                   : t(`workflow.template.${template.id}.safeDesc`)}
               </Typography.Paragraph>
               {template.id === 'restart' && (
-                <Alert type="warning" showIcon message={t('workflow.template.restart.executionWarning', { defaultValue: 'This template can restart a real service and has side effects. Service health is not verified. High-risk approval binding is not implemented, so the command may still be blocked even after approval.' })} />
+                <Alert type="warning" showIcon message={t('workflow.template.restart.executionWarning')} />
               )}
               {template.id === 'aiReview' && (
-                <Alert type="warning" showIcon message={t('workflow.template.aiReview.externalInputWarning', { defaultValue: 'Configure the default AI provider and model before running. Input is sent to the configured AI provider; do not enter sensitive information.' })} />
+                <Alert type="warning" showIcon message={t('workflow.template.aiReview.externalInputWarning')} />
               )}
             </Card>
           ))}

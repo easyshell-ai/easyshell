@@ -206,7 +206,7 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
           accumulated += event.content;
           setRawStream(accumulated);
         } else if (event.type === 'ERROR') {
-          message.error(event.content || 'Generation failed');
+          message.error(event.content || t('script.generationFailed'));
           setGenerating(false);
         } else if (event.type === 'DONE') {
           setGenerating(false);

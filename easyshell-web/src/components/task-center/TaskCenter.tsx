@@ -122,7 +122,7 @@ export default function TaskCenter() {
          {!loading && !state.entries.length && !state.error && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('nav.taskCenter.empty')} />}
         {state.entries.map(entry => <Link className="task-center-item" key={entry.key} to={entry.href} onClick={() => setOpen(false)}>
           {entry.review ? <ExclamationCircleOutlined /> : entry.active ? <LoadingOutlined /> : <CheckCircleOutlined />}
-           <span className="task-center-main"><strong>{entry.key.startsWith('task-') ? entry.name : `${t('nav.taskCenter.workflowRun')} ${entry.name}`}</strong><small>{t(entry.statusKey, { defaultValue: entry.status })} · {dayjs(entry.createdAt).format('MM-DD HH:mm')}</small></span>
+           <span className="task-center-main"><strong>{entry.key.startsWith('task-') ? entry.name : `${t('nav.taskCenter.workflowRun')} ${entry.name}`}</strong><small>{t(entry.statusKey, { defaultValue: t('common.unknown') })} · {dayjs(entry.createdAt).format('MM-DD HH:mm')}</small></span>
           {entry.progress && <Tag>{entry.progress}</Tag>}
           {!entry.progress && entry.active && <ClockCircleOutlined />}
         </Link>)}
@@ -137,21 +137,63 @@ export default function TaskCenter() {
 }
 
 
-function requestStateLabel(state?: string | null): string | null {
+function requestStateKey(state?: string | null): string | null {
   if (!state) return null;
-  if (state === 'PENDING' || state === 'pending') return '待处理';
-  if (state === 'EXPIRED' || state === 'expired') return '已过期';
-  if (state === 'ANSWERED' || state === 'SKIPPED' || state === 'REJECTED') return '已回答';
-  if (state === 'approved' || state === 'rejected') return '已处理';
-  return state;
+  if (state === 'PENDING' || state === 'pending') return 'nav.taskCenter.requestState.pending';
+  if (state === 'EXPIRED' || state === 'expired') return 'nav.taskCenter.requestState.expired';
+  if (state === 'ANSWERED' || state === 'SKIPPED' || state === 'REJECTED') return 'nav.taskCenter.requestState.answered';
+  if (state === 'approved' || state === 'rejected') return 'nav.taskCenter.requestState.handled';
+  return null;
+}
+
+
+type NotificationTranslate = (key: string, options?: Record<string, unknown>) => string;
+
+function localizedNotification(item: ChatNotification, t: NotificationTranslate): { title: string; body: string | null } {
+  if (item.kind === 'RUN_COMPLETED') {
+    return { title: t('notifications.runCompleted.title'), body: t('notifications.runCompleted.body') };
+  }
+  if (item.kind === 'RUN_FAILED') {
+    return { title: t('notifications.runFailed.title'), body: t('notifications.runFailed.body') };
+  }
+  if (item.kind === 'QUESTION_PENDING') {
+    return { title: t('notifications.questionPending.title'), body: item.body || null };
+  }
+  if (item.kind === 'APPROVAL_PENDING') {
+    return { title: t('notifications.approvalPending.title'), body: t('notifications.approvalPending.body') };
+  }
+  if (item.kind === 'SECURITY_ALERT') {
+    const requestId = item.requestId || '';
+    const scan = /^security-scan:(\d+)$/.exec(requestId);
+    const finding = /^security-finding:(\d+)$/.exec(requestId);
+    return {
+      title: t('notifications.security.title'),
+      body: scan ? t('notifications.security.scanBody', { id: scan[1] })
+        : finding ? t('notifications.security.findingBody')
+          : t('notifications.security.body'),
+    };
+  }
+  if (item.kind === 'MONITOR_ALERT') {
+    const parsed = /^(.+?)\s+(GT|GTE|LT|LTE|EQ)\s+([\d.]+)[，,]\s*(?:当前\s*)?([\d.]+)$/.exec((item.body || '').trim());
+    return {
+      title: t('notifications.monitor.title'),
+      body: parsed
+        ? t('notifications.monitor.body', { metric: parsed[1], comparator: parsed[2], threshold: parsed[3], current: parsed[4] })
+        : t('notifications.monitor.bodyGeneric'),
+    };
+  }
+  return { title: item.title, body: item.body || null };
 }
 
 function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; onClose: () => void; onRead: () => void }) {
+  const { t } = useTranslation();
   const unread = item.state === 'UNREAD';
   const securityHref = resolveSecurityNotificationPath(item);
   const href = securityHref
     ?? (item.sessionId ? `/ai/chat?session=${encodeURIComponent(item.sessionId)}` : '/ai/approval');
-  const state = requestStateLabel(item.requestState);
+  const requestState = requestStateKey(item.requestState);
+  const state = requestState ? t(requestState) : null;
+  const copy = localizedNotification(item, t);
   const icon = item.kind === 'MONITOR_ALERT' ? <LineChartOutlined />
     : item.kind === 'SECURITY_ALERT' ? <SecurityScanOutlined />
     : item.kind === 'RUN_FAILED' ? <CloseCircleOutlined />
@@ -161,8 +203,8 @@ function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; on
     onClick={() => { onRead(); onClose(); }}>
     {icon}
     <span className="task-center-main">
-      <strong>{item.title}{state ? ` · ${state}` : ''}</strong>
-      <small>{item.body || ''}</small>
+      <strong>{copy.title}{state ? ` · ${state}` : ''}</strong>
+      <small>{copy.body || ''}</small>
       <small>{dayjs(item.createdAtEpochMs ?? item.createdAt).format('MM-DD HH:mm')}</small>
     </span>
     {unread && <span className="task-center-unread-dot" aria-hidden="true" />}

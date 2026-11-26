@@ -20,7 +20,7 @@ import {
   summarizeZone,
 } from '../officeModel';
 import type { BossMood, OfficeSummary, OfficeZone } from '../officeModel';
-import type { OfficeKey } from '../officeMessages';
+import type { OfficeKey } from '../officeKeys';
 import { BossSceneSprite, EmployeeDeskSprite, SupervisorWalkSprite } from './PixelSprites';
 import { MetricSparkline } from './MetricSparkline';
 

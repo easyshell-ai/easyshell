@@ -27,7 +27,6 @@ export default function FrequencyPicker({
   onChange,
 }: FrequencyPickerProps) {
   const { t, i18n } = useTranslation();
-  const isZh = !i18n?.language || i18n.language.startsWith('zh');
 
   const parsed = useMemo(() => parseCronSchedule(value), [value]);
   const [forceCustom, setForceCustom] = useState(false);
@@ -40,8 +39,8 @@ export default function FrequencyPicker({
   );
 
   const summary = useMemo(
-    () => describeCronSchedule(value || '0 0 2 * * ?', isZh ? 'zh' : 'en'),
-    [value, isZh],
+    () => describeCronSchedule(value || '0 0 2 * * ?', t, i18n.language),
+    [value, t, i18n.language],
   );
 
   const handleModeSwitch = (nextMode: ScheduleFrequencyMode) => {
@@ -78,20 +77,20 @@ export default function FrequencyPicker({
     () =>
       Array.from({ length: 24 }, (_, i) => ({
         value: i,
-        label: isZh ? `${String(i).padStart(2, '0')} 时` : `${String(i).padStart(2, '0')}h`,
+        label: t('security.schedUx.freq.hourOption', { hour: String(i).padStart(2, '0') }),
       })),
-    [isZh],
+    [t],
   );
 
   const minuteOptions = useMemo(() => {
     const formatMinute = (m: number) =>
-      isZh ? `${String(m).padStart(2, '0')} 分` : `:${String(m).padStart(2, '0')}`;
+      t('security.schedUx.freq.minuteOption', { minute: String(m).padStart(2, '0') });
     const base = BASE_MINUTES.map((m) => ({ value: m, label: formatMinute(m) }));
     if (base.some((opt) => opt.value === parsed.minute)) return base;
     return [...base, { value: parsed.minute, label: formatMinute(parsed.minute) }].sort(
       (a, b) => a.value - b.value,
     );
-  }, [parsed.minute, isZh]);
+  }, [parsed.minute, t]);
 
   return (
     <div data-testid="schedule-frequency-picker">

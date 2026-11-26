@@ -74,7 +74,7 @@ export default function SettingsModal({ open, onClose }: {
   const categories = useMemo(() => [
     { key: 'general', label: t('settingsDialog.general'), icon: <BulbOutlined /> },
     { key: 'ai', label: t('settingsDialog.ai'), icon: <RobotOutlined /> },
-    { key: 'agents', label: t('settingsDialog.agents', { defaultValue: 'Agent' }), icon: <ApartmentOutlined /> },
+    { key: 'agents', label: t('settingsDialog.agents'), icon: <ApartmentOutlined /> },
     { key: 'security', label: t('settingsDialog.risk'), icon: <SafetyCertificateOutlined /> },
     { key: 'channels', label: t('settingsDialog.bot'), icon: <ApiOutlined /> },
     { key: 'advanced', label: t('settingsDialog.advanced'), icon: <ToolOutlined /> },
@@ -180,6 +180,6 @@ function KnowledgeSettings() {
   const { t } = useTranslation();
   return <Tabs size="small" items={[
     { key: 'memory', label: t('settingsDialog.memoryEntries'), children: <MemoryManagement /> },
-    { key: 'sop', label: t('settingsDialog.sop', { defaultValue: 'SOP' }), children: <SopManagement /> },
+    { key: 'sop', label: t('settingsDialog.sop'), children: <SopManagement /> },
   ]} />;
 }

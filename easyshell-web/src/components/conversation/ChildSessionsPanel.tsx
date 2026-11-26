@@ -8,12 +8,12 @@ import type { AiChatSession } from '../../types';
 import type { WorkspaceStatusSnapshot } from '../../api/workspaceStatus';
 import { maskChatSecrets } from '../../utils/chatDisplay';
 
-const statusLabels = {
-  RUNNING: ['childRunning', 'Working'], STOPPING: ['childStopping', 'Waiting to stop'],
-  WAITING_INPUT: ['waitingForYou', 'Waiting for you'],
-  COMPLETED: ['childCompleted', 'Completed'], CANCELLED: ['childCancelled', 'Stopped'],
-  FAILED: ['childFailed', 'Failed'], INTERRUPTED: ['childInterrupted', 'Interrupted'],
-  UNKNOWN: ['childUnknown', 'Status unavailable'],
+const statusLabelKeys = {
+  RUNNING: 'childRunning', STOPPING: 'childStopping',
+  WAITING_INPUT: 'waitingForYou',
+  COMPLETED: 'childCompleted', CANCELLED: 'childCancelled',
+  FAILED: 'childFailed', INTERRUPTED: 'childInterrupted',
+  UNKNOWN: 'childUnknown',
 } as const;
 
 const ACTIVE_CHILD_STATES = new Set(['RUNNING', 'STOPPING', 'WAITING_INPUT']);
@@ -48,14 +48,14 @@ export function RunningSubagentsStrip({
       {runningChildren.map(status => {
         const meta = sessionById.get(status.sessionId);
         const state = status.active ? (status.runStatus === 'STOPPING' ? 'STOPPING' : 'RUNNING') : status.runStatus;
-        const [key, fallback] = statusLabels[state as keyof typeof statusLabels] || statusLabels.RUNNING;
+        const key = statusLabelKeys[state as keyof typeof statusLabelKeys] || statusLabelKeys.RUNNING;
         const label = maskChatSecrets(meta?.agentName || meta?.title || status.sessionId);
-        const title = `${maskChatSecrets(meta?.title || status.sessionId)} · ${t(`workspace.${key}`, { defaultValue: fallback })}`;
+        const title = `${maskChatSecrets(meta?.title || status.sessionId)} · ${t(`workspace.${key}`)}`;
         return <button type="button" className="workspace-child-line-item" key={status.sessionId}
           title={title} onClick={() => onOpenSession(status.sessionId)}>
           <span className="workspace-child-line-status" data-state={state} aria-hidden="true" />
           <span>{label}</span>
-          <Typography.Text type="secondary">{t(`workspace.${key}`, { defaultValue: fallback })}</Typography.Text>
+          <Typography.Text type="secondary">{t(`workspace.${key}`)}</Typography.Text>
         </button>;
       })}
     </div>
@@ -106,13 +106,13 @@ export default function ChildSessionsPanel({ parentSessionId, running = false, w
       {visible.map(session => {
         const status = statuses.get(session.id);
         const state = status?.active ? 'RUNNING' : status?.runStatus || 'UNKNOWN';
-        const [key, fallback] = statusLabels[state as keyof typeof statusLabels] || statusLabels.UNKNOWN;
+        const key = statusLabelKeys[state as keyof typeof statusLabelKeys] || statusLabelKeys.UNKNOWN;
         return <button type="button" className="workspace-child-line-item" key={session.id}
-          title={`${maskChatSecrets(session.title || session.id)} · ${t(`workspace.${key}`, { defaultValue: fallback })}`}
+          title={`${maskChatSecrets(session.title || session.id)} · ${t(`workspace.${key}`)}`}
           onClick={() => onOpenSession(session.id)}>
           <span className="workspace-child-line-status" data-state={state} aria-hidden="true" />
           <span>{maskChatSecrets(session.agentName || session.title || session.id)}</span>
-          <Typography.Text type="secondary">{t(`workspace.${key}`, { defaultValue: fallback })}</Typography.Text>
+          <Typography.Text type="secondary">{t(`workspace.${key}`)}</Typography.Text>
         </button>;
       })}
     </div>

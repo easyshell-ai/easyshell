@@ -6,8 +6,8 @@ import { getProjectKnowledge, getSessionProjectKnowledge, type KnowledgeItem } f
 import MarkdownContent from '../../../components/MarkdownContent';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
-function todoReadyLabel(item: KnowledgeItem) {
-  return item.completed ? null : item.ready ? '可开始' : '等待依赖';
+function todoReadyKey(item: KnowledgeItem) {
+  return item.completed ? null : item.ready ? 'workspace.knowledge.todoReady' : 'workspace.knowledge.todoWaiting';
 }
 
 /** AI notebook: shared by a cluster, otherwise private to the current session. */
@@ -61,18 +61,21 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
     </div>,
   }));
 
-  const todoRow = (item: KnowledgeItem) => <div className={`knowledge-item${item.completed ? ' is-done' : ''}`} key={item.id}>
+  const todoRow = (item: KnowledgeItem) => {
+    const readyKey = todoReadyKey(item);
+    return <div className={`knowledge-item${item.completed ? ' is-done' : ''}`} key={item.id}>
     <div className="knowledge-item-main">
-      <Checkbox checked={item.completed} disabled aria-label={item.completed ? '已完成' : '未完成'} />
+      <Checkbox checked={item.completed} disabled aria-label={item.completed ? t('workspace.knowledge.todoCompleted') : t('workspace.knowledge.todoIncomplete')} />
       <div style={{ minWidth: 0 }}>
         <div className="knowledge-item-title">
           <Typography.Text delete={item.completed}>{item.title}</Typography.Text>
-          {todoReadyLabel(item) && <Tag color={item.ready ? 'green' : 'default'}>{todoReadyLabel(item)}</Tag>}
+          {readyKey && <Tag color={item.ready ? 'green' : 'default'}>{t(readyKey)}</Tag>}
         </div>
         {item.planId && <div className="knowledge-item-meta">{t('workspace.knowledge.plan')}: {planTitle(item.planId) || item.planId}</div>}
       </div>
     </div>
   </div>;
+  };
 
   const planItems = plans.map(plan => {
     const children = todosFor(plan.id);

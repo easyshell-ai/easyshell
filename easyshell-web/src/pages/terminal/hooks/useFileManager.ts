@@ -151,7 +151,7 @@ export function useFileManager(agentId: string): UseFileManagerReturn {
       a.click();
       document.body.removeChild(a);
       window.URL.revokeObjectURL(blobUrl);
-      message.success(t('terminal.files.downloadSuccess', 'Download completed'));
+      message.success(t('terminal.files.downloadSuccess'));
     } catch (err) {
       message.error(t('terminal.files.operationFailed', { error: getErrorMessage(err) }));
     } finally {

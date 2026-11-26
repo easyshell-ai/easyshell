@@ -110,10 +110,10 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
   return <aside className="workspace-info-panel" aria-label={t('workspace.sessionInfo')}>
     <div className="workspace-info-heading">
       <Typography.Text strong>{t('workspace.sessionInfo')}</Typography.Text>
-      <Tag color={isStreaming ? 'processing' : 'default'}>{isStreaming ? t('workspace.childRunning', { defaultValue: 'Working' }) : t('workspace.idle', { defaultValue: 'Idle' })}</Tag>
+      <Tag color={isStreaming ? 'processing' : 'default'}>{isStreaming ? t('workspace.childRunning') : t('workspace.idle')}</Tag>
     </div>
     <div className="workspace-info-block">
-      <Typography.Text type="secondary">{t('workspace.currentAgent', { defaultValue: 'Agent' })}</Typography.Text>
+      <Typography.Text type="secondary">{t('workspace.currentAgent')}</Typography.Text>
       <div>{maskChatSecrets(session?.agentName || t('workspace.defaultAgent'))}</div>
       <Typography.Text type="secondary">{t('workspace.provider')}</Typography.Text>
       <div>{maskChatSecrets(session?.provider || 'default')}</div>
@@ -131,7 +131,7 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
             <div><span>{t('workspace.turnStats.toolTime')}</span><strong>{duration(stats.toolTimeMs)}</strong></div>
             <div><span>{t('workspace.turnStats.firstToken')}</span><strong>{duration(stats.firstTokenMs)}</strong></div>
             <div><span>{t('workspace.turnStats.steps')}</span><strong>{stats.steps}</strong></div>
-            <div><span>{t('workspace.turnStats.tokens', { defaultValue: 'Token' })}</span><strong>{tokens(stats.inputTokens)} ↑ · {tokens(stats.outputTokens)} ↓</strong></div>
+            <div><span>{t('workspace.turnStats.tokens')}</span><strong>{tokens(stats.inputTokens)} ↑ · {tokens(stats.outputTokens)} ↓</strong></div>
             <div><span>{t('workspace.turnStats.cache')}</span><strong>{cacheRate == null ? '—' : `${cacheRate.toFixed(0)}%`}</strong></div>
             <div><span>{t('workspace.turnStats.cost')}</span><strong>{stats.costMicrousd == null ? '—' : `$${(stats.costMicrousd / 1_000_000).toFixed(4)}`}</strong></div>
           </div>

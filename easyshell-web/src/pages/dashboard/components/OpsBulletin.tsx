@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Button, Spin } from 'antd';
 import { ArrowRightOutlined, DownOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import type { DashboardStats, Task } from '../../../types';
-import type { OfficeKey } from '../officeMessages';
+import type { OfficeKey } from '../officeKeys';
 
 const TASK_STATES: Record<number, OfficeKey> = {
   0: 'taskPending',

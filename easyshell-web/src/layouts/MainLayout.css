@@ -34,3 +34,11 @@
 
 /* Primary Chat/Dashboard rows align with grouped destinations. */
 .workspace-menu .ant-menu-root > .ant-menu-item { padding-inline: 12px !important; }
+
+/* Header and breadcrumbs must stay a single row under long translations. */
+.main-layout-header,
+.main-layout-header > *,
+.es-header-account,
+.ant-breadcrumb { min-width: 0; }
+.es-header-username { max-width: min(180px, 22vw); }
+.ant-breadcrumb li:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

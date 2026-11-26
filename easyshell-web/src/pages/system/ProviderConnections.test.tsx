@@ -3,9 +3,10 @@ import { cleanup, render, screen } from '@testing-library/react';
 import ProviderConnections from './ProviderConnections';
 import { getConnectionModels, getModelDefaults, getProviderConnections } from '../../api/ai';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }),
-}));
+vi.mock('react-i18next', async () => {
+  const { translateForTest } = await import('../../i18n/testTranslate');
+  return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options), i18n: { language: 'en-US', resolvedLanguage: 'en-US' } }) };
+});
 vi.mock('../../api/ai', () => ({
   getProviderConnections: vi.fn(), getModelDefaults: vi.fn(), getConnectionModels: vi.fn(),
   createProviderConnection: vi.fn(), updateProviderConnection: vi.fn(), archiveProviderConnection: vi.fn(),
@@ -40,6 +41,6 @@ describe('additional provider connections', () => {
 
     expect(await screen.findByText('Company gateway')).toBeTruthy();
     expect(await screen.findByText('model-a')).toBeTruthy();
-    expect(screen.getByText('OpenAI 兼容')).toBeTruthy();
+    expect(screen.getByText('OpenAI compatible')).toBeTruthy();
   });
 });

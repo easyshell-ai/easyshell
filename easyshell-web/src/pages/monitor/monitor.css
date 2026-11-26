@@ -26,3 +26,9 @@
   color: var(--es-color-text-quaternary);
   font-size: 12px;
 }
+
+/* Metric names and inline actions wrap rather than widening the monitor table. */
+.monitor-table-shell .ant-table-cell { overflow-wrap: anywhere; }
+.monitor-table-shell .ant-table-cell .ant-space { flex-wrap: wrap; row-gap: 4px; }
+.monitor-table-shell .ant-table-cell .ant-btn { white-space: normal; height: auto; min-height: 24px; }
+.monitor-inline-trend small { white-space: normal; }

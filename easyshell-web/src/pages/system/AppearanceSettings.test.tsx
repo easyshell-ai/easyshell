@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 import AppearanceSettings from './AppearanceSettings';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (_key: string, options: { defaultValue: string }) => options.defaultValue }) }));
+vi.mock('react-i18next', async () => {
+  const { translateForTest } = await import('../../i18n/testTranslate');
+  return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options), i18n: { language: 'en-US', resolvedLanguage: 'en-US' } }) };
+});
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 

@@ -23,6 +23,7 @@ import { filterPendingMessages, parseChatTimestamp, sortChatMessages } from '../
 import { createLiveReplyStore } from '../pages/ai/chat/liveReplyStore';
 import { findTerminalAssistant } from '../pages/ai/chat/terminalReply';
 import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/ai/chat/workflowToolResult';
+import { THINKING_MARKERS } from '../pages/ai/chat/thinkingMarkers';
 import { scheduleChatPresentation } from './chatPresentationScheduler';
 import { CHAT_SNAPSHOT_REFRESH_EVENT } from './useChatSnapshot';
 
@@ -1142,7 +1143,7 @@ export function useAiChat(options?: {
 
   const handleDeleteSession = useCallback(async (sessionId: string) => {
     if (activeStream && (!activeStream.sessionId || activeStream.sessionId === sessionId)) {
-      message.warning(t('chat.stopStreamBeforeDelete', 'Stop the active response before deleting this conversation.'));
+      message.warning(t('chat.stopStreamBeforeDelete'));
       return;
     }
     const epoch = getSessionEpoch();
@@ -1332,7 +1333,7 @@ export function useAiChat(options?: {
     }
     if (currentSessionId && deletedSessions.has(currentSessionId)) return;
     if (pendingSessionDeletes.size) {
-      message.warning(t('chat.waitForSessionDelete', 'Wait for the conversation deletion to finish before sending a message.'));
+      message.warning(t('chat.waitForSessionDelete'));
       return;
     }
     viewVersionRef.current++;
@@ -1662,26 +1663,26 @@ export function useAiChat(options?: {
             break;
           }
           case 'REFLECTION': {
-            const refMsg = `[${t('ai.chat.reflection')}] ${event.content || ''}`;
+            const refMsg = `${THINKING_MARKERS.reflection} ${t('ai.chat.reflection')} ${event.content || ''}`;
             singletonState.thinkingLog = [...singletonState.thinkingLog, refMsg];
 
             break;
           }
           case 'SUBTASK_STARTED': {
             const stAgent = event.metadata?.agentName || event.agent || '';
-            const stMsg = `[${t('ai.chat.subtask_started', { agent: stAgent, description: event.content || '' })}]`;
+            const stMsg = `${THINKING_MARKERS.subtaskStarted} ${t('ai.chat.subtask_started', { agent: stAgent, description: event.content || '' })}`;
             singletonState.thinkingLog = [...singletonState.thinkingLog, stMsg];
 
             break;
           }
           case 'SUBTASK_COMPLETED': {
-            const scMsg = `[${t('ai.chat.subtask_completed')}] ${event.content || ''}`;
+            const scMsg = `${THINKING_MARKERS.subtaskCompleted} ${t('ai.chat.subtask_completed')} ${event.content || ''}`;
             singletonState.thinkingLog = [...singletonState.thinkingLog, scMsg];
 
             break;
           }
           case 'SUBTASK_PROGRESS': {
-            const spMsg = `[${t('ai.chat.subtask_progress')}] ${event.content || ''}`;
+            const spMsg = `${THINKING_MARKERS.subtaskProgress} ${t('ai.chat.subtask_progress')} ${event.content || ''}`;
             singletonState.thinkingLog = [...singletonState.thinkingLog, spMsg];
 
             break;
@@ -1702,7 +1703,7 @@ export function useAiChat(options?: {
 
             singletonState.planConfirmationStatus = 'confirmed';
 
-            singletonState.thinkingLog = [...singletonState.thinkingLog, `[${t('ai.chat.plan_confirmed')}]`];
+            singletonState.thinkingLog = [...singletonState.thinkingLog, `${THINKING_MARKERS.planConfirmed} ${t('ai.chat.plan_confirmed')}`];
 
             break;
           case 'PLAN_REJECTED':
@@ -1710,11 +1711,11 @@ export function useAiChat(options?: {
 
             singletonState.planConfirmationStatus = 'rejected';
 
-            singletonState.thinkingLog = [...singletonState.thinkingLog, `[${t('ai.chat.plan_rejected')}]`];
+            singletonState.thinkingLog = [...singletonState.thinkingLog, `${THINKING_MARKERS.planRejected} ${t('ai.chat.plan_rejected')}`];
 
             break;
           case 'STEP_RETRY': {
-            const retryMsg = `[${t('ai.chat.step_retry')}] Step ${event.stepIndex ?? '?'}: ${event.content || ''}`;
+            const retryMsg = `${THINKING_MARKERS.stepRetry} ${t('ai.chat.step_retry')} ${event.stepIndex ?? '?'}: ${event.content || ''}`;
             singletonState.thinkingLog = [...singletonState.thinkingLog, retryMsg];
 
             break;
@@ -1726,7 +1727,7 @@ export function useAiChat(options?: {
             }
             break;
           case 'REVIEW_START': {
-            const rsMsg = `[${t('ai.chat.review_start')}]`;
+            const rsMsg = `${THINKING_MARKERS.reviewStart} ${t('ai.chat.review_start')}`;
             singletonState.thinkingLog = [...singletonState.thinkingLog, rsMsg];
 
             break;
@@ -1734,7 +1735,7 @@ export function useAiChat(options?: {
           case 'REVIEW_COMPLETE': {
             singletonState.reviewResult = event.content || '';
 
-            const rcMsg = `[${t('ai.chat.review_complete')}] ${event.content || ''}`;
+            const rcMsg = `${THINKING_MARKERS.reviewComplete} ${t('ai.chat.review_complete')} ${event.content || ''}`;
             singletonState.thinkingLog = [...singletonState.thinkingLog, rcMsg];
 
             break;
@@ -1745,7 +1746,7 @@ export function useAiChat(options?: {
             const newProgress = [...(singletonState.parallelProgress || []), { group: pg, completed: 0, total }];
             singletonState.parallelProgress = newProgress;
 
-            const psMsg = `[${t('ai.chat.parallel_start')}] Group ${pg}: ${total} tasks`;
+            const psMsg = `${THINKING_MARKERS.parallelStart} ${t('ai.chat.parallel_start')} ${pg}: ${total}`;
             singletonState.thinkingLog = [...singletonState.thinkingLog, psMsg];
 
             break;
@@ -1768,7 +1769,7 @@ export function useAiChat(options?: {
             );
             singletonState.parallelProgress = updatedPc;
 
-            const pcMsg = `[${t('ai.chat.parallel_complete')}] Group ${pcg}`;
+            const pcMsg = `${THINKING_MARKERS.parallelComplete} ${t('ai.chat.parallel_complete')} ${pcg}`;
             singletonState.thinkingLog = [...singletonState.thinkingLog, pcMsg];
 
             break;
@@ -2335,10 +2336,10 @@ export function useAiChat(options?: {
         updateStreamCheckpoint(stream, stepIndex, false);
         notifyStream(stream);
       } else if (visible()) {
-        message.error(t('dag.checkpoint.approveFailed', 'Approve failed'));
+        message.error(t('dag.checkpoint.approveFailed'));
       }
     } catch {
-      if (visible()) message.error(t('dag.checkpoint.approveFailed', 'Approve failed'));
+      if (visible()) message.error(t('dag.checkpoint.approveFailed'));
     } finally {
       if (visible()) setCheckpointLoading(null);
     }
@@ -2359,10 +2360,10 @@ export function useAiChat(options?: {
         updateStreamCheckpoint(stream, stepIndex, false);
         notifyStream(stream);
       } else if (visible()) {
-        message.error(t('dag.checkpoint.rejectFailed', 'Reject failed'));
+        message.error(t('dag.checkpoint.rejectFailed'));
       }
     } catch {
-      if (visible()) message.error(t('dag.checkpoint.rejectFailed', 'Reject failed'));
+      if (visible()) message.error(t('dag.checkpoint.rejectFailed'));
     } finally {
       if (visible()) setCheckpointLoading(null);
     }

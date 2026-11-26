@@ -5,10 +5,14 @@ import type { UsageMetrics, UsageQuery, UsageReport } from '../../api/usage';
 import UsageSettings from './UsageSettings';
 
 const translation = vi.hoisted(() => ({
-  t: (_key: string, options: { defaultValue: string }) => options.defaultValue,
-  i18n: { resolvedLanguage: 'en', language: 'en' },
+  t: (key: string) => key,
+  i18n: { resolvedLanguage: 'en-US', language: 'en-US' },
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => translation }));
+vi.mock('react-i18next', async () => {
+  const { translateForTest } = await import('../../i18n/testTranslate');
+  translation.t = (key: string, options?: Record<string, unknown>) => translateForTest(translation.i18n.resolvedLanguage, key, options);
+  return { useTranslation: () => translation };
+});
 vi.mock('@ant-design/charts', () => ({ Line: () => null }));
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -37,7 +41,7 @@ function deferred() {
 const spyOnGet = () => vi.spyOn(request, 'get');
 let get: ReturnType<typeof spyOnGet>;
 beforeEach(() => {
-  translation.i18n.resolvedLanguage = 'en';
+  translation.i18n.resolvedLanguage = 'en-US';
   get = spyOnGet().mockResolvedValue(response());
 });
 afterEach(() => { cleanup(); clearSession(); vi.restoreAllMocks(); });
@@ -150,7 +154,7 @@ it('shows complete zero usage honestly, empty groups, and actionable dense-range
   expect(screen.queryByText('Complete')).toBeNull();
 });
 
-it('provides Chinese fallback copy without locale file integration', async () => {
+it('uses the Chinese locale bundle for usage copy', async () => {
   translation.i18n.resolvedLanguage = 'zh-CN';
   render(<UsageSettings />);
   await screen.findByText('2026-11-01');

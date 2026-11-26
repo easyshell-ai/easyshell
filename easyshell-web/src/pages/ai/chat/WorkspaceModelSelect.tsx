@@ -35,8 +35,7 @@ export default function WorkspaceModelSelect({
   provider, model, onChange, reasoningEffort = '', onReasoningEffortChange,
   groups, status, failedProviders, configurationUnavailable, reload, disabled,
 }: WorkspaceModelSelectProps) {
-  const { t, i18n } = useTranslation();
-  const isZh = (i18n?.language || 'zh-CN').toLowerCase().startsWith('zh');
+  const { t } = useTranslation();
   const value = JSON.stringify([provider, model]);
   const options = [
     { label: t('workspaceModels.inheritance'), options: [
@@ -61,23 +60,23 @@ export default function WorkspaceModelSelect({
   const effortOptions: Array<{ value: ReasoningEffort; label: string; desc: string }> = [
     {
       value: '',
-      label: t('workspace.reasoningEffort.default', { defaultValue: isZh ? '默认' : 'Default' }),
-      desc: isZh ? '跟随模型默认推理策略' : 'Follow model default reasoning',
+      label: t('workspace.reasoningEffort.default'),
+      desc: t('workspace.reasoningEffort.defaultDesc'),
     },
     {
       value: 'low',
-      label: t('workspace.reasoningEffort.low', { defaultValue: isZh ? '低' : 'Low' }),
-      desc: isZh ? '更快响应，适合常规查询' : 'Faster responses for routine checks',
+      label: t('workspace.reasoningEffort.low'),
+      desc: t('workspace.reasoningEffort.lowDesc'),
     },
     {
       value: 'medium',
-      label: t('workspace.reasoningEffort.medium', { defaultValue: isZh ? '中' : 'Medium' }),
-      desc: isZh ? '速度与推理深度均衡' : 'Balanced speed and depth',
+      label: t('workspace.reasoningEffort.medium'),
+      desc: t('workspace.reasoningEffort.mediumDesc'),
     },
     {
       value: 'high',
-      label: t('workspace.reasoningEffort.high', { defaultValue: isZh ? '高' : 'High' }),
-      desc: isZh ? '深度推理，适合复杂排障' : 'Deeper analysis for complex tasks',
+      label: t('workspace.reasoningEffort.high'),
+      desc: t('workspace.reasoningEffort.highDesc'),
     },
   ];
   const activeEffort = effortOptions.find(opt => opt.value === reasoningEffort) ?? effortOptions[0];
@@ -110,12 +109,12 @@ export default function WorkspaceModelSelect({
             <div
               className="workspace-model-effort-footer"
               role="radiogroup"
-              aria-label={t('workspace.reasoningEffort.label', { defaultValue: isZh ? '推理强度' : 'Reasoning effort' })}
+              aria-label={t('workspace.reasoningEffort.label')}
               onMouseDown={e => e.preventDefault()}
             >
               <div className="workspace-model-effort-head">
                 <span className="workspace-model-effort-title">
-                  {t('workspace.reasoningEffort.label', { defaultValue: isZh ? '推理强度' : 'Reasoning effort' })}
+                  {t('workspace.reasoningEffort.label')}
                 </span>
                 <span className="workspace-model-effort-desc">{activeEffort.desc}</span>
               </div>

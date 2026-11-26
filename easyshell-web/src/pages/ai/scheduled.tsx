@@ -227,7 +227,7 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
 
 const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { token } = theme.useToken();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [loading, setLoading] = useState(false);
   const [tasks, setTasks] = useState<AiScheduledTask[]>([]);
   const [templates, setTemplates] = useState<BuiltInTemplate[]>([]);
@@ -674,7 +674,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
         <Space orientation="vertical" size={2}>
           {record.taskType === SECURITY_TASK_TYPE && (
             <span style={{ fontSize: 12, fontWeight: 500 }}>
-              {describeCronSchedule(text, 'zh')}
+              {describeCronSchedule(text, t, i18n.language)}
             </span>
           )}
           <code style={{ padding: '2px 6px', borderRadius: 4, background: token.colorFillTertiary, fontSize: 12 }}>
@@ -695,7 +695,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
       dataIndex: 'targetType',
       key: 'targetType',
       width: 80,
-      render: (type: string) => t(`scheduled.targetType.${type}`, { defaultValue: type }),
+      render: (type: string) => t(`scheduled.targetType.${type}`, { defaultValue: t('common.unknown') }),
     },
     {
       title: t('scheduled.col.status'),

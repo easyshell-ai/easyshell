@@ -810,3 +810,15 @@
 .floor-app[data-view='charts'] .floor-bulletin-dock {
   display: none;
 }
+
+/* German/Russian/French copy must not force the five-column KPI band wider than the page. */
+.dash-pulse-label,
+.dash-pulse-item small,
+.dash-host-identity strong,
+.dash-host-sub span,
+.dash-panel-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.dash-pulse-label { flex-wrap: wrap; }
+.dash-host-identity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1180px) {
+  .dash-pulse { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+}

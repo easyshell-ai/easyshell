@@ -148,7 +148,37 @@
     "autoApprove": {
       "title": "自动审批",
       "toggle": "开启自动审批",
-      "saveFailed": "自动审批设置保存失败，已恢复原设置。"
+      "saveFailed": "自动审批设置保存失败，已恢复原设置。",
+      "risk": {
+        "low": {
+          "label": "低风险",
+          "short": "低",
+          "desc": "只读查询类命令（后台默认直接执行）"
+        },
+        "medium": {
+          "label": "中风险",
+          "short": "中",
+          "desc": "常规变更或未归类命令"
+        },
+        "high": {
+          "label": "高风险",
+          "short": "高",
+          "desc": "破坏性或敏感系统操作，请谨慎开启"
+        }
+      },
+      "summaryAuto": "自动",
+      "summaryManual": "手动审批",
+      "modePage": "仅当前页面",
+      "modeServer": "后台持续",
+      "modePageShort": "前台",
+      "modeServerShort": "后台",
+      "serverConfirmTitle": "开启后台自动审批？",
+      "serverConfirmContent": "后台自动审批由服务端执行，即使关闭页面、退出浏览器也会继续。勾选 HIGH 时，高风险命令可能在无人查看时被执行。只对开启后的新审批生效；封禁命令仍会硬拦截。",
+      "serverConfirmOk": "确认开启后台审批",
+      "hintServer": "后台模式：服务端会继续处理开启后的新审批，关闭页面也会执行。",
+      "hintPage": "前台模式：仅当前页面打开时自动确认；离开或关闭页面后立即停止。",
+      "bannedNote": "封禁命令 (BANNED) 始终硬拦截，不可自动审批。",
+      "openRiskSettings": "风险规则设置"
     },
     "queue": {
       "editTitle": "编辑排队消息",
@@ -210,7 +240,11 @@
       "aiReadOnly": "这里的内容由 AI 在对话中自动记录，用户只读。需要修改时直接告诉 AI。",
       "clusterScope": "与当前集群内的会话共享；内容由 AI 维护，用户只读。",
       "sessionScope": "当前会话未绑定集群，笔记只属于本会话；内容由 AI 维护，用户只读。",
-      "noSession": "选择会话后查看 AI 笔记。"
+      "noSession": "选择会话后查看 AI 笔记。",
+      "todoReady": "可开始",
+      "todoWaiting": "等待依赖",
+      "todoCompleted": "已完成",
+      "todoIncomplete": "未完成"
     },
     "shellExecution": "Shell 执行记录",
     "shellHistoryFailed": "Shell 记录加载失败",
@@ -250,8 +284,8 @@
     "targetLoading": "正在确认目标…",
     "targetLoadFailed": "目标加载失败，请重新选择有效主机后发送。",
     "targetInvalid": "目标不存在或没有可用主机，请选择有效主机后发送。",
-    "targetContext": "当前目标：{{target}} · {{count}} 台主机（消息需手动发送）",
-    "targetSelection": "已选择 {{count}} 台主机",
+    "targetContext": "当前目标：{{target}} · 主机：{{count}}（需手动发送消息）",
+    "targetSelection": "已选主机：{{count}}",
     "welcomeTitle": "今天，想一起解决什么？",
     "welcomeDescription": "从一个问题开始。梳理思路、检查主机，或把复杂的运维任务拆成清晰的下一步。",
     "you": "你",
@@ -405,12 +439,12 @@
     "exportDone": "导出已开始",
     "exportFailed": "导出失败",
     "noMatchingSessions": "没有匹配的会话",
-    "scopeSummary": "本次限定：{{count}} 台主机 · 修改",
+    "scopeSummary": "本次主机：{{count}} · 修改",
     "targetScope": {
       "global": "所有主机",
       "cluster": "当前集群",
       "explicit-empty": "未选择主机，仅对话",
-      "selected": "已选 {{count}} 台主机",
+      "selected": "已选主机：{{count}}",
       "reset": "使用默认范围",
       "clear": "清空选择"
     },
@@ -477,7 +511,31 @@
     "queuedTitle": "待发送消息",
     "queuedHint": "插话在当前任务下一步生效；排队消息在回答结束后自动发送。",
     "sendNow": "立即发送",
-    "removeQueued": "移除排队消息"
+    "removeQueued": "移除排队消息",
+    "reasoningEffort": {
+      "label": "推理强度",
+      "default": "默认",
+      "defaultDesc": "跟随模型默认推理策略",
+      "low": "低",
+      "lowDesc": "更快响应，适合常规查询",
+      "medium": "中",
+      "mediumDesc": "速度与推理深度均衡",
+      "high": "高",
+      "highDesc": "深度推理，适合复杂排障"
+    },
+    "shellStatus": {
+      "pending": "等待执行",
+      "running": "执行中",
+      "success": "执行成功",
+      "partial": "部分成功",
+      "failed": "执行失败",
+      "cancelled": "已取消",
+      "rejected": "已拒绝",
+      "expired": "已过期",
+      "awaitingApproval": "待确认",
+      "unknown": "状态未知",
+      "recorded": "已记录"
+    }
   },
   "setup": {
     "tokenLength": "初始化凭据最多 4096 个字符",
@@ -541,8 +599,8 @@
         "unknownIdentity": "当前主机信息未知",
         "historicalGeneration": "历史代次",
         "shortId": "标识 {{id}}",
-        "moreHosts": "+{{count}} 台主机",
-        "targetCountFallback": "{{count}} 台目标主机",
+        "moreHosts": "+{{count}} 台",
+        "targetCountFallback": "目标主机：{{count}}",
         "snapshotRecorded": "调查时记录：{{snapshot}}",
         "snapshotChanged": "主机名称或 IP 已变化（调查时记录：{{snapshot}}）",
         "snapshotMissing": "当前主机信息（调查时未记录历史名称快照）",
@@ -640,13 +698,13 @@
       },
       "active": {
         "sectionLabel": "活动调查与近期结果",
-        "activeTitle": "正在进行 / 待处理的调查（{{count}}）",
+        "activeTitle": "进行中/待处理调查：{{count}}",
         "latestStep": "最新进展：{{step}}",
         "waitingReason": "等待处理：{{summary}}",
         "viewDetail": "查看详情",
         "handleWaiting": "继续处理等待项",
         "explicitStart": "显式启动",
-        "expandMore": "展开其余 {{count}} 项",
+        "expandMore": "展开更多：{{count}}",
         "collapse": "收起其余项",
         "recentTitle": "近期调查结果反馈",
         "dismiss": "知道了",
@@ -694,7 +752,7 @@
         "targetProgress": "已完成 {{completed}} / 共 {{total}} 台目标主机",
         "targetProgressDetail": "调查中 {{running}} · 等待处理 {{waiting}} · 失败 {{failed}}",
         "updatedAt": "最近更新",
-        "targetsCardTitle": "目标服务器（共 {{count}} 台）",
+        "targetsCardTitle": "目标服务器：{{count}}",
         "expandAllTargets": "展开全部 {{count}} 台目标主机",
         "collapseTargets": "收起目标列表",
         "snapshotCol": "历史快照与代次说明",
@@ -1030,7 +1088,8 @@
           "resultContract": "结果约定 JSON",
           "defaultContract": "默认约定：0=问题仍存在，1=未发现/通过，2=无法判断",
           "rawAiMaterial": "AI 原始建议 JSON",
-          "historicalVersions": "历史版本（{{count}} 个已停用）"
+          "historicalVersions": "历史版本（{{count}} 个已停用）",
+          "taskJob": "任务 / 作业"
         },
         "attempts": {
           "title": "脚本执行记录",
@@ -1069,7 +1128,9 @@
           "contractInvalid": "结果约定必须是合法的 JSON 对象",
           "createFailed": "保存脚本版本失败",
           "fetchFailed": "从 URL 获取草稿失败"
-        }
+        },
+        "sessionTitle": "安全方案生成 #{{id}}",
+        "sessionCreateFailed": "无法创建方案会话"
       }
     },
     "schedUx": {
@@ -1098,7 +1159,9 @@
           "5": "周五",
           "6": "周六",
           "7": "周日"
-        }
+        },
+        "hourOption": "{{hour}} 时",
+        "minuteOption": "{{minute}} 分"
       },
       "templates": {
         "label": "常用调查关注点模板（点击填入，可自由编辑）",
@@ -1174,8 +1237,8 @@
       "planKicker": "计划",
       "planList": "扫描计划",
       "filters": "筛选",
-      "records": "{{count}} 条记录",
-      "findingsCount": "{{count}} 条风险"
+      "records": "记录：{{count}}",
+      "findingsCount": "风险：{{count}}"
     },
     "overview": {
       "total": "风险总数",
@@ -1351,7 +1414,7 @@
       "enabled": "已启用",
       "disabled": "已停用",
       "targets": "目标",
-      "targetSummary": "{{count}} 个目标",
+      "targetSummary": "目标：{{count}}",
       "notifyPolicy": "通知策略",
       "policyMissing": "尚未配置安全策略",
       "policyInvalid": "安全策略 JSON 无效",
@@ -1665,8 +1728,8 @@
     "status": "状态",
     "enabled": "启用",
     "disabled": "禁用",
-    "total": "共 {{count}} 条",
-    "totalItems": "共 {{count}} 条",
+    "total": "总计：{{count}}",
+    "totalItems": "总条目：{{count}}",
     "noData": "暂无数据",
     "unknown": "未知",
     "seconds": "秒",
@@ -1692,7 +1755,8 @@
     "copied": "已复制",
     "copyFailed": "复制失败",
     "pasteUnavailable": "无法读取剪贴板，请使用 Ctrl+Shift+V 粘贴",
-    "reset": "重置"
+    "reset": "重置",
+    "requestFailed": "请求未能完成，请重试或联系管理员。"
   },
   "nav": {
     "monitor": "监控",
@@ -1703,14 +1767,20 @@
       "completed": "已完成",
       "history": "历史",
       "loadFailed": "任务数据暂时不可用，请重试",
-      "pendingApprovals": "待确认/业务审批：{{count}} 项",
+      "pendingApprovals": "待确认/待复核：{{count}}",
       "empty": "暂无任务",
       "workflowRun": "工作流运行",
       "allHistory": "打开全局任务历史",
       "riskReview": "风险确认",
       "notifications": "通知",
       "readAll": "全部已读",
-      "noNotifications": "暂无新通知"
+      "noNotifications": "暂无新通知",
+      "requestState": {
+        "pending": "待处理",
+        "expired": "已过期",
+        "answered": "已回答",
+        "handled": "已处理"
+      }
     },
     "script_library": "脚本库",
     "ai_schedules": "AI 定时任务",
@@ -1932,7 +2002,25 @@
       "externalUrl": "服务器公开访问地址",
       "heartbeatLabel": "主机心跳间隔",
       "aiEnabled": "启用 AI",
-      "defaultProvider": "默认模型供应商"
+      "defaultProvider": "默认模型供应商",
+      "diagnostics": "诊断与已退役项",
+      "diagnosticsHint": "没有有效编辑入口的只读证据；不要把这里当作受支持的开关。",
+      "defaultValue": "使用目录默认值",
+      "configured": "已保存值",
+      "groups": {
+        "deployment": "部署",
+        "hosts": "主机与 Agent",
+        "runtime": "运行参数",
+        "memory": "记忆",
+        "sop": "SOP",
+        "embedding": "向量",
+        "context": "上下文预算",
+        "tools": "工具输出",
+        "orchestration": "计划与编排",
+        "adaptive": "自适应行为",
+        "agentsRuntime": "Agent 运行时",
+        "misc": "其他"
+      }
     },
     "supportAndTiming": "支持状态／生效时机",
     "dedicatedSettings": "打开专用设置",
@@ -2098,7 +2186,8 @@
       "ai_dag_max_concurrent_steps": "DAG 最大并行步骤数",
       "ai_dag_step_timeout_sec": "单步骤默认超时（秒）",
       "ai_dag_checkpoint_timeout_sec": "检查点等待超时（秒）"
-    }
+    },
+    "systemTitle": "系统与账号"
   },
   "risk": {
     "behavior": {
@@ -2385,7 +2474,14 @@
       "enabledLabel": "启用",
       "replaceKey": "替换 API Key（留空保留）",
       "clearKey": "清除已存凭据",
-      "requiredModelHint": "需要至少一个启用模型才能作为默认模型；同步失败不会删除旧目录。"
+      "requiredModelHint": "需要至少一个启用模型才能作为默认模型；同步失败不会删除旧目录。",
+      "embeddingDefault": "向量",
+      "baseUrl": "基础 URL",
+      "apiKey": "API 密钥"
+    },
+    "protocol": {
+      "openaiCompatible": "OpenAI 兼容",
+      "geminiCompatible": "Gemini 兼容"
     }
   },
   "scheduled": {
@@ -2782,7 +2878,7 @@
     "create": "新建 Agent",
     "createTitle": "新建 Agent",
     "editTitle": "编辑 Agent",
-    "total": "共 {{count}} 个",
+    "total": "总计：{{count}}",
     "builtIn": "内置",
     "inheritModel": "继承主模型",
     "fetchError": "获取 Agent 列表失败",
@@ -2876,7 +2972,7 @@
     "deleteSuccess": "记忆已删除",
     "deleteError": "删除记忆失败",
     "fetchError": "获取记忆列表失败",
-    "total": "共 {{count}} 条",
+    "total": "总计：{{count}}",
     "col": {
       "id": "ID",
       "sessionId": "会话 ID",
@@ -2909,7 +3005,7 @@
     "deleteSuccess": "SOP 已删除",
     "deleteError": "删除 SOP 失败",
     "fetchError": "获取 SOP 列表失败",
-    "total": "共 {{count}} 条",
+    "total": "总计：{{count}}",
     "col": {
       "id": "ID",
       "title": "标题",
@@ -2963,7 +3059,7 @@
   "dashboard": {
     "charts": {
       "fleet": "主机总量",
-      "onlineCount": "{{count}} 台在线",
+      "onlineCount": "在线：{{count}}",
       "todayTasks": "今日任务",
       "unavailable": "任务统计暂不可用",
       "todayTasksHint": "今天的任务总数",
@@ -2979,9 +3075,9 @@
       "memory": "内存",
       "disk": "磁盘",
       "average": "在线主机均值",
-      "highCpu": "高 CPU {{count}}",
-      "highMemory": "高内存 {{count}}",
-      "highDisk": "高磁盘 {{count}}",
+      "highCpu": "高 CPU：{{count}}",
+      "highMemory": "高内存：{{count}}",
+      "highDisk": "高磁盘：{{count}}",
       "topLoad": "高负载主机",
       "currentSnapshot": "当前快照",
       "noMetrics": "暂无可用的主机指标",
@@ -2993,12 +3089,16 @@
       "noTasks": "暂无任务记录",
       "security": "安全态势",
       "openSecurity": "进入安全",
-      "reviewApprovals": "处理 {{count}} 条待审批",
+      "reviewApprovals": "待审核：{{count}}",
       "clusterCoverage": "集群覆盖",
       "viewClusters": "查看集群",
       "noClusters": "暂无集群",
-      "clusterMembers": "{{count}} 台成员",
-      "taskUnavailableHint": "任务统计服务未启用或暂时不可用；主机与安全指标仍可正常使用。"
+      "clusterMembers": "成员：{{count}}",
+      "taskUnavailableHint": "任务统计服务未启用或暂时不可用；主机与安全指标仍可正常使用。",
+      "online": "在线",
+      "offline": "离线",
+      "ungrouped": "未分组",
+      "openHost": "打开主机"
     }
   },
   "host": {
@@ -3267,14 +3367,15 @@
       "modifying": "修改模式",
       "modifyPlaceholder": "描述如何修改当前脚本...",
       "applied": "已应用"
-    }
+    },
+    "generationFailed": "生成失败"
   },
   "cluster": {
     "unresolvedChanges": "未完成的成员变更",
     "pendingAdd": "添加",
     "pendingRemove": "移除",
     "noDescription": "暂无描述",
-    "memberCount": "{{count}} 台主机",
+    "memberCount": "主机：{{count}}",
     "selectedCount": "已选择 {{count}} 台（含筛选隐藏项）",
     "search": "搜索集群",
     "searchMembers": "搜索主机名、地址或 ID",
@@ -3405,6 +3506,20 @@
       "healthy": "健康",
       "failing": "异常",
       "alerting": "告警中"
+    },
+    "metrics": {
+      "packetLoss": "丢包率",
+      "rttAvg": "平均 RTT",
+      "rttMax": "最大 RTT",
+      "success": "成功率",
+      "connectAvg": "平均连接时间",
+      "connectMax": "最大连接时间",
+      "response": "响应时间",
+      "statusCode": "状态码",
+      "body": "响应体",
+      "bandwidth": "带宽",
+      "duration": "耗时",
+      "bytes": "字节"
     }
   },
   "audit": {
@@ -3801,7 +3916,7 @@
       "exitCode": "退出码"
     },
     "parameters": "脚本参数",
-    "parametersDetected": "检测到 {{count}} 个参数",
+    "parametersDetected": "检测到参数：{{count}}",
     "parameterName": "参数名",
     "parameterValue": "参数值",
     "fillParameters": "请填写脚本参数",
@@ -4057,7 +4172,7 @@
       "deleteConfirm": "将删除 {{nodes}} 个节点与 {{edges}} 条连线，此操作可用 Ctrl+Z 撤销。",
       "deleteNodes": "涉及节点",
       "deleted": "已删除",
-      "copied": "已复制 {{count}} 个节点",
+      "copied": "已复制节点：{{count}}",
       "autoLayoutDone": "已按分层重新布局",
       "fixedNodeOnly": "开始/结束节点由系统固定维护，不能拖入",
       "empty": {
@@ -4200,8 +4315,8 @@
       "memoryOnlyWarning": "本地持久化和恢复暂不可用。未保存的更改仅存在于当前编辑会话的内存中，刷新或关闭页面可能导致更改丢失。",
       "saved": "已保存",
       "lastSaved": "上次保存 {{time}}",
-      "selectedCount": "已选 {{count}} 个节点",
-      "selectedEdges": "已选 {{count}} 条连线",
+      "selectedCount": "已选节点：{{count}}",
+      "selectedEdges": "已选连线：{{count}}",
       "undo": "撤销 (Ctrl+Z)",
       "redo": "重做 (Ctrl+Shift+Z)",
       "autoLayout": "自动布局",
@@ -4224,7 +4339,7 @@
       "blocked": "存在 ERROR，无法发布",
       "revalidate": "重新校验",
       "noIssues": "校验通过，可以发布",
-      "errorCount": "{{count}} 个 ERROR",
+      "errorCount": "错误：{{count}}",
       "errorHint": "修复画布上的结构问题后重试；ERROR 会阻塞发布。",
       "success": "已发布",
       "failed": "发布失败",
@@ -4756,7 +4871,7 @@
     "loadingBase": "正在打开运维工作室…",
     "racks": "员工",
     "zones": "部门",
-    "rackCount": "{{count}} 名员工",
+    "rackCount": "主机：{{count}}",
     "resourceUsage": "工位体能",
     "usageLow": "轻松",
     "usageMedium": "忙碌",
@@ -4825,7 +4940,7 @@
     "unconfirmed": "归属待确认",
     "supervisor": "部门主管",
     "supervisorHint": "集群的对话入口，使用当前账号能力。",
-    "members": "{{count}} 名员工",
+    "members": "主机：{{count}}",
     "emptyCluster": "暂无员工",
     "empty": "尚未接入主机或集群。",
     "start": "接入第一台主机",
@@ -4868,7 +4983,7 @@
     "sectors": "部门",
     "sector": "DEPT",
     "stateNominal": "全员在岗，运转顺畅",
-    "stateAttention": "{{count}} 项需关注",
+    "stateAttention": "需关注：{{count}}",
     "syncing": "同步中",
     "todayMissions": "今日任务",
     "successRate": "成功率",
@@ -4943,10 +5058,10 @@
     "failedTasksFilter": "失败",
     "latestTicker": "最新动态",
     "loungeRoom": "茶水间 & 休闲区",
-    "loungeCount": "{{count}} 人喝咖啡中",
+    "loungeCount": "休息中：{{count}}",
     "loungeEmpty": "大家都在忙，沙发空着",
     "restroomRoom": "卫生间",
-    "restroomCount": "{{count}} 人摸鱼中",
+    "restroomCount": "暂离：{{count}}",
     "restroomEmpty": "全员在岗，无人摸鱼",
     "inLoungeHint": "当前负载很低，正在茶水间/休息区喝咖啡放松",
     "inRestroomHint": "主机已离线，疑似躲在卫生间带薪摸鱼",
@@ -4996,12 +5111,39 @@
     "catPetted": "喵呜～ 小橘猫蹭了蹭你的手，呼噜呼噜心情大好！",
     "petCatBtn": "再摸摸猫 ♥",
     "allDepartments": "全部部门",
-    "clickToInspect": "点击查看"
+    "clickToInspect": "点击查看",
+    "chartsView": "统计图表",
+    "openOverview": "打开总览",
+    "overviewEyebrow": "EasyShell 运维中心",
+    "overviewTitle": "运维总览",
+    "overviewSubtitle": "主机健康、任务吞吐与安全态势一屏掌握。",
+    "overviewView": "总览",
+    "bubbleLounge": "☕ 歇会儿",
+    "bubbleRestroom": "🐟 去趟WC",
+    "bubbleHot": "🔥 救火!",
+    "bubbleWork": "💻 开工",
+    "bubbleBossWatch": "⚠ 紧盯大屏",
+    "bubbleBossCheck": "📊 核对体能",
+    "bubbleBossCat": "🐱 摸摸猫",
+    "bubbleBossStable": "📈 运转平稳",
+    "bubbleBossScripts": "📚 翻阅脚本",
+    "bubbleSupervisorCoffee": "☕ 续杯咖啡",
+    "bubbleSupervisorCatch": "👀 抓摸鱼…",
+    "bubbleSupervisorWc": "📋 去WC看看",
+    "bubbleSupervisorCoffeeTrip": "☕ 去打杯咖啡",
+    "bubbleInspectHot": "🔥 {{heat}}% 辛苦了",
+    "bubbleInspectHotUnknown": "🔥 高载 辛苦了",
+    "bubbleInspectTask": "⚡ 盯着任务",
+    "bubbleInspectUnstable": "📶 网络抖动",
+    "bubbleInspectPuzzled": "❓ 心跳待核",
+    "bubbleInspectRestroom": "🐟 人去WC了",
+    "bubbleInspectLounge": "☕ 在休息区",
+    "bubbleInspectStable": "✓ 状态平稳"
   },
   "process": {
     "title": "执行过程",
-    "thinkingProcess": "推理与过程（{{count}}）",
-    "toolCalls": "工具调用（{{count}}）",
+    "thinkingProcess": "推理与过程：{{count}}",
+    "toolCalls": "工具调用：{{count}}",
     "executionPlan": "执行计划",
     "noData": "没有可展示的过程数据"
   },
@@ -5166,6 +5308,46 @@
       "十月",
       "十一月",
       "十二月"
-    ]
+    ],
+    "describe": {
+      "daily": "每天 {{time}}",
+      "everyHours": "每 {{count}} 小时（:{{minute}} 分）",
+      "weekly": "每周 {{days}} {{time}}"
+    }
+  },
+  "notifications": {
+    "runCompleted": {
+      "title": "运行完成",
+      "body": "AI 运行已完成。"
+    },
+    "runFailed": {
+      "title": "运行失败",
+      "body": "AI 运行未完成，打开会话查看失败原因。"
+    },
+    "questionPending": {
+      "title": "需要你的回答"
+    },
+    "approvalPending": {
+      "title": "等待风险确认",
+      "body": "高风险操作需要确认，请打开任务中心处理。"
+    },
+    "security": {
+      "title": "主机安全提醒",
+      "scanBody": "调查 #{{id}} 有新的动态，打开调查查看详情。",
+      "findingBody": "有主机安全发现需要关注，打开安全控制台查看详情。",
+      "body": "有主机安全事件需要关注，打开安全控制台查看详情。"
+    },
+    "monitor": {
+      "title": "监控告警",
+      "body": "{{metric}} {{comparator}} {{threshold}}，当前 {{current}}",
+      "bodyGeneric": "监控阈值已触发，打开监控查看详情。"
+    }
+  },
+  "errors": {
+    "ACCESS_DENIED": "没有权限执行此操作。",
+    "NOT_FOUND": "未找到请求的资源。",
+    "VERSION_CONFLICT": "资源已被其他会话修改，请刷新后重试。",
+    "WORKFLOW_VALIDATION_FAILED": "工作流未通过校验。",
+    "WORKFLOW_RISK_BLOCKED": "工作流已被风险门禁拦截。"
   }
 }

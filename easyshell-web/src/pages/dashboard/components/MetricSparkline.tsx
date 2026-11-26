@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import request, { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import type { ApiResponse, MetricSnapshot } from '../../../types';
-import type { OfficeKey } from '../officeMessages';
+import type { OfficeKey } from '../officeKeys';
 
 const WIDTH = 260;
 const HEIGHT = 68;

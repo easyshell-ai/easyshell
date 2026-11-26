@@ -154,7 +154,7 @@ export const CodeFields: React.FC<CodeFieldsProps> = ({ workflowId: providedId, 
         />
       </Form.Item>
       <Typography.Paragraph type="secondary">
-        {t('workflow.code.inputContract', { defaultValue: 'Input names become properties of the object passed to main(input). Use upstream variable templates; names must start with a letter or underscore and contain only letters, digits or underscores (up to 64 characters).' })}
+        {t('workflow.code.inputContract')}
       </Typography.Paragraph>
       <Form.Item name="codeLanguage" label={t('workflow.code.language')} tooltip={t('workflow.code.languageHint')}>
         <Select
@@ -179,20 +179,20 @@ export const CodeFields: React.FC<CodeFieldsProps> = ({ workflowId: providedId, 
       <Form.Item name="codeTimeoutSec" label={t('workflow.code.timeoutSec')} tooltip={t('workflow.code.timeoutSecHint')}>
         <InputNumber min={1} max={5} style={{ width: '100%' }} addonAfter={t('common.seconds')} aria-label={t('workflow.code.timeoutSec')} />
       </Form.Item>
-      <Typography.Title level={5}>{t('workflow.code.sampleTitle', { defaultValue: 'Run sandbox sample' })}</Typography.Title>
+      <Typography.Title level={5}>{t('workflow.code.sampleTitle')}</Typography.Title>
       <Alert type="warning" showIcon message={t('workflow.code.sampleWarning')} style={{ marginBottom: 12 }} />
-      <Form.Item label={t('workflow.code.sampleInput', { defaultValue: 'Sample input (JSON object)' })} validateStatus={input ? undefined : 'error'} help={input ? undefined : t('workflow.code.sampleInvalid')}>
-        <Input.TextArea aria-label={t('workflow.code.sampleInput', { defaultValue: 'Sample input (JSON object)' })} value={sample} onChange={(event) => setSample(event.target.value)} rows={4} style={{ fontFamily: 'monospace' }} />
+      <Form.Item label={t('workflow.code.sampleInput')} validateStatus={input ? undefined : 'error'} help={input ? undefined : t('workflow.code.sampleInvalid')}>
+        <Input.TextArea aria-label={t('workflow.code.sampleInput')} value={sample} onChange={(event) => setSample(event.target.value)} rows={4} style={{ fontFamily: 'monospace' }} />
       </Form.Item>
       <Button htmlType="button" loading={loading} disabled={loading || !inputsValid || !validId || !code?.trim() || !input} onClick={() => void runSample()}>
-        {t('workflow.code.sampleRun', { defaultValue: 'Run sample' })}
+        {t('workflow.code.sampleRun')}
       </Button>
       {error && <Alert type="error" showIcon message={error} />}
       {output !== undefined && <pre role="status" aria-label={t('workflow.code.sampleOutput')}>{output}</pre>}
-      <Typography.Title level={5}>{t('workflow.code.outputTitle', { defaultValue: 'Output' })}</Typography.Title>
+      <Typography.Title level={5}>{t('workflow.code.outputTitle')}</Typography.Title>
       <Typography.Paragraph type="secondary">
         {t('workflow.code.outputHint')}{' '}
-        {t('workflow.code.outputContract', { defaultValue: 'Return an object to expose named fields. Output fields are determined by the return value; declarations and type validation are not supported.' })}
+        {t('workflow.code.outputContract')}
       </Typography.Paragraph>
     </div>
   );

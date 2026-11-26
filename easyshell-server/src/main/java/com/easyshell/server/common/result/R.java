@@ -1,5 +1,6 @@
 package com.easyshell.server.common.result;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 
 @Data
@@ -7,6 +8,8 @@ public class R<T> {
 
     private int code;
     private String message;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String errorCode;
     private T data;
 
     private R() {}
@@ -28,9 +31,14 @@ public class R<T> {
     }
 
     public static <T> R<T> fail(int code, String message) {
+        return fail(code, message, null);
+    }
+
+    public static <T> R<T> fail(int code, String message, String errorCode) {
         R<T> r = new R<>();
         r.setCode(code);
         r.setMessage(message);
+        r.setErrorCode(errorCode);
         return r;
     }
 

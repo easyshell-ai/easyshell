@@ -38,6 +38,12 @@ async function initialize(): Promise<void> {
 }
 
 /** Resolves once the initial language bundle is loaded and i18next is ready to render. */
-export const i18nReady = initialize();
+export const i18nReady = initialize().then(() => {
+  const applyDocumentLanguage = (language: string) => {
+    if (typeof document !== 'undefined') document.documentElement.lang = language;
+  };
+  applyDocumentLanguage(detectedLanguage);
+  i18n.on('languageChanged', applyDocumentLanguage);
+});
 
 export default i18n;

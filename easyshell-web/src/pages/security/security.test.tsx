@@ -84,7 +84,7 @@ vi.mock('../../api/ai', () => ({
 vi.mock('react-i18next', () => {
   const t = (key: string, options?: Record<string, unknown>) =>
     options === undefined ? key : `${key} ${JSON.stringify(options)}`;
-  return { useTranslation: () => ({ t }) };
+  return { useTranslation: () => ({ t, i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' } }) };
 });
 
 function response<T>(data: T): ApiResponse<T> {

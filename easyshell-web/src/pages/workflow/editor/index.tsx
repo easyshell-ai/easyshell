@@ -857,7 +857,7 @@ const WorkflowEditorPageContent: React.FC = () => {
       message={t('workflow.editor.unsavedNavigationTitle')}
       description={<Space direction="vertical" size={0}>
         <span>{t('workflow.editor.unsavedNavigationDesc')}</span>
-        <span>{t('workflow.editor.memoryOnlyWarning', { defaultValue: 'Local persistence and recovery are currently unavailable. Unsaved changes exist only in the current editing session’s memory and may be lost if you refresh or close the page.' })}</span>
+        <span>{t('workflow.editor.memoryOnlyWarning')}</span>
       </Space>}
       action={memoryDraftIds.length > 0 ? <Space wrap>{memoryDraftIds.map((draftId) => (
         <Button key={draftId} onClick={() => navigate(`/workflow/editor/${draftId}`)}>

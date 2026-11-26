@@ -3,9 +3,10 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { TemplateGallery } from './TemplateGallery';
 import { templateById } from './index';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? key }),
-}));
+vi.mock('react-i18next', async () => {
+  const { translateForTest } = await import('../../../../i18n/testTranslate');
+  return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options), i18n: { language: 'en-US', resolvedLanguage: 'en-US' } }) };
+});
 
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
@@ -27,18 +28,18 @@ describe('TemplateGallery', () => {
     render(<TemplateGallery open definition={{ ...definition, nodes: [] }} onCancel={vi.fn()} onApply={onApply} />);
 
     const aiCard = screen.getByTestId('workflow-template-aiReview').closest('.ant-card') as HTMLElement;
-    expect(within(aiCard).getByText('Real AI call')).toBeTruthy();
+    expect(within(aiCard).getByText('Real external AI call')).toBeTruthy();
     expect(aiCard.textContent).toContain('Configure the default AI provider and model before running');
-    expect(aiCard.textContent).toContain('Input is sent to the configured AI provider; do not enter sensitive information');
-    expect(aiCard.textContent).not.toContain('workflow.template.simulated');
-    expect(aiCard.textContent).not.toContain('workflow.template.realSideEffects');
+    expect(aiCard.textContent).toContain('Input is sent to the configured external AI model; enter only non-sensitive information');
+    expect(aiCard.textContent).not.toContain('Simulated data');
+    expect(aiCard.textContent).not.toContain('Real side effects');
 
     for (const id of ['disk', 'health']) {
       const card = screen.getByTestId(`workflow-template-${id}`).closest('.ant-card') as HTMLElement;
-      expect(card.textContent).toContain('workflow.template.simulated');
+      expect(card.textContent).toContain('Simulated data');
     }
     const restart = screen.getByTestId('workflow-template-restart').closest('.ant-card') as HTMLElement;
-    expect(restart.textContent).toContain('workflow.template.realSideEffects');
+    expect(restart.textContent).toContain('Real side effects');
     expect(restart.textContent).toContain('This template can restart a real service');
 
     fireEvent.click(screen.getByTestId('workflow-template-aiReview'));
