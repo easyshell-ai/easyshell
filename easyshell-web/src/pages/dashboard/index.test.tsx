@@ -26,6 +26,8 @@ const clusters = [{ id: 2, name: 'Second' }, { id: 1, name: 'First' }] as Cluste
 const response = <T,>(data: T) => ({ code: 200, data, message: '' });
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.setItem('easyshell.studio.view.version', 'charts-default-v2');
+  window.localStorage.setItem('easyshell.studio.view', 'scene');
   vi.mocked(getHostGeo).mockResolvedValue({ code: 503, data: null, message: '' } as never);
   vi.mocked(getHostList).mockResolvedValue(response([host]));
   vi.mocked(getClusterList).mockResolvedValue(response(clusters));
@@ -40,6 +42,12 @@ afterEach(() => {
 });
 
 describe('office dashboard', () => {
+  it('defaults to the statistics view instead of the game scene', async () => {
+    window.localStorage.removeItem('easyshell.studio.view');
+    mount();
+    expect(await screen.findByTestId('dashboard-overview')).toBeTruthy();
+    expect(screen.queryByTestId('office-host-h1')).toBeNull();
+  });
   it('preselects a host in the workspace without resolving a resource agent', async () => {
     mount();
     fireEvent.click(await screen.findByTestId('office-host-h1'));
@@ -206,7 +214,7 @@ describe('office dashboard', () => {
     expect(screen.getByTestId('location').textContent).toBe('/terminal/h1');
     window.localStorage.removeItem('easyshell.studio.motion');
   });
-  it('opens in-place popups for interactive office furniture and switches to Card Board view', async () => {
+  it('opens in-place popups for interactive office furniture and switches to the merged overview', async () => {
     mount();
     await screen.findByTestId('office-host-h1');
 
@@ -236,8 +244,10 @@ describe('office dashboard', () => {
     expect(screen.queryByTestId('prop-popover-host')).toBeNull();
     expect(await screen.findByText('office.trendTitle')).toBeTruthy();
 
-    // Switch to Card Board big-screen view.
-    fireEvent.click(screen.getByRole('button', { name: /office.boardView/ }));
-    expect(await screen.findByTestId('card-board-view')).toBeTruthy();
+    // One card view remains: the old Card Board surface is merged into Overview.
+    expect(screen.queryByRole('button', { name: /office.boardView/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /office.overviewView/ }));
+    expect(await screen.findByTestId('dashboard-overview')).toBeTruthy();
+    expect(await screen.findByTestId('dash-host-card-h1')).toBeTruthy();
   });
 });

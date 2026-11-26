@@ -11,7 +11,9 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.time.LocalDateTime;
 
 /** Read-side authorization: unknown task identities are never treated as visible. */
@@ -72,15 +74,68 @@ public class TaskAccessQueryRepository {
                 summaries);
     }
 
+    public record TaskStats(long total, long pending, long running, long success, long partial,
+                            long failed, long cancelled, long pendingApproval, long unknown,
+                            long today, double successRate) { }
+
+    /** Same visibility boundary as the task list, aggregated in the database. */
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public TaskStats stats(long actor, LocalDateTime dayStart) {
+        Object[] row = (Object[]) bind(em.createNativeQuery(
+                "SELECT COUNT(*), "
+                + "COALESCE(SUM(CASE WHEN t.status = 0 THEN 1 ELSE 0 END),0), "
+                + "COALESCE(SUM(CASE WHEN t.status = 1 THEN 1 ELSE 0 END),0), "
+                + "COALESCE(SUM(CASE WHEN t.status = 2 THEN 1 ELSE 0 END),0), "
+                + "COALESCE(SUM(CASE WHEN t.status = 3 THEN 1 ELSE 0 END),0), "
+                + "COALESCE(SUM(CASE WHEN t.status = 4 THEN 1 ELSE 0 END),0), "
+                + "COALESCE(SUM(CASE WHEN t.status = 5 THEN 1 ELSE 0 END),0), "
+                + "COALESCE(SUM(CASE WHEN t.status = 6 THEN 1 ELSE 0 END),0), "
+                + "COALESCE(SUM(CASE WHEN t.status = 7 THEN 1 ELSE 0 END),0), "
+                + "COALESCE(SUM(CASE WHEN t.created_at >= :day THEN 1 ELSE 0 END),0)"
+                + VISIBLE), actor).setParameter("day", dayStart).getSingleResult();
+        long total = ((Number) row[0]).longValue();
+        long success = ((Number) row[3]).longValue();
+        long failed = ((Number) row[5]).longValue();
+        long terminal = success + failed + ((Number) row[4]).longValue() + ((Number) row[6]).longValue();
+        return new TaskStats(total, ((Number) row[1]).longValue(), ((Number) row[2]).longValue(),
+                success, ((Number) row[4]).longValue(), failed, ((Number) row[6]).longValue(),
+                ((Number) row[7]).longValue(), ((Number) row[8]).longValue(),
+                ((Number) row[9]).longValue(), terminal == 0 ? 0 : success * 100.0 / terminal);
+    }
+
     public Page<Task> page(long actor, Integer status, int page, int size) {
+        return page(actor, status, null, null, null, null, null, page, size);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page<Task> page(long actor, Integer status, String query, String source,
+                           String riskLevel, LocalDateTime from, LocalDateTime to,
+                           int page, int size) {
         PageRequest pageable = PageRequest.of(page, size);
-        String filter = status == null ? "" : "AND t.status = :status ";
+        StringBuilder filter = new StringBuilder();
+        Map<String, Object> params = new HashMap<>();
+        if (status != null) { filter.append("AND t.status = :status "); params.put("status", status); }
+        String term = query == null ? null : query.trim();
+        if (term != null && !term.isEmpty()) {
+            filter.append("AND (LOWER(t.name) LIKE :query OR LOWER(t.id) LIKE :query) ");
+            params.put("query", "%" + term.toLowerCase() + "%");
+        }
+        String sourceFilter = source == null ? null : source.trim();
+        if (sourceFilter != null && !sourceFilter.isEmpty()) {
+            filter.append("AND t.source = :source "); params.put("source", sourceFilter);
+        }
+        String riskFilter = riskLevel == null ? null : riskLevel.trim().toUpperCase();
+        if (riskFilter != null && !riskFilter.isEmpty()) {
+            filter.append("AND t.risk_level = :risk "); params.put("risk", riskFilter);
+        }
+        if (from != null) { filter.append("AND t.created_at >= :from "); params.put("from", from); }
+        if (to != null) { filter.append("AND t.created_at < :to "); params.put("to", to); }
         Query count = bind(em.createNativeQuery("SELECT COUNT(*)" + VISIBLE + filter), actor);
         Query data = bind(em.createNativeQuery("SELECT t.*" + VISIBLE + filter
                 + "ORDER BY t.created_at DESC, t.id DESC", Task.class), actor);
-        if (status != null) { count.setParameter("status", status); data.setParameter("status", status); }
+        params.forEach((name, value) -> { count.setParameter(name, value); data.setParameter(name, value); });
         long total = ((Number) count.getSingleResult()).longValue();
         data.setFirstResult(Math.toIntExact(pageable.getOffset())).setMaxResults(size);
         return new PageImpl<>(data.getResultList(), pageable, total);

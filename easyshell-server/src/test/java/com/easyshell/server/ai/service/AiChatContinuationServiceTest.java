@@ -198,6 +198,17 @@ class AiChatContinuationServiceTest {
         assertThat(service.cancelActiveBySession("chat_1")).isEmpty();
     }
 
+
+    @Test void aNewUserMessageCancelsAnInFlightResumeToo() {
+        insertQuestion("q1", "PENDING");
+        String id = create("chat_1", "q1");
+        transaction.executeWithoutResult(status -> service.markReady("q1", "{\"status\":\"ANSWERED\"}"));
+        assertThat(service.claimReady(id)).isNotNull();
+
+        assertThat(service.cancelActiveBySession("chat_1")).containsExactly("q1");
+        assertThat(service.find(id).state()).isEqualTo("CANCELLED");
+    }
+
     @Test void fingerprintChangesWhenToolsOrTheAgentDefinitionChange() {
         var context = new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ip", "chat_1",
                 new com.easyshell.server.ai.tool.scope.AiToolContext.Global());

@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "dashboard": "Панель",
+    "host": "Хосты",
+    "cluster": "Кластеры",
+    "task": "Задачи",
+    "script": "Скрипты",
+    "workflow": "Процессы",
+    "audit": "Журнал аудита",
+    "ai_chat": "AI-чат",
+    "ai_scheduled": "AI-расписания",
+    "ai_reports": "AI-отчёты",
+    "security": "Безопасность хостов",
+    "system": "Система",
+    "system_users": "Пользователи",
+    "system_config": "Конфигурация",
+    "system_appearance": "Оформление",
+    "system_ai": "AI",
+    "system_bot": "Бот",
+    "system_risk": "Правила риска",
+    "terminal": "Терминал",
+    "group": "Навигация"
+  },
+  "common": {
+    "confirm": "Подтвердить",
+    "cancel": "Отмена",
+    "save": "Сохранить",
+    "delete": "Удалить",
+    "edit": "Изменить",
+    "create": "Создать",
+    "add": "Добавить",
+    "refresh": "Обновить",
+    "loading": "Загрузка",
+    "success": "Успешно",
+    "error": "Ошибка",
+    "status": "Статус",
+    "total": "Всего {{count}}",
+    "noData": "Нет данных",
+    "detail": "Подробности",
+    "retry": "Повторить",
+    "close": "Закрыть",
+    "copy": "Копировать",
+    "reset": "Сбросить",
+    "actions": "Действия"
+  },
+  "login": {
+    "title": "Вход",
+    "subtitle": "Автоматизация хостов и безопасность",
+    "username": "Имя пользователя",
+    "usernamePlaceholder": "Введите имя пользователя",
+    "usernameRequired": "Введите имя пользователя",
+    "password": "Пароль",
+    "passwordPlaceholder": "Введите пароль",
+    "passwordRequired": "Введите пароль",
+    "submit": "Войти",
+    "loggingIn": "Вход",
+    "success": "Вы вошли",
+    "failed": "Ошибка входа",
+    "errorCheck": "Проверьте данные",
+    "tooManyAttempts": "Слишком много попыток. Повторите позже."
+  },
+  "header": {
+    "help": "Справка",
+    "docs": "Документация",
+    "website": "Сайт",
+    "discord": "Сообщество",
+    "logout": "Выйти",
+    "reset_theme_default": "Сбросить тему",
+    "theme_light": "Светлая",
+    "theme_dark": "Тёмная",
+    "account_menu": "Меню аккаунта: {{username}}"
+  },
+  "audit": {
+    "title": "Журнал аудита",
+    "stats": {
+      "total": "Всего",
+      "success": "Успешно",
+      "failed": "Ошибки",
+      "today": "Сегодня",
+      "users": "Аккаунты",
+      "topActions": "Частые действия"
+    },
+    "filterAction": "Фильтр действия",
+    "filterResourceType": "Тип ресурса",
+    "filterResult": "Результат",
+    "searchPlaceholder": "Поиск пользователя или ID ресурса",
+    "result": {
+      "success": "Успешно",
+      "failed": "Ошибка"
+    }
+  },
+  "host": {
+    "summaryTotal": "Хосты",
+    "summaryOnline": "Онлайн",
+    "summaryOffline": "Офлайн",
+    "summaryAttention": "Внимание",
+    "filterAll": "Все",
+    "filterOnline": "Онлайн",
+    "filterOffline": "Офлайн",
+    "filterAttention": "Внимание"
+  },
+  "dashboard": {
+    "charts": {
+      "fleet": "Хосты",
+      "todayTasks": "Задачи сегодня",
+      "successRate": "Успешность",
+      "unresolvedFindings": "Открытые риски",
+      "pendingApprovals": "Ожидают подтверждения",
+      "hostHealth": "Состояние хостов",
+      "topLoad": "Нагруженные хосты",
+      "taskActivity": "Активность задач",
+      "security": "Безопасность",
+      "clusterCoverage": "Кластеры",
+      "cpu": "CPU",
+      "memory": "Память",
+      "disk": "Диск"
+    }
+  },
+  "security": {
+    "title": "Безопасность хостов",
+    "tabs": {
+      "scans": "Расследования",
+      "findings": "Риски",
+      "schedules": "Расписания",
+      "vulnerabilities": "Уязвимости"
+    },
+    "console": {
+      "unresolved": "Открытые",
+      "activeScans": "Активные расследования"
+    },
+    "vulnerability": {
+      "title": "Библиотека уязвимостей",
+      "findings": "Связанные находки",
+      "hosts": "Затронутые хосты",
+      "lastSeen": "Последнее обнаружение",
+      "openFinding": "Открыть находку",
+      "total": "CVE",
+      "high": "Критические CVE",
+      "search": "Поиск CVE или заголовка"
+    }
+  }
+}

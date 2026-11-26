@@ -2,6 +2,7 @@ package com.easyshell.server.controller;
 
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.entity.AuditLog;
+import com.easyshell.server.model.vo.AuditLogStatsVO;
 import com.easyshell.server.service.AuditLogService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -26,6 +27,12 @@ public class AuditLogController {
     }
 
     private final AuditLogService auditLogService;
+
+    @GetMapping("/stats")
+    @PreAuthorize("hasRole('USER')")
+    public R<AuditLogStatsVO> stats() {
+        return R.ok(auditLogService.stats());
+    }
 
     @GetMapping("/list")
     @PreAuthorize("hasRole('USER')")

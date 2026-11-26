@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "dashboard": "Painel",
+    "host": "Hosts",
+    "cluster": "Clusters",
+    "task": "Tarefas",
+    "script": "Scripts",
+    "workflow": "Fluxos",
+    "audit": "Log de auditoria",
+    "ai_chat": "Chat IA",
+    "ai_scheduled": "Agendamentos IA",
+    "ai_reports": "Relatórios IA",
+    "security": "Segurança de hosts",
+    "system": "Sistema",
+    "system_users": "Usuários",
+    "system_config": "Configuração",
+    "system_appearance": "Aparência",
+    "system_ai": "IA",
+    "system_bot": "Bot",
+    "system_risk": "Regras de risco",
+    "terminal": "Terminal",
+    "group": "Navegação"
+  },
+  "common": {
+    "confirm": "Confirmar",
+    "cancel": "Cancelar",
+    "save": "Salvar",
+    "delete": "Excluir",
+    "edit": "Editar",
+    "create": "Criar",
+    "add": "Adicionar",
+    "refresh": "Atualizar",
+    "loading": "Carregando",
+    "success": "Sucesso",
+    "error": "Erro",
+    "status": "Status",
+    "total": "Total {{count}}",
+    "noData": "Sem dados",
+    "detail": "Detalhes",
+    "retry": "Tentar novamente",
+    "close": "Fechar",
+    "copy": "Copiar",
+    "reset": "Redefinir",
+    "actions": "Ações"
+  },
+  "login": {
+    "title": "Entrar",
+    "subtitle": "Automação de hosts e operações de segurança",
+    "username": "Usuário",
+    "usernamePlaceholder": "Digite o usuário",
+    "usernameRequired": "Usuário obrigatório",
+    "password": "Senha",
+    "passwordPlaceholder": "Digite a senha",
+    "passwordRequired": "Senha obrigatória",
+    "submit": "Entrar",
+    "loggingIn": "Entrando",
+    "success": "Sessão iniciada",
+    "failed": "Falha no login",
+    "errorCheck": "Verifique os dados",
+    "tooManyAttempts": "Muitas tentativas. Tente mais tarde."
+  },
+  "header": {
+    "help": "Ajuda",
+    "docs": "Documentação",
+    "website": "Site",
+    "discord": "Comunidade",
+    "logout": "Sair",
+    "reset_theme_default": "Restaurar tema padrão",
+    "theme_light": "Claro",
+    "theme_dark": "Escuro",
+    "account_menu": "Menu da conta: {{username}}"
+  },
+  "audit": {
+    "title": "Log de auditoria",
+    "stats": {
+      "total": "Total",
+      "success": "Sucesso",
+      "failed": "Falhas",
+      "today": "Hoje",
+      "users": "Contas",
+      "topActions": "Ações frequentes"
+    },
+    "filterAction": "Filtrar ação",
+    "filterResourceType": "Tipo de recurso",
+    "filterResult": "Resultado",
+    "searchPlaceholder": "Pesquisar usuário ou ID do recurso",
+    "result": {
+      "success": "Sucesso",
+      "failed": "Falha"
+    }
+  },
+  "host": {
+    "summaryTotal": "Hosts",
+    "summaryOnline": "Online",
+    "summaryOffline": "Offline",
+    "summaryAttention": "Atenção",
+    "filterAll": "Todos",
+    "filterOnline": "Online",
+    "filterOffline": "Offline",
+    "filterAttention": "Atenção"
+  },
+  "dashboard": {
+    "charts": {
+      "fleet": "Hosts",
+      "todayTasks": "Tarefas de hoje",
+      "successRate": "Taxa de sucesso",
+      "unresolvedFindings": "Riscos abertos",
+      "pendingApprovals": "Aprovações pendentes",
+      "hostHealth": "Saúde dos hosts",
+      "topLoad": "Hosts mais carregados",
+      "taskActivity": "Atividade de tarefas",
+      "security": "Segurança",
+      "clusterCoverage": "Clusters",
+      "cpu": "CPU",
+      "memory": "Memória",
+      "disk": "Disco"
+    }
+  },
+  "security": {
+    "title": "Segurança de hosts",
+    "tabs": {
+      "scans": "Investigações",
+      "findings": "Riscos",
+      "schedules": "Agendamentos",
+      "vulnerabilities": "Vulnerabilidades"
+    },
+    "console": {
+      "unresolved": "Abertos",
+      "activeScans": "Investigações ativas"
+    },
+    "vulnerability": {
+      "title": "Biblioteca de vulnerabilidades",
+      "findings": "Achados relacionados",
+      "hosts": "Hosts afetados",
+      "lastSeen": "Última detecção",
+      "openFinding": "Abrir achado",
+      "total": "CVEs",
+      "high": "CVEs críticas",
+      "search": "Pesquisar CVE ou título"
+    }
+  }
+}

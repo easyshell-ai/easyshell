@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "dashboard": "ダッシュボード",
+    "host": "ホスト",
+    "cluster": "クラスタ",
+    "task": "タスク",
+    "script": "スクリプト",
+    "workflow": "ワークフロー",
+    "audit": "監査ログ",
+    "ai_chat": "AI チャット",
+    "ai_scheduled": "AI スケジュール",
+    "ai_reports": "AI レポート",
+    "security": "ホストセキュリティ",
+    "system": "システム",
+    "system_users": "ユーザー",
+    "system_config": "システム設定",
+    "system_appearance": "外観",
+    "system_ai": "AI",
+    "system_bot": "ボット",
+    "system_risk": "リスクルール",
+    "terminal": "ターミナル",
+    "group": "ナビゲーション"
+  },
+  "common": {
+    "confirm": "確認",
+    "cancel": "キャンセル",
+    "save": "保存",
+    "delete": "削除",
+    "edit": "編集",
+    "create": "作成",
+    "add": "追加",
+    "refresh": "更新",
+    "loading": "読み込み中",
+    "success": "成功",
+    "error": "エラー",
+    "status": "ステータス",
+    "total": "合計 {{count}}",
+    "noData": "データなし",
+    "detail": "詳細",
+    "retry": "再試行",
+    "close": "閉じる",
+    "copy": "コピー",
+    "reset": "リセット",
+    "actions": "操作"
+  },
+  "login": {
+    "title": "ログイン",
+    "subtitle": "ホスト自動化とセキュリティ運用",
+    "username": "ユーザー名",
+    "usernamePlaceholder": "ユーザー名を入力",
+    "usernameRequired": "ユーザー名を入力してください",
+    "password": "パスワード",
+    "passwordPlaceholder": "パスワードを入力",
+    "passwordRequired": "パスワードを入力してください",
+    "submit": "ログイン",
+    "loggingIn": "ログイン中",
+    "success": "ログインしました",
+    "failed": "ログイン失敗",
+    "errorCheck": "入力内容を確認してください",
+    "tooManyAttempts": "試行回数が多すぎます。しばらくしてから再試行してください"
+  },
+  "header": {
+    "help": "ヘルプ",
+    "docs": "ドキュメント",
+    "website": "ウェブサイト",
+    "discord": "コミュニティ",
+    "logout": "ログアウト",
+    "reset_theme_default": "テーマを初期化",
+    "theme_light": "ライト",
+    "theme_dark": "ダーク",
+    "account_menu": "アカウントメニュー：{{username}}"
+  },
+  "audit": {
+    "title": "監査ログ",
+    "stats": {
+      "total": "監査総数",
+      "success": "成功",
+      "failed": "失敗",
+      "today": "今日",
+      "users": "アカウント",
+      "topActions": "頻出操作"
+    },
+    "filterAction": "操作で絞り込み",
+    "filterResourceType": "リソース種別",
+    "filterResult": "結果",
+    "searchPlaceholder": "ユーザーまたはリソース ID を検索",
+    "result": {
+      "success": "成功",
+      "failed": "失敗"
+    }
+  },
+  "host": {
+    "summaryTotal": "ホスト数",
+    "summaryOnline": "オンライン",
+    "summaryOffline": "オフライン",
+    "summaryAttention": "要注意",
+    "filterAll": "すべて",
+    "filterOnline": "オンライン",
+    "filterOffline": "オフライン",
+    "filterAttention": "要注意"
+  },
+  "dashboard": {
+    "charts": {
+      "fleet": "ホスト",
+      "todayTasks": "今日のタスク",
+      "successRate": "成功率",
+      "unresolvedFindings": "未解決リスク",
+      "pendingApprovals": "承認待ち",
+      "hostHealth": "ホスト健全性",
+      "topLoad": "高負荷ホスト",
+      "taskActivity": "タスク状況",
+      "security": "セキュリティ",
+      "clusterCoverage": "クラスタ",
+      "cpu": "CPU",
+      "memory": "メモリ",
+      "disk": "ディスク"
+    }
+  },
+  "security": {
+    "title": "ホストセキュリティ",
+    "tabs": {
+      "scans": "調査",
+      "findings": "リスク",
+      "schedules": "スケジュール",
+      "vulnerabilities": "脆弱性"
+    },
+    "console": {
+      "unresolved": "未解決",
+      "activeScans": "調査中"
+    },
+    "vulnerability": {
+      "title": "脆弱性ライブラリ",
+      "findings": "関連検出",
+      "hosts": "影響ホスト",
+      "lastSeen": "最終検出",
+      "openFinding": "検出を開く",
+      "total": "CVE 数",
+      "high": "高リスク CVE",
+      "search": "CVE またはタイトルを検索"
+    }
+  }
+}

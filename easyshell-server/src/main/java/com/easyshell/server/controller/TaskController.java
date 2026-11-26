@@ -22,8 +22,10 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDateTime;
 import java.util.*;
 
 @Slf4j
@@ -81,11 +83,21 @@ public class TaskController {
     @GetMapping("/page")
     public R<Page<TaskSummaryVO>> page(
             @RequestParam(required = false) Integer status,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String source,
+            @RequestParam(required = false) String riskLevel,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime to,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @CurrentUser ActiveUser actor) {
-        Page<Task> tasks = taskAccessQueries.page(actor.id(), status, page, size);
+        Page<Task> tasks = taskAccessQueries.page(actor.id(), status, q, source, riskLevel, from, to, page, size);
         return R.ok(tasks.map(TaskSummaryVO::from));
+    }
+
+    @GetMapping("/stats")
+    public R<TaskAccessQueryRepository.TaskStats> stats(@CurrentUser ActiveUser actor) {
+        return R.ok(taskAccessQueries.stats(actor.id(), LocalDateTime.now().toLocalDate().atStartOfDay()));
     }
 
     @GetMapping("/{taskId}")

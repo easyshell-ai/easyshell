@@ -52,10 +52,16 @@ describe('authenticated navigation metadata', () => {
       }
     }
     expect(getNavigationBreadcrumbs('/workflow/run/123')).toEqual([
-      { label: 'nav.dashboard', path: '/overview' }, { label: 'nav.workflow_run', path: '/workflow/run' }, { label: 'nav.run_detail' },
+      { label: 'nav.dashboard', path: '/overview' },
+      { label: 'nav.group.ai_workspace' },
+      { label: 'nav.workflow_run', path: '/workflow/run' },
+      { label: 'nav.run_detail' },
     ]);
     expect(getNavigationBreadcrumbs('/workflow/view/12/versions/34')).toEqual([
-      { label: 'nav.dashboard', path: '/overview' }, { label: 'nav.workflow', path: '/workflow' }, { label: 'workflowVersionViewer.title' },
+      { label: 'nav.dashboard', path: '/overview' },
+      { label: 'nav.group.ai_workspace' },
+      { label: 'nav.workflow', path: '/workflow' },
+      { label: 'workflowVersionViewer.title' },
     ]);
   });
   it('has unique destinations and bilingual labels', () => {

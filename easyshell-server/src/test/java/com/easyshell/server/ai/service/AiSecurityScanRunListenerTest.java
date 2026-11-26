@@ -130,6 +130,31 @@ class AiSecurityScanRunListenerTest {
         verifyNoInteractions(scanService, occurrences);
     }
 
+
+    @Test
+    void runningTurnResumesTheMostRecentFailedManualScan() {
+        scan.setScanType(HostSecurityScanType.MANUAL);
+        scan.setStatus(HostSecurityScanStatus.FAILED);
+        when(scans.findByAiTurnId("turn-new")).thenReturn(Optional.empty());
+        when(scanService.resumeFromSession("scan_5_7", "run-new", "turn-new", "chat-event"))
+                .thenReturn(Optional.of(scan));
+
+        listener.onTurnChanged(new ChatTurnChangedEvent("turn-new", "scan_5_7",
+                "RUNNING", "run-new", null, null, null));
+
+        verify(scanService).resumeFromSession("scan_5_7", "run-new", "turn-new", "chat-event");
+        verify(scanService, never()).markTurnRunning(anyLong(), any(), any(), anyString());
+    }
+
+    @Test
+    void runningTurnBoundToATurnOnlyMarksItRunning() {
+        listener.onTurnChanged(new ChatTurnChangedEvent("turn-1", "scan_5_7",
+                "RUNNING", "run-1", null, null, null));
+
+        verify(scanService).markTurnRunning(88L, "run-1", "turn-1", "chat-event");
+        verify(scanService, never()).resumeFromSession(any(), any(), any(), any());
+    }
+
     @Test
     void alreadyTerminalScanIsIgnored() {
         scan.setStatus(HostSecurityScanStatus.COMPLETED);

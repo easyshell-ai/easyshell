@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Table,
   Card,
@@ -12,12 +12,14 @@ import {
   theme,
   Alert,
   Select,
+  Input,
 } from 'antd';
 import {
   ReloadOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
   EyeOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { getPendingApprovals, approveExecution, rejectExecution } from '../../api/ai';
@@ -32,12 +34,14 @@ import '../../styles/ops-table.css';
 const { Title } = Typography;
 const submitterId = (detail: TaskDetail | undefined, task: Task | undefined) => detail?.confirmation?.submittedBy ?? (task?.createdBy == null ? undefined : Number(task.createdBy));
 
-const AiApproval: React.FC = () => {
+const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'expired'>('all');
+  const [keyword, setKeyword] = useState('');
+  const [riskFilter, setRiskFilter] = useState<string | undefined>();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [confirmable, setConfirmable] = useState<Record<string, boolean>>({});
   const [details, setDetails] = useState<Record<string, TaskDetail>>({});
@@ -119,6 +123,15 @@ const AiApproval: React.FC = () => {
     }
   };
 
+  const visibleTasks = useMemo(() => {
+    const term = keyword.trim().toLowerCase();
+    return tasks.filter(task => {
+      if (riskFilter && task.riskLevel !== riskFilter) return false;
+      if (!term) return true;
+      return [task.id, task.name, task.scriptContent].some(value => value?.toLowerCase().includes(term));
+    });
+  }, [keyword, riskFilter, tasks]);
+
   const columns: ColumnsType<Task> = [
     {
       title: t('approval.col.taskName'),
@@ -176,7 +189,7 @@ const AiApproval: React.FC = () => {
       title: t('approval.col.approvalStatus'),
       dataIndex: 'approvalStatus',
       key: 'approvalStatus',
-      width: 100,
+      width: 128,
       render: (status: string) =>
         status ? (
           <Tag className="ops-chip" color={approvalStatusMap[status]?.color || 'default'}>
@@ -237,12 +250,15 @@ const AiApproval: React.FC = () => {
 
   return (
     <div>
-      <div className="ops-toolbar">
-        <Title level={4} style={{ margin: 0, color: token.colorText }}>
+      <div className="ops-toolbar" style={embedded ? { justifyContent: 'flex-end' } : undefined}>
+        {!embedded && <Title level={4} style={{ margin: 0, color: token.colorText }}>
           {t('approval.title')}
           {!loading && <span className="ops-count" style={{ marginInlineStart: 8 }}>{tasks.length}</span>}
-        </Title>
-        <Space className="ops-toolbar-filters">
+        </Title>}
+        <Space className="ops-toolbar-filters" wrap>
+          <Input.Search allowClear prefix={<SearchOutlined />} value={keyword} onChange={event => setKeyword(event.target.value)}
+            placeholder={t('approval.searchPlaceholder')} aria-label={t('approval.searchPlaceholder')}
+            style={{ width: 210 }} />
           <Select size="small" value={statusFilter} style={{ width: 130 }}
             onChange={value => setStatusFilter(value)}
             options={[
@@ -252,6 +268,9 @@ const AiApproval: React.FC = () => {
               { value: 'rejected', label: t('approval.filter.rejected') },
               { value: 'expired', label: t('approval.filter.expired') },
             ]} />
+          <Select allowClear size="small" value={riskFilter} placeholder={t('approval.riskFilter')} style={{ width: 120 }}
+            onChange={setRiskFilter}
+            options={['HIGH', 'MEDIUM', 'LOW', 'BANNED'].map(value => ({ value, label: t(`status.risk.${value.toLowerCase()}`) }))} />
           <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>
             {t('common.refresh')}
           </Button>
@@ -271,7 +290,7 @@ const AiApproval: React.FC = () => {
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table
           className="ops-table"
-          dataSource={tasks}
+          dataSource={visibleTasks}
           columns={columns}
           rowKey="id"
           size="small"

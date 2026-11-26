@@ -144,6 +144,7 @@
     "users": "Users & access"
   },
   "workspace": {
+    "contextRefreshRequired": "The conversation context could not be refreshed. Reopen this conversation before sending again.",
     "autoApprove": {
       "title": "Auto-approve",
       "toggle": "Enable auto-approve",
@@ -515,7 +516,8 @@
     "tabs": {
       "findings": "Risks",
       "scans": "Investigations",
-      "schedules": "Schedules"
+      "schedules": "Schedules",
+      "vulnerabilities": "Vulnerabilities"
     },
     "invest": {
       "detailCrumb": "Investigation detail",
@@ -618,6 +620,7 @@
         "agentDefaultNamed": "System default Agent ({{name}})",
         "agentLoadFailed": "Agent list unavailable. You can still use the system default.",
         "objectiveLabel": "Investigation objective & focus",
+        "objectiveExamples": "Examples: review SSH exposure, check privilege risks, verify the system baseline, or inspect suspicious processes.",
         "objectivePlaceholder": "Describe what to investigate, or click templates above and edit freely…",
         "scopeLabel": "Scope constraints (optional)",
         "scopePlaceholder": "For example: focus on ports 22/80/443 and Nginx config; leave blank to explore within selected hosts",
@@ -696,6 +699,11 @@
         "collapseTargets": "Show fewer target hosts",
         "snapshotCol": "Historical snapshot & generation",
         "findingsCardTitle": "Risks linked to this investigation",
+        "moreActions": "More",
+        "resumeTitle": "Investigation interrupted — continue from chat",
+        "resumeDesc": "Send a new message in the investigation chat and the scan resumes automatically on the new turn. No new investigation is needed.",
+        "linkedFindings": "Linked risks",
+        "linkedFindingsHint": "Risks registered during this investigation",
         "zeroFindingsCompletedTitle": "This investigation registered no risks",
         "zeroFindingsScopeNote": "Only indicates no risks were registered within this AI investigation scope; it does not mean the host is free of vulnerabilities",
         "zeroFindingsNotStarted": "This investigation has not started yet; no risks recorded.",
@@ -1132,7 +1140,30 @@
       "schedulesTitle": "Scheduled scans arrive in H-3",
       "schedulesDesc": "Scheduled scans, long waits and severity-based notifications arrive later; no mock schedules are shown here."
     },
+    "vulnerability": {
+      "title": "Vulnerability library",
+      "titleColumn": "Related risk",
+      "findings": "Findings",
+      "hosts": "Hosts",
+      "lastSeen": "Last seen",
+      "openFinding": "Open finding",
+      "total": "CVEs",
+      "high": "High-risk CVEs",
+      "affected": "Affected scope",
+      "totalHint": "CVEs extracted from existing finding titles and references.",
+      "highHint": "CVEs linked to HIGH findings.",
+      "mediumHint": "CVEs linked to MEDIUM findings.",
+      "search": "Search CVE or title",
+      "empty": "No CVE references yet. They appear here after AI investigations record one.",
+      "fetchFailed": "Unable to load the vulnerability library. Retry.",
+      "hint": "CVEs are aggregated from existing findings with NVD links; this is not a full external feed sync.",
+      "sourceNote": "CVEs come from finding titles/references. External links are reference-only and never execute anything."
+    },
     "console": {
+      "summaryAria": "Security posture summary",
+      "unresolved": "Unresolved",
+      "activeScans": "Active investigations",
+      "summaryHint": "Select a number to filter the matching records; totals come from the server overview.",
       "eyebrow": "Threat operations",
       "live": "Current posture",
       "severityRail": "Severity distribution",
@@ -1291,7 +1322,6 @@
       "latest": "Latest version",
       "historical": "Historical version",
       "versionHint": "Historical versions keep fixed hashes and content; a supplementary report adds a version without overwriting older ones.",
-      "statusLabel": "Status",
       "generatedAt": "Generated",
       "hash": "SHA-256",
       "pdfHash": "PDF SHA-256",
@@ -1615,7 +1645,6 @@
         "failed": "Failed to start the investigation. Retry."
       }
     }
-
   },
   "common": {
     "confirm": "Confirm",
@@ -1666,6 +1695,7 @@
     "reset": "Reset"
   },
   "nav": {
+    "monitor": "Monitoring",
     "taskCenter": {
       "title": "Task center",
       "viewAll": "View all",
@@ -1696,7 +1726,8 @@
       "devops": "OPERATIONS",
       "intelligence": "AI INTELLIGENCE",
       "administration": "ADMINISTRATION",
-      "approval": "APPROVAL"
+      "approval": "APPROVAL",
+      "common_tools": "Common tools"
     },
     "dashboard": "Dashboard",
     "host": "Hosts",
@@ -1728,9 +1759,11 @@
     "workflow": "Workflows",
     "workflow_editor": "Workflow editor",
     "workflow_run": "Workflow runs",
-    "workflow_approvals": "Workflow approvals"
+    "workflow_approvals": "Workflow approvals",
+    "ai_inspection": "AI inspection"
   },
   "header": {
+    "language": "Language",
     "ai_capabilities": "AI capabilities",
     "help": "Help",
     "external_link": "External link",
@@ -2594,6 +2627,19 @@
       "expired": "Expired",
       "timeout": "Timed out",
       "cancelled": "Cancelled"
+    },
+    "searchPlaceholder": "Search task, script or risk",
+    "searchWorkflowPlaceholder": "Search workflow, node or run ID",
+    "riskFilter": "Risk level",
+    "stats": {
+      "total": "All approvals",
+      "totalHint": "Task confirmations and workflow approvals visible to this account.",
+      "pending": "Pending",
+      "pendingHint": "Approvals still waiting for a person.",
+      "approved": "Approved",
+      "approvedHint": "Approvals that were approved and continued.",
+      "rejected": "Rejected / expired",
+      "rejectedHint": "Rejected, cancelled, timed-out or expired approvals."
     }
   },
   "components": {
@@ -2915,49 +2961,62 @@
     }
   },
   "dashboard": {
-    "overview": "Operations overview",
-    "arithmeticAverageSamples": "Arithmetic mean · {{count}} valid samples",
-    "overviewHint": "Infrastructure status, resource usage, and recent executions at a glance.",
-    "allExecutions": "View all executions",
-    "title": "Dashboard",
-    "statisticsUnavailable": "Statistics unavailable",
-    "totalHosts": "Total Hosts",
-    "onlineHosts": "Online Hosts",
-    "offlineHosts": "Offline Hosts",
-    "totalTasks": "Total Tasks",
-    "runningTasks": "Running Tasks",
-    "completedTasks": "Completed Tasks",
-    "failedTasks": "Failed Tasks",
-    "unstable": "Unstable",
-    "totalScripts": "Total Scripts",
-    "todayTasks": "Today Tasks",
-    "todaySuccess": "Today Success",
-    "todayFailed": "Today Failed",
-    "taskSuccessRate": "Task Success Rate",
-    "resourceAlert": "Resource Alert",
-    "highCpuCount": "High CPU: {{count}}",
-    "highMemCount": "High Memory: {{count}}",
-    "highDiskCount": "High Disk: {{count}}",
-    "cpuOver80": "CPU usage over 80%",
-    "memOver80": "Memory usage over 80%",
-    "diskOver90": "Disk usage over 90%",
-    "avgResourceUsage": "Average Resource Usage",
-    "updated": "Updated at {{time}}",
-    "onlineHostDetails": "Online Host Details",
-    "recentTasks": "Recent Tasks",
-    "last10": "Last 10",
-    "taskName": "Task Name",
-    "status": "Status",
-    "progress": "Progress",
-    "createdAt": "Created At",
-    "hostname": "Hostname",
-    "ip": "IP Address",
-    "cpu": "CPU",
-    "memory": "Memory",
-    "disk": "Disk",
-    "heartbeat": "Heartbeat"
+    "charts": {
+      "fleet": "Fleet",
+      "onlineCount": "{{count}} online",
+      "todayTasks": "Today's tasks",
+      "unavailable": "Task statistics unavailable",
+      "todayTasksHint": "Tasks created today",
+      "successRate": "Success rate",
+      "noTaskData": "No task data yet",
+      "unresolvedFindings": "Unresolved risks",
+      "securityHint": "From host security investigations",
+      "pendingApprovals": "Pending approvals",
+      "approvalHint": "Dispatches awaiting a person",
+      "hostHealth": "Host health",
+      "viewHosts": "View hosts",
+      "cpu": "CPU",
+      "memory": "Memory",
+      "disk": "Disk",
+      "average": "Online host average",
+      "highCpu": "High CPU {{count}}",
+      "highMemory": "High memory {{count}}",
+      "highDisk": "High disk {{count}}",
+      "topLoad": "Busiest hosts",
+      "currentSnapshot": "Current snapshot",
+      "noMetrics": "No host metrics available",
+      "taskActivity": "Task activity",
+      "viewTasks": "View tasks",
+      "success": "Succeeded",
+      "failed": "Failed",
+      "statsUnavailable": "Task statistics could not be loaded. Retry later.",
+      "noTasks": "No task records",
+      "security": "Security posture",
+      "openSecurity": "Open security",
+      "reviewApprovals": "Review {{count}} pending",
+      "clusterCoverage": "Cluster coverage",
+      "viewClusters": "View clusters",
+      "noClusters": "No clusters",
+      "clusterMembers": "{{count}} members",
+      "taskUnavailableHint": "Task statistics are disabled or unavailable; host and security metrics remain available."
+    }
   },
   "host": {
+    "refreshHosts": "Refresh list",
+    "summaryHint": "Counts reflect the currently loaded host records; open a host for full metrics and history.",
+    "summaryHintAria": "Host statistics help",
+    "filterAll": "All hosts",
+    "filterOnline": "Online",
+    "filterOffline": "Offline",
+    "filterAttention": "Needs attention",
+    "summaryTotal": "Hosts",
+    "summaryTotalHint": "Hosts and deployment records in the current list.",
+    "summaryOnline": "Online",
+    "summaryOnlineHint": "Agents with a healthy heartbeat.",
+    "summaryOffline": "Offline",
+    "summaryOfflineHint": "Registered agents that are currently offline.",
+    "summaryAttention": "Attention",
+    "summaryAttentionHint": "Offline, CPU or memory at 85%, or disk at 90%.",
     "eligibilityUnavailable": "Current eligibility evidence is unavailable or an attempt is active. Refresh the connection record; Agent IDs do not establish managed installation ownership.",
     "inspectTarget": "Inspect target (read only)",
     "attemptHistory": "Attempt history",
@@ -3270,6 +3329,84 @@
       "offline": "Offline"
     }
   },
+  "monitor": {
+    "statusLabel": "Status",
+    "title": "Monitoring & probes",
+    "subtitle": "Platform-side availability, latency, HTTP and bandwidth probes; shell probes arrive after the dispatch approval model is completed.",
+    "create": "New monitor",
+    "edit": "Edit monitor",
+    "name": "Name",
+    "kind": {
+      "PING": "PING",
+      "TCP": "TCP",
+      "HTTP": "HTTP",
+      "BANDWIDTH": "Bandwidth",
+      "SHELL": "Shell"
+    },
+    "kindLabel": "Probe type",
+    "trend": "Trend",
+    "maxBytes": "Max download",
+    "expectedStatus": "Expected status",
+    "attempts": "Attempts",
+    "port": "Port",
+    "pingCount": "Ping count",
+    "notifyChannels": "Notification channels",
+    "alertThreshold": "Threshold",
+    "alertComparator": "Comparator",
+    "metricUnit": "Unit",
+    "metricKey": "Metric key",
+    "agentPlaceholder": "Select an active host",
+    "alertHint": "Example: {\"metric\":\"value\",\"comparator\":\"GT\",\"threshold\":10}. One threshold rule per probe.",
+    "alertFiring": "Alert",
+    "alert": "Alert rule JSON",
+    "contractHint": "Example: {\"metrics\":[{\"key\":\"value\",\"jsonPath\":\"$.value\",\"unit\":\"\"}]}. Empty reads numeric JSON fields.",
+    "contract": "Result contract JSON",
+    "scriptHint": "Executed by the agent; output JSON or one number and dispatch through the existing risk gate.",
+    "script": "Monitor script",
+    "agentHint": "Enter an active agentId; the current generation is frozen when saved.",
+    "agent": "Target host",
+    "target": "Target",
+    "targetHint": "Use a hostname or IP for ping/TCP; use a full http(s) URL for HTTP/bandwidth.",
+    "status": {
+      "RUNNING": "Running",
+      "HEALTHY": "Healthy",
+      "UNHEALTHY": "Unhealthy",
+      "FAILED": "Failed",
+      "UNKNOWN": "Unknown"
+    },
+    "interval": "Interval",
+    "timeout": "Timeout",
+    "enabled": "Enabled",
+    "config": "Advanced config JSON",
+    "configHint": "TCP: {\"port\":443}; HTTP: {\"expectedStatus\":200}; bandwidth: {\"maxBytes\":10485760}.",
+    "runNow": "Run now",
+    "detail": "Trend",
+    "lastRun": "Last run",
+    "nextRun": "Next run",
+    "last24h": "Last 24 hours",
+    "noSeries": "No metric points yet",
+    "recentRuns": "Recent runs",
+    "started": "Started",
+    "duration": "Duration",
+    "message": "Message",
+    "saved": "Monitor saved",
+    "saveFailed": "Could not save monitor",
+    "runAccepted": "Run submitted",
+    "runFailed": "Could not submit run",
+    "deleted": "Monitor deleted",
+    "deleteFailed": "Could not delete monitor",
+    "loadFailed": "Could not load monitors",
+    "empty": "No monitors yet. Create one from the top right.",
+    "deleteConfirm": "Delete this monitor and its metric history?",
+    "help": "This slice covers platform-side network probes. Shell monitors require the existing dispatch-gate approval model before they can be enabled.",
+    "summary": {
+      "total": "Monitors",
+      "enabled": "Enabled",
+      "healthy": "Healthy",
+      "failing": "Failing",
+      "alerting": "Alerting"
+    }
+  },
   "audit": {
     "fetchFailed": "Unable to load audit records. Retry to verify current data.",
     "title": "Audit Log",
@@ -3328,6 +3465,35 @@
     "result": {
       "success": "Success",
       "failed": "Failed"
+    },
+    "resource": {
+      "cluster": "Cluster",
+      "tag": "Tag",
+      "script": "Script",
+      "task": "Task",
+      "workflow": "Workflow",
+      "workflowRun": "Workflow run",
+      "host": "Host",
+      "systemConfig": "System config",
+      "aiConfig": "AI config",
+      "aiChatSession": "AI session",
+      "securityScan": "Security scan",
+      "securityFinding": "Security finding"
+    },
+    "stats": {
+      "hint": "Aggregates cover the full audit log and do not follow the filters below.",
+      "hintAria": "Audit statistics help",
+      "total": "Total events",
+      "totalHint": "Every recorded operation.",
+      "success": "Succeeded",
+      "successHint": "Operations whose result is success.",
+      "failed": "Failed",
+      "failedHint": "Operations whose result is failed.",
+      "today": "Today",
+      "todayHint": "Records since local midnight on the server.",
+      "users": "Accounts",
+      "usersHint": "Distinct accounts that produced at least one audit record.",
+      "topActions": "Frequent actions"
     },
     "searchPlaceholder": "Search user or resource ID",
     "filterResult": "Result"
@@ -4873,7 +5039,33 @@
     "noRuns": "No workflow runs",
     "scriptOrWorkflow": "Script / workflow",
     "executionNodes": "Execution nodes",
-    "nodes": "nodes"
+    "nodes": "nodes",
+    "stats": {
+      "total": "All tasks",
+      "totalHint": "All history visible to this account.",
+      "running": "Running",
+      "runningHint": "Tasks currently executing.",
+      "success": "Succeeded",
+      "successHint": "Tasks completed with all targets succeeding.",
+      "failed": "Failed",
+      "failedHint": "Tasks with at least one failed target.",
+      "pendingApproval": "Pending approval",
+      "pendingApprovalHint": "Tasks still waiting for a person."
+    },
+    "filters": {
+      "keyword": "Search tasks",
+      "keywordPlaceholder": "Search task name or ID",
+      "source": "Source",
+      "risk": "Risk level",
+      "dateRange": "Created range",
+      "reset": "Reset filters"
+    },
+    "source": {
+      "ai": "AI initiated",
+      "monitor": "Monitoring",
+      "workflow": "Workflow",
+      "user": "Manual"
+    }
   },
   "markdown": {
     "copyCode": "Copy code"

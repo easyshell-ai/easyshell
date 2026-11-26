@@ -33,7 +33,9 @@ class DispatchAuthorityArchTest {
             "ScheduledTaskEvidenceVerifier.java",   // USER_SCHEDULED_TASK：未完成意图绑定，恒拒绝
             // 1.2.0 工作流：approval 祖先授权 script-exec 派发（设计 §6.3.2 初始白名单即含工作流执行器）
             "ScriptExecNodeExecutor.java",          // HUMAN_APPROVED（工作流审批祖先授权）
-            "WorkflowApprovalEvidenceVerifier.java" // HUMAN_APPROVED 证据（workflow_approval 行）
+            "WorkflowApprovalEvidenceVerifier.java", // HUMAN_APPROVED 证据（workflow_approval 行）
+            "MonitorProbeService.java",              // MONITOR_PROBE：用户启用的 Shell 监控
+            "MonitorProbeEvidenceVerifier.java"      // MONITOR_PROBE 证据
     );
 
     @Test

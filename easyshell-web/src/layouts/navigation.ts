@@ -17,16 +17,19 @@ export const primaryNavigationDestinations: NavigationDestination[] = [
 ];
 export const navigationSections: NavigationSection[] = [
   { key: 'infrastructure', label: 'nav.group.infrastructure', destinations: [destination('/host', 'nav.host'), destination('/cluster', 'nav.cluster')] },
-  { key: 'automation', label: 'nav.group.automation', destinations: [
-    destination('/script', 'nav.script_library'), destination('/workflow', 'nav.workflow'), { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true }, destination('/ai/scheduled', 'nav.ai_schedules'),
-  ] },
   { key: 'intelligence', label: 'nav.group.ai_workspace', showGroupCrumb: true, destinations: [
-    destination('/ai/reports', 'nav.ai_reports'),
+    destination('/script', 'nav.script_library'),
+    destination('/workflow', 'nav.workflow'),
+    { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true },
+    destination('/ai/inspection', 'nav.ai_inspection'),
     destination('/security', 'nav.security'),
     { ...destination('/ai-capabilities', 'header.ai_capabilities'), hidden: true },
     { ...destination('/system/agents', 'nav.system_agents'), hidden: true },
     { ...destination('/system/memory', 'nav.system_memory'), hidden: true },
     { ...destination('/system/sop', 'nav.system_sop'), hidden: true },
+  ] },
+  { key: 'tools', label: 'nav.group.common_tools', destinations: [
+    destination('/monitor', 'nav.monitor'),
   ] },
   { key: 'operations', label: 'nav.group.operations', destinations: [
     { ...destination('/task', 'nav.task_center'), hidden: true }, destination('/approvals', 'nav.approval_center'),
@@ -56,8 +59,14 @@ function matches(pattern: string, pathname: string): boolean {
   const actual = pathname.split('/').filter(Boolean);
   return expected.length === actual.length && expected.every((segment, i) => segment.startsWith(':') || segment === actual[i]);
 }
+const NAVIGATION_ALIASES: Record<string, string> = {
+  '/ai/scheduled': '/ai/inspection',
+  '/ai/reports': '/ai/inspection',
+};
+
 export function resolveNavigation(url: string) {
-  const pathname = url.split(/[?#]/)[0];
+  const raw = url.split(/[?#]/)[0];
+  const pathname = NAVIGATION_ALIASES[raw] ?? raw;
   const direct = navigationDestinations.find(item => matches(item.path, pathname));
   const detail = direct ? undefined : detailRoutes.find(item => matches(item.pattern, pathname));
   const selected = direct ?? navigationDestinations.find(item => item.path === detail?.destination);

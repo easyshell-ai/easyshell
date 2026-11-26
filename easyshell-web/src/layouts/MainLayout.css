@@ -31,3 +31,6 @@
   .workspace-chat-content { min-height: 0; }
   .workspace-layout .ant-drawer { max-width: 100vw; }
 }
+
+/* Primary Chat/Dashboard rows align with grouped destinations. */
+.workspace-menu .ant-menu-root > .ant-menu-item { padding-inline: 12px !important; }

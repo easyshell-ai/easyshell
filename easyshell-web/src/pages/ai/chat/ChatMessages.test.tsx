@@ -134,6 +134,35 @@ it('replaces the initial wait with an actual plan or agent header, not a hidden 
   expect(screen.queryByText(thinking)).toBeNull();
 });
 
+
+it('keeps another conversation pending approvals out of the current decision dock', () => {
+  const callbacks = props();
+  callbacks.pendingApprovals = [{
+    taskId: 'task_foreign', sessionId: 'other-session', description: 'run elsewhere',
+    status: 'pending', createdAt: '2026-11-18T10:01:00',
+  }];
+  const view = render(<ChatMessages {...callbacks} />);
+  expect(screen.queryByTestId('approval-task_foreign')).toBeNull();
+  expect(view.container.querySelector('.workspace-shell-approval-dock')).toBeNull();
+});
+
+it('anchors a decided approval to its live tool call instead of stacking it above the reply', () => {
+  const callbacks = props();
+  const call = { toolCallId: 'call-live-1', toolName: 'executeScript', toolArgs: '{"cmd":"true"}' };
+  const approval = {
+    taskId: 'task_live', sessionId: 'source', runId: 'suspended-run',
+    toolCallId: 'call-live-1', description: 'run it', status: 'approved' as const,
+    createdAt: '2026-11-18T10:01:00',
+  };
+  callbacks.streamingToolCalls = [call];
+  callbacks.liveApprovals = [approval];
+  callbacks.pendingApprovals = [approval];
+  const view = render(<ChatMessages {...callbacks} loading isStreaming
+    streamingSegments={[{ kind: 'tool', call, approvalTaskId: 'task_live' }]} />);
+  expect(view.container.querySelector('[data-approval-task-id="task_live"]')).toBeNull();
+  expect(screen.getByTestId('tool-call').getAttribute('data-inline-approval')).toBe('task_live:approved');
+});
+
 it('ignores snapshot-only approval cards and questions from older runs of the same session', () => {
   const input = props();
   const approval = { taskId: 'approval', description: 'Approve?', status: 'pending' as const, canConfirm: true };
@@ -558,7 +587,7 @@ it('never flashes the New Chat welcome screen when an existing session is loadin
   expect(screen.getByText('workspace.welcomeTitle')).toBeTruthy();
 });
 
-it('keeps decided child-session approvals out of the parent message transcript', () => {
+it('keeps another session approvals out of the parent transcript and dock', () => {
   const callbacks = props();
   callbacks.currentSessionId = 'parent-session';
   callbacks.pendingApprovals = [
@@ -566,9 +595,11 @@ it('keeps decided child-session approvals out of the parent message transcript',
     { taskId: 'task_child_pending', description: 'Child pending', status: 'pending', canConfirm: true, sessionId: 'child-session' },
   ];
   const view = render(<ChatMessages {...callbacks} />);
-  // Pending child approval stays actionable in the bottom dock...
-  expect(screen.getByTestId('approval-task_child_pending')).toBeTruthy();
-  // ...while decided child approvals must NOT render as standalone rows in the parent transcript.
+  expect(screen.queryByTestId('approval-task_child_pending')).toBeNull();
   expect(view.container.querySelector('[data-approval-task-id="task_child_done"]')).toBeNull();
   expect(screen.queryByTestId('approval-task_child_done')).toBeNull();
+
+  view.rerender(<ChatMessages {...callbacks} currentSessionId="child-session" />);
+  expect(screen.getByTestId('approval-task_child_pending')).toBeTruthy();
+  expect(screen.getByTestId('approval-task_child_pending').textContent).toContain('pending');
 });

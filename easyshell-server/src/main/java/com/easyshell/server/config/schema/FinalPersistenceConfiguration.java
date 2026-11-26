@@ -11,9 +11,9 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 @EnableJpaAuditing
 @EntityScan(basePackages={"com.easyshell.server.model.entity","com.easyshell.server.ai.model.entity",
         "com.easyshell.server.ai.agent","com.easyshell.server.ai.resource","com.easyshell.server.ai.attachment",
-        "com.easyshell.server.hostsecurity.entity"})
+        "com.easyshell.server.hostsecurity.entity","com.easyshell.server.monitor.model"})
 @EnableJpaRepositories(basePackages={"com.easyshell.server.repository","com.easyshell.server.ai.repository",
         "com.easyshell.server.ai.attachment.repository","com.easyshell.server.ai.agent","com.easyshell.server.ai.resource",
-        "com.easyshell.server.hostsecurity.repository"})
+        "com.easyshell.server.hostsecurity.repository","com.easyshell.server.monitor.repository"})
 public class FinalPersistenceConfiguration {
 }

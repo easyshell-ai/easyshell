@@ -4,6 +4,7 @@ import com.easyshell.server.ai.agent.AgentExecutionResolver;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.AiChatRuns;
 import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.AiChatSubmissionService;
@@ -56,6 +57,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.TreeSet;
 
@@ -92,6 +94,8 @@ public class HostSecurityScanService {
     private AiChatRuns chatRuns;
     private ChatNotificationService chatNotifications;
     private ChatTurnService chatTurns;
+    private AiChatContinuationService continuations;
+    private com.easyshell.server.service.DispatchConfirmationService confirmations;
     private AgentExecutionResolver agentResolver;
     private JdbcTemplate jdbc;
     private TransactionTemplate txTemplate;
@@ -153,6 +157,17 @@ public class HostSecurityScanService {
     @Autowired(required = false)
     public void setChatTurns(@Lazy ChatTurnService chatTurns) {
         this.chatTurns = chatTurns;
+    }
+
+    @Autowired(required = false)
+    public void setContinuations(@Lazy AiChatContinuationService continuations) {
+        this.continuations = continuations;
+    }
+
+    @Autowired(required = false)
+    public void setConfirmations(
+            @Lazy com.easyshell.server.service.DispatchConfirmationService confirmations) {
+        this.confirmations = confirmations;
     }
 
     @Autowired
@@ -380,6 +395,7 @@ public class HostSecurityScanService {
 
         String runId = chatRuns == null ? null : chatRuns.activeRunId(scan.getAiSessionId());
         if (runId == null) runId = blankToNull(scan.getAiRunId());
+        cancelWaitingRisk(scan.getAiSessionId(), actor);
 
         boolean stopSignalled = false;
         if (runId != null && chatService != null) {
@@ -410,6 +426,48 @@ public class HostSecurityScanService {
                     "user-stop", clientIp));
         }
         return refreshed;
+    }
+
+    private String runStatus(String runId, String sessionId) {
+        if (jdbc == null || runId == null || runId.isBlank()) return null;
+        try {
+            return jdbc.query("SELECT status FROM ai_chat_run_snapshot WHERE run_id=? AND session_id=?",
+                    (rs, n) -> rs.getString(1), runId, sessionId).stream().findFirst().orElse(null);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private Long turnUserId(String turnId) {
+        if (jdbc == null || turnId == null || turnId.isBlank()) return null;
+        try {
+            return jdbc.query("SELECT user_id FROM ai_chat_turn WHERE id=?",
+                    (rs, n) -> rs.getLong(1), turnId).stream().findFirst().orElse(null);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    /** A user stop must also release a pending risk card; otherwise auto-approval could dispatch it later. */
+    private void cancelWaitingRisk(String sessionId, ActiveUser actor) {
+        if (sessionId == null || sessionId.isBlank()) return;
+        if (continuations != null) {
+            try {
+                AiChatContinuationService.Row active = continuations.findActiveBySession(sessionId);
+                if (active != null && "RISK_CONFIRMATION".equals(active.waitKind())
+                        && active.waitRef() != null && confirmations != null) {
+                    try {
+                        confirmations.reject(active.waitRef(), actor.id());
+                    } catch (RuntimeException alreadyDecided) {
+                        // A human/auto decision may have won the race; the run stop still applies.
+                    }
+                }
+                continuations.cancelActiveBySession(sessionId);
+            } catch (RuntimeException unavailable) {
+                log.debug("Waiting risk cancellation skipped session={} class={}", sessionId,
+                        unavailable.getClass().getSimpleName());
+            }
+        }
     }
 
     private String turnIdForRun(String runId) {
@@ -534,6 +592,60 @@ public class HostSecurityScanService {
         return scan;
     }
 
+    /**
+     * A user message in the investigation conversation restarts its most recent failed manual
+     * scan. This is only a rebinding: no new scan, prompt, or dispatch is created here, and the
+     * ordinary turn projection closes the scan again when the new turn reaches a terminal state.
+     */
+    @Transactional
+    public Optional<HostSecurityScan> resumeFromSession(String sessionId, String runId,
+                                                        String turnId, String clientIp) {
+        if (sessionId == null || sessionId.isBlank()) return Optional.empty();
+        if (runId == null || runId.isBlank()) return Optional.empty();
+        Optional<HostSecurityScan> latest = scans
+                .findFirstByAiSessionIdAndScanTypeOrderByIdDesc(sessionId, HostSecurityScanType.MANUAL);
+        if (latest.isEmpty()) return Optional.empty();
+        HostSecurityScan scan = latest.get();
+        if (scan.getStatus() != HostSecurityScanStatus.FAILED) return Optional.empty();
+        if (scan.getOccurrenceId() != null || scan.getActiveScheduleKey() != null) return Optional.empty();
+        // A failure before any run was admitted is an UNKNOWN legacy row and must never retry.
+        if (scan.getAiRunId() == null || scan.getAiRunId().isBlank()) return Optional.empty();
+        if (scans.findByActiveSessionId(sessionId).isPresent()) return Optional.empty();
+        if (turnId != null && !turnId.isBlank() && turnId.equals(scan.getAiTurnId())) return Optional.empty();
+        // UNKNOWN/INTERRUPTED failures may already have executed host work; they are never retried.
+        String failedRunStatus = runStatus(scan.getAiRunId(), sessionId);
+        if (failedRunStatus != null && !"FAILED".equals(failedRunStatus)) return Optional.empty();
+        Long turnUserId = turnUserId(turnId);
+        if (turnUserId != null && !turnUserId.equals(scan.getActorUserId())) return Optional.empty();
+        for (HostSecurityScanTarget target : targets.findByScanId(scan.getId())) {
+            OptionalLong current = identities.activeGeneration(target.getId().getAgentId());
+            if (current.isEmpty() || current.getAsLong() != target.getId().getGeneration()) {
+                return Optional.empty();
+            }
+        }
+
+        HostSecurityScanStatus before = scan.getStatus();
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        scan.setActiveSessionId(sessionId);
+        scan.setAiRunId(runId.trim());
+        if (turnId != null && !turnId.isBlank()) scan.setAiTurnId(turnId.trim());
+        scan.setFinishedAt(null);
+        if (scan.getStartedAt() == null) scan.setStartedAt(LocalDateTime.now());
+        scans.saveAndFlush(scan);
+
+        List<HostSecurityScanTarget> scanTargets = targets.findByScanId(scan.getId());
+        for (HostSecurityScanTarget target : scanTargets == null ? List.<HostSecurityScanTarget>of() : scanTargets) {
+            if (target.getState() != HostSecurityScanTargetState.COMPLETED) {
+                target.setState(HostSecurityScanTargetState.RUNNING);
+            }
+        }
+        if (scanTargets != null && !scanTargets.isEmpty()) targets.saveAll(scanTargets);
+        audit.log(scan.getActorUserId(), actorName(scan.getActorUserId()),
+                "SECURITY_SCAN_RESUME", "host_security_scan", String.valueOf(scan.getId()),
+                "from=" + before + ";run=" + runId.trim(), clientIp, "success");
+        return Optional.of(scan);
+    }
+
     /** A resumed turn is executing again; only a scan already bound to this turn may move. */
     @Transactional
     public HostSecurityScan markTurnRunning(Long scanId, String runId, String turnId, String clientIp) {
@@ -575,6 +687,7 @@ public class HostSecurityScanService {
         HostSecurityScan scan = scans.findById(scanId)
                 .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
         if (scan.getStatus() != null && scan.getStatus().terminal()) return scan;
+        if (scan.getStatus() == HostSecurityScanStatus.WAITING) return scan;
         if (runId != null && !runId.isBlank()) {
             scan.setAiRunId(runId.trim());
         }
@@ -582,10 +695,6 @@ public class HostSecurityScanService {
         else if (runId != null && !runId.isBlank() && scan.getAiTurnId() == null) {
             String resolved = turnIdForRun(runId);
             if (resolved != null) scan.setAiTurnId(resolved);
-        }
-        if (scan.getStatus() == HostSecurityScanStatus.WAITING) {
-            scans.save(scan);
-            return scan;
         }
         HostSecurityScanStatus before = scan.getStatus();
         scan.setStatus(HostSecurityScanStatus.WAITING);
@@ -651,7 +760,17 @@ public class HostSecurityScanService {
             case CANCELLED -> HostSecurityScanTargetState.CANCELLED;
             default -> HostSecurityScanTargetState.FAILED;
         };
-        setTargetState(scan.getId(), targetState);
+        // Never rewrite targets that really completed; only close the remaining ones.
+        List<HostSecurityScanTarget> scanTargets = targets.findByScanId(scan.getId());
+        if (scanTargets == null) scanTargets = List.of();
+        for (HostSecurityScanTarget target : scanTargets) {
+            if (target.getState() != HostSecurityScanTargetState.COMPLETED) target.setState(targetState);
+        }
+        targets.saveAll(scanTargets);
+        targets.flush();
+        // A terminal run must not leave a risk card that backend auto-approval could dispatch later.
+        cancelWaitingRisk(scan.getAiSessionId(),
+                new ActiveUser(scan.getActorUserId(), actorName(scan.getActorUserId())));
         audit.log(scan.getActorUserId(), actorName(scan.getActorUserId()),
                 "SECURITY_SCAN_FINISH", "host_security_scan", String.valueOf(scan.getId()),
                 "from=" + before + ";to=" + status + ";targets=" + targetState
@@ -1004,6 +1123,10 @@ public class HostSecurityScanService {
         }
         if (scan.getStatus() != null && scan.getStatus().terminal()) {
             throw new BusinessException(409, "SCAN_ALREADY_FINISHED");
+        }
+        if (scan.getStatus() == HostSecurityScanStatus.RUNNING
+                || scan.getStatus() == HostSecurityScanStatus.WAITING) {
+            throw new BusinessException(409, "SCAN_ACTIVE_STOP_FIRST");
         }
 
         HostSecurityScanStatus before = scan.getStatus();

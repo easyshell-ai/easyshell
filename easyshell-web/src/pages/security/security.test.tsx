@@ -806,12 +806,12 @@ describe('security risk dashboard', () => {
       within(row as HTMLElement).getByRole('button', { name: /security\.schedules\.edit/ }),
     );
     expect(screen.getByTestId('location').textContent).toBe(
-      '/ai/scheduled?taskType=SECURITY_SCAN&edit=5',
+      '/ai/inspection?tab=schedules&taskType=SECURITY_SCAN&edit=5',
     );
 
     fireEvent.click(screen.getByRole('button', { name: /security\.schedules\.create/ }));
     expect(screen.getByTestId('location').textContent).toBe(
-      '/ai/scheduled?taskType=SECURITY_SCAN&create=1',
+      '/ai/inspection?tab=schedules&taskType=SECURITY_SCAN&create=1',
     );
   });
 

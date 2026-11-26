@@ -23,22 +23,23 @@ const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
   const { token } = theme.useToken();
   const clusters = targetTreeData.filter(node => node.value.startsWith('cluster_'));
   const hostIds = new Set(hosts.map(host => host.id));
+  const visibleSessions = sessionProps.sessions.filter(session => !session.securityInvestigation);
   const groups: SidebarSessionGroup[] = [{ key: 'global', title: t('workspace.globalSessions'),
-    sessions: sessionProps.sessions.filter(session => session.workspaceClusterId == null),
+    sessions: visibleSessions.filter(session => session.workspaceClusterId == null),
     onSelect: onSelectGlobal, active: activeWorkspaceClusterId === null },
   ...(targetsStatus === 'ready' ? clusters.map(cluster => {
     const id = cluster.value.slice('cluster_'.length);
     return { key: cluster.key, title: maskChatSecrets(cluster.title),
-      sessions: sessionProps.sessions.filter(session => String(session.workspaceClusterId) === id),
+      sessions: visibleSessions.filter(session => String(session.workspaceClusterId) === id),
       onSelect: () => onSelectCluster(id), active: String(activeWorkspaceClusterId) === id,
       onNewChat: onNewChatInProject ? () => onNewChatInProject(id) : undefined,
       disabled: !!cluster.children?.length && !cluster.children.every(child => hostIds.has(child.value)) };
   }) : [])];
   // Keep readable conversations discoverable even if their project left the target catalog.
-  const unavailable = sessionProps.sessions.filter(session => session.workspaceClusterId != null
+  const unavailable = visibleSessions.filter(session => session.workspaceClusterId != null
     && !groups.some(group => group.sessions.some(item => item.id === session.id)));
   if (unavailable.length) groups.push({ key: 'unavailable', title: t('workspace.unavailableProjects'), sessions: unavailable, onSelect: undefined, active: false });
-  return <ChatSidebar {...sessionProps} groups={groups}>
+  return <ChatSidebar {...sessionProps} sessions={visibleSessions} groups={groups}>
       {targetsStatus === 'loading' ? <div className="workspace-clusters-status"><Spin size="small" /></div>
         : targetsStatus === 'error' ? <Alert type="warning" showIcon title={t('workspace.targetLoadFailed')} />
           : clusters.length === 0 ? <div className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>

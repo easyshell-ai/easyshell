@@ -25,7 +25,7 @@ import MarkdownContent from '../../components/MarkdownContent';
 
 const { Title, Text } = Typography;
 
-const AiReports: React.FC = () => {
+const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
@@ -158,7 +158,8 @@ const AiReports: React.FC = () => {
     {
       title: t('reports.col.actions'),
       key: 'action',
-      width: 100,
+      width: 132,
+      fixed: 'right' as const,
       render: (_: unknown, record: AiInspectReport) => (
         <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record.id)}>
           {t('reports.detail.viewDetail')}
@@ -177,10 +178,10 @@ const AiReports: React.FC = () => {
 
   return (
     <div>
-      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Title level={4} style={{ margin: 0, color: token.colorText }}>
+      <div style={{ marginBottom: embedded ? 12 : 16, display: 'flex', justifyContent: embedded ? 'flex-end' : 'space-between', alignItems: 'center' }}>
+        {!embedded && <Title level={4} style={{ margin: 0, color: token.colorText }}>
           {t('reports.title')}
-        </Title>
+        </Title>}
         <Button icon={<ReloadOutlined />} onClick={fetchReports}>
           {t('common.refresh')}
         </Button>
@@ -194,6 +195,7 @@ const AiReports: React.FC = () => {
           columns={columns}
           rowKey="id"
           loading={loading}
+          scroll={{ x: 1100 }}
           locale={{ emptyText: t('reports.noReports') }}
           pagination={{
             current: page + 1,

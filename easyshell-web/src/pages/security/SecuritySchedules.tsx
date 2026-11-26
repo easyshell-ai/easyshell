@@ -190,9 +190,9 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
     };
   }, [load]);
 
-  const goCreate = () => navigate('/ai/scheduled?taskType=SECURITY_SCAN&create=1');
+  const goCreate = () => navigate('/ai/inspection?tab=schedules&taskType=SECURITY_SCAN&create=1');
   const goEdit = (id: number) =>
-    navigate(`/ai/scheduled?taskType=SECURITY_SCAN&edit=${id}`);
+    navigate(`/ai/inspection?tab=schedules&taskType=SECURITY_SCAN&edit=${id}`);
 
   const channelLabel = (key: string) => {
     const labelKey = CHANNEL_LABEL_KEYS[key];

@@ -26,10 +26,10 @@ import {
   MemoryManagement,
   SopManagement,
   AiChat,
-  AiScheduled,
-  AiReports,
+  AiInspection,
   Security,
   SecurityScanDetail,
+  Monitor,
   AiApproval,
   AiCapabilities,
   WorkflowList,
@@ -129,14 +129,12 @@ const router = createBrowserRouter([
             path: 'ai-capabilities',
             element: <LazyLoad><AiCapabilities /></LazyLoad>,
           },
+          { path: 'ai/inspection', element: <LazyLoad><AiInspection /></LazyLoad> },
           {
             path: 'ai/scheduled',
-            element: <LazyLoad><AiScheduled /></LazyLoad>,
+            element: <LazyLoad><AiInspection defaultTab="schedules" /></LazyLoad>,
           },
-          {
-            path: 'ai/reports',
-            element: <LazyLoad><AiReports /></LazyLoad>,
-          },
+          { path: 'ai/reports', element: <LazyLoad><AiInspection defaultTab="reports" /></LazyLoad> },
           {
             path: 'security',
             element: <LazyLoad><Security /></LazyLoad>,
@@ -144,6 +142,10 @@ const router = createBrowserRouter([
           {
             path: 'security/scans/:scanId',
             element: <LazyLoad><SecurityScanDetail /></LazyLoad>,
+          },
+          {
+            path: 'monitor',
+            element: <LazyLoad><Monitor /></LazyLoad>,
           },
           {
             path: 'ai/approval',

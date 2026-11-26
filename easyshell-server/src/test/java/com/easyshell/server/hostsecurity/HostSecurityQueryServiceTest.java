@@ -52,6 +52,31 @@ class HostSecurityQueryServiceTest {
             scans, targets, findings, observations, stateEvents, new ObjectMapper());
 
     @Test
+    @DisplayName("CVE references aggregate into the vulnerability library without inventing matches")
+    void vulnerabilityLibraryAggregatesCvesAndHosts() {
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(
+                new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                        "jdbc:h2:mem:vuln_" + java.util.UUID.randomUUID().toString().replace("-", "")
+                                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", ""));
+        jdbc.execute("CREATE TABLE host_security_finding (id BIGINT, title VARCHAR(512), severity VARCHAR(16),"
+                + "agent_id VARCHAR(64), references_json LONGTEXT, last_seen_at TIMESTAMP)");
+        jdbc.update("INSERT INTO host_security_finding VALUES (1,'OpenSSL CVE-2024-12345','HIGH','host-a',"
+                + "'[{\"label\":\"CVE-2024-12345\",\"url\":\"https://example.test\"}]',NOW())");
+        jdbc.update("INSERT INTO host_security_finding VALUES (2,'OpenSSL CVE-2024-12345','MEDIUM','host-b',NULL,NOW())");
+        jdbc.update("INSERT INTO host_security_finding VALUES (3,'No CVE here','LOW','host-c',NULL,NOW())");
+        service.setJdbc(jdbc);
+
+        var items = service.vulnerabilities(null, null, 100);
+
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).cve()).isEqualTo("CVE-2024-12345");
+        assertThat(items.get(0).severity()).isEqualTo(HostSecuritySeverity.HIGH);
+        assertThat(items.get(0).findingCount()).isEqualTo(2);
+        assertThat(items.get(0).hostCount()).isEqualTo(2);
+        assertThat(items.get(0).referenceUrl()).contains("nvd.nist.gov");
+    }
+
+    @Test
     @DisplayName("LOW + INFORMATION appears in list, detail and overview with null script/result fields")
     void lowInformationIsReadableAndCounted() {
         HostSecurityFinding finding = finding();

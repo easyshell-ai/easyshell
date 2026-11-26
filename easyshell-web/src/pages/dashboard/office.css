@@ -1304,8 +1304,12 @@ button.cb-mini-kpi[aria-pressed='true'] { border-color: var(--mt); background: c
   .hud-search { flex: 1 1 90px; width: auto; min-width: 0; }
   .hud-filter-group { display: none; }
   .hud-hide-sm { display: none; }
-  .floor-zoom-controls { display: none; }
   .hud-bottom-right-meta { display: none; }
   .floor-bulletin-dock { left: 6px; right: 6px; bottom: 6px; max-width: none; }
   .floor-bulletin-dock[data-open='false'] .studio-bulletin-all span { display: none; }
+}
+
+@media (max-width: 767px) {
+  /* Keep zoom reachable above the compact bulletin dock. */
+  .floor-zoom-controls { display: inline-flex; right: 6px; bottom: 58px; }
 }

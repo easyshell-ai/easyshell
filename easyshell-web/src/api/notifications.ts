@@ -6,7 +6,8 @@ export type ChatNotificationKind =
   | 'RUN_FAILED'
   | 'QUESTION_PENDING'
   | 'APPROVAL_PENDING'
-  | 'SECURITY_ALERT';
+  | 'SECURITY_ALERT'
+  | 'MONITOR_ALERT';
 
 export interface ChatNotification {
   id: string;
@@ -44,6 +45,10 @@ export function resolveSecurityNotificationPath(
   const findingMatch = /^security-finding:(\d+)$/.exec(req);
   if (findingMatch) {
     return `/security?findingId=${findingMatch[1]}`;
+  }
+  const monitorMatch = /^monitor-probe:(\d+)$/.exec(req);
+  if (monitorMatch) {
+    return `/monitor?probeId=${monitorMatch[1]}`;
   }
   if (item.kind === 'SECURITY_ALERT') {
     return '/security';

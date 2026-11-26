@@ -14,11 +14,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,16 +48,19 @@ public class AiAutoApproveService {
     private final DispatchConfirmationService confirmations;
     private final LiteUserAccess users;
     private final AuditLogService audit;
+    private final TransactionTemplate transaction;
 
     public AiAutoApproveService(SystemConfigRepository configs, JdbcTemplate jdbc, ObjectMapper json,
                                 DispatchConfirmationService confirmations, LiteUserAccess users,
-                                AuditLogService audit) {
+                                AuditLogService audit, PlatformTransactionManager transactions) {
         this.configs = configs;
         this.jdbc = jdbc;
         this.json = json;
         this.confirmations = confirmations;
         this.users = users;
         this.audit = audit;
+        this.transaction = new TransactionTemplate(transactions);
+        this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     public record Policy(String mode, List<String> levels, String updatedAt) { }
@@ -108,6 +113,13 @@ public class AiAutoApproveService {
         tryAutoApprove(event.pendingTaskId(), event.userId(), event.riskLevel());
     }
 
+    /** The continuation is the point at which a risk confirmation becomes actionable. */
+    @org.springframework.context.event.EventListener
+    public void onContinuationWaiting(ChatContinuationWaitingEvent event) {
+        if (event == null || !"RISK_CONFIRMATION".equals(event.waitKind())) return;
+        tryAutoApprove(event.waitRef(), event.userId(), null);
+    }
+
     /** Reconciliation only (restart/lost event); new confirmations are handled by the event above. */
     @Scheduled(fixedDelayString = "${ai.auto-approve.interval-ms:60000}")
     public void approvePending() {
@@ -118,16 +130,18 @@ public class AiAutoApproveService {
             Long userId = userId(config.getConfigKey());
             Policy policy = parse(config);
             if (userId == null || !"BACKEND".equals(policy.mode()) || policy.levels().isEmpty()) continue;
-            LocalDateTime since = config.getUpdatedAt() == null
-                    ? LocalDateTime.now().minusMinutes(1) : config.getUpdatedAt();
             List<Pending> pending;
+            String riskFilter = policy.levels().stream()
+                    .map(level -> "'" + level + "'")
+                    .collect(java.util.stream.Collectors.joining(","));
             try {
+                // Include confirmations created before the policy was enabled: enabling backend
+                // approval is an explicit decision to handle all still-pending requests.
                 pending = jdbc.query("SELECT pending_task_id,risk_level FROM dispatch_confirmation "
                                 + "WHERE status='pending' AND source='ai_auto' AND submitted_by=? "
-                                + "AND expires_at > NOW(6) AND created_at >= ? "
+                                + "AND expires_at > NOW(6) AND risk_level IN (" + riskFilter + ") "
                                 + "ORDER BY created_at ASC LIMIT " + MAX_PER_TICK,
-                        (rs, n) -> new Pending(rs.getString(1), rs.getString(2)),
-                        userId, since);
+                        (rs, n) -> new Pending(rs.getString(1), rs.getString(2)), userId);
             } catch (RuntimeException unavailable) {
                 log.warn("AI_AUTO_APPROVE_QUERY_FAILED user={} exception={}", userId,
                         unavailable.getClass().getSimpleName());
@@ -144,10 +158,34 @@ public class AiAutoApproveService {
     private void tryAutoApprove(String pendingTaskId, Long userId, String riskLevel) {
         if (pendingTaskId == null || userId == null) return;
         String risk = riskLevel == null ? "" : riskLevel.toUpperCase(Locale.ROOT);
+        if (risk.isBlank()) {
+            try {
+                risk = jdbc.queryForObject("SELECT risk_level FROM dispatch_confirmation "
+                        + "WHERE pending_task_id=? AND source='ai_auto' AND submitted_by=?",
+                        String.class, pendingTaskId, userId);
+            } catch (RuntimeException unavailable) {
+                return;
+            }
+            if (risk == null) return;
+            risk = risk.toUpperCase(Locale.ROOT);
+        }
         Policy policy = get(userId);
         if (!"BACKEND".equals(policy.mode()) || !policy.levels().contains(risk)) return;
+        // A confirmation can only be auto-approved while the model is actually suspended on it.
+        // Approving earlier leaves the tool loop without a continuation and dispatches silently.
+        Integer waiting;
         try {
-            confirmations.confirm(pendingTaskId, userId);
+            waiting = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_continuation "
+                            + "WHERE wait_kind='RISK_CONFIRMATION' AND wait_ref=? AND state='WAITING'",
+                    Integer.class, pendingTaskId);
+        } catch (RuntimeException unavailable) {
+            return;
+        }
+        if (waiting == null || waiting == 0) return;
+        try {
+            // AFTER_COMMIT listeners still have the completed transaction bound; use a new
+            // transaction so the confirmation's own @Transactional method is not joined to it.
+            transaction.executeWithoutResult(status -> confirmations.confirm(pendingTaskId, userId));
             var user = users.requireActive(userId);
             audit.logSync(userId, user.getUsername(), "DISPATCH_CONFIRMATION_AUTO_APPROVE",
                     "task", pendingTaskId, "risk=" + risk + ";mode=BACKEND", null, "success");

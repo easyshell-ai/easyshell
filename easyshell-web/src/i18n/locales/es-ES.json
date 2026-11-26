@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "dashboard": "Panel",
+    "host": "Hosts",
+    "cluster": "Clústeres",
+    "task": "Tareas",
+    "script": "Scripts",
+    "workflow": "Flujos",
+    "audit": "Registro de auditoría",
+    "ai_chat": "Chat IA",
+    "ai_scheduled": "Programaciones IA",
+    "ai_reports": "Informes IA",
+    "security": "Seguridad de hosts",
+    "system": "Sistema",
+    "system_users": "Usuarios",
+    "system_config": "Configuración",
+    "system_appearance": "Apariencia",
+    "system_ai": "IA",
+    "system_bot": "Bot",
+    "system_risk": "Reglas de riesgo",
+    "terminal": "Terminal",
+    "group": "Navegación"
+  },
+  "common": {
+    "confirm": "Confirmar",
+    "cancel": "Cancelar",
+    "save": "Guardar",
+    "delete": "Eliminar",
+    "edit": "Editar",
+    "create": "Crear",
+    "add": "Añadir",
+    "refresh": "Actualizar",
+    "loading": "Cargando",
+    "success": "Éxito",
+    "error": "Error",
+    "status": "Estado",
+    "total": "Total {{count}}",
+    "noData": "Sin datos",
+    "detail": "Detalle",
+    "retry": "Reintentar",
+    "close": "Cerrar",
+    "copy": "Copiar",
+    "reset": "Restablecer",
+    "actions": "Acciones"
+  },
+  "login": {
+    "title": "Iniciar sesión",
+    "subtitle": "Automatización de hosts y operaciones de seguridad",
+    "username": "Usuario",
+    "usernamePlaceholder": "Introduce el usuario",
+    "usernameRequired": "Usuario obligatorio",
+    "password": "Contraseña",
+    "passwordPlaceholder": "Introduce la contraseña",
+    "passwordRequired": "Contraseña obligatoria",
+    "submit": "Entrar",
+    "loggingIn": "Entrando",
+    "success": "Sesión iniciada",
+    "failed": "Error de inicio de sesión",
+    "errorCheck": "Revisa los datos",
+    "tooManyAttempts": "Demasiados intentos. Inténtalo más tarde."
+  },
+  "header": {
+    "help": "Ayuda",
+    "docs": "Documentación",
+    "website": "Sitio web",
+    "discord": "Comunidad",
+    "logout": "Cerrar sesión",
+    "reset_theme_default": "Restablecer tema",
+    "theme_light": "Claro",
+    "theme_dark": "Oscuro",
+    "account_menu": "Menú de cuenta: {{username}}"
+  },
+  "audit": {
+    "title": "Registro de auditoría",
+    "stats": {
+      "total": "Total",
+      "success": "Correctos",
+      "failed": "Fallidos",
+      "today": "Hoy",
+      "users": "Cuentas",
+      "topActions": "Acciones frecuentes"
+    },
+    "filterAction": "Filtrar acción",
+    "filterResourceType": "Tipo de recurso",
+    "filterResult": "Resultado",
+    "searchPlaceholder": "Buscar usuario o ID de recurso",
+    "result": {
+      "success": "Correcto",
+      "failed": "Fallido"
+    }
+  },
+  "host": {
+    "summaryTotal": "Hosts",
+    "summaryOnline": "En línea",
+    "summaryOffline": "Fuera de línea",
+    "summaryAttention": "Atención",
+    "filterAll": "Todos",
+    "filterOnline": "En línea",
+    "filterOffline": "Fuera de línea",
+    "filterAttention": "Atención"
+  },
+  "dashboard": {
+    "charts": {
+      "fleet": "Hosts",
+      "todayTasks": "Tareas de hoy",
+      "successRate": "Tasa de éxito",
+      "unresolvedFindings": "Riesgos abiertos",
+      "pendingApprovals": "Aprobaciones pendientes",
+      "hostHealth": "Salud de hosts",
+      "topLoad": "Hosts con más carga",
+      "taskActivity": "Actividad de tareas",
+      "security": "Seguridad",
+      "clusterCoverage": "Clústeres",
+      "cpu": "CPU",
+      "memory": "Memoria",
+      "disk": "Disco"
+    }
+  },
+  "security": {
+    "title": "Seguridad de hosts",
+    "tabs": {
+      "scans": "Investigaciones",
+      "findings": "Riesgos",
+      "schedules": "Programaciones",
+      "vulnerabilities": "Vulnerabilidades"
+    },
+    "console": {
+      "unresolved": "Abiertos",
+      "activeScans": "Investigaciones activas"
+    },
+    "vulnerability": {
+      "title": "Biblioteca de vulnerabilidades",
+      "findings": "Hallazgos relacionados",
+      "hosts": "Hosts afectados",
+      "lastSeen": "Última detección",
+      "openFinding": "Abrir hallazgo",
+      "total": "CVE",
+      "high": "CVE críticas",
+      "search": "Buscar CVE o título"
+    }
+  }
+}

@@ -131,7 +131,7 @@ const Login: React.FC = () => {
           color: token.colorTextQuaternary,
           fontSize: 12,
         }}>
-          © 2025 EasyShell · Powered by Spring Boot & React
+          © 2026 EasyShell. All rights reserved.
         </div>
       </div>
     </div>

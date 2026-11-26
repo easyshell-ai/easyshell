@@ -589,6 +589,14 @@ export function OfficeWorld({
     height: `${floorplan.height}px`,
     transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.scale})`,
   } as CSSProperties;
+  // Compact mode scrolls vertically. CSS zoom keeps the document flow in sync so the
+  // +/− controls and the mouse wheel still enlarge the floorplan on narrow screens.
+  const compactWorldStyle = {
+    width: `${floorplan.width}px`,
+    height: `${floorplan.height}px`,
+    margin: '0 auto',
+    zoom: camera.scale,
+  } as CSSProperties;
 
   return (
     <div
@@ -607,11 +615,7 @@ export function OfficeWorld({
       <div
         ref={worldRef}
         className="floor-world"
-        style={
-          compact
-            ? ({ width: `${floorplan.width}px`, height: `${floorplan.height}px`, margin: '0 auto' } as CSSProperties)
-            : worldStyle
-        }
+        style={compact ? compactWorldStyle : worldStyle}
       >
         <canvas
           ref={canvasRef}

@@ -480,7 +480,7 @@ public class HostSecurityFindingTool {
                 @ToolParam(description = "Why this severity was chosen (effective config, reachability, auth factors, missing evidence)", required = false) String severityRationale,
                 @ToolParam(description = "Bounded evidence summary; never paste full logs or secrets") String evidenceSummary,
                 @ToolParam(description = "Completed task id that produced the evidence", required = false) String evidenceTaskId,
-                @ToolParam(description = "Job id inside the evidence task", required = false) String jobId,
+                @ToolParam(description = "Optional job id from getTaskOutput; omit it when unknown", required = false) String jobId,
                 @ToolParam(description = "Optional verification plan/material (may include content/script, coverage=FINDING|SYMPTOM, purpose, preconditions, impact); stored for user review, never executed", required = false) Map<String, Object> verification,
                 @ToolParam(description = "Optional remediation plan/material (may include content/script, purpose, preconditions, impact); stored for user review, never executed", required = false) Map<String, Object> remediation,
                 @ToolParam(description = "Optional external references", required = false) List<HostSecurityReference> references) {

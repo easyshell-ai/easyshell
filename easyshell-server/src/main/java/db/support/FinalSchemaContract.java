@@ -28,17 +28,20 @@ public final class FinalSchemaContract {
         }
         for(String table:tables())if(!actual.contains(table))failures.add("MISSING_TABLE:"+table);
         for(String table:actual)if(!tables().contains(table))failures.add("UNEXPECTED_TABLE:"+table);
-        Map<String,Set<String>> chatColumns=Map.of(
-                "ai_chat_session",Set.of("id","user_id","title","provider","message_count","parent_session_id","agent_name","summary_generated","created_at","updated_at","workspace_cluster_id","resource_agent_id","archived_at"),
-                "ai_chat_message",Set.of("id","session_id","role","content","tool_call_id","tool_name","process_data","server_tool_results_json","server_target_refs_json","created_at","updated_at"),
-                "ai_chat_submission",Set.of("user_id","key_digest","request_digest","state","run_id","session_id","created_at"),
-                "ai_chat_context_state",Set.of("session_id","revision","restore_revision","branch_source_session_id","branch_from_message_id","branch_boundary"),
-                "ai_chat_context_revision",Set.of("session_id","revision","operation","created_by","created_at"),
-                "ai_chat_context_entry",Set.of("session_id","revision","ordinal","source_session_id","source_message_id"),
-                "ai_chat_context_fork_key",Set.of("actor_user_id","key_digest","request_digest","result_session_id"),
-                "ai_chat_turn",Set.of("id","session_id","user_id","status","active_run_id","approval_task_id","question_id","authorization_digest","runtime_digest","last_error","created_at","updated_at","finished_at","version"),
-                "ai_chat_run_attempt",Set.of("run_id","turn_id","session_id","attempt_no","status","assistant_message_id","last_error","started_at","finished_at"),
-                "ai_chat_continuation",Set.of("id","session_id","user_id","suspended_run_id","loop_kind","wait_kind","wait_ref","pending_tool_call_id","pending_tool_name","state","version","payload_version","payload_json","context_fingerprint","authorization_digest","runtime_digest","answer_json","parent_continuation_id","created_at","expires_at","resolved_at"));
+        Map<String,Set<String>> chatColumns=Map.ofEntries(
+                Map.entry("ai_chat_session",Set.of("id","user_id","title","provider","message_count","parent_session_id","agent_name","summary_generated","created_at","updated_at","workspace_cluster_id","resource_agent_id","archived_at")),
+                Map.entry("ai_chat_message",Set.of("id","session_id","role","content","tool_call_id","tool_name","process_data","server_tool_results_json","server_target_refs_json","created_at","updated_at")),
+                Map.entry("ai_chat_submission",Set.of("user_id","key_digest","request_digest","state","run_id","session_id","created_at")),
+                Map.entry("ai_chat_context_state",Set.of("session_id","revision","restore_revision","branch_source_session_id","branch_from_message_id","branch_boundary")),
+                Map.entry("ai_chat_context_revision",Set.of("session_id","revision","operation","created_by","created_at")),
+                Map.entry("ai_chat_context_entry",Set.of("session_id","revision","ordinal","source_session_id","source_message_id")),
+                Map.entry("ai_chat_context_fork_key",Set.of("actor_user_id","key_digest","request_digest","result_session_id")),
+                Map.entry("ai_chat_turn",Set.of("id","session_id","user_id","status","active_run_id","approval_task_id","question_id","authorization_digest","runtime_digest","last_error","created_at","updated_at","finished_at","version")),
+                Map.entry("ai_chat_run_attempt",Set.of("run_id","turn_id","session_id","attempt_no","status","assistant_message_id","last_error","started_at","finished_at")),
+                Map.entry("monitor_probe",Set.of("id","name","kind","enabled","target","config_json","interval_seconds","timeout_seconds","next_run_at","last_run_at","last_status","target_agent_id","target_generation","script_content","result_contract_json","alert_json","alert_state","created_by","created_at","updated_at","version")),
+                Map.entry("monitor_probe_run",Set.of("id","probe_id","status","started_at","finished_at","duration_ms","error_code","message","result_json","created_at")),
+                Map.entry("monitor_metric_point",Set.of("id","probe_id","run_id","metric_key","value_double","value_text","unit","recorded_at")),
+                Map.entry("ai_chat_continuation",Set.of("id","session_id","user_id","suspended_run_id","loop_kind","wait_kind","wait_ref","pending_tool_call_id","pending_tool_name","state","version","payload_version","payload_json","context_fingerprint","authorization_digest","runtime_digest","answer_json","parent_continuation_id","created_at","expires_at","resolved_at")));
         chatColumns.forEach((table,names)->{
             var found=columns.getOrDefault(table,Set.of());
             names.stream().sorted().filter(name->!found.contains(name)).forEach(name->failures.add("MISSING_COLUMN:"+table+"."+name));

@@ -2,10 +2,10 @@ import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
-  Card, Table, Button, Modal, Popconfirm, Tag, Space, message, Tabs, Typography, theme,
+  Card, Table, Button, Modal, Dropdown, Tag, Space, message, Tabs, Tooltip, Typography, theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, BookOutlined, EyeOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, BookOutlined, EyeOutlined, MoreOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { getScriptList, getScriptTemplates, getUserScripts, getScript, deleteScript } from '../../api/script';
 import type { Script } from '../../types';
@@ -99,20 +99,43 @@ const ScriptPage: React.FC = () => {
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
     ...(!isTemplate ? [{
-      title: t('common.actions'), key: 'action', width: 140, fixed: 'right' as const,
+      title: t('common.actions'), key: 'action', width: 82,
       render: (_: unknown, record: Script) => (
-        <Space>
-          <Button type="link" size="small" onClick={() => navigate(`/task?compose=1&scriptId=${record.id}`)}>{t('script.run')}</Button>
-          <Button type="link" size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)}>{t('common.edit')}</Button>
-          <Popconfirm title={t('script.confirmDelete')} onConfirm={() => handleDelete(record.id)} okText={t('common.confirm')} cancelText={t('common.cancel')}>
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>{t('common.delete')}</Button>
-          </Popconfirm>
+        <Space size={2} wrap={false} className="script-row-actions">
+          <Tooltip title={t('script.run')}>
+            <Button type="text" size="small" aria-label={t('script.run')} icon={<PlayCircleOutlined />}
+              onClick={() => navigate(`/task?compose=1&scriptId=${record.id}`)} />
+          </Tooltip>
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                { key: 'view', label: t('common.view'), icon: <EyeOutlined />, onClick: () => openView(record) },
+                { key: 'edit', label: t('common.edit'), icon: <EditOutlined />, onClick: () => handleEdit(record) },
+                { type: 'divider' as const },
+                {
+                  key: 'delete', danger: true, label: t('common.delete'), icon: <DeleteOutlined />,
+                  onClick: () => Modal.confirm({
+                    title: t('script.confirmDelete'), okText: t('common.confirm'), cancelText: t('common.cancel'),
+                    okButtonProps: { danger: true }, onOk: () => handleDelete(record.id),
+                  }),
+                },
+              ],
+            }}
+          >
+            <Button type="text" size="small" aria-label={t('workspace.moreActions')} icon={<MoreOutlined />} />
+          </Dropdown>
         </Space>
       ),
     }] : [{
-      title: t('common.actions'), key: 'action', width: 100, fixed: 'right' as const,
+      title: t('common.actions'), key: 'action', width: 118,
       render: (_: unknown, record: Script) => (
-        <Space><Button type="link" size="small" onClick={() => navigate(`/script/new?templateId=${record.id}`)}>{t('script.useTemplate')}</Button><Button type="link" size="small" icon={<EyeOutlined />} onClick={() => openView(record)}>{t('common.view')}</Button></Space>
+        <Space size={2} wrap={false} className="script-row-actions">
+          <Button type="link" size="small" onClick={() => navigate(`/script/new?templateId=${record.id}`)}>{t('script.useTemplate')}</Button>
+          <Tooltip title={t('common.view')}>
+            <Button type="text" size="small" aria-label={t('common.view')} icon={<EyeOutlined />} onClick={() => openView(record)} />
+          </Tooltip>
+        </Space>
       ),
     }]),
   ];
@@ -137,28 +160,34 @@ const ScriptPage: React.FC = () => {
               key: 'user',
               label: <><FileTextOutlined /> {t('script.library')} ({userScripts.length})</>,
               children: (
+                <div className="script-table-wrap">
                 <Table<Script>
+                  className="script-table"
                   columns={getColumns(false)}
                   dataSource={userScripts}
                   rowKey="id"
                   loading={loading}
-                  scroll={{ x: 1100 }}
+                  tableLayout="fixed"
                   pagination={{ pageSize: 20 }}
                 />
+                </div>
               ),
             },
             {
               key: 'template',
               label: <><BookOutlined /> {t('script.templates')} ({templates.length})</>,
               children: (
+                <div className="script-table-wrap">
                 <Table<Script>
+                  className="script-table"
                   columns={getColumns(true)}
                   dataSource={templates}
                   rowKey="id"
                   loading={loading}
-                  scroll={{ x: 1100 }}
+                  tableLayout="fixed"
                   pagination={{ pageSize: 20 }}
                 />
+                </div>
               ),
             },
           ]}

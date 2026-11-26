@@ -144,6 +144,7 @@
     "users": "用户与权限"
   },
   "workspace": {
+    "contextRefreshRequired": "当前会话的上下文刷新失败，请重新打开该会话后再发送。",
     "autoApprove": {
       "title": "自动审批",
       "toggle": "开启自动审批",
@@ -515,7 +516,8 @@
     "tabs": {
       "findings": "风险",
       "scans": "调查记录",
-      "schedules": "定时计划"
+      "schedules": "定时计划",
+      "vulnerabilities": "漏洞库"
     },
     "invest": {
       "detailCrumb": "调查详情",
@@ -618,6 +620,7 @@
         "agentDefaultNamed": "使用系统默认 Agent（{{name}}）",
         "agentLoadFailed": "暂时无法加载 Agent 列表，仍可使用系统默认 Agent。",
         "objectiveLabel": "调查目标与关注点",
+        "objectiveExamples": "例如：检查 SSH 暴露面、排查提权风险、核对系统基线、梳理可疑进程。",
         "objectivePlaceholder": "直接输入你想排查的问题，或点击上方模板组合并自由增删说明…",
         "scopeLabel": "限定范围（可选）",
         "scopePlaceholder": "例如：仅检查 22/80/443 端口与 Nginx 配置；留空则在所选主机内自主排查",
@@ -696,6 +699,11 @@
         "collapseTargets": "收起目标列表",
         "snapshotCol": "历史快照与代次说明",
         "findingsCardTitle": "本次调查关联的风险",
+        "moreActions": "更多操作",
+        "resumeTitle": "调查已中断，可从对话继续",
+        "resumeDesc": "在调查对话中发送一条新消息，系统会自动恢复本次调查并绑定新的执行轮次；无需新建调查。",
+        "linkedFindings": "关联风险",
+        "linkedFindingsHint": "本次调查过程中登记的风险数量",
         "zeroFindingsCompletedTitle": "本次调查未登记风险",
         "zeroFindingsScopeNote": "仅代表本次 AI 调查范围内未登记风险，不等同于主机不存在任何安全漏洞",
         "zeroFindingsNotStarted": "该调查尚未启动，暂无风险记录。",
@@ -1132,7 +1140,30 @@
       "schedulesTitle": "定时计划将在 H-3 提供",
       "schedulesDesc": "定时扫描、等待确认与分级通知将在后续版本提供；这里不会显示模拟计划。"
     },
+    "vulnerability": {
+      "title": "漏洞库",
+      "titleColumn": "关联风险",
+      "findings": "关联发现",
+      "hosts": "影响主机",
+      "lastSeen": "最近发现",
+      "openFinding": "打开发现",
+      "total": "CVE 总数",
+      "high": "高危 CVE",
+      "affected": "影响范围",
+      "totalHint": "从现有调查发现的标题和参考资料中提取的 CVE 数。",
+      "highHint": "关联到 HIGH 级别发现的 CVE 数。",
+      "mediumHint": "关联到 MEDIUM 级别发现的 CVE 数。",
+      "search": "搜索 CVE 或标题",
+      "empty": "暂无 CVE 引用。AI 调查写入 CVE 后会自动出现在这里。",
+      "fetchFailed": "漏洞库加载失败，请重试。",
+      "hint": "这里按 CVE 聚合现有调查发现，并提供 NVD 链接；它不是外部漏洞库的全量同步。",
+      "sourceNote": "CVE 来自主机安全发现的标题/参考资料；外部链接只作为参考，不会自动执行任何操作。"
+    },
     "console": {
+      "summaryAria": "安全态势摘要",
+      "unresolved": "未关闭",
+      "activeScans": "进行中调查",
+      "summaryHint": "点击任一数字可跳到对应的筛选结果；统计来自服务端总览。",
       "eyebrow": "威胁作战台",
       "live": "当前态势",
       "severityRail": "风险等级分布",
@@ -1291,7 +1322,6 @@
       "latest": "最新版本",
       "historical": "历史版本",
       "versionHint": "历史版本的 hash 与内容固定；补充报告会新增版本，不覆盖旧版本。",
-      "statusLabel": "状态",
       "generatedAt": "生成时间",
       "hash": "SHA-256",
       "pdfHash": "PDF SHA-256",
@@ -1615,7 +1645,6 @@
         "failed": "发起调查失败，请重试。"
       }
     }
-
   },
   "common": {
     "confirm": "确定",
@@ -1666,6 +1695,7 @@
     "reset": "重置"
   },
   "nav": {
+    "monitor": "监控",
     "taskCenter": {
       "title": "任务中心",
       "viewAll": "查看全部",
@@ -1696,7 +1726,8 @@
       "devops": "运维操作",
       "intelligence": "AI 智能",
       "administration": "系统管理",
-      "approval": "审批管理"
+      "approval": "审批管理",
+      "common_tools": "常用工具"
     },
     "dashboard": "仪表盘",
     "host": "主机管理",
@@ -1728,9 +1759,11 @@
     "workflow": "工作流",
     "workflow_editor": "工作流编辑",
     "workflow_run": "工作流运行",
-    "workflow_approvals": "工作流审批"
+    "workflow_approvals": "工作流审批",
+    "ai_inspection": "AI 巡检"
   },
   "header": {
+    "language": "语言",
     "ai_capabilities": "AI 能力清单",
     "help": "帮助",
     "external_link": "外部链接",
@@ -2594,6 +2627,19 @@
       "expired": "已过期",
       "timeout": "已超时",
       "cancelled": "已取消"
+    },
+    "searchPlaceholder": "搜索任务、脚本或风险",
+    "searchWorkflowPlaceholder": "搜索流程、节点或运行 ID",
+    "riskFilter": "风险等级",
+    "stats": {
+      "total": "全部审批",
+      "totalHint": "当前账号可见的任务确认与工作流审批。",
+      "pending": "待处理",
+      "pendingHint": "仍需人工确认或拒绝的审批。",
+      "approved": "已通过",
+      "approvedHint": "已批准并继续执行的审批。",
+      "rejected": "已拒绝/失效",
+      "rejectedHint": "已拒绝、取消、超时或过期的审批。"
     }
   },
   "components": {
@@ -2915,49 +2961,62 @@
     }
   },
   "dashboard": {
-    "overview": "运行概览",
-    "overviewHint": "基础设施状态、资源使用与最近执行，一目了然。",
-    "allExecutions": "全部执行记录",
-    "title": "仪表盘",
-    "statisticsUnavailable": "统计数据暂不可用",
-    "totalHosts": "主机总数",
-    "onlineHosts": "在线主机",
-    "offlineHosts": "离线主机",
-    "totalTasks": "任务总数",
-    "runningTasks": "运行中任务",
-    "completedTasks": "已完成任务",
-    "failedTasks": "失败任务",
-    "unstable": "状态不稳定",
-    "totalScripts": "脚本总数",
-    "todayTasks": "今日任务",
-    "todaySuccess": "今日成功",
-    "todayFailed": "今日失败",
-    "taskSuccessRate": "任务成功率",
-    "resourceAlert": "资源告警",
-    "highCpuCount": "CPU 过高: {{count}} 台",
-    "highMemCount": "内存过高: {{count}} 台",
-    "highDiskCount": "磁盘过高: {{count}} 台",
-    "cpuOver80": "CPU 使用率超过 80%",
-    "memOver80": "内存使用率超过 80%",
-    "diskOver90": "磁盘使用率超过 90%",
-    "avgResourceUsage": "平均资源使用率",
-    "updated": "更新于 {{time}}",
-    "onlineHostDetails": "在线主机详情",
-    "recentTasks": "最近任务",
-    "last10": "最近 10 条",
-    "taskName": "任务名称",
-    "status": "状态",
-    "progress": "进度",
-    "createdAt": "创建时间",
-    "hostname": "主机名",
-    "ip": "IP 地址",
-    "cpu": "CPU",
-    "memory": "内存",
-    "disk": "磁盘",
-    "heartbeat": "心跳时间",
-    "arithmeticAverageSamples": "算术平均 · {{count}} 个有效样本"
+    "charts": {
+      "fleet": "主机总量",
+      "onlineCount": "{{count}} 台在线",
+      "todayTasks": "今日任务",
+      "unavailable": "任务统计暂不可用",
+      "todayTasksHint": "今天的任务总数",
+      "successRate": "任务成功率",
+      "noTaskData": "暂无任务数据",
+      "unresolvedFindings": "未关闭风险",
+      "securityHint": "来自主机安全调查",
+      "pendingApprovals": "待审批",
+      "approvalHint": "需要人工确认的派发",
+      "hostHealth": "主机健康度",
+      "viewHosts": "查看主机",
+      "cpu": "CPU",
+      "memory": "内存",
+      "disk": "磁盘",
+      "average": "在线主机均值",
+      "highCpu": "高 CPU {{count}}",
+      "highMemory": "高内存 {{count}}",
+      "highDisk": "高磁盘 {{count}}",
+      "topLoad": "高负载主机",
+      "currentSnapshot": "当前快照",
+      "noMetrics": "暂无可用的主机指标",
+      "taskActivity": "任务动态",
+      "viewTasks": "查看任务",
+      "success": "成功",
+      "failed": "失败",
+      "statsUnavailable": "任务统计同步失败，稍后重试。",
+      "noTasks": "暂无任务记录",
+      "security": "安全态势",
+      "openSecurity": "进入安全",
+      "reviewApprovals": "处理 {{count}} 条待审批",
+      "clusterCoverage": "集群覆盖",
+      "viewClusters": "查看集群",
+      "noClusters": "暂无集群",
+      "clusterMembers": "{{count}} 台成员",
+      "taskUnavailableHint": "任务统计服务未启用或暂时不可用；主机与安全指标仍可正常使用。"
+    }
   },
   "host": {
+    "refreshHosts": "刷新列表",
+    "summaryHint": "统计基于当前已加载的主机记录；打开详情可查看完整指标和历史。",
+    "summaryHintAria": "主机统计说明",
+    "filterAll": "全部主机",
+    "filterOnline": "在线",
+    "filterOffline": "离线",
+    "filterAttention": "需关注",
+    "summaryTotal": "主机总数",
+    "summaryTotalHint": "当前列表中的主机与部署记录总数。",
+    "summaryOnline": "在线",
+    "summaryOnlineHint": "心跳正常且在线的 Agent 数。",
+    "summaryOffline": "离线",
+    "summaryOfflineHint": "已注册但当前离线的 Agent 数。",
+    "summaryAttention": "需关注",
+    "summaryAttentionHint": "离线，或 CPU/内存达到 85%、磁盘达到 90% 的主机。",
     "eligibilityUnavailable": "当前资格证据不可用或已有活动尝试，请刷新连接记录；Agent ID 不能证明托管安装归属。",
     "inspectTarget": "只读检查目标",
     "attemptHistory": "尝试历史",
@@ -3270,6 +3329,84 @@
       "offline": "离线"
     }
   },
+  "monitor": {
+    "statusLabel": "状态",
+    "title": "监控与拨测",
+    "subtitle": "从平台侧执行可用性、延迟、HTTP 和带宽探测；Shell 监控在完成审批模型后接入。",
+    "create": "新建监控",
+    "edit": "编辑监控",
+    "name": "名称",
+    "kind": {
+      "PING": "PING",
+      "TCP": "TCP",
+      "HTTP": "HTTP",
+      "BANDWIDTH": "带宽",
+      "SHELL": "Shell"
+    },
+    "kindLabel": "探测类型",
+    "trend": "趋势",
+    "maxBytes": "最大下载量",
+    "expectedStatus": "期望状态码",
+    "attempts": "尝试次数",
+    "port": "端口",
+    "pingCount": "Ping 次数",
+    "notifyChannels": "通知渠道",
+    "alertThreshold": "阈值",
+    "alertComparator": "比较方式",
+    "metricUnit": "单位",
+    "metricKey": "指标 key",
+    "agentPlaceholder": "选择已激活的主机",
+    "alertHint": "例如 {\"metric\":\"value\",\"comparator\":\"GT\",\"threshold\":10}；仅支持一个阈值规则。",
+    "alertFiring": "告警",
+    "alert": "告警规则 JSON",
+    "contractHint": "例如 {\"metrics\":[{\"key\":\"value\",\"jsonPath\":\"$.value\",\"unit\":\"\"}]}；留空则读取 JSON 数值字段。",
+    "contract": "结果契约 JSON",
+    "scriptHint": "由 Agent 执行；必须输出 JSON 或单个数字，经现有风险门禁派发。",
+    "script": "监控脚本",
+    "agentHint": "输入已激活的 agentId；保存时会冻结当前代次。",
+    "agent": "目标主机",
+    "target": "目标",
+    "targetHint": "ping/TCP 填主机名或 IP；HTTP/带宽填完整 http(s) URL。",
+    "status": {
+      "RUNNING": "执行中",
+      "HEALTHY": "健康",
+      "UNHEALTHY": "异常",
+      "FAILED": "失败",
+      "UNKNOWN": "未知"
+    },
+    "interval": "间隔",
+    "timeout": "超时",
+    "enabled": "启用",
+    "config": "高级配置 JSON",
+    "configHint": "TCP: {\"port\":443}；HTTP: {\"expectedStatus\":200}；带宽: {\"maxBytes\":10485760}。",
+    "runNow": "立即执行",
+    "detail": "趋势",
+    "lastRun": "最近执行",
+    "nextRun": "下次执行",
+    "last24h": "最近 24 小时",
+    "noSeries": "暂无指标点",
+    "recentRuns": "最近运行",
+    "started": "开始时间",
+    "duration": "耗时",
+    "message": "消息",
+    "saved": "监控已保存",
+    "saveFailed": "保存监控失败",
+    "runAccepted": "已提交执行",
+    "runFailed": "执行提交失败",
+    "deleted": "监控已删除",
+    "deleteFailed": "删除监控失败",
+    "loadFailed": "监控列表加载失败",
+    "empty": "暂无监控，点击右上角新建。",
+    "deleteConfirm": "删除该监控及其指标历史？",
+    "help": "当前实现为平台侧网络探测；Shell 监控需要经过现有派发门禁的审批模型后再开放。",
+    "summary": {
+      "total": "监控总数",
+      "enabled": "已启用",
+      "healthy": "健康",
+      "failing": "异常",
+      "alerting": "告警中"
+    }
+  },
   "audit": {
     "fetchFailed": "审计记录加载失败，请重试核对当前数据。",
     "title": "审计日志",
@@ -3328,6 +3465,35 @@
     "result": {
       "success": "成功",
       "failed": "失败"
+    },
+    "resource": {
+      "cluster": "集群",
+      "tag": "标签",
+      "script": "脚本",
+      "task": "任务",
+      "workflow": "工作流",
+      "workflowRun": "工作流运行",
+      "host": "主机",
+      "systemConfig": "系统配置",
+      "aiConfig": "AI 配置",
+      "aiChatSession": "AI 会话",
+      "securityScan": "安全调查",
+      "securityFinding": "安全发现"
+    },
+    "stats": {
+      "hint": "统计来自全量审计记录，不受下方筛选条件影响。",
+      "hintAria": "审计统计说明",
+      "total": "审计总数",
+      "totalHint": "全部已记录的操作数。",
+      "success": "成功",
+      "successHint": "结果为 success 的操作数。",
+      "failed": "失败",
+      "failedHint": "结果为 failed 的操作数。",
+      "today": "今日操作",
+      "todayHint": "服务器本地时间今天零点以来的记录数。",
+      "users": "涉及账号",
+      "usersHint": "至少产生过一条审计记录的不同账号数。",
+      "topActions": "高频操作"
     },
     "searchPlaceholder": "搜索用户或资源 ID",
     "filterResult": "结果"
@@ -4873,7 +5039,33 @@
     "noRuns": "暂无工作流运行",
     "scriptOrWorkflow": "脚本 / 工作流",
     "executionNodes": "执行节点",
-    "nodes": "个节点"
+    "nodes": "个节点",
+    "stats": {
+      "total": "全部任务",
+      "totalHint": "当前账号可见的历史任务总数。",
+      "running": "执行中",
+      "runningHint": "状态为执行中的任务。",
+      "success": "成功",
+      "successHint": "已完成且所有目标执行成功的任务。",
+      "failed": "失败",
+      "failedHint": "存在失败目标的任务。",
+      "pendingApproval": "待审批",
+      "pendingApprovalHint": "仍在等待人工确认的任务。"
+    },
+    "filters": {
+      "keyword": "任务搜索",
+      "keywordPlaceholder": "搜索任务名称或 ID",
+      "source": "任务来源",
+      "risk": "风险等级",
+      "dateRange": "创建时间",
+      "reset": "重置筛选"
+    },
+    "source": {
+      "ai": "AI 发起",
+      "monitor": "监控",
+      "workflow": "工作流",
+      "user": "手动"
+    }
   },
   "markdown": {
     "copyCode": "复制代码"

@@ -341,12 +341,14 @@ public class HostSecurityFindingService {
             throw new BusinessException(400, "EVIDENCE_TARGET_MISMATCH");
         }
         if (command.jobId() != null && !command.jobId().isBlank()) {
-            var job = jobs.findById(command.jobId())
-                    .orElseThrow(() -> new BusinessException(400, "EVIDENCE_JOB_MISMATCH"));
-            if (!evidenceTaskId.equals(job.getTaskId())
+            // Job ids are optional enrichment. Models sometimes echo an agent id here; the
+            // authoritative binding is evidenceTaskId + frozen target generation. Keep a
+            // referenced job only when it really belongs to that task and target.
+            var job = jobs.findById(command.jobId()).orElse(null);
+            if (job != null && (!evidenceTaskId.equals(job.getTaskId())
                     || !target.getId().getAgentId().equals(job.getAgentId())
                     || job.getTargetGeneration() == null
-                    || !job.getTargetGeneration().equals(target.getId().getGeneration())) {
+                    || !job.getTargetGeneration().equals(target.getId().getGeneration()))) {
                 throw new BusinessException(400, "EVIDENCE_JOB_MISMATCH");
             }
         }
@@ -373,7 +375,7 @@ public class HostSecurityFindingService {
         observation.setSource(source(command));
         observation.setTaskId(evidenceTaskId);
         observation.setJobId(evidenceTaskId == null || command.jobId() == null || command.jobId().isBlank()
-                ? null : command.jobId());
+                || jobs.findById(command.jobId()).isEmpty() ? null : command.jobId());
         observation.setSessionId(scan.getAiSessionId());
         observation.setToolCallId(clean(command.toolCallId(), 128));
         observation.setEvidenceSummary(evidence);

@@ -5,6 +5,7 @@ import {
   Descriptions,
   Input,
   Modal,
+  Form,
   Select,
   Space,
   Tag,
@@ -50,14 +51,6 @@ export interface ScanLaunchDialogProps {
 }
 
 type SubmitStage = 'SESSION' | 'SCAN' | 'START' | null;
-
-const FOCUS_TEMPLATE_KEYS = [
-  'ssh',
-  'exposure',
-  'privilege',
-  'baseline',
-  'process',
-] as const;
 
 function sessionTitle(base: string, objective: string): string {
   const compact = objective.replace(/\s+/g, ' ').trim();
@@ -110,6 +103,7 @@ export default function ScanLaunchDialog({
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
   const inFlightRef = useRef(false);
+  const [launchForm] = Form.useForm();
   const idempotencyKeyRef = useRef<string | null>(null);
   const createdSessionIdRef = useRef<string | null>(null);
   const openRef = useRef(open);
@@ -130,6 +124,7 @@ export default function ScanLaunchDialog({
 
   useEffect(() => {
     openRef.current = open;
+    return () => { openRef.current = false; };
   }, [open]);
 
   useEffect(() => {
@@ -146,6 +141,8 @@ export default function ScanLaunchDialog({
     setRecoveryUnknown(false);
     setRecoveryError(null);
     setRechecking(false);
+    launchForm.resetFields();
+    launchForm.setFieldsValue({ targetAgentIds: [], objective: '', scope: '', agentKey: '' });
     inFlightRef.current = false;
     idempotencyKeyRef.current = null;
     createdSessionIdRef.current = null;
@@ -202,19 +199,10 @@ export default function ScanLaunchDialog({
     navigate(securityScanDetailPath(scanId));
   };
 
-  const applyTemplate = (promptText: string) => {
-    setObjective((current) => {
-      const trimmed = current.trim();
-      if (!trimmed) return promptText;
-      if (trimmed.includes(promptText)) return current;
-      return `${trimmed}\n${promptText}`;
-    });
-    resetKey();
-  };
-
   const selectAllOnline = () => {
     const ids = onlineHosts.slice(0, 50).map((host) => host.id);
     setTargetAgentIds(ids);
+    launchForm.setFieldValue('targetAgentIds', ids);
     resetKey();
   };
 
@@ -278,6 +266,11 @@ export default function ScanLaunchDialog({
 
   const submit = async () => {
     if (inFlightRef.current || submitting || recoveryScan) return;
+    try {
+      await launchForm.validateFields();
+    } catch {
+      return;
+    }
     const targets = Array.from(new Set(targetAgentIds));
     if (targets.length === 0 || !objective.trim()) {
       setSubmitError(t('security.scan.errors.required'));
@@ -330,7 +323,6 @@ export default function ScanLaunchDialog({
         );
         if (response.code === 200 && response.data) {
           admittedScan = response.data;
-          onLaunched?.(admittedScan);
         } else {
           const message = response.message || t('security.scan.errors.failed');
           if (message.includes('SESSION_ALREADY_SCANNING')) {
@@ -444,8 +436,9 @@ export default function ScanLaunchDialog({
       mask={{ closable: !submitting && !rechecking }}
       footer={
         recoveryScan ? (
-          <Space wrap>
+          <Space wrap className="security-launch-footer">
             <Button
+              size="large"
               onClick={handleClose}
               disabled={submitting || rechecking}
               aria-label={t('security.scan.close')}
@@ -454,6 +447,7 @@ export default function ScanLaunchDialog({
             </Button>
             {isUnknownRecovery && (
               <Button
+                size="large"
                 loading={rechecking}
                 disabled={submitting}
                 onClick={() => void recheckExistingScan()}
@@ -464,6 +458,7 @@ export default function ScanLaunchDialog({
             {canOfferExplicitStart && (
               <Button
                 type="primary"
+                size="large"
                 loading={submitting}
                 disabled={rechecking}
                 onClick={() => void retryStartExistingScan()}
@@ -474,6 +469,7 @@ export default function ScanLaunchDialog({
             )}
             <Button
               type={canOfferExplicitStart ? 'default' : 'primary'}
+              size="large"
               disabled={submitting}
               onClick={() => openDetailPage(recoveryScan.id)}
               data-testid="security-recovery-open-detail"
@@ -482,12 +478,13 @@ export default function ScanLaunchDialog({
             </Button>
           </Space>
         ) : (
-          <Space>
-            <Button onClick={handleClose} disabled={submitting}>
+          <Space className="security-launch-footer">
+            <Button size="large" onClick={handleClose} disabled={submitting}>
               {t('security.scan.cancel')}
             </Button>
             <Button
               type="primary"
+              size="large"
               loading={submitting}
               aria-label={t('security.invest.launch.submit')}
               onClick={() => void submit()}
@@ -560,6 +557,13 @@ export default function ScanLaunchDialog({
         </div>
       ) : (
         <div className="security-launch-form">
+          <Form form={launchForm} layout="vertical" onValuesChange={(changed, all) => {
+            if ('targetAgentIds' in changed) setTargetAgentIds(all.targetAgentIds ?? []);
+            if ('objective' in changed) setObjective(all.objective ?? '');
+            if ('scope' in changed) setScope(all.scope ?? '');
+            if ('agentKey' in changed) setAgentKey(all.agentKey ?? '');
+            resetKey();
+          }}>
           <Alert
             type="info"
             showIcon
@@ -582,46 +586,11 @@ export default function ScanLaunchDialog({
             </Typography.Text>
           )}
 
-          <div className="security-launch-field">
-            <div className="security-launch-field-head">
-              <label htmlFor="security-scan-targets">
-                {t('security.invest.launch.targetsLabel')}
-              </label>
-              <Space size={8} wrap>
-                {targetAgentIds.length > 0 && (
-                  <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                    {t('security.invest.launch.selectedCount', {
-                      count: targetAgentIds.length,
-                    })}
-                  </Typography.Text>
-                )}
-                {onlineHosts.length > 1 && (
-                  <Button
-                    size="small"
-                    type="link"
-                    onClick={selectAllOnline}
-                    data-testid="security-select-all-online"
-                  >
-                    {t('security.invest.launch.selectAllOnline', {
-                      count: Math.min(onlineHosts.length, 50),
-                    })}
-                  </Button>
-                )}
-                {targetAgentIds.length > 0 && (
-                  <Button
-                    size="small"
-                    type="link"
-                    onClick={() => {
-                      setTargetAgentIds([]);
-                      resetKey();
-                    }}
-                  >
-                    {t('security.invest.launch.clearSelectedHosts')}
-                  </Button>
-                )}
-              </Space>
-            </div>
-
+          <Form.Item
+            name="targetAgentIds"
+            label={t('security.invest.launch.targetsLabel')}
+            rules={[{ required: true, message: t('security.scan.errors.required') }]}
+          >
             <Select
               id="security-scan-targets"
               aria-label={t('security.invest.launch.targetsLabel')}
@@ -630,7 +599,6 @@ export default function ScanLaunchDialog({
               maxCount={50}
               style={{ width: '100%' }}
               loading={hostsLoading}
-              value={targetAgentIds}
               placeholder={t('security.invest.launch.targetsPlaceholder')}
               filterOption={(input, option) => {
                 const rawHost = hostChoices.find((item) => item.id === option?.value);
@@ -638,35 +606,27 @@ export default function ScanLaunchDialog({
                 return matchesHostQuery(agentToPeer(rawHost), input);
               }}
               options={hostChoices.map((host) => {
-                const identity =
-                  hostPeerMap.get(host.id) ?? resolveHostIdentity(agentToPeer(host));
-                const statusWord =
-                  host.status === 1
-                    ? t('security.invest.host.online')
-                    : t('security.invest.host.offline');
-                return {
-                  value: host.id,
-                  disabled: host.status !== 1,
-                  label: `${identity.primaryText} · ${statusWord}`,
-                };
+                const identity = hostPeerMap.get(host.id) ?? resolveHostIdentity(agentToPeer(host));
+                const statusWord = host.status === 1
+                  ? t('security.invest.host.online') : t('security.invest.host.offline');
+                return { value: host.id, disabled: host.status !== 1, label: `${identity.primaryText} · ${statusWord}` };
               })}
               optionRender={(option) => {
                 const rawHost = hostChoices.find((item) => item.id === option.value);
                 if (!rawHost) return option.label;
-                const identity =
-                  hostPeerMap.get(rawHost.id) ?? resolveHostIdentity(agentToPeer(rawHost));
-                return <HostIdentity identity={identity} />;
-              }}
-              onChange={(values: string[]) => {
-                setTargetAgentIds(values);
-                resetKey();
+                return <HostIdentity identity={hostPeerMap.get(rawHost.id) ?? resolveHostIdentity(agentToPeer(rawHost))} />;
               }}
             />
-            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-              {t('security.invest.launch.targetsOnlineHint')}
-            </Typography.Text>
+          </Form.Item>
+          <div className="security-launch-field-head security-launch-target-actions">
+            {targetAgentIds.length > 0 && <Typography.Text type="secondary">{t('security.invest.launch.selectedCount', { count: targetAgentIds.length })}</Typography.Text>}
+            {onlineHosts.length > 1 && <Button size="small" type="link" onClick={selectAllOnline} data-testid="security-select-all-online">
+              {t('security.invest.launch.selectAllOnline', { count: Math.min(onlineHosts.length, 50) })}
+            </Button>}
+            {targetAgentIds.length > 0 && <Button size="small" type="link" onClick={() => { setTargetAgentIds([]); launchForm.setFieldValue('targetAgentIds', []); resetKey(); }}>
+              {t('security.invest.launch.clearSelectedHosts')}
+            </Button>}
           </div>
-
           {hostsError && (
             <Alert
               type="error"
@@ -680,94 +640,36 @@ export default function ScanLaunchDialog({
             />
           )}
 
-          <div className="security-launch-field">
-            <label htmlFor="security-scan-agent">{t('security.invest.launch.agentLabel')}</label>
+          <Form.Item name="agentKey" label={t('security.invest.launch.agentLabel')}>
             <Select
               id="security-scan-agent"
               aria-label={t('security.invest.launch.agentLabel')}
-              value={agentKey}
               disabled={submitting}
               loading={agentSettingsLoading}
               options={[
-                {
-                  value: '',
-                  label: agentSettings
-                    ? t('security.invest.launch.agentDefaultNamed', {
-                      name: agentSettings.slots.find((slot) => slot.key === agentSettings.defaultAgentKey)?.displayName
-                        ?? agentSettings.defaultAgentKey,
-                    })
-                    : t('security.invest.launch.agentDefault'),
-                },
-                ...(agentSettings?.slots.filter((slot) => slot.canBePrimary)
-                  .map((slot) => ({ value: slot.key, label: slot.displayName })) ?? []),
+                { value: '', label: agentSettings
+                    ? t('security.invest.launch.agentDefaultNamed', { name: agentSettings.slots.find((slot) => slot.key === agentSettings.defaultAgentKey)?.displayName ?? agentSettings.defaultAgentKey })
+                    : t('security.invest.launch.agentDefault') },
+                ...(agentSettings?.slots.filter((slot) => slot.canBePrimary).map((slot) => ({ value: slot.key, label: slot.displayName })) ?? []),
               ]}
-              onChange={(value: string) => { setAgentKey(value); resetKey(); }}
             />
-            {agentSettingsError && <Typography.Text type="secondary">{t('security.invest.launch.agentLoadFailed')}</Typography.Text>}
-          </div>
+          </Form.Item>
+          {agentSettingsError && <Typography.Text type="secondary">{t('security.invest.launch.agentLoadFailed')}</Typography.Text>}
+          <Form.Item
+            name="objective"
+            label={t('security.invest.launch.objectiveLabel')}
+            rules={[{ required: true, message: t('security.scan.errors.required') }]}
+            extra={t('security.invest.launch.objectiveExamples')}
+          >
+            <Input.TextArea id="security-scan-objective" aria-label={t('security.invest.launch.objectiveLabel')}
+              rows={4} maxLength={2000} placeholder={t('security.invest.launch.objectivePlaceholder')} />
+          </Form.Item>
 
-          <div className="security-launch-field">
-            <span>{t('security.invest.launch.templatesLabel')}</span>
-            <div className="security-prompt-chips" role="group" aria-label={t('security.invest.launch.templatesLabel')}>
-              {FOCUS_TEMPLATE_KEYS.map((templateKey) => {
-                const label = t(`security.invest.launch.templates.${templateKey}.label`);
-                const prompt = t(`security.invest.launch.templates.${templateKey}.prompt`);
-                const selected = objective.includes(prompt);
-                return (
-                  <button
-                    key={templateKey}
-                    type="button"
-                    className="security-prompt-chip"
-                    data-selected={selected ? 'true' : undefined}
-                    aria-pressed={selected}
-                    onClick={() => applyTemplate(prompt)}
-                    data-testid={`security-template-${templateKey}`}
-                  >
-                    + {label}
-                  </button>
-                );
-              })}
-            </div>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {t('security.invest.launch.templatesHint')}
-            </Typography.Text>
-          </div>
-
-          <div className="security-launch-field">
-            <label htmlFor="security-scan-objective">
-              {t('security.invest.launch.objectiveLabel')}
-            </label>
-            <Input.TextArea
-              id="security-scan-objective"
-              aria-label={t('security.invest.launch.objectiveLabel')}
-              rows={4}
-              maxLength={2000}
-              value={objective}
-              placeholder={t('security.invest.launch.objectivePlaceholder')}
-              onChange={(event) => {
-                setObjective(event.target.value);
-                resetKey();
-              }}
-            />
-          </div>
-
-          <div className="security-launch-field">
-            <label htmlFor="security-scan-scope">
-              {t('security.invest.launch.scopeLabel')}
-            </label>
-            <Input.TextArea
-              id="security-scan-scope"
-              aria-label={t('security.invest.launch.scopeLabel')}
-              rows={2}
-              maxLength={2000}
-              value={scope}
-              placeholder={t('security.invest.launch.scopePlaceholder')}
-              onChange={(event) => {
-                setScope(event.target.value);
-                resetKey();
-              }}
-            />
-          </div>
+          <Form.Item name="scope" label={t('security.invest.launch.scopeLabel')}>
+            <Input.TextArea id="security-scan-scope" aria-label={t('security.invest.launch.scopeLabel')}
+              rows={2} maxLength={2000} placeholder={t('security.invest.launch.scopePlaceholder')} />
+          </Form.Item>
+          </Form>
         </div>
       )}
     </Modal>

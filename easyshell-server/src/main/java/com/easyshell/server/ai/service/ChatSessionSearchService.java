@@ -40,6 +40,8 @@ public class ChatSessionSearchService {
                   FROM ai_chat_session s
                  WHERE s.user_id = ?
                    AND s.parent_session_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM host_security_scan hs
+                                    WHERE hs.ai_session_id = s.id)
                    AND (LOWER(s.title) LIKE LOWER(?)
                         OR EXISTS (SELECT 1 FROM ai_chat_message m2
                                     WHERE m2.session_id = s.id

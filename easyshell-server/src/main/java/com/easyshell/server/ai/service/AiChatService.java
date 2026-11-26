@@ -93,6 +93,10 @@ public class AiChatService {
     private final ChatWorkStateService workStates;
     private final SessionTitleService sessionTitles;
 
+    /** Security investigations have their own entry point and stay out of the chat catalog. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository securityScans;
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ProjectKnowledgeService projectKnowledge;
 
@@ -746,9 +750,19 @@ public class AiChatService {
 
     public List<AiChatSessionVO> listSessions(Long userId) {
         liteUsers.requireActive(userId);
-        return sessionRepository.findAll(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "updatedAt")).stream()
-                .map(AiChatService::toSessionVO)
-                .toList();
+        List<AiChatSession> sessions = sessionRepository.findAll(
+                org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "updatedAt"));
+        Set<String> investigationSessions = securityScans == null || sessions.isEmpty()
+                ? Set.of()
+                : new HashSet<>(securityScans.findAiSessionIdsIn(
+                        sessions.stream().map(AiChatSession::getId).toList()));
+        return sessions.stream().map(session -> {
+            AiChatSessionVO view = toSessionVO(session);
+            // The chat catalog returns the row so deep links can render its title, while the
+            // workspace sidebar filters investigations into the Host security entry point.
+            view.setSecurityInvestigation(investigationSessions.contains(session.getId()));
+            return view;
+        }).toList();
     }
 
     /**

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { ConfigProvider } from 'antd';
 import Dashboard from './index';
@@ -21,6 +21,8 @@ vi.mock('../../api/resourceAgent', () => ({
   } })),
   getResourceChatSessions: vi.fn(async () => ({ code: 200, data: [] })),
 }));
+beforeEach(() => { window.localStorage.setItem('easyshell.studio.view.version', 'charts-default-v2');
+  window.localStorage.setItem('easyshell.studio.view', 'scene'); });
 afterEach(cleanup);
 
 describe('office resource details keyboard focus', () => {

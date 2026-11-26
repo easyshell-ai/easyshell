@@ -1,0 +1,28 @@
+.monitor-table-shell .ant-table-tbody > tr > td {
+  padding-block: 9px;
+}
+
+.monitor-inline-trend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.monitor-inline-trend small {
+  color: var(--es-color-text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.monitor-spark {
+  color: var(--es-color-primary);
+  flex: none;
+  overflow: visible;
+}
+
+.monitor-spark-empty {
+  color: var(--es-color-text-quaternary);
+  font-size: 12px;
+}

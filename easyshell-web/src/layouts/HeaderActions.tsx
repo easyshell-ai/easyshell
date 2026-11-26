@@ -1,9 +1,9 @@
 import { Avatar, Button, Dropdown, Space, Tooltip } from 'antd';
 import { useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCircleOutlined, ReloadOutlined, SettingOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
+import { CheckOutlined, GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCircleOutlined, ReloadOutlined, SettingOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { loadLocale, type SupportedLanguage } from '../i18n/localeResources';
+import { loadLocale, normalizeLanguage, SUPPORTED_LANGUAGES, type SupportedLanguage } from '../i18n/localeResources';
 import TaskCenter from '../components/task-center/TaskCenter';
 import '../components/task-center/TaskCenter.css';
 
@@ -26,9 +26,11 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
     else if (menu.current?.contains(document.activeElement)) button.current?.focus();
   };
   const { t, i18n } = useTranslation();
-  const languageLabel = t(i18n.language === 'zh-CN' ? 'header.switch_to_en' : 'header.switch_to_zh');
-  const switchLanguage = () => {
-    const language: SupportedLanguage = i18n.language === 'zh-CN' ? 'en-US' : 'zh-CN';
+  const currentLanguage = normalizeLanguage(i18n.language);
+  const currentOption = SUPPORTED_LANGUAGES.find(item => item.code === currentLanguage);
+  const languageLabel = `${t('header.language')}: ${currentOption?.native ?? currentLanguage}`;
+  const switchLanguage = (language: SupportedLanguage) => {
+    if (language === currentLanguage) return;
     localStorage.setItem('locale', language);
     void (async () => {
       if (!i18n.hasResourceBundle(language, 'translation')) {
@@ -37,6 +39,12 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
       await i18n.changeLanguage(language);
     })();
   };
+  const languageItems = SUPPORTED_LANGUAGES.map(item => ({
+    key: item.code,
+    label: `${item.native} · ${item.label}`,
+    icon: item.code === currentLanguage ? <CheckOutlined /> : undefined,
+    onClick: () => switchLanguage(item.code),
+  }));
   const themeLabel = t(isDark ? 'header.theme_light' : 'header.theme_dark');
   const helpItems = [
     { key: 'ai-capabilities', label: <Link to="/ai-capabilities">{t('header.ai_capabilities')}</Link> },
@@ -48,15 +56,15 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
     <Dropdown autoFocus popupRender={menu => <div ref={helpMenuRef}>{menu}</div>} onOpenChange={open => focusMenu(open, helpMenuRef, helpButtonRef)} menu={{ items: helpItems }} trigger={['click']} placement="bottomRight">
       <Button ref={helpButtonRef} className="es-header-control" icon={<QuestionCircleOutlined />} aria-label={t('header.help')}>{!isMobile && t('header.help')}</Button>
     </Dropdown>
-    {!isMobile && <Tooltip title={languageLabel} trigger={['hover', 'focus']}>
-      <Button className="es-header-control" icon={<GlobalOutlined />} aria-label={languageLabel} onClick={switchLanguage} />
-    </Tooltip>}
+    {!isMobile && <Dropdown menu={{ items: languageItems, selectedKeys: [currentLanguage] }} trigger={['click']} placement="bottomRight" autoFocus>
+      <Button className="es-header-control" icon={<GlobalOutlined />} aria-label={languageLabel} title={languageLabel} />
+    </Dropdown>}
     <TaskCenter />
     <Tooltip title={themeLabel} trigger={['hover', 'focus']}>
       <Button className="es-header-control" icon={isDark ? <SunOutlined /> : <MoonOutlined />} aria-label={themeLabel} onClick={onToggleTheme} data-testid="theme-toggle" />
     </Tooltip>
     <Dropdown autoFocus trigger={['click']} placement="bottomRight" popupRender={menu => <div ref={accountMenuRef}>{menu}</div>} onOpenChange={open => focusMenu(open, accountMenuRef, accountButtonRef)} menu={{ items: [
-      ...(isMobile ? [{ key: 'language', label: languageLabel, icon: <GlobalOutlined />, onClick: switchLanguage }] : []),
+      ...(isMobile ? [{ key: 'language', label: t('header.language'), icon: <GlobalOutlined />, children: languageItems }] : []),
       ...(onOpenSettings ? [{ key: 'settings', label: t('settingsDialog.title', { defaultValue: 'Settings' }), icon: <SettingOutlined />, onClick: onOpenSettings }] : []),
       { key: 'reset-theme', label: t('header.reset_theme_default'), icon: <ReloadOutlined />, onClick: onResetTheme },
       { key: 'logout', label: t('header.logout'), icon: <LogoutOutlined />, onClick: onLogout },

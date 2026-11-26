@@ -1,17 +1,16 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
-import { loadLocale, type SupportedLanguage } from './localeResources';
+import { loadLocale, normalizeLanguage, type SupportedLanguage } from './localeResources';
 
 export type { SupportedLanguage } from './localeResources';
-export { loadLocale } from './localeResources';
+export { loadLocale, normalizeLanguage, SUPPORTED_LANGUAGES } from './localeResources';
 
 const FALLBACK_LANGUAGE: SupportedLanguage = 'en-US';
 
-const detectedLanguage: SupportedLanguage = localStorage.getItem('locale') === 'zh-CN'
-  || (!localStorage.getItem('locale') && navigator.language.startsWith('zh'))
-  ? 'zh-CN'
-  : 'en-US';
+const detectedLanguage: SupportedLanguage = normalizeLanguage(
+  localStorage.getItem('locale') || navigator.language,
+);
 
 async function initialize(): Promise<void> {
   const [current, fallback] = await Promise.all([

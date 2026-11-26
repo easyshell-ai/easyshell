@@ -32,16 +32,17 @@ describe('header actions', () => {
   });
   it('switches and persists language on desktop', async () => {
     const actions = await show();
-    fireEvent.click(screen.getByRole('button', { name: '切换到中文' }));
+    fireEvent.click(screen.getByRole('button', { name: /Language:/ }));
+    fireEvent.click(await screen.findByText('简体中文 · Chinese (Simplified)'));
     expect(actions.i18n.language).toBe('zh-CN');
     expect(localStorage.getItem('locale')).toBe('zh-CN');
-    expect(await screen.findByRole('button', { name: '帮助' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /语言:/ })).toBeTruthy();
   });
   it('keeps mobile language, reset and logout in the account menu', async () => {
     const actions = await show(true);
-    expect(screen.queryByRole('button', { name: '切换到中文' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Language:/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Account menu: tester' }));
-    expect(await screen.findByText('切换到中文')).toBeTruthy();
+    expect(await screen.findByText('Language')).toBeTruthy();
     fireEvent.click(screen.getByText('Reset theme to default'));
     expect(actions.onResetTheme).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Account menu: tester' }));

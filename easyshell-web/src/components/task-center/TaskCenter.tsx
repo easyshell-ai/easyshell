@@ -1,4 +1,4 @@
-import { BellOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, LoadingOutlined, MessageOutlined, SafetyOutlined, SecurityScanOutlined } from '@ant-design/icons';
+import { BellOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, LoadingOutlined, MessageOutlined, SafetyOutlined, SecurityScanOutlined, LineChartOutlined } from '@ant-design/icons';
 import { Alert, Badge, Button, Empty, Pagination, Space, Spin, Tabs, Tag, theme } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -152,7 +152,8 @@ function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; on
   const href = securityHref
     ?? (item.sessionId ? `/ai/chat?session=${encodeURIComponent(item.sessionId)}` : '/ai/approval');
   const state = requestStateLabel(item.requestState);
-  const icon = item.kind === 'SECURITY_ALERT' ? <SecurityScanOutlined />
+  const icon = item.kind === 'MONITOR_ALERT' ? <LineChartOutlined />
+    : item.kind === 'SECURITY_ALERT' ? <SecurityScanOutlined />
     : item.kind === 'RUN_FAILED' ? <CloseCircleOutlined />
       : item.kind === 'QUESTION_PENDING' ? <MessageOutlined />
         : item.kind === 'APPROVAL_PENDING' ? <SafetyOutlined /> : <CheckCircleOutlined />;

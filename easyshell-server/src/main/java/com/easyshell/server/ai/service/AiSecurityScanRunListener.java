@@ -51,9 +51,18 @@ public class AiSecurityScanRunListener {
         try {
             if (target == HostSecurityScanStatus.RUNNING) {
                 if (event.turnId() == null || event.turnId().isBlank()) return;
-                scans.findByAiTurnId(event.turnId()).ifPresent(scan ->
-                        scanService.markTurnRunning(scan.getId(), event.activeRunId(),
-                                event.turnId(), "chat-event"));
+                Optional<HostSecurityScan> bound = scans.findByAiTurnId(event.turnId());
+                if (bound.isPresent()) {
+                    HostSecurityScan scan = bound.get();
+                    scanService.markTurnRunning(scan.getId(), event.activeRunId(),
+                            event.turnId(), "chat-event");
+                    return;
+                }
+                // Continuing the conversation after a failed investigation resumes its most
+                // recent failed manual scan. Pending/unstarted or scheduled scans never take
+                // this path.
+                scanService.resumeFromSession(event.sessionId(), event.activeRunId(),
+                        event.turnId(), "chat-event");
                 return;
             }
             scanFor(event.turnId(), event.sessionId(), event.activeRunId())

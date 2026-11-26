@@ -102,7 +102,7 @@
 .security-threat-total {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.04em;
 }
@@ -289,10 +289,10 @@
 
 .security-risk-row {
   display: grid;
-  grid-template-columns: 3px minmax(0, 1fr) minmax(300px, 0.8fr);
-  gap: 14px;
+  grid-template-columns: 3px minmax(0, 1fr);
+  gap: 0 16px;
   width: 100%;
-  padding: 12px 14px 12px 0;
+  padding: 16px 18px 16px 0;
   border: 0;
   border-bottom: 1px solid var(--security-line);
   background: transparent;
@@ -361,9 +361,11 @@
 
 .security-risk-meta {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.2fr);
-  gap: 10px;
-  align-items: center;
+  grid-column: 2;
+  grid-template-columns: minmax(0, 1.2fr) minmax(110px, 0.5fr) minmax(150px, 0.6fr);
+  gap: 10px 16px;
+  align-items: start;
+  margin-top: 10px;
 }
 
 .security-risk-meta > span {
@@ -396,7 +398,7 @@
 .security-risk-meta small {
   overflow: hidden;
   color: var(--security-muted);
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -607,7 +609,7 @@
 }
 
 .security-run-stats strong {
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
@@ -710,14 +712,14 @@
   padding: 1px 4px;
   border-radius: 2px;
   background: var(--security-soft);
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .security-plan-cell small {
   color: var(--security-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* Reports ledger */
@@ -779,14 +781,14 @@
 .security-report-head time {
   margin-inline-start: auto;
   color: var(--security-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .security-report-error {
   display: block;
   margin-top: 6px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .security-report-body {
@@ -816,7 +818,7 @@
 
 .security-report-hashes .ant-typography {
   overflow: hidden;
-  font-size: 10px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -840,12 +842,12 @@
 }
 
 .security-report-size strong {
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .security-reports-hint {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* Verification flow */
@@ -910,20 +912,20 @@
 }
 
 .security-verify-steps strong {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 
 .security-verify-steps span:last-child {
   color: var(--security-muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.35;
 }
 
 .security-step-index {
   color: var(--security-active);
   font-family: var(--es-font-family-code);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -970,7 +972,7 @@
   display: block;
   overflow-wrap: anywhere;
   font-family: var(--es-font-family-code);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .security-script-actions {
@@ -983,12 +985,12 @@
   grid-column: 1 / -1;
   color: var(--es-color-primary);
   font-family: var(--es-font-family-code);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .security-script-previewed {
   display: block;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .security-execution {
@@ -1048,7 +1050,7 @@
 
 .security-attempts-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .security-attempt-list {
@@ -1102,7 +1104,7 @@
 .security-attempt-meta {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 /* Shared code block inside verification dialogs */
@@ -1143,13 +1145,13 @@
 .security-preview-hash > span:first-child {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.08em;
 }
 
 .security-preview-hash .ant-typography {
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .security-field {
@@ -1418,4 +1420,650 @@
 .security-scan-row-main:focus-visible {
   outline: 2px solid var(--security-active);
   outline-offset: 2px;
+}
+
+/* Compact, clickable console summary; replaces the old metric wall. */
+.security-summary-strip {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 1px;
+  padding: 4px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 12px;
+  background: var(--es-color-border-secondary);
+}
+
+.security-summary-strip > button {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 118px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--es-color-bg-container);
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.security-summary-strip > button:hover {
+  background: var(--es-color-fill-quaternary);
+}
+
+.security-summary-strip strong {
+  font-size: 18px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.security-summary-strip [data-tone='error'] strong { color: var(--es-color-error); }
+.security-summary-strip [data-tone='warning'] strong { color: var(--es-color-warning); }
+.security-summary-strip [data-tone='info'] strong { color: var(--es-color-info); }
+.security-summary-strip span { color: var(--es-color-text-secondary); font-size: 12px; }
+.security-summary-strip .es-help-tip { align-self: center; margin: 0 10px; }
+
+.security-launch-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.security-launch-footer .ant-btn-primary {
+  min-width: 148px;
+}
+
+/* ---------------------------------------------------------------------------
+   2026 security surface refresh — warm canvas, calmer type, fewer boxes.
+   Every color still comes from the shared --es-* tokens.
+   --------------------------------------------------------------------------- */
+.security-console {
+  --security-radius-lg: 16px;
+  --security-radius: 12px;
+  --security-surface-warm: color-mix(in srgb, var(--es-color-primary) 4%, var(--es-color-bg-container));
+  --security-surface-warm-strong: color-mix(in srgb, var(--es-color-primary) 8%, var(--es-color-bg-container));
+  gap: 20px;
+}
+
+.security-console .security-panel {
+  overflow: hidden;
+  border: 1px solid var(--security-line);
+  border-radius: var(--security-radius-lg);
+  background: var(--security-panel);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--es-color-text) 3%, transparent);
+}
+
+.security-console .security-panel-head {
+  align-items: center;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--security-line);
+}
+
+.security-console .security-panel-title,
+.security-console .security-section-title {
+  margin: 2px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.security-console .security-kicker {
+  color: var(--security-muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+
+.security-console .security-panel-count {
+  color: var(--security-muted);
+  font-size: 13px;
+}
+
+.security-panel-body {
+  padding: 18px 20px 20px;
+}
+
+/* Summary tiles */
+.security-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.security-summary-strip > button {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 16px 18px;
+  border: 1px solid var(--security-line);
+  border-radius: var(--security-radius);
+  background: var(--security-panel);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--es-color-text) 3%, transparent);
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.security-summary-strip > button:hover {
+  border-color: color-mix(in srgb, var(--es-color-primary) 28%, var(--security-line));
+  background: var(--security-surface-warm);
+  transform: translateY(-1px);
+}
+
+.security-summary-strip strong {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+
+.security-summary-strip > button strong .anticon {
+  display: inline-flex;
+  font-size: 22px;
+}
+
+.security-summary-strip span {
+  color: var(--es-color-text-secondary);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.security-summary-strip .es-help-tip {
+  grid-column: auto;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  margin: 0;
+  border: 1px solid var(--security-line);
+  border-radius: 50%;
+  background: var(--security-panel);
+  color: var(--security-muted);
+  font-size: 15px;
+  cursor: help;
+}
+
+/* Tabs and command bar */
+.security-console .ant-tabs-nav {
+  margin-bottom: 2px;
+}
+
+.security-console .ant-tabs-nav::before {
+  border-bottom-color: var(--security-line);
+}
+
+.security-console .ant-tabs-tab {
+  padding: 12px 2px 14px;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.security-console .ant-tabs-tab + .ant-tabs-tab {
+  margin-inline-start: 28px;
+}
+
+.security-console .security-command {
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--security-radius);
+  background: var(--security-surface-warm);
+}
+
+.security-command-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.security-scan-filter {
+  padding: 12px 16px;
+  border-radius: var(--security-radius);
+  background: var(--security-surface-warm);
+}
+
+/* History and risk rows */
+.security-scan-row {
+  gap: 18px;
+  padding: 18px 20px;
+  transition: background 0.16s ease;
+}
+
+.security-scan-row:hover {
+  background: var(--security-surface-warm);
+}
+
+.security-scan-row-main .ant-typography {
+  line-height: 1.5;
+}
+
+.security-risk-row {
+  grid-template-columns: 3px minmax(0, 1fr) minmax(280px, 0.78fr);
+  gap: 18px;
+  padding: 16px 18px 16px 0;
+}
+
+.security-risk-rail {
+  border-radius: 0 2px 2px 0;
+}
+
+.security-risk-title {
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.security-risk-meta em {
+  font-size: 11px;
+  letter-spacing: 0.05em;
+}
+
+.security-risk-meta strong,
+.security-risk-meta time,
+.security-risk-meta small {
+  font-size: 13px;
+}
+
+.security-active-strip {
+  padding: 16px 18px;
+  border: 1px solid var(--security-line);
+  border-inline-start: 1px solid var(--security-line);
+  border-radius: var(--security-radius-lg);
+  background: var(--security-panel);
+}
+
+/* Cards reused across schedules, reports and scripts */
+.security-run-card,
+.security-report-version,
+.security-script-card,
+.security-plan {
+  border-radius: var(--security-radius);
+}
+
+/* Investigation detail */
+.security-scan-detail {
+  gap: 20px;
+}
+
+.security-scan-loading {
+  padding: 64px;
+  text-align: center;
+}
+
+.security-scan-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 28px;
+  flex-wrap: wrap;
+  padding: 26px 28px;
+  border: 1px solid var(--security-line);
+  border-radius: var(--security-radius-lg);
+  background:
+    radial-gradient(120% 150% at 0% 0%, var(--security-surface-warm-strong), transparent 52%),
+    var(--security-panel);
+}
+
+.security-scan-hero[data-tone='hot'] {
+  border-color: color-mix(in srgb, var(--es-color-error) 22%, var(--security-line));
+  background:
+    radial-gradient(120% 150% at 0% 0%, color-mix(in srgb, var(--es-color-error) 7%, var(--security-panel)), transparent 52%),
+    var(--security-panel);
+}
+
+.security-scan-hero[data-tone='warm'] {
+  border-color: color-mix(in srgb, var(--es-color-warning) 24%, var(--security-line));
+}
+
+.security-scan-hero-main {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.security-scan-hero-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--es-color-text-secondary);
+  font-size: 13px;
+}
+
+.security-scan-hero-eyebrow .ant-tag {
+  margin: 0;
+}
+
+.security-scan-hero-eyebrow > span {
+  color: var(--security-muted);
+}
+
+.security-scan-hero-title {
+  margin: 12px 0 0;
+  color: var(--es-color-text);
+  font-family: Georgia, 'Times New Roman', 'Noto Serif CJK SC', 'Songti SC', serif;
+  font-size: clamp(23px, 2.2vw, 30px);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.security-scan-hero-desc {
+  max-width: 68ch;
+  margin: 10px 0 0;
+  color: var(--es-color-text-secondary);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.security-scan-hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  color: var(--security-muted);
+  font-size: 13px;
+}
+
+.security-scan-hero-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.security-scan-hero-meta > span + span::before {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+  content: '';
+}
+
+.security-scan-hero-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.security-scan-hero-actions .ant-btn {
+  height: 36px;
+  padding-inline: 14px;
+}
+
+.security-scan-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.security-scan-metric {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 20px;
+  border: 1px solid var(--security-line);
+  border-radius: var(--security-radius);
+  background: var(--security-panel);
+}
+
+.security-scan-metric > span {
+  color: var(--security-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.security-scan-metric > strong {
+  color: var(--es-color-text);
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+}
+
+.security-scan-metric[data-tone='hot'] > strong {
+  color: var(--es-color-error-text);
+}
+
+.security-scan-metric-text {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 16px !important;
+  font-weight: 500 !important;
+  line-height: 1.55 !important;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.security-scan-metric > small {
+  color: var(--security-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.security-scan-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.85fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.security-scan-main,
+.security-scan-side {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.security-scan-facts {
+  display: grid;
+  gap: 18px;
+  margin: 0;
+}
+
+.security-scan-facts > div {
+  min-width: 0;
+}
+
+.security-scan-facts dt {
+  color: var(--security-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.security-scan-facts dd {
+  margin: 5px 0 0;
+  color: var(--es-color-text);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.security-scan-targets {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.security-scan-target {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--security-line);
+}
+
+.security-scan-target:first-child {
+  padding-top: 0;
+}
+
+.security-scan-target:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.security-scan-target-host {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.security-scan-target-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  color: var(--security-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.security-scan-target-meta .ant-tag {
+  margin: 0;
+}
+
+.security-scan-tech {
+  margin-top: 8px;
+  border-top: 1px solid var(--security-line);
+}
+
+.security-scan-tech .ant-collapse-header {
+  padding-inline: 0 !important;
+  color: var(--security-muted) !important;
+  font-size: 12.5px;
+}
+
+.security-scan-tech .ant-collapse-content-box {
+  padding: 0 0 4px !important;
+}
+
+.security-scan-tech ul {
+  margin: 0;
+  padding-inline-start: 18px;
+  color: var(--security-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+@media (max-width: 1100px) {
+  .security-scan-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .security-scan-side {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .security-summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .security-summary-strip .es-help-tip {
+    display: none;
+  }
+
+  .security-scan-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .security-scan-side {
+    display: flex;
+  }
+}
+
+@media (max-width: 600px) {
+  .security-scan-hero {
+    padding: 20px 18px;
+  }
+
+  .security-scan-hero-actions {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .security-scan-hero-meta > span + span::before {
+    display: none;
+  }
+
+  .security-console .security-panel-head,
+  .security-panel-body {
+    padding-inline: 16px;
+  }
+
+  .security-scan-row {
+    padding: 16px;
+  }
+}
+
+/* Launch form: one readable rhythm instead of stacked micro fields. */
+.security-launch-form .ant-form-item {
+  margin-bottom: 18px;
+}
+
+.security-launch-form .ant-form-item-label > label {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.security-launch-form .ant-form-item-extra {
+  margin-top: 6px;
+  color: var(--security-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.security-launch-form .ant-alert {
+  border-radius: var(--security-radius);
+}
+
+.security-launch-target-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: -10px;
+}
+
+.security-launch-target-actions .ant-btn-link {
+  padding-inline: 2px;
+}
+
+.security-launch-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.security-scan-detail .security-panel-reports {
+  padding: 18px 20px 20px;
+}
+
+.security-scan-detail .security-panel-reports .security-reports {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.security-section-head > div > .security-kicker {
+  display: block;
+  margin-bottom: 3px;
 }

@@ -609,3 +609,22 @@ export function securityRequestError(error: unknown, fallback: string): string {
   const generic = candidate?.message;
   return typeof generic === 'string' && generic.trim() ? generic : fallback;
 }
+
+export interface SecurityVulnerability {
+  cve: string;
+  title: string | null;
+  severity: SecuritySeverity | null;
+  findingCount: number;
+  hostCount: number;
+  findingIds: number[];
+  referenceUrl: string | null;
+  lastSeenAt: string | null;
+}
+
+export function getSecurityVulnerabilities(params: {
+  keyword?: string;
+  severity?: SecuritySeverity;
+  limit?: number;
+} = {}): Promise<ApiResponse<SecurityVulnerability[]>> {
+  return request.get('/v1/security/vulnerabilities', { params });
+}

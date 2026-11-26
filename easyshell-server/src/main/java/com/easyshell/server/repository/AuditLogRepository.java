@@ -37,6 +37,26 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
                           @org.springframework.data.repository.query.Param("toTime") java.time.LocalDateTime toTime,
                           Pageable pageable);
 
+    @org.springframework.data.jpa.repository.Query("SELECT COUNT(a) FROM AuditLog a")
+    long countAll();
+
+    @org.springframework.data.jpa.repository.Query("SELECT COUNT(a) FROM AuditLog a WHERE a.result = :result")
+    long countByResult(@org.springframework.data.repository.query.Param("result") String result);
+
+    @org.springframework.data.jpa.repository.Query("SELECT COUNT(DISTINCT a.userId) FROM AuditLog a WHERE a.userId IS NOT NULL")
+    long countDistinctUsers();
+
+    @org.springframework.data.jpa.repository.Query("SELECT COUNT(a) FROM AuditLog a WHERE a.createdAt >= :from")
+    long countSince(@org.springframework.data.repository.query.Param("from") java.time.LocalDateTime from);
+
+    @org.springframework.data.jpa.repository.Query("SELECT a.action, COUNT(a) FROM AuditLog a "
+            + "GROUP BY a.action ORDER BY COUNT(a) DESC, a.action ASC")
+    java.util.List<Object[]> topActions(Pageable pageable);
+
+    @org.springframework.data.jpa.repository.Query("SELECT a.resourceType, COUNT(a) FROM AuditLog a "
+            + "WHERE a.resourceType IS NOT NULL GROUP BY a.resourceType ORDER BY COUNT(a) DESC, a.resourceType ASC")
+    java.util.List<Object[]> topResourceTypes(Pageable pageable);
+
     Page<AuditLog> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
     Page<AuditLog> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);

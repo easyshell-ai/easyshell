@@ -8,6 +8,7 @@ import { getSessionEpoch } from '../../../api/request';
 import type { SessionApproval } from '../../../api/ai';
 import type { ChatTraceEntry, TaskDetail } from '../../../types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { riskLevelMap } from '../../../utils/status';
 import { ApprovalScriptDetails } from './components';
 
 interface ShellRow { id: number; command: string; status: string; taskId?: string; source?: string; }
@@ -395,7 +396,7 @@ const SessionShellInline = React.memo(function SessionShellInline({
         : <div className="workspace-approval-list">{approvals.map(approval => <div key={approval.id} className="workspace-approval-card">
           <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{maskChatSecrets(approval.name)}</div>
           <div className="workspace-shell-meta" style={{ marginTop: 4 }}>
-            {approval.riskLevel && <Tag color={approval.riskLevel === 'HIGH' ? 'error' : 'warning'}>{approval.riskLevel}</Tag>}
+            {approval.riskLevel && <Tag color={riskLevelMap[approval.riskLevel]?.color || 'warning'}>{t(riskLevelMap[approval.riskLevel]?.text || approval.riskLevel)}</Tag>}
             <span className="workspace-shell-status" data-state="pending" />
           </div>
           <div style={{ marginTop: 4 }}>
@@ -424,7 +425,7 @@ const SessionShellInline = React.memo(function SessionShellInline({
         : <div className="workspace-approval-list">{approved.map(item => <div key={item.taskId} className="workspace-shell-item">
           <div className="workspace-shell-meta">
             <Tag color={stateTone(item.approvalStatus || item.state)}>{item.approvalStatus || item.state}</Tag>
-            {item.riskLevel && <Tag>{item.riskLevel}</Tag>}
+            {item.riskLevel && <Tag color={riskLevelMap[item.riskLevel]?.color || 'default'}>{t(riskLevelMap[item.riskLevel]?.text || item.riskLevel)}</Tag>}
           </div>
           <div style={{ marginTop: 3, overflowWrap: 'anywhere' }}>{maskChatSecrets(item.name || item.taskId)}</div>
         </div>)}</div>}

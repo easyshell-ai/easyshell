@@ -20,6 +20,8 @@ vi.mock('../../api/hostGeo', () => ({ getHostGeo: vi.fn() }));
 const unknown: HostGeo = { agentId: 'h1', addressSource: 'agent_report', addressScope: 'public', countryCode: null, region: null, city: null, source: 'unknown', databaseVersion: null, lookedUpAt: null, unknownReason: 'NO_OFFLINE_DATABASE' };
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.setItem('easyshell.studio.view.version', 'charts-default-v2');
+  window.localStorage.setItem('easyshell.studio.view', 'scene');
   vi.mocked(getHostGeo).mockImplementation(async id => ({ code: 200, message: '', data: { ...unknown, agentId: id } }));
 });
 afterEach(cleanup);

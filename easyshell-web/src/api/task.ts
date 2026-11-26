@@ -12,8 +12,37 @@ export function getTaskList(): Promise<ApiResponse<Task[]>> {
   }));
 }
 
-export function getTaskPage(params: { status?: number; page?: number; size?: number }): Promise<ApiResponse<PageResponse<Task>>> {
+export interface TaskListParams {
+  status?: number;
+  q?: string;
+  source?: string;
+  riskLevel?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  size?: number;
+}
+
+export interface TaskStats {
+  total: number;
+  pending: number;
+  running: number;
+  success: number;
+  partial: number;
+  failed: number;
+  cancelled: number;
+  pendingApproval: number;
+  unknown: number;
+  today: number;
+  successRate: number;
+}
+
+export function getTaskPage(params: TaskListParams): Promise<ApiResponse<PageResponse<Task>>> {
   return request.get('/v1/task/page', { params });
+}
+
+export function getTaskStats(): Promise<ApiResponse<TaskStats>> {
+  return request.get('/v1/task/stats');
 }
 
 export function getTaskDetail(taskId: string): Promise<ApiResponse<TaskDetail>> {

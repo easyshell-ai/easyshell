@@ -87,3 +87,6 @@ workflow_run_provenance_task
 workflow_version
 ai_chat_turn
 ai_chat_run_attempt
+monitor_probe
+monitor_probe_run
+monitor_metric_point

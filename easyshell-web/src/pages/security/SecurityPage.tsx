@@ -4,6 +4,7 @@ import { PlusOutlined, SafetyCertificateOutlined, SearchOutlined } from '@ant-de
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import PageShell from '../../layouts/PageShell';
+import HelpTip from '../../components/common/HelpTip';
 import { getHostList } from '../../api/host';
 import {
   getSecurityFindings,
@@ -20,11 +21,12 @@ import FindingList, { type FindingEmptyKind } from './FindingList';
 import ScanLaunchDialog from './ScanLaunchDialog';
 import SecurityScanHistory from './SecurityScanHistory';
 import SecuritySchedules from './SecuritySchedules';
+import VulnerabilityLibrary from './VulnerabilityLibrary';
 import { agentToPeer, buildHostIdentityMap, matchesHostQuery } from './hostIdentity';
 import { securityScanDetailPath } from './securityNavigation';
 import './security.css';
 
-type SecurityTab = 'findings' | 'scans' | 'schedules';
+type SecurityTab = 'findings' | 'scans' | 'schedules' | 'vulnerabilities';
 const severityOptions: SecuritySeverity[] = ['HIGH', 'MEDIUM', 'LOW'];
 const dispositionOptions: SecurityDisposition[] = [
   'OPEN',
@@ -59,7 +61,8 @@ export default function SecurityPage({
     const tab: SecurityTab =
       rawTab === 'findings' || rawTab === 'risk' || rawTab === 'risks'
         ? 'findings'
-        : rawTab === 'schedules' ? 'schedules' : 'scans';
+        : rawTab === 'schedules' ? 'schedules'
+          : rawTab === 'vulnerabilities' ? 'vulnerabilities' : 'scans';
     const rawScan = Number(params.get('scanId'));
     const scanId = Number.isInteger(rawScan) && rawScan > 0 ? rawScan : null;
     const rawFinding = Number(params.get('findingId'));
@@ -450,6 +453,29 @@ export default function SecurityPage({
       }
     >
       <div className="security-console" data-testid="security-console">
+        <div className="security-summary-strip" aria-label={t('security.console.summaryAria')}>
+          <button type="button" onClick={() => { setActiveTab('findings'); resetFilters(); }}>
+            <strong>{overview?.unresolvedFindings ?? '—'}</strong>
+            <span>{t('security.console.unresolved')}</span>
+          </button>
+          <button type="button" data-tone="error" onClick={() => { setActiveTab('findings'); resetFilters(); setSeverity('HIGH'); }}>
+            <strong>{overview?.bySeverity?.HIGH ?? '—'}</strong>
+            <span>{t('security.severity.HIGH')}</span>
+          </button>
+          <button type="button" data-tone="warning" onClick={() => { setActiveTab('findings'); resetFilters(); setSeverity('MEDIUM'); }}>
+            <strong>{overview?.bySeverity?.MEDIUM ?? '—'}</strong>
+            <span>{t('security.severity.MEDIUM')}</span>
+          </button>
+          <button type="button" data-tone="info" onClick={() => setActiveTab('scans')}>
+            <strong>{overview?.activeScans ?? '—'}</strong>
+            <span>{t('security.console.activeScans')}</span>
+          </button>
+          <button type="button" onClick={() => setActiveTab('vulnerabilities')}>
+            <strong><SafetyCertificateOutlined /></strong>
+            <span>{t('security.tabs.vulnerabilities')}</span>
+          </button>
+          <HelpTip title={t('security.console.summaryHint')} />
+        </div>
         <Tabs
           className="security-console-tabs"
           activeKey={activeTab}
@@ -469,6 +495,15 @@ export default function SecurityPage({
               ),
             },
             { key: 'findings', label: t('security.tabs.findings'), children: findingsTab },
+            {
+              key: 'vulnerabilities',
+              label: t('security.tabs.vulnerabilities'),
+              children: <VulnerabilityLibrary onOpenFinding={(id) => {
+                setScanFilterId(null);
+                setSelectedFindingId(id);
+                setActiveTab('findings');
+              }} />,
+            },
             {
               key: 'schedules',
               label: t('security.tabs.schedules'),

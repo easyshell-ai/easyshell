@@ -316,6 +316,22 @@ class AiChatServiceResourceBindingTest {
                 dependency(com.easyshell.server.ai.tool.ClusterManageTool.class));
     }
 
+
+    @Test void marksSecurityInvestigationSessionsForTheSidebarFilter() {
+        AiChatSession normal = new AiChatSession(); normal.setId("normal"); normal.setUserId(1L); normal.setTitle("Normal chat");
+        AiChatSession investigation = new AiChatSession(); investigation.setId("scan-session"); investigation.setUserId(1L); investigation.setTitle("Security scan");
+        when(sessions.findAll(any(org.springframework.data.domain.Sort.class)))
+                .thenReturn(List.of(normal, investigation));
+        var scans = mock(com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository.class);
+        when(scans.findAiSessionIdsIn(anyCollection())).thenReturn(List.of("scan-session"));
+        ReflectionTestUtils.setField(service, "securityScans", scans);
+
+        assertThat(service.listSessions(2L))
+                .extracting(view -> view.getId() + ":" + view.getSecurityInvestigation())
+                .containsExactly("normal:false", "scan-session:true");
+        verify(scans).findAiSessionIdsIn(argThat(ids -> ids.contains("normal") && ids.contains("scan-session")));
+    }
+
     @Test void singleChatListKeepsArchivedAndOtherUserHistory() {
         AiChatSession direct = new AiChatSession(); direct.setId("direct"); direct.setUserId(1L);
         AiChatSession bound = new AiChatSession(); bound.setId("bound"); bound.setUserId(1L);

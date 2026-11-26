@@ -87,6 +87,15 @@ public class ChatNotificationService {
      * replayed notification or repeated observation leaves the existing unread fact untouched.
      * Returns true when the fact exists after the call (created here or already deduped).
      */
+    /** In-app monitor alert linked to /monitor?probeId=...; uses the same durable notification table. */
+    public boolean monitorAlert(Long userId, Long probeId, String title, String body, String dedupeKey) {
+        if (userId == null || userId <= 0 || probeId == null || probeId <= 0
+                || dedupeKey == null || dedupeKey.isBlank()) return false;
+        return create(userId, null, null, null, "monitor-probe:" + probeId, "MONITOR_ALERT",
+                title == null || title.isBlank() ? "监控告警" : title,
+                body == null ? "" : body, dedupeKey);
+    }
+
     public boolean securityEvent(Long userId, String sessionId, String title, String body,
                                  String dedupeKey) {
         if (userId == null || userId <= 0 || dedupeKey == null || dedupeKey.isBlank()) return false;

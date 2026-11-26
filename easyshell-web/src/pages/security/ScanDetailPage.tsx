@@ -8,15 +8,12 @@ import {
   Popconfirm,
   Space,
   Spin,
-  Table,
   Tag,
   Typography,
   message,
 } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
 import {
   ArrowLeftOutlined,
-  CopyOutlined,
   MessageOutlined,
   MoreOutlined,
   PlayCircleOutlined,
@@ -38,7 +35,6 @@ import {
   type SecurityFindingSummary,
   type SecurityScan,
   type SecurityScanFinishStatus,
-  type SecurityScanTarget,
   type SecurityScanTargetState,
 } from '../../api/security';
 import FindingDetail from './FindingDetail';
@@ -219,10 +215,12 @@ function ScanDetail({ scanId }: { scanId?: string }) {
 
   const handleStart = async () => {
     if (!scan || starting) return;
+    const request = ++scanReqRef.current;
     setStarting(true);
     setActionError(null);
     try {
       const res = await startSecurityScan(scan.id);
+      if (request !== scanReqRef.current) return;
       if (res.code === 200 && res.data) {
         setScan(res.data);
       } else {
@@ -237,10 +235,12 @@ function ScanDetail({ scanId }: { scanId?: string }) {
 
   const handleStop = async () => {
     if (!scan || stopping) return;
+    const request = ++scanReqRef.current;
     setStopping(true);
     setActionError(null);
     try {
       const res = await stopSecurityScan(scan.id);
+      if (request !== scanReqRef.current) return;
       if (res.code === 200 && res.data) {
         setScan(res.data);
         if (!isTerminalScanStatus(res.data.status)) {
@@ -267,10 +267,12 @@ function ScanDetail({ scanId }: { scanId?: string }) {
       okText: t('common.confirm'),
       cancelText: t('common.cancel'),
       onOk: async () => {
+        const request = ++scanReqRef.current;
         setArchiving(true);
         setActionError(null);
         try {
           const res = await finishSecurityScan(scan.id, status);
+          if (request !== scanReqRef.current) return;
           if (res.code === 200 && res.data) {
             setScan(res.data);
           } else {
@@ -346,77 +348,14 @@ function ScanDetail({ scanId }: { scanId?: string }) {
         ? scan.targets
         : scan.targets.slice(0, COLLAPSED_TARGETS_LIMIT);
 
-  const targetColumns: ColumnsType<SecurityScanTarget> = [
-    {
-      title: t('security.list.host'),
-      key: 'host',
-      render: (_: unknown, record) => {
-        const resolved = targetIdentityMap.get(record.agentId);
-        return resolved ? (
-          <HostIdentity identity={resolved} />
-        ) : (
-          <Typography.Text code>{record.agentId}</Typography.Text>
-        );
-      },
-    },
-    {
-      title: t('security.scans.targetState'),
-      dataIndex: 'state',
-      key: 'state',
-      width: 120,
-      render: (state: SecurityScanTargetState) => (
-        <Tag color={targetStateColor[state]}>{t(`security.scanTargetState.${state}`)}</Tag>
-      ),
-    },
-    {
-      title: t('security.invest.detail.snapshotCol'),
-      key: 'snapshot',
-      render: (_: unknown, record) => {
-        const snap = describeTargetSnapshot(record);
-        if (snap.kind === 'missing') {
-          return (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {t('security.invest.host.snapshotMissing')}
-            </Typography.Text>
-          );
-        }
-        if (snap.kind === 'changed') {
-          return (
-            <Typography.Text type="warning" style={{ fontSize: 12 }}>
-              {t('security.invest.host.snapshotChanged', { snapshot: snap.snapshotDisplay })}
-            </Typography.Text>
-          );
-        }
-        return (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {t('security.invest.host.snapshotRecorded', { snapshot: snap.snapshotDisplay })}
-          </Typography.Text>
-        );
-      },
-    },
-    {
-      title: t('security.scans.targetLastSeen'),
-      dataIndex: 'lastSeenAt',
-      key: 'lastSeenAt',
-      width: 175,
-      render: (val: string | null) => formatTime(val, t('security.scans.never')),
-    },
-  ];
-
   return (
     <PageShell
       title={t('security.invest.detail.pageTitle', { id: validId })}
       icon={<SafetyCertificateOutlined />}
       extra={
         <Space wrap>
-          <Button
-            icon={<ArrowLeftOutlined />}
-            onClick={() => navigate(securityCenterPath({ tab: 'scans' }))}
-          >
+          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(securityCenterPath({ tab: 'scans' }))}>
             {t('security.invest.backToSecurity')}
-          </Button>
-          <Button icon={<CopyOutlined />} onClick={() => void handleCopyLink()}>
-            {t('security.invest.copyLink')}
           </Button>
           <Button
             icon={<ReloadOutlined />}
@@ -431,11 +370,9 @@ function ScanDetail({ scanId }: { scanId?: string }) {
         </Space>
       }
     >
-      <div className="security-console" data-testid={`security-scan-detail-${validId}`}>
+      <div className="security-console security-scan-detail" data-testid={`security-scan-detail-${validId}`}>
         {loading && !scan && (
-          <div style={{ padding: 48, textAlign: 'center' }}>
-            <Spin />
-          </div>
+          <div className="security-scan-loading"><Spin /></div>
         )}
 
         {loadError && (
@@ -457,329 +394,316 @@ function ScanDetail({ scanId }: { scanId?: string }) {
 
         {scan && statusMeta && (
           <>
-            <section className="security-panel" style={{ padding: 16 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'flex-start',
-                  gap: 16,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <Space orientation="vertical" size={6} style={{ flex: '1 1 360px' }}>
-                  <Space size={8} wrap>
-                    <Tag color={statusMeta.tagColor}>{t(statusMeta.labelKey)}</Tag>
-                    <Tag color={scan.scanType === 'SCHEDULED' ? 'purple' : 'blue'}>
-                      {t(`security.scanType.${scan.scanType}`)}
-                    </Tag>
-                    <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                      {t('security.scans.createdAt')}:{' '}
-                      {formatTime(scan.createdAt, t('security.scans.never'))}
-                    </Typography.Text>
-                    {scan.finishedAt && (
-                      <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                        {t('security.scans.finishedAt')}:{' '}
-                        {formatTime(scan.finishedAt, t('security.scans.never'))}
-                      </Typography.Text>
-                    )}
-                  </Space>
-                  <Typography.Text>{t(statusMeta.descKey)}</Typography.Text>
-                  {scan.status === 'WAITING' && (
-                    <Alert
-                      type="warning"
-                      showIcon
-                      title={
-                        scan.waitingSummary || t('security.invest.detail.waitingDefaultSummary')
-                      }
-                    />
-                  )}
-                </Space>
-
-                <Space wrap>
-                  {scan.canStart && (
-                    <Popconfirm
-                      title={t('security.invest.detail.startConfirmTitle')}
-                      description={t('security.invest.detail.startExplain')}
-                      okText={t('security.invest.detail.startConfirmOk')}
-                      cancelText={t('common.cancel')}
-                      onConfirm={() => void handleStart()}
-                    >
-                      <Button
-                        type="primary"
-                        icon={<PlayCircleOutlined />}
-                        loading={starting}
-                        data-testid="security-scan-start-btn"
-                      >
-                        {t('security.invest.detail.startButton')}
-                      </Button>
-                    </Popconfirm>
-                  )}
-
-                  <Button
-                    type={scan.status === 'WAITING' ? 'primary' : 'default'}
-                    icon={<MessageOutlined />}
-                    onClick={() => navigate(securityScanChatPath(scan.aiSessionId))}
-                  >
-                    {scan.status === 'WAITING'
-                      ? t('security.invest.detail.handleWaitingCta')
-                      : t('security.invest.detail.openChat')}
-                  </Button>
-
-                  {scan.canStop && (
-                    <Popconfirm
-                      title={t('security.invest.detail.stopConfirmTitle')}
-                      description={t('security.invest.detail.stopWarning')}
-                      okText={t('security.invest.detail.stopConfirmOk')}
-                      cancelText={t('common.cancel')}
-                      onConfirm={() => void handleStop()}
-                    >
-                      <Button
-                        danger
-                        icon={<StopOutlined />}
-                        loading={stopping}
-                        data-testid="security-scan-stop-btn"
-                      >
-                        {t('security.invest.detail.stopButton')}
-                      </Button>
-                    </Popconfirm>
-                  )}
-
-                  {!isTerminalScanStatus(scan.status) && (
-                    <Dropdown
-                      menu={{
-                        items: [
-                          {
-                            key: 'COMPLETED',
-                            label: t('security.invest.detail.archiveCompleted'),
-                            onClick: () => handleArchiveRecord('COMPLETED'),
-                          },
-                          {
-                            key: 'CANCELLED',
-                            label: t('security.invest.detail.archiveCancelled'),
-                            onClick: () => handleArchiveRecord('CANCELLED'),
-                          },
-                        ],
-                      }}
-                    >
-                      <Button
-                        icon={<MoreOutlined />}
-                        loading={archiving}
-                        aria-label={t('security.invest.detail.archiveMenu')}
-                      >
-                        {t('security.invest.detail.archiveMenu')}
-                      </Button>
-                    </Dropdown>
-                  )}
-                </Space>
-              </div>
-
-              {(stopRequested || (scan.inFlightTasks ?? 0) > 0) && (
-                <div style={{ marginTop: 12 }}>
-                  <Alert
-                    type="warning"
-                    showIcon
-                    title={
-                      (scan.inFlightTasks ?? 0) > 0
-                        ? t('security.invest.detail.inFlightWarning', {
-                            count: scan.inFlightTasks,
-                          })
-                        : t('security.invest.detail.stoppingPending')
-                    }
-                    description={t('security.invest.detail.inFlightHint')}
-                  />
+            <section className="security-scan-hero" data-tone={statusMeta.tone} aria-label={t('security.invest.detail.pageTitle', { id: scan.id })}>
+              <div className="security-scan-hero-main">
+                <div className="security-scan-hero-eyebrow">
+                  <Tag color={statusMeta.tagColor}>{t(statusMeta.labelKey)}</Tag>
+                  <Tag color={scan.scanType === 'SCHEDULED' ? 'purple' : 'blue'}>
+                    {t(`security.scanType.${scan.scanType}`)}
+                  </Tag>
                 </div>
-              )}
-            </section>
-
-            <section className="security-panel" style={{ padding: 16 }}>
-              <Typography.Title level={5} style={{ marginTop: 0 }}>
-                {t('security.invest.detail.scopeCardTitle')}
-              </Typography.Title>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-                  gap: 12,
-                }}
-              >
-                <div>
-                  <Typography.Text type="secondary">
-                    {t('security.invest.detail.objective')}
-                  </Typography.Text>
-                  <Typography.Paragraph style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap' }}>
-                    {objective || t('security.invest.detail.noObjective')}
-                  </Typography.Paragraph>
-                </div>
-                <div>
-                  <Typography.Text type="secondary">
-                    {t('security.invest.detail.scope')}
-                  </Typography.Text>
-                  <Typography.Paragraph style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap' }}>
-                    {scope || t('security.invest.detail.defaultScope')}
-                  </Typography.Paragraph>
-                </div>
-                <div>
-                  <Typography.Text type="secondary">
-                    {t('security.invest.launch.agentLabel')}
-                  </Typography.Text>
-                  <Typography.Paragraph style={{ margin: '4px 0 0' }}>
-                    {investigationAgent || t('security.invest.launch.agentNotRecorded')}
-                  </Typography.Paragraph>
-                </div>
-                <div>
-                  <Typography.Text type="secondary">
-                    {t('security.invest.detail.coverageLabel')}
-                  </Typography.Text>
-                  <div style={{ marginTop: 4 }}>
-                    <Typography.Text strong>
-                      {t('security.invest.detail.targetProgress', {
-                        completed: targetStats.completed,
-                        total: targetStats.total,
-                      })}
-                    </Typography.Text>
-                    <div>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {t('security.invest.detail.honestCoverage')}
-                      </Typography.Text>
-                    </div>
-                  </div>
-                </div>
-                <div>
-                  <Typography.Text type="secondary">
-                    {t('security.invest.detail.latestStep')}
-                  </Typography.Text>
-                  <Typography.Paragraph style={{ margin: '4px 0 0' }}>
-                    {scan.latestStep || t('security.invest.detail.noLatestStep')}
-                  </Typography.Paragraph>
-                </div>
-              </div>
-            </section>
-
-            <section className="security-panel">
-              <header className="security-panel-head">
-                <h2 className="security-panel-title">
-                  {t('security.invest.detail.targetsCardTitle', {
-                    count: scan.targets.length,
-                  })}
+                <h2 className="security-scan-hero-title">
+                  {objective || t('security.invest.detail.noObjective')}
                 </h2>
-                {scan.targets.length > COLLAPSED_TARGETS_LIMIT && (
-                  <Button
-                    size="small"
-                    type="link"
-                    onClick={() => setShowAllTargets((prev) => !prev)}
+                <p className="security-scan-hero-desc">{t(statusMeta.descKey)}</p>
+                <div className="security-scan-hero-meta">
+                  <span>{t('security.scans.createdAt')} {formatTime(scan.createdAt, t('security.scans.never'))}</span>
+                  {scan.finishedAt && (
+                    <span>{t('security.scans.finishedAt')} {formatTime(scan.finishedAt, t('security.scans.never'))}</span>
+                  )}
+                  {investigationAgent && (
+                    <span>{t('security.invest.launch.agentLabel')} {investigationAgent}</span>
+                  )}
+                  <span>{t('security.invest.detail.updatedAt')} {formatTime(scan.updatedAt, t('security.scans.never'))}</span>
+                </div>
+              </div>
+
+              <div className="security-scan-hero-actions">
+                {scan.canStart && (
+                  <Popconfirm
+                    title={t('security.invest.detail.startConfirmTitle')}
+                    description={t('security.invest.detail.startExplain')}
+                    okText={t('security.invest.detail.startConfirmOk')}
+                    cancelText={t('common.cancel')}
+                    onConfirm={() => void handleStart()}
                   >
-                    {showAllTargets
-                      ? t('security.invest.detail.collapseTargets')
-                      : t('security.invest.detail.expandAllTargets', {
-                          count: scan.targets.length,
-                        })}
+                    <Button icon={<PlayCircleOutlined />} loading={starting} data-testid="security-scan-start-btn">
+                      {t('security.invest.detail.startButton')}
+                    </Button>
+                  </Popconfirm>
+                )}
+
+                <Button
+                  type={scan.status === 'WAITING' ? 'primary' : 'default'}
+                  icon={<MessageOutlined />}
+                  onClick={() => navigate(securityScanChatPath(scan.aiSessionId))}
+                >
+                  {scan.status === 'WAITING'
+                    ? t('security.invest.detail.handleWaitingCta')
+                    : t('security.invest.detail.openChat')}
+                </Button>
+
+                {scan.canStop && (
+                  <Popconfirm
+                    title={t('security.invest.detail.stopConfirmTitle')}
+                    description={t('security.invest.detail.stopWarning')}
+                    okText={t('security.invest.detail.stopConfirmOk')}
+                    cancelText={t('common.cancel')}
+                    onConfirm={() => void handleStop()}
+                  >
+                    <Button danger icon={<StopOutlined />} loading={stopping} data-testid="security-scan-stop-btn">
+                      {t('security.invest.detail.stopButton')}
+                    </Button>
+                  </Popconfirm>
+                )}
+
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      {
+                        key: 'copy-link',
+                        label: t('security.invest.copyLink'),
+                        onClick: () => void handleCopyLink(),
+                      },
+                      ...(!isTerminalScanStatus(scan.status) && !scan.canStop
+                        ? [
+                            { type: 'divider' as const },
+                            {
+                              key: 'COMPLETED',
+                              label: t('security.invest.detail.archiveCompleted'),
+                              onClick: () => handleArchiveRecord('COMPLETED'),
+                            },
+                            {
+                              key: 'CANCELLED',
+                              danger: true,
+                              label: t('security.invest.detail.archiveCancelled'),
+                              onClick: () => handleArchiveRecord('CANCELLED'),
+                            },
+                          ]
+                        : []),
+                    ],
+                  }}
+                >
+                  <Button icon={<MoreOutlined />} loading={archiving} aria-label={t('security.invest.detail.moreActions')}>
+                    {t('security.invest.detail.moreActions')}
                   </Button>
-                )}
-              </header>
-              <div style={{ padding: '0 14px 14px' }}>
-                <Table<SecurityScanTarget>
-                  size="small"
-                  rowKey={(r) => `${r.agentId}:${r.generation ?? 'u'}`}
-                  columns={targetColumns}
-                  dataSource={visibleTargets}
-                  pagination={false}
-                />
-                <Collapse
-                  ghost
-                  size="small"
-                  style={{ marginTop: 8 }}
-                  items={[
-                    {
-                      key: 'tech',
-                      label: t('security.invest.host.techDetails'),
-                      children: (
-                        <ul style={{ margin: 0, paddingInlineStart: 20, fontSize: 12 }}>
-                          {scan.targets.map((target) => (
-                            <li key={`${target.agentId}:${target.generation ?? 'u'}`}>
-                              <code>{target.agentId}</code> ·{' '}
-                              {t('security.invest.host.generation')}: {target.generation ?? '—'}
-                              {target.lastTaskId ? ` · task=${target.lastTaskId}` : ''}
-                            </li>
-                          ))}
-                        </ul>
-                      ),
-                    },
-                  ]}
-                />
+                </Dropdown>
               </div>
             </section>
 
-            <section className="security-panel">
-              <header className="security-panel-head">
-                <h2 className="security-panel-title">
-                  {t('security.invest.detail.findingsCardTitle')}
-                </h2>
-                <span className="security-panel-count">
-                  {t('security.console.records', { count: findingsTotal })}
-                </span>
-              </header>
-              <div style={{ padding: 14 }}>
-                {findingsError && (
-                  <Alert
-                    type="error"
-                    showIcon
-                    style={{ marginBottom: 12 }}
-                    title={t('security.list.fetchFailed')}
-                    action={
-                      <Button size="small" onClick={() => void loadFindings()}>
-                        {t('common.retry')}
-                      </Button>
-                    }
-                  />
-                )}
-                {!findingsLoading && findings.length === 0 ? (
-                  scan.launchState === 'NOT_STARTED' ? (
-                    <Alert
-                      type="info"
-                      showIcon
-                      title={t('security.invest.detail.zeroFindingsNotStarted')}
-                    />
-                  ) : !isTerminalScanStatus(scan.status) ? (
-                    <Alert
-                      type="info"
-                      showIcon
-                      title={t('security.invest.detail.zeroFindingsRunning')}
-                    />
-                  ) : (
-                    <Alert
-                      type="success"
-                      showIcon
-                      title={t('security.invest.detail.zeroFindingsCompletedTitle')}
-                      description={t('security.invest.detail.zeroFindingsScopeNote')}
-                    />
-                  )
-                ) : (
-                  <FindingList
-                    findings={findings}
-                    loading={findingsLoading}
-                    page={findingsPage}
-                    pageSize={findingsPageSize}
-                    total={findingsTotal}
-                    onPageChange={(nextPage, nextSize) => {
-                      setFindingsPage(nextPage);
-                      setFindingsPageSize(nextSize);
-                    }}
-                    onOpen={(f) => setSelectedFindingId(f.id)}
-                  />
-                )}
-              </div>
-            </section>
-
-            <section className="security-panel" style={{ padding: 16 }}>
-              <SecurityScanReports
-                scanId={scan.id}
-                scanStatus={scan.status}
-                launchState={scan.launchState}
-                findingCount={scan.findingCount}
-                observationCount={scan.observationCount}
+            {scan.status === 'WAITING' && (
+              <Alert
+                type="warning"
+                showIcon
+                title={scan.waitingSummary || t('security.invest.detail.waitingDefaultSummary')}
               />
+            )}
+
+            {scan.status === 'FAILED' && (
+              <Alert
+                type="warning"
+                showIcon
+                title={t('security.invest.detail.resumeTitle')}
+                description={t('security.invest.detail.resumeDesc')}
+              />
+            )}
+
+            {(stopRequested || ((scan.inFlightTasks ?? 0) > 0 && !isTerminalScanStatus(scan.status))) && (
+              <Alert
+                type="warning"
+                showIcon
+                title={
+                  (scan.inFlightTasks ?? 0) > 0
+                    ? t('security.invest.detail.inFlightWarning', { count: scan.inFlightTasks })
+                    : t('security.invest.detail.stoppingPending')
+                }
+                description={t('security.invest.detail.inFlightHint')}
+              />
+            )}
+
+            <section className="security-scan-metrics" aria-label={t('security.invest.detail.scopeCardTitle')}>
+              <div className="security-scan-metric">
+                <span>{t('security.invest.detail.coverageLabel')}</span>
+                <strong>{t('security.invest.detail.targetProgress', {
+                  completed: targetStats.completed,
+                  total: targetStats.total,
+                })}</strong>
+                <small>{t('security.invest.detail.targetProgressDetail', {
+                  running: targetStats.running,
+                  waiting: targetStats.waiting,
+                  failed: targetStats.failed,
+                })}</small>
+              </div>
+              <div className="security-scan-metric" data-tone={findingsTotal > 0 ? 'hot' : 'cool'}>
+                <span>{t('security.invest.detail.linkedFindings')}</span>
+                <strong>{findingsTotal}</strong>
+                <small>{t('security.invest.detail.linkedFindingsHint')}</small>
+              </div>
+              <div className="security-scan-metric">
+                <span>{t('security.invest.detail.latestStep')}</span>
+                <strong className="security-scan-metric-text">
+                  {scan.latestStep || t('security.invest.detail.noLatestStep')}
+                </strong>
+                <small>{t('security.invest.detail.updatedAt')} {formatTime(scan.updatedAt, t('security.scans.never'))}</small>
+              </div>
             </section>
+
+            <div className="security-scan-layout">
+              <div className="security-scan-main">
+                <section className="security-panel">
+                  <header className="security-panel-head">
+                    <div>
+                      <span className="security-kicker">{t('security.console.riskKicker')}</span>
+                      <h2 className="security-panel-title">{t('security.invest.detail.findingsCardTitle')}</h2>
+                    </div>
+                    <span className="security-panel-count">
+                      {t('security.console.records', { count: findingsTotal })}
+                    </span>
+                  </header>
+                  <div className="security-panel-body">
+                    {findingsError && (
+                      <Alert
+                        type="error"
+                        showIcon
+                        style={{ marginBottom: 12 }}
+                        title={t('security.list.fetchFailed')}
+                        action={
+                          <Button size="small" onClick={() => void loadFindings()}>
+                            {t('common.retry')}
+                          </Button>
+                        }
+                      />
+                    )}
+                    {!findingsLoading && findings.length === 0 ? (
+                      scan.launchState === 'NOT_STARTED' ? (
+                        <Alert type="info" showIcon title={t('security.invest.detail.zeroFindingsNotStarted')} />
+                      ) : !isTerminalScanStatus(scan.status) ? (
+                        <Alert type="info" showIcon title={t('security.invest.detail.zeroFindingsRunning')} />
+                      ) : (
+                        <Alert
+                          type="success"
+                          showIcon
+                          title={t('security.invest.detail.zeroFindingsCompletedTitle')}
+                          description={t('security.invest.detail.zeroFindingsScopeNote')}
+                        />
+                      )
+                    ) : (
+                      <FindingList
+                        findings={findings}
+                        loading={findingsLoading}
+                        page={findingsPage}
+                        pageSize={findingsPageSize}
+                        total={findingsTotal}
+                        onPageChange={(nextPage, nextSize) => {
+                          setFindingsPage(nextPage);
+                          setFindingsPageSize(nextSize);
+                        }}
+                        onOpen={(f) => setSelectedFindingId(f.id)}
+                      />
+                    )}
+                  </div>
+                </section>
+
+                <section className="security-panel security-panel-reports">
+                  <SecurityScanReports
+                    scanId={scan.id}
+                    scanStatus={scan.status}
+                    launchState={scan.launchState}
+                    findingCount={scan.findingCount}
+                    observationCount={scan.observationCount}
+                  />
+                </section>
+              </div>
+
+              <aside className="security-scan-side">
+                <section className="security-panel">
+                  <header className="security-panel-head">
+                    <h2 className="security-panel-title">{t('security.invest.detail.scopeCardTitle')}</h2>
+                  </header>
+                  <div className="security-panel-body">
+                    <dl className="security-scan-facts">
+                      <div>
+                        <dt>{t('security.invest.detail.scope')}</dt>
+                        <dd>{scope || t('security.invest.detail.defaultScope')}</dd>
+                      </div>
+                      <div>
+                        <dt>{t('security.invest.launch.agentLabel')}</dt>
+                        <dd>{investigationAgent || t('security.invest.launch.agentNotRecorded')}</dd>
+                      </div>
+                      <div>
+                        <dt>{t('security.invest.detail.coverageLabel')}</dt>
+                        <dd>{t('security.invest.detail.honestCoverage')}</dd>
+                      </div>
+                    </dl>
+                  </div>
+                </section>
+
+                <section className="security-panel">
+                  <header className="security-panel-head">
+                    <h2 className="security-panel-title">
+                      {t('security.invest.detail.targetsCardTitle', { count: scan.targets.length })}
+                    </h2>
+                  </header>
+                  <div className="security-panel-body">
+                    <ul className="security-scan-targets">
+                      {visibleTargets.map((target) => {
+                        const identity = targetIdentityMap.get(target.agentId);
+                        const snap = describeTargetSnapshot(target);
+                        return (
+                          <li key={`${target.agentId}:${target.generation ?? 'u'}`} className="security-scan-target">
+                            <div className="security-scan-target-host">
+                              {identity ? <HostIdentity identity={identity} /> : <Typography.Text code>{target.agentId}</Typography.Text>}
+                            </div>
+                            <div className="security-scan-target-meta">
+                              <Tag color={targetStateColor[target.state]}>
+                                {t(`security.scanTargetState.${target.state}`)}
+                              </Tag>
+                              <span>
+                                {snap.kind === 'missing'
+                                  ? t('security.invest.host.snapshotMissing')
+                                  : snap.kind === 'changed'
+                                    ? t('security.invest.host.snapshotChanged', { snapshot: snap.snapshotDisplay })
+                                    : t('security.invest.host.snapshotRecorded', { snapshot: snap.snapshotDisplay })}
+                              </span>
+                              <span>{t('security.scans.targetLastSeen')} {formatTime(target.lastSeenAt, t('security.scans.never'))}</span>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {scan.targets.length > COLLAPSED_TARGETS_LIMIT && (
+                      <Button type="link" size="small" onClick={() => setShowAllTargets((prev) => !prev)}>
+                        {showAllTargets
+                          ? t('security.invest.detail.collapseTargets')
+                          : t('security.invest.detail.expandAllTargets', { count: scan.targets.length })}
+                      </Button>
+                    )}
+                    <Collapse
+                      ghost
+                      size="small"
+                      className="security-scan-tech"
+                      items={[
+                        {
+                          key: 'tech',
+                          label: t('security.invest.host.techDetails'),
+                          children: (
+                            <ul>
+                              {scan.targets.map((target) => (
+                                <li key={`${target.agentId}:${target.generation ?? 'u'}`}>
+                                  <code>{target.agentId}</code> · {t('security.invest.host.generation')}: {target.generation ?? '—'}
+                                  {target.lastTaskId ? ` · task=${target.lastTaskId}` : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          ),
+                        },
+                      ]}
+                    />
+                  </div>
+                </section>
+              </aside>
+            </div>
           </>
         )}
       </div>

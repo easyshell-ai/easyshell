@@ -1,6 +1,7 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.model.entity.AuditLog;
+import com.easyshell.server.model.vo.AuditLogStatsVO;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
@@ -31,5 +32,9 @@ public interface AuditLogService {
                                            String keyword, java.time.LocalDateTime from, java.time.LocalDateTime to,
                                            Pageable pageable) {
         return search(userId, resourceType, action, pageable);
+    }
+
+    default AuditLogStatsVO stats() {
+        return AuditLogStatsVO.empty();
     }
 }

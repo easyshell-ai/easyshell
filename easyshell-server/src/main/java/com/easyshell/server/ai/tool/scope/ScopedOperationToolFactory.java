@@ -179,7 +179,8 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                             || snapshot.targets().stream().noneMatch(target -> target.agentId().equals(job.getAgentId())
                             && target.generation() == job.getTargetGeneration())) throw outsideTask();
                     var view = new LinkedHashMap<String, Object>();
-                    view.put("hostId", job.getAgentId()); view.put("status", job.getStatus()); view.put("exitCode", job.getExitCode());
+                    view.put("jobId", job.getId()); view.put("hostId", job.getAgentId());
+                    view.put("status", job.getStatus()); view.put("exitCode", job.getExitCode());
                     if (includeOutput) view.put("output", job.getOutput());
                     views.add(view);
                 }

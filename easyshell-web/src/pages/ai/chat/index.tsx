@@ -877,7 +877,7 @@ const AiChat: React.FC = () => {
   const currentSession = chat.sessions.find(session => session.id === chat.currentSessionId);
   const childReadOnly = !!currentSession?.parentSessionId;
   const canSend = () => !contextMutation.current && !childReadOnly && renderEpoch === getSessionEpoch() && !synced.current.resetting && !targetBlocked
-    && !resourceBlocked && (!routeSessionId || chat.currentSessionId === routeSessionId);
+    && !resourceBlocked && !chat.loadingMessages && (!routeSessionId || chat.currentSessionId === routeSessionId);
   const canUseLegacyActions = () => !contextMutation.current && !knownContext?.canRestore && !knownContext?.branchSourceSessionId
     && !resourceScopeLocked && renderEpoch === getSessionEpoch()
     && !synced.current.resetting && (!routeSessionId || chat.currentSessionId === routeSessionId);
@@ -1424,8 +1424,8 @@ const AiChat: React.FC = () => {
           parallelProgress={chat.parallelProgress}
           planConfirmLoading={chat.planConfirmLoading}
           currentSessionId={chat.currentSessionId || ''}
-          pendingQuestions={chatSnapshot.questions}
-          questionHistory={chatSnapshot.history}
+          pendingQuestions={chatSnapshot.questions.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
+          questionHistory={chatSnapshot.history.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
           approvalHistory={chatSnapshot.approvalHistory}
           answeringQuestionId={chatSnapshot.answering}
           onDecideQuestion={chatSnapshot.decide}

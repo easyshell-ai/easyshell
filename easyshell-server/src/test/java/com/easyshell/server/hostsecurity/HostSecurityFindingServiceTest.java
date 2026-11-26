@@ -255,6 +255,21 @@ class HostSecurityFindingServiceTest {
         verify(findings, never()).saveAndFlush(any());
     }
 
+
+    @Test
+    @DisplayName("an unknown job id is dropped while the evidence task still validates the finding")
+    void unknownJobIdIsDroppedButFindingIsRecorded() {
+        when(jobs.findById("host-1")).thenReturn(Optional.empty());
+
+        var result = service.createOrUpdate(commandWithJob());
+
+        assertThat(result.created()).isTrue();
+        ArgumentCaptor<HostSecurityObservation> saved = ArgumentCaptor.forClass(HostSecurityObservation.class);
+        verify(observations).save(saved.capture());
+        assertThat(saved.getValue().getTaskId()).isEqualTo("task-1");
+        assertThat(saved.getValue().getJobId()).isNull();
+    }
+
     @Test
     @DisplayName("actor must own the scan; findings cannot be written into another account's scan")
     void actorMismatchRejected() {

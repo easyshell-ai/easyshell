@@ -26,6 +26,7 @@ import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptExecutionVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptFetchVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptPreviewVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScriptVersionVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityVulnerabilityVO;
 import com.easyshell.server.hostsecurity.report.HostSecurityReportService;
 import com.easyshell.server.hostsecurity.service.HostSecurityAccess;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
@@ -142,6 +143,16 @@ public class HostSecurityController {
         HostSecurityScan scan = scanService.finish(id, actor, status,
                 httpRequest == null ? null : httpRequest.getRemoteAddr());
         return R.ok(queryService.scanDetail(scan));
+    }
+
+    @GetMapping("/vulnerabilities")
+    public R<List<HostSecurityVulnerabilityVO>> vulnerabilities(
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String severity,
+            @RequestParam(defaultValue = "100") int limit,
+            @CurrentUser ActiveUser actor) {
+        access.requireUser(actor);
+        return R.ok(queryService.vulnerabilities(keyword, severity, limit));
     }
 
     @GetMapping("/findings")

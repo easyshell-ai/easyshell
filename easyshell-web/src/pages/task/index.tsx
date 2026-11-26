@@ -1,11 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Table, Button, Tag, Space, Drawer, Card, Tabs,
+  Table, Button, Tag, Space, Drawer, Card, Tabs, Input, Select, DatePicker,
   message, Divider, Descriptions, theme, Modal, Alert, Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlayCircleOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons';
+import { PlayCircleOutlined, EyeOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -14,13 +14,15 @@ import {
 import { runStatusMap } from '../workflow/status';
 import { TriggerModal } from '../workflow/editor/modals';
 import type { WorkflowDefinition, WorkflowSummary, WorkflowRunControlSummary } from '../workflow/types';
-import { getTaskPage, getTaskDetail } from '../../api/task';
+import { getTaskPage, getTaskDetail, getTaskStats, type TaskStats } from '../../api/task';
 import { useReconnectingWebSocket } from '../../hooks/useReconnectingWebSocket';
 import { usePoller } from '../../hooks/usePolling';
 import { buildTaskLogWsUrl } from '../../utils/ws';
 import { formatTaskLogLines } from '../../utils/taskLog';
 import type { Task, TaskDetail, Job, PageResponse } from '../../types';
 import { taskStatusMap, jobStatusMap } from '../../utils/status';
+import PageShell from '../../layouts/PageShell';
+import PageStats from '../../components/common/PageStats';
 import TaskComposer from './TaskComposer';
 import '../../styles/ops-table.css';
 
@@ -32,6 +34,7 @@ import '../../styles/ops-table.css';
 const MAX_TASK_LOG_LINES = 5000;
 const TASK_PAGE_SIZE = 20;
 const RUN_PAGE_SIZE = 20;
+const { RangePicker } = DatePicker;
 
 const emptyPage = <T,>(size: number, page: number): PageResponse<T> => ({
   content: [], totalElements: 0, totalPages: 0, size, number: page,
@@ -69,6 +72,13 @@ const TaskPage: React.FC = () => {
   const [taskReloadToken, setTaskReloadToken] = useState(0);
   const [taskLoading, setTaskLoading] = useState(true);
   const [taskListError, setTaskListError] = useState<'identity' | 'fetch' | null>(null);
+  const [taskStats, setTaskStats] = useState<TaskStats | null>(null);
+  const [keywordInput, setKeywordInput] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [statusFilter, setStatusFilter] = useState<number | undefined>();
+  const [sourceFilter, setSourceFilter] = useState<string | undefined>();
+  const [riskFilter, setRiskFilter] = useState<string | undefined>();
+  const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
 
   const [runPage, setRunPage] = useState<PageResponse<WorkflowRunControlSummary> | null>(null);
   const [runPageIndex, setRunPageIndex] = useState(0);
@@ -127,7 +137,12 @@ const TaskPage: React.FC = () => {
     const requestId = ++taskListRequestRef.current;
     setTaskLoading(true);
     setTaskListError(null);
-    getTaskPage({ page, size: TASK_PAGE_SIZE })
+    getTaskPage({
+      page, size: TASK_PAGE_SIZE, status: statusFilter, q: keyword.trim() || undefined,
+      source: sourceFilter, riskLevel: riskFilter,
+      from: dateRange?.[0]?.format('YYYY-MM-DDTHH:mm:ss'),
+      to: dateRange?.[1]?.add(1, 'second').format('YYYY-MM-DDTHH:mm:ss'),
+    })
       .then((res) => {
         if (requestId !== taskListRequestRef.current) return;
         if (res.code === 200) setTaskPage(res.data ?? emptyPage<Task>(TASK_PAGE_SIZE, page));
@@ -139,7 +154,15 @@ const TaskPage: React.FC = () => {
         setTaskListError(code === 503 ? 'identity' : 'fetch');
       })
       .finally(() => { if (requestId === taskListRequestRef.current) setTaskLoading(false); });
+  }, [dateRange, keyword, riskFilter, sourceFilter, statusFilter]);
+
+  const loadTaskStats = useCallback(() => {
+    getTaskStats()
+      .then(res => { if (res.code === 200 && res.data) setTaskStats(res.data); })
+      .catch(() => { /* stats are non-blocking */ });
   }, []);
+
+  useEffect(() => { loadTaskStats(); }, [loadTaskStats, taskReloadToken]);
 
   const loadRunPage = useCallback((page: number) => {
     const requestId = ++runListRequestRef.current;
@@ -385,17 +408,37 @@ const TaskPage: React.FC = () => {
     },
   ];
 
+  const resetTaskFilters = () => {
+    setKeyword('');
+    setStatusFilter(undefined);
+    setSourceFilter(undefined);
+    setRiskFilter(undefined);
+    setDateRange(null);
+    setTaskPageIndex(0);
+    setTaskReloadToken(token => token + 1);
+  };
+
   const refreshActive = () => {
     if (historyTab === 'tasks') loadTaskPage(taskPageIndex);
     else loadRunPage(runPageIndex);
   };
 
   return (
-    <>
-      <Space wrap style={{ marginBottom: 16 }}>
+    <PageShell
+      title={t('nav.task_center')}
+      icon={<PlayCircleOutlined />}
+      extra={<Space wrap>
         <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => setComposerOpen(true)}>{t('task.composer.newTask')}</Button>
         <Button icon={<PlayCircleOutlined />} onClick={() => { setWorkflowPickerOpen(true); void loadWorkflows(0); }}>{t('task.runWorkflow')}</Button>
-      </Space>
+      </Space>}
+    >
+      <PageStats items={[
+        { key: 'total', label: t('taskCenter.stats.total'), value: taskStats?.total ?? '—', icon: <PlayCircleOutlined />, hint: t('taskCenter.stats.totalHint') },
+        { key: 'running', label: t('taskCenter.stats.running'), value: taskStats?.running ?? '—', tone: 'info', hint: t('taskCenter.stats.runningHint') },
+        { key: 'success', label: t('taskCenter.stats.success'), value: taskStats?.success ?? '—', tone: 'success', hint: t('taskCenter.stats.successHint') },
+        { key: 'failed', label: t('taskCenter.stats.failed'), value: taskStats?.failed ?? '—', tone: 'error', hint: t('taskCenter.stats.failedHint') },
+        { key: 'approval', label: t('taskCenter.stats.pendingApproval'), value: taskStats?.pendingApproval ?? '—', tone: 'warning', hint: t('taskCenter.stats.pendingApprovalHint') },
+      ]} />
       {composerOpen && !taskIdFromUrl && <TaskComposer scriptId={searchParams.get('scriptId')} onClose={closeComposer} onCreated={id => {
         closeComposer();
         setHistoryTab('tasks');
@@ -426,36 +469,64 @@ const TaskPage: React.FC = () => {
             {
               key: 'tasks',
               label: <span>{t('taskCenter.tasks')}{taskPage && <span className="ops-count">{taskPage.totalElements}</span>}</span>,
-              children: historyTab !== 'tasks' ? null : taskListError ? (
-                <div style={{ padding: 16 }}>
-                  <Alert
-                    type="error"
-                    showIcon
-                    message={t('task.composer.listFailed')}
-                    action={<Button size="small" onClick={() => loadTaskPage(taskPageIndex)}>{t('common.refresh')}</Button>}
-                  />
+              children: historyTab !== 'tasks' ? null : <>
+                <div className="ops-toolbar task-filter-bar" role="search">
+                  <div className="ops-toolbar-filters">
+                    <Input.Search allowClear prefix={<SearchOutlined />} value={keywordInput}
+                      placeholder={t('taskCenter.filters.keywordPlaceholder')}
+                      aria-label={t('taskCenter.filters.keyword')}
+                      style={{ width: 240 }}
+                      onChange={event => { setKeywordInput(event.target.value); if (!event.target.value) { setKeyword(''); setTaskPageIndex(0); } }}
+                      onSearch={value => { setKeyword(value.trim()); setTaskPageIndex(0); }} />
+                    <Select allowClear value={statusFilter} placeholder={t('task.col.status')} style={{ width: 132 }}
+                      aria-label={t('task.col.status')}
+                      options={Object.keys(taskStatusMap).map(Number).map(status => ({ value: status, label: t(taskStatusMap[status].text) }))}
+                      onChange={value => { setStatusFilter(value); setTaskPageIndex(0); }} />
+                    <Select allowClear value={sourceFilter} placeholder={t('taskCenter.filters.source')} style={{ width: 132 }}
+                      aria-label={t('taskCenter.filters.source')}
+                      options={['ai', 'monitor', 'workflow', 'user'].map(value => ({ value, label: t(`taskCenter.source.${value}`) }))}
+                      onChange={value => { setSourceFilter(value); setTaskPageIndex(0); }} />
+                    <Select allowClear value={riskFilter} placeholder={t('taskCenter.filters.risk')} style={{ width: 122 }}
+                      aria-label={t('taskCenter.filters.risk')}
+                      options={['HIGH', 'MEDIUM', 'LOW', 'BANNED'].map(value => ({ value, label: t(`status.risk.${value.toLowerCase()}`) }))}
+                      onChange={value => { setRiskFilter(value); setTaskPageIndex(0); }} />
+                    <RangePicker showTime value={dateRange}
+                      aria-label={t('taskCenter.filters.dateRange')}
+                      onChange={value => { setDateRange(value as [dayjs.Dayjs, dayjs.Dayjs] | null); setTaskPageIndex(0); }} />
+                    <Button onClick={resetTaskFilters}>{t('taskCenter.filters.reset')}</Button>
+                  </div>
                 </div>
-              ) : (
-                <Table<Task>
-                  className="ops-table"
-                  columns={taskColumns}
-                  dataSource={taskPage?.content ?? []}
-                  rowKey="id"
-                  size="small"
-                  loading={taskLoading}
-                  sticky
-                  scroll={{ x: 820 }}
-                  locale={{ emptyText: t('taskCenter.empty') }}
-                  pagination={{
-                    current: taskPageIndex + 1,
-                    pageSize: TASK_PAGE_SIZE,
-                    total: taskPage?.totalElements ?? 0,
-                    showSizeChanger: false,
-                    showTotal: total => t('common.totalItems', { count: total }),
-                    onChange: page => setTaskPageIndex(page - 1),
-                  }}
-                />
-              ),
+                {taskListError ? (
+                  <div style={{ padding: 16 }}>
+                    <Alert
+                      type="error"
+                      showIcon
+                      message={t('task.composer.listFailed')}
+                      action={<Button size="small" onClick={() => loadTaskPage(taskPageIndex)}>{t('common.refresh')}</Button>}
+                    />
+                  </div>
+                ) : (
+                  <Table<Task>
+                    className="ops-table"
+                    columns={taskColumns}
+                    dataSource={taskPage?.content ?? []}
+                    rowKey="id"
+                    size="small"
+                    loading={taskLoading}
+                    sticky
+                    scroll={{ x: 820 }}
+                    locale={{ emptyText: t('taskCenter.empty') }}
+                    pagination={{
+                      current: taskPageIndex + 1,
+                      pageSize: TASK_PAGE_SIZE,
+                      total: taskPage?.totalElements ?? 0,
+                      showSizeChanger: false,
+                      showTotal: total => t('common.totalItems', { count: total }),
+                      onChange: page => setTaskPageIndex(page - 1),
+                    }}
+                  />
+                )}
+              </>,
             },
             {
               key: 'runs',
@@ -647,7 +718,7 @@ const TaskPage: React.FC = () => {
           <div style={{ textAlign: 'center', padding: 16, color: token.colorTextTertiary }}>{t('common.loading')}</div>
         )}
       </Drawer>
-    </>
+    </PageShell>
   );
 };
 

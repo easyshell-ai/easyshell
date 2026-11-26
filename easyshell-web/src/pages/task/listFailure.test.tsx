@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }) }));
-vi.mock('../../api/task', () => ({ getTaskPage: vi.fn(), getTaskDetail: vi.fn(), createTask: vi.fn(), submitTaskForApproval: vi.fn() }));
+vi.mock('../../api/task', () => ({ getTaskPage: vi.fn(), getTaskStats: vi.fn(async () => ({ code: 200, data: null })), getTaskDetail: vi.fn(), createTask: vi.fn(), submitTaskForApproval: vi.fn() }));
 vi.mock('../../api/script', () => ({ getScriptList: vi.fn(), getScriptParameters: vi.fn() }));
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
 vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn() }));

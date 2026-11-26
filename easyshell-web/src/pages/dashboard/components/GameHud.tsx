@@ -8,13 +8,12 @@ import {
   PlayCircleOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
-  UnorderedListOutlined,
 } from '@ant-design/icons';
 import type { SecurityOverview } from '../../../api/security';
 import type { HostFilterKey, OfficeSummary } from '../officeModel';
 import type { OfficeKey } from '../officeMessages';
 
-export type DashboardViewMode = 'scene' | 'board' | 'list';
+export type DashboardViewMode = 'charts' | 'scene';
 
 export interface GameHudProps {
   hasSnapshot: boolean;
@@ -66,6 +65,73 @@ export function GameHud({
   text,
 }: GameHudProps) {
   const [cpuAvg, memAvg, diskAvg] = summary.averages;
+
+  const filters = [
+    { key: 'all', label: text('allHosts') },
+    { key: 'attention', label: text('attention'), count: summary.attention },
+    { key: 'notOnline', label: text('notOnline'), count: summary.notOnline },
+    { key: 'hot', label: text('filterHot'), count: hotCount },
+  ] as Array<{ key: HostFilterKey; label: string; count?: number }>;
+
+  if (view === 'charts') {
+    return (
+      <header className="dash-page-head">
+        <div className="dash-page-head-top">
+          <div className="dash-page-title">
+            <span className="dash-eyebrow"><span className="office-live-dot" />{text('overviewEyebrow')}</span>
+            <h1>{text('overviewTitle')}</h1>
+            <p>{text('overviewSubtitle')}</p>
+          </div>
+          <div className="dash-page-actions">
+            <Input.Search
+              className="dash-search"
+              aria-label={text('searchHosts')}
+              placeholder={text('searchHosts')}
+              value={query}
+              onChange={event => onQueryChange(event.target.value)}
+              allowClear
+            />
+            <Button icon={<MessageOutlined />} onClick={onOpenGlobalAi} title={text('globalAi')}>
+              <span className="dash-hide-sm">{text('globalAi')}</span>
+            </Button>
+            <Button type="primary" icon={<ReloadOutlined />} loading={pending} onClick={onRefresh}>
+              {text('refresh')}
+            </Button>
+          </div>
+        </div>
+
+        <div className="dash-page-toolbar">
+          <div className="dash-filter-group" role="group" aria-label={text('filterStatus')}>
+            {filters.map(item => (
+              <button
+                key={item.key}
+                type="button"
+                className="dash-chip"
+                aria-pressed={filter === item.key}
+                onClick={() => onFilterChange(item.key)}
+              >
+                {item.label}
+                {hasSnapshot && typeof item.count === 'number' && item.count > 0 && <small>{item.count}</small>}
+              </button>
+            ))}
+          </div>
+          <div className="dash-toolbar-right">
+            <span className="dash-sync">
+              {updatedAt ? text('updated', { time: new Date(updatedAt).toLocaleTimeString() }) : text('syncing')}
+            </span>
+            <div className="dash-view-switch" role="group" aria-label={text('viewMode')}>
+              <button type="button" aria-pressed onClick={() => onViewChange('charts')}>
+                <DashboardOutlined /><span>{text('overviewView')}</span>
+              </button>
+              <button type="button" onClick={() => onViewChange('scene')}>
+                <AppstoreOutlined /><span>{text('sceneView')}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+    );
+  }
 
   return (
     <>
@@ -175,17 +241,13 @@ export function GameHud({
           )}
 
           <div className="hud-view-switch" role="group" aria-label={text('viewMode')}>
+            <button type="button" aria-pressed={false} onClick={() => onViewChange('charts')}>
+              <DashboardOutlined />
+              <span>{text('overviewView')}</span>
+            </button>
             <button type="button" aria-pressed={view === 'scene'} onClick={() => onViewChange('scene')}>
               <AppstoreOutlined />
               <span>{text('sceneView')}</span>
-            </button>
-            <button type="button" aria-pressed={view === 'board'} onClick={() => onViewChange('board')}>
-              <DashboardOutlined />
-              <span>{text('boardView')}</span>
-            </button>
-            <button type="button" aria-pressed={view === 'list'} onClick={() => onViewChange('list')}>
-              <UnorderedListOutlined />
-              <span>{text('listView')}</span>
             </button>
           </div>
 

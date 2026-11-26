@@ -13,7 +13,8 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
         "com.easyshell.server.ai.attachment.repository",
         "com.easyshell.server.ai.agent",
         "com.easyshell.server.ai.resource",
-        "com.easyshell.server.hostsecurity.repository"
+        "com.easyshell.server.hostsecurity.repository",
+        "com.easyshell.server.monitor.repository"
 })
 public class JpaConfig {
 }

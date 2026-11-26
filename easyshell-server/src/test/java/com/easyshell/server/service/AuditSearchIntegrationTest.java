@@ -32,6 +32,21 @@ class AuditSearchIntegrationTest {
         assertEquals(4, repository.search(null, null, null, PageRequest.of(0, 10)).getTotalElements());
     }
 
+    @Test
+    void aggregateStatisticsCoverTheWholeLog() {
+        save(7L, "task", "CREATE");
+        save(7L, "task", "CANCEL");
+        save(8L, "host", "CREATE");
+        repository.flush();
+        var stats = repository;
+        assertEquals(3, stats.countAll());
+        assertEquals(3, stats.countByResult("success"));
+        assertEquals(0, stats.countByResult("failed"));
+        assertEquals(2, stats.countDistinctUsers());
+        assertEquals(3, stats.countSince(java.time.LocalDate.now().minusDays(1).atStartOfDay()));
+        assertEquals(2, stats.topActions(PageRequest.of(0, 8)).size());
+    }
+
     private void save(Long actor, String resource, String action) {
         var event = new AuditLog();
         event.setUserId(actor); event.setUsername("account-" + actor);

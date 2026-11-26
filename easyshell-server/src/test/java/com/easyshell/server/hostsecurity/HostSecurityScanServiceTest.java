@@ -259,7 +259,7 @@ class HostSecurityScanServiceTest {
     @Test
     @DisplayName("finish completes every target, clears the active session binding and audits")
     void finishClearsActiveSessionAndCompletesTargets() {
-        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
+        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.PENDING);
         scan.setCoverage("NOT_STARTED");
         when(scans.findById(42L)).thenReturn(Optional.of(scan));
         HostSecurityScanTarget first = new HostSecurityScanTarget(42L, "host-1", 3L);
@@ -280,14 +280,14 @@ class HostSecurityScanServiceTest {
         verify(targets).saveAll(List.of(first, second));
         verify(scans).saveAndFlush(scan);
         verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_FINISH"),
-                eq("host_security_scan"), eq("42"), eq("from=RUNNING;to=COMPLETED;targets=COMPLETED"),
+                eq("host_security_scan"), eq("42"), eq("from=PENDING;to=COMPLETED;targets=COMPLETED"),
                 eq("127.0.0.1"), eq("success"));
     }
 
     @Test
     @DisplayName("cancelled finish cancels every target but keeps the active session cleared")
     void finishCancelledTargets() {
-        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
+        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.PENDING);
         when(scans.findById(42L)).thenReturn(Optional.of(scan));
         HostSecurityScanTarget target = new HostSecurityScanTarget(42L, "host-1", 3L);
         when(targets.findByScanId(42L)).thenReturn(List.of(target));
@@ -299,8 +299,21 @@ class HostSecurityScanServiceTest {
         assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.CANCELLED);
         verify(targets).saveAll(List.of(target));
         verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_FINISH"),
-                eq("host_security_scan"), eq("42"), eq("from=RUNNING;to=CANCELLED;targets=CANCELLED"),
+                eq("host_security_scan"), eq("42"), eq("from=PENDING;to=CANCELLED;targets=CANCELLED"),
                 isNull(), eq("success"));
+    }
+
+    @Test
+    @DisplayName("an active investigation must be stopped before its record can be archived")
+    void finishRejectsActiveScan() {
+        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
+        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+
+        assertThatThrownBy(() -> service.finish(42L, actor, HostSecurityScanStatus.CANCELLED, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(failure -> ((BusinessException) failure).getCode())
+                .isEqualTo(409);
+        verify(scans, never()).saveAndFlush(any());
     }
 
     @Test
@@ -340,6 +353,64 @@ class HostSecurityScanServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .extracting(failure -> ((BusinessException) failure).getCode())
                 .isEqualTo(409);
+        verify(scans, never()).saveAndFlush(any());
+        verifyNoInteractions(audit);
+    }
+
+
+    @Test
+    @DisplayName("continuing a failed investigation rebinds only the latest manual scan")
+    void resumesFailedManualScanFromSession() {
+        HostSecurityScan scan = scan(42L, HostSecurityScanStatus.FAILED);
+        scan.setScanType(HostSecurityScanType.MANUAL);
+        scan.setAiRunId("run-old");
+        scan.setAiTurnId("turn-old");
+        scan.setActiveSessionId(null);
+        scan.setFinishedAt(java.time.LocalDateTime.now());
+        HostSecurityScanTarget first = new HostSecurityScanTarget(42L, "host-1", 3L);
+        first.setState(HostSecurityScanTargetState.FAILED);
+        HostSecurityScanTarget second = new HostSecurityScanTarget(42L, "host-2", 3L);
+        second.setState(HostSecurityScanTargetState.COMPLETED);
+        when(scans.findFirstByAiSessionIdAndScanTypeOrderByIdDesc(
+                "session-1", HostSecurityScanType.MANUAL)).thenReturn(Optional.of(scan));
+        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.empty());
+        when(targets.findByScanId(42L)).thenReturn(List.of(first, second));
+
+        Optional<HostSecurityScan> resumed = service.resumeFromSession(
+                "session-1", "run-new", "turn-new", "127.0.0.1");
+
+        assertThat(resumed).contains(scan);
+        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
+        assertThat(scan.getActiveSessionId()).isEqualTo("session-1");
+        assertThat(scan.getAiRunId()).isEqualTo("run-new");
+        assertThat(scan.getAiTurnId()).isEqualTo("turn-new");
+        assertThat(scan.getFinishedAt()).isNull();
+        assertThat(first.getState()).isEqualTo(HostSecurityScanTargetState.RUNNING);
+        assertThat(second.getState()).isEqualTo(HostSecurityScanTargetState.COMPLETED);
+        verify(scans).saveAndFlush(scan);
+        verify(targets).saveAll(List.of(first, second));
+        verify(audit).log(eq(7L), eq("alice"), eq("SECURITY_SCAN_RESUME"),
+                eq("host_security_scan"), eq("42"), eq("from=FAILED;run=run-new"),
+                eq("127.0.0.1"), eq("success"));
+    }
+
+    @Test
+    @DisplayName("an unstarted or still-active scan is never revived by a chat message")
+    void resumeGuardsUnknownAndActiveScans() {
+        HostSecurityScan unstarted = scan(42L, HostSecurityScanStatus.FAILED);
+        unstarted.setScanType(HostSecurityScanType.MANUAL);
+        unstarted.setAiRunId(null);
+        unstarted.setActiveSessionId(null);
+        when(scans.findFirstByAiSessionIdAndScanTypeOrderByIdDesc(
+                "session-1", HostSecurityScanType.MANUAL)).thenReturn(Optional.of(unstarted));
+        assertThat(service.resumeFromSession("session-1", "run-new", "turn-new", null)).isEmpty();
+
+        HostSecurityScan active = scan(42L, HostSecurityScanStatus.FAILED);
+        active.setScanType(HostSecurityScanType.MANUAL);
+        active.setAiRunId("run-old");
+        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(active));
+        assertThat(service.resumeFromSession("session-1", "run-new", "turn-new", null)).isEmpty();
+
         verify(scans, never()).saveAndFlush(any());
         verifyNoInteractions(audit);
     }

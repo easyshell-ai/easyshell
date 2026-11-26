@@ -142,10 +142,10 @@ class TaskControllerTest {
 
     @Test
     void collectionReadsDelegateToDatabaseAuthorization() {
-        when(taskAccessQueries.page(42L, 1, 2, 10)).thenReturn(org.springframework.data.domain.Page.empty());
-        controller.page(1, 2, 10, user(42L));
+        when(taskAccessQueries.page(42L, 1, null, null, null, null, null, 2, 10)).thenReturn(org.springframework.data.domain.Page.empty());
+        controller.page(1, null, null, null, null, null, 2, 10, user(42L));
         controller.agentJobs("agent-1", user(42L));
-        verify(taskAccessQueries).page(42L, 1, 2, 10);
+        verify(taskAccessQueries).page(42L, 1, null, null, null, null, null, 2, 10);
         verify(taskAccessQueries).agentJobs(42L, "agent-1");
     }
 

@@ -20,8 +20,8 @@ const { Header, Sider, Content } = Layout;
 const icons: Record<string, React.ReactNode> = {
   '/system/usage': <FileTextOutlined />, '/system/appearance': <BulbOutlined />, '/overview': <DashboardOutlined />, '/host': <DesktopOutlined />, '/cluster': <ClusterOutlined />,
   '/script': <CodeOutlined />, '/task': <PlayCircleOutlined />, '/workflow': <PartitionOutlined />,
-  '/workflow/run': <FieldTimeOutlined />, '/ai/scheduled': <ClockCircleOutlined />,
-  '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/security': <SecurityScanOutlined />, '/system/agents': <RobotOutlined />,
+  '/workflow/run': <FieldTimeOutlined />, '/ai/scheduled': <ClockCircleOutlined />, '/ai/inspection': <FileProtectOutlined />,
+  '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/security': <SecurityScanOutlined />, '/monitor': <SafetyOutlined />, '/system/agents': <RobotOutlined />,
   '/system/memory': <BulbOutlined />, '/system/sop': <FileProtectOutlined />, '/system/ai': <RobotOutlined />,
    '/approvals': <CheckSquareOutlined />, '/ai/approval': <CheckSquareOutlined />, '/workflow/approvals': <SafetyOutlined />, '/audit': <AuditOutlined />,
   '/system/users': <TeamOutlined />, '/system/config': <ToolOutlined />, '/system/bot': <ApiOutlined />, '/system/risk': <SafetyCertificateOutlined />,

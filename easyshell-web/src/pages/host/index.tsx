@@ -1,16 +1,17 @@
-import { useRef, useState, useCallback, useEffect } from 'react';
+import { useRef, useState, useCallback, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Tag, Progress, Space, Button, message, theme, Alert,
   Modal, Form, Input, InputNumber, Drawer, Badge, Popconfirm, Typography, Empty,
-  Radio, Checkbox, Tooltip, Upload, Spin, Tabs, Table, Card, Segmented, Row, Col,
+  Radio, Checkbox, Tooltip, Upload, Spin, Tabs, Table, Card, Segmented, Row, Col, Select,
 } from 'antd';
 import type { UploadFile } from 'antd';
 import {
   DesktopOutlined, EyeOutlined, CodeOutlined, DownloadOutlined,
   PlusOutlined, HistoryOutlined, ReloadOutlined, DeleteOutlined, DisconnectOutlined, SettingOutlined,
-  ImportOutlined, RocketOutlined, CloudUploadOutlined, WarningOutlined, KeyOutlined, CopyOutlined,
+  ImportOutlined, CloudUploadOutlined, WarningOutlined, KeyOutlined, CopyOutlined,
+  SearchOutlined, FilterOutlined,
 } from '@ant-design/icons';
 import { ProTable } from '@ant-design/pro-components';
 import type { ProColumns, ActionType } from '@ant-design/pro-components';
@@ -27,7 +28,11 @@ import { formatBytes } from '../../utils/format';
 import type { TagVO, HostCredentialVO } from '../../types';
 import { useVersion } from '../../hooks/useVersion';
 import ConnectionActions from './ConnectionActions';
-import { ACTIVE_PROVISION_STATES, CURRENT_PROVISION_STATES, DEPLOYABLE_PROVISION_STATES, isActiveProvision, canDeployProvision } from './provisionState';
+import { ACTIVE_PROVISION_STATES, CURRENT_PROVISION_STATES, isActiveProvision, canDeployProvision } from './provisionState';
+import PageShell from '../../layouts/PageShell';
+import PageStats from '../../components/common/PageStats';
+import HelpTip from '../../components/common/HelpTip';
+import './host.css';
 
 const { Text } = Typography;
 
@@ -101,6 +106,7 @@ const Host: React.FC = () => {
   const [dataset, setDataset] = useState('agents');
   const [cardView, setCardView] = useState(true);
   const [hostSearch, setHostSearch] = useState('');
+  const [hostFilter, setHostFilter] = useState<'all' | 'online' | 'offline' | 'attention'>('all');
   const recordsRef = useRef<HostCredentialVO[]>([]);
   const hostRequest = useRef(0);
   const recordRevisions = useRef(new Map<number, number>());
@@ -120,6 +126,30 @@ const Host: React.FC = () => {
   const [recoveryResult, setRecoveryResult] = useState<HostRecoveryResult | null>(null);
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const hostSummary = useMemo(() => {
+    const total = dataSource.length;
+    const online = dataSource.filter(record => record.agentStatus === 1).length;
+    const offline = dataSource.filter(record => record.agentId && record.agentStatus !== 1).length;
+    const attention = dataSource.filter(record => record.agentId && (
+      record.agentStatus !== 1
+      || (record.cpuUsage ?? 0) >= 85 || (record.memUsage ?? 0) >= 85 || (record.diskUsage ?? 0) >= 90
+    )).length;
+    return { total, online, offline, attention };
+  }, [dataSource]);
+
+  const matchesHost = useCallback((record: HostCredentialVO) => {
+    const search = hostSearch.trim().toLowerCase();
+    if (search && !`${record.hostname || record.hostName || ''} ${record.ip || ''} ${record.agentId || ''}`.toLowerCase().includes(search)) {
+      return false;
+    }
+    if (hostFilter === 'all') return true;
+    if (hostFilter === 'online') return record.agentStatus === 1;
+    if (hostFilter === 'offline') return Boolean(record.agentId) && record.agentStatus !== 1;
+    return Boolean(record.agentId) && (
+      record.agentStatus !== 1
+      || (record.cpuUsage ?? 0) >= 85 || (record.memUsage ?? 0) >= 85 || (record.diskUsage ?? 0) >= 90
+    );
+  }, [hostFilter, hostSearch]);
 
   // Provision states
   const [addModalVisible, setAddModalVisible] = useState(false);
@@ -468,14 +498,6 @@ const Host: React.FC = () => {
     }
   }, [importFileList, t, mergeRecord, writeUncertain, loadProvisionHistory]);
 
-  // Count pending/failed/uninstalled selected for batch deploy
-  const pendingSelectedCount = selectedRowKeys.filter((k) => {
-    if (!String(k).startsWith('c-')) return false;
-    const id = Number(String(k).slice(2));
-    const record = dataSource.find((r) => r.id === id);
-    return record && !record.archived && DEPLOYABLE_PROVISION_STATES.has(record.provisionStatus);
-  }).length;
-
   const columns: ProColumns<HostCredentialVO>[] = [
     {
       title: t('host.hostname'),
@@ -736,9 +758,46 @@ const Host: React.FC = () => {
   }, [hostSearch]);
 
   return (
-    <>
+    <PageShell
+      title={<><DesktopOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('host.management')}</>}
+      extra={
+        <Space wrap>
+          <HelpTip title={t('host.summaryHint')} ariaLabel={t('host.summaryHintAria')} />
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddModalVisible(true)}>{t('host.addServer')}</Button>
+          <Button icon={<ImportOutlined />} onClick={() => setImportModalVisible(true)}>{t('host.importCSV')}</Button>
+          <Button icon={<HistoryOutlined />} onClick={() => { setHistoryDrawerVisible(true); void loadProvisionHistory(); }}>{t('host.deployHistory')}</Button>
+          <Button icon={<DownloadOutlined />} disabled={!dataSource.length} onClick={() => exportCSV(dataSource, agentTags, t)}>{t('host.exportCSV')}</Button>
+        </Space>
+      }
+      filter={<div className="host-page-toolbar">
+        <div className="host-page-toolbar-main">
+          <Input allowClear prefix={<SearchOutlined />} value={hostSearch} onChange={event => setHostSearch(event.target.value)} placeholder={t('host.searchRecords')} style={{ width: 260 }} />
+          <Select
+            value={hostFilter}
+            onChange={setHostFilter}
+            style={{ width: 150 }}
+            prefix={<FilterOutlined />}
+            options={[
+              { value: 'all', label: t('host.filterAll') },
+              { value: 'online', label: t('host.filterOnline') },
+              { value: 'offline', label: t('host.filterOffline') },
+              { value: 'attention', label: t('host.filterAttention') },
+            ]}
+          />
+          <Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')} options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} />
+        </div>
+        <div className="host-page-toolbar-side">
+          <Button icon={<ReloadOutlined />} onClick={() => { actionRef.current?.reload(); if (dataset === 'provision') void loadProvisionHistory(); }}>{t('host.refreshHosts')}</Button>
+        </div>
+      </div>}
+    >
+      <PageStats items={[
+        { key: 'total', label: t('host.summaryTotal'), value: hostSummary.total, hint: t('host.summaryTotalHint') },
+        { key: 'online', label: t('host.summaryOnline'), value: hostSummary.online, tone: 'success', hint: t('host.summaryOnlineHint') },
+        { key: 'offline', label: t('host.summaryOffline'), value: hostSummary.offline, tone: 'error', hint: t('host.summaryOfflineHint') },
+        { key: 'attention', label: t('host.summaryAttention'), value: hostSummary.attention, tone: 'warning', hint: t('host.summaryAttentionHint') },
+      ]} />
       <Tabs activeKey={dataset} onChange={key => { setDataset(key); if (key === 'provision') void loadProvisionHistory(); }} items={[{ key: 'agents', label: t('host.registeredAgents') }, { key: 'provision', label: t('host.connectionRecords') }]} />
-      <Space wrap style={{ marginBottom: 12 }}><Input value={hostSearch} onChange={event => setHostSearch(event.target.value)} placeholder={t('host.searchRecords')} /><Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')} options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} /></Space>
       {dataset === 'agents' && agentState === 'error' && <Alert type="error" title={t('host.agentsLoadFailed')} action={<Button onClick={() => { void fetchHostData({ current: 1, pageSize: 20 }); }}>{t('common.refresh')}</Button>} />}
       {writeUncertain && <Alert type="warning" title={t('host.writeUncertain')} action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />}
       {pollUnknown && <Alert type="warning" message={t('host.pollUnknown')} action={<Button onClick={() => { setPollUnknown(false); void loadProvisionHistory(); }}>{t('common.refresh')}</Button>} />}
@@ -768,71 +827,17 @@ const Host: React.FC = () => {
         selectedRowKeys,
         onChange: (keys) => setSelectedRowKeys(keys),
       }}
-      headerTitle={
-        <Space>
-          <DesktopOutlined style={{ color: token.colorPrimary }} />
-          <span>{t('host.management')}</span>
-          <Tag>{dataSource.length} {t('host.units')}</Tag>
-        </Space>
-      }
+      headerTitle={false}
+      toolBarRender={() => []}
+      postData={(records: HostCredentialVO[]) => records.filter(matchesHost)}
       options={{
         density: true,
         setting: {
           listsHeight: 400,
         },
-        reload: true,
+        reload: false,
       }}
-      toolBarRender={() => [
-          pendingSelectedCount > 0 && (
-            <Popconfirm
-              key="batchDeploy"
-              title={t('host.confirmBatchDeploy', { count: pendingSelectedCount })}
-              onConfirm={handleBatchDeploy}
-              okText={t('common.confirm')}
-              cancelText={t('common.cancel')}
-            >
-              <Button icon={<RocketOutlined />} type="primary">
-                {t('host.batchDeploy')} ({pendingSelectedCount})
-              </Button>
-            </Popconfirm>
-          ),
-          <Button
-            key="add"
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => setAddModalVisible(true)}
-          >
-            {t('host.addServer')}
-          </Button>,
-          <Button
-            key="import"
-            icon={<ImportOutlined />}
-            onClick={() => setImportModalVisible(true)}
-          >
-            {t('host.importCSV')}
-          </Button>,
-          <Button
-            key="history"
-            icon={<HistoryOutlined />}
-            onClick={() => {
-              setHistoryDrawerVisible(true);
-              loadProvisionHistory();
-            }}
-          >
-            {t('host.deployHistory')}
-          </Button>,
-          <Button
-            key="export"
-            icon={<DownloadOutlined />}
-            onClick={() => {
-              exportCSV(dataSource, agentTags, t);
-              message.success(t('common.exportSuccess'));
-            }}
-            disabled={dataSource.length === 0}
-          >
-            {t('host.exportCSV')}
-          </Button>,
-        ]}
+
       columnsState={{
         persistenceKey: 'easyshell-host-table-v2',
         persistenceType: 'localStorage',
@@ -846,24 +851,24 @@ const Host: React.FC = () => {
       cardBordered
       /></div>
       {(dataset === 'provision' || cardView) && <>
-        <Space wrap style={{ marginBottom: 24 }}><Button type="primary" icon={<PlusOutlined />} onClick={() => setAddModalVisible(true)}>{t('host.addServer')}</Button><Button icon={<ImportOutlined />} onClick={() => setImportModalVisible(true)}>{t('host.importCSV')}</Button><Button icon={<HistoryOutlined />} onClick={() => { setHistoryDrawerVisible(true); void loadProvisionHistory(); }}>{t('host.deployHistory')}</Button><Button icon={<DownloadOutlined />} disabled={!dataSource.length} onClick={() => exportCSV(dataSource, agentTags, t)}>{t('host.exportCSV')}</Button>{dataset === 'provision' && <Button disabled={!selectedCredentials.length} onClick={() => void handleBatchDeploy()}>{t('host.batchDeploy')}</Button>}</Space>
+        {dataset === 'provision' && <Space wrap style={{ marginBottom: 16 }}><Button disabled={!selectedCredentials.length} onClick={() => void handleBatchDeploy()}>{t('host.batchDeploy')}</Button></Space>}
         {dataset === 'provision' && historyState === 'error' ? <Alert type="error" message={t('host.loadHistoryFailed')} /> : (() => {
-          const records = (dataset === 'provision' ? provisionRecords : dataSource).filter(record => `${record.hostname || record.hostName || ''} ${record.ip}`.toLowerCase().includes(hostSearch.toLowerCase()));
+          const records = (dataset === 'provision' ? provisionRecords : dataSource).filter(matchesHost);
           const actions = (record: HostCredentialVO) => record.agentId ? <Space wrap><Button onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button><Button disabled={record.agentStatus !== 1} onClick={() => navigate(`/terminal/${record.agentId}`)}>{t('host.terminal')}</Button>{record.agentStatus === 0 && <Button icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>}</Space> : <ConnectionActions record={record} onDeploy={handleRetry} onArchive={handleDelete} onUpdated={handleUpdatedRecord} />;
           const status = (record: HostCredentialVO) => record.agentId ? t((hostStatusMap[record.agentStatus ?? 0] || hostStatusMap[0]).text) : record.archived ? t('host.archived') : t(CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus].text : 'host.legacyUnverified');
-           return cardView ? <Row gutter={[16, 16]}>{!records.length && <Col span={24}><Empty description={t(dataset === 'agents' && agentState === 'loading' ? 'common.loading' : 'host.noMatchingRecords')} /></Col>}{records.map(record => <Col xs={24} md={12} xl={8} key={getRowKey(record)}><Card style={{ height: '100%', borderRadius: 12 }} styles={{ body: { padding: 24 } }}>
-             <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 16 }}><DesktopOutlined style={{ padding: 12, borderRadius: 8, background: token.colorFillTertiary, color: token.colorPrimary, fontSize: 20 }} /><div style={{ minWidth: 0, flex: 1 }}><Text strong style={{ fontSize: 17, overflowWrap: 'anywhere' }}>{record.hostname || record.hostName || record.ip || '—'}</Text>{(record.hostname || record.hostName) && <div><Text type="secondary">{record.ip || '—'}</Text></div>}</div><Tag color={record.agentStatus === 1 ? 'success' : 'default'}>{status(record)}</Tag></div>
+           return cardView ? <Row gutter={[16, 16]}>{!records.length && <Col span={24}><Empty description={t(dataset === 'agents' && agentState === 'loading' ? 'common.loading' : 'host.noMatchingRecords')} /></Col>}{records.map(record => <Col xs={24} md={12} xl={8} key={getRowKey(record)}><Card className="host-card" styles={{ body: { padding: 20 } }}>
+             <div className="host-card-head"><span className="host-card-icon"><DesktopOutlined /></span><div className="host-card-title"><strong>{record.hostname || record.hostName || record.ip || '—'}</strong>{(record.hostname || record.hostName) && <span>{record.ip || '—'}</span>}</div><Tag color={record.agentStatus === 1 ? 'success' : record.agentId ? 'error' : 'default'}>{status(record)}</Tag></div>
              {record.agentId && record.agentStatus === 0 && (
                <Alert type="warning" showIcon style={{ marginBottom: 12 }}
                  message={t('host.keyExpiredReinstall')} description={t('host.keyExpiredTooltip')} />
              )}
              {record.agentId ? <>
                <Text type="secondary">{[record.os, record.arch, record.memTotal ? formatBytes(record.memTotal) : null].filter(Boolean).join(' · ') || '—'}</Text>
-               <div style={{ margin: '16px 0' }}>{[['CPU', record.cpuUsage], [t('host.memory'), record.memUsage], [t('host.disk'), record.diskUsage]].map(([label, value]) => <div key={String(label)} style={{ display: 'flex', gap: 12, alignItems: 'center' }}><Text type="secondary" style={{ minWidth: 48, fontSize: 12 }}>{label}</Text>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}</div>)}</div>
+               <div className="host-card-metrics">{[['CPU', record.cpuUsage], [t('host.memory'), record.memUsage], [t('host.disk'), record.diskUsage]].map(([label, value]) => <div className="host-card-metric" key={String(label)}><span>{label}</span>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}</div>)}</div>
                <Space size={[0, 4]} wrap>{(agentTags[record.agentId] || []).map(tag => <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>)}</Space>
-               <div style={{ margin: '12px 0', fontSize: 12 }}><Text type="secondary">{t('host.lastHeartbeat')}: {record.lastHeartbeat ? dayjs(record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}</Text></div>
+               <div className="host-card-meta">{t('host.lastHeartbeat')}: {record.lastHeartbeat ? dayjs(record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}</div>
              </> : <><div style={{ marginBottom: 12 }}><Checkbox disabled={!canDeployProvision(record)} checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div><p style={{ overflowWrap: 'anywhere' }}>{t('host.attempt')}: {record.latestAttemptId || '—'}</p><p>{record.attemptSummary || '—'}</p></>}
-             <div style={{ paddingTop: 16, borderTop: `1px solid ${token.colorBorderSecondary}` }}>{actions(record)}</div>
+             <div className="host-card-footer">{actions(record)}</div>
            </Card></Col>)}</Row>
             : <Table rowKey="id" rowSelection={{ selectedRowKeys: selectedCredentials, onChange: setSelectedCredentials, getCheckboxProps: record => ({ disabled: !canDeployProvision(record) }) }} dataSource={records} loading={historyState === 'loading'} scroll={{ x: 760 }} columns={[
               { title: t('host.hostname'), render: (_, record) => record.hostName || '—' }, { title: t('host.ipAddress'), dataIndex: 'ip' },
@@ -1143,7 +1148,7 @@ const Host: React.FC = () => {
           <p style={{ marginTop: 12 }}>{t('host.reinstallInstructions')}</p>
         </>}
       </Modal>
-    </>
+    </PageShell>
   );
 };
 

@@ -266,6 +266,21 @@ export interface AuditLog {
   createdAt: string;
 }
 
+export interface AuditLogStatsBucket {
+  key: string;
+  count: number;
+}
+
+export interface AuditLogStats {
+  total: number;
+  success: number;
+  failed: number;
+  today: number;
+  uniqueUsers: number;
+  topActions: AuditLogStatsBucket[];
+  topResources: AuditLogStatsBucket[];
+}
+
 export interface HostProvisionRequest {
   ip: string;
   sshPort: number;
@@ -497,6 +512,8 @@ export interface AiChatSession {
   createdAt: string;
   updatedAt: string;
   archivedAt?: string | null;
+  /** Host-security transcripts are reachable from the security pages, not the chat sidebar. */
+  securityInvestigation?: boolean;
 }
 
 export interface ChatTraceEntry {

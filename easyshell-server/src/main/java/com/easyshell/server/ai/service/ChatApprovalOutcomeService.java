@@ -46,7 +46,7 @@ public class ChatApprovalOutcomeService {
                     (rs, n) -> {
                         long value = rs.getLong(1);
                         return rs.wasNull() ? null : value;
-                    }, anchor.runId()).stream().findFirst().orElse(null);
+                    }, anchor.runId()).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
             if (messageId == null) return;
             String processData = jdbc.queryForObject(
                     "SELECT process_data FROM ai_chat_message WHERE id=?",
@@ -60,7 +60,9 @@ public class ChatApprovalOutcomeService {
             for (JsonNode node : array) {
                 if (!(node instanceof ObjectNode segment)) continue;
                 if (!anchor.toolCallId().equals(segment.path("toolCallId").asText())) continue;
-                if (!segment.hasNonNull("toolResult")) {
+                if (!answerJson.equals(segment.path("toolResult").asText())) {
+                    // The suspended segment carries a WAITING_CONFIRMATION placeholder; the
+                    // historical transcript must show the terminal DISPATCHED/REJECTED answer.
                     segment.put("toolResult", answerJson);
                     changed = true;
                 }

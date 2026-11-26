@@ -1142,3 +1142,293 @@
 @media (max-width: 767px) {
   .workspace-cluster-summary { padding: 6px 12px 8px; }
 }
+
+/* ---------------------------------------------------------------------------
+   Conversation rail refresh — calmer OpenChamber-like navigation.
+   --------------------------------------------------------------------------- */
+.workspace-sidebar.ai-chat-sidebar {
+  background:
+    linear-gradient(180deg, var(--es-color-bg-container) 0, var(--es-color-bg-layout) 160px);
+  border-right-color: var(--es-color-border-secondary) !important;
+}
+
+.workspace-sidebar-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 14px 10px;
+}
+
+.workspace-sidebar-actions { gap: 8px; }
+
+.workspace-new-chat.ant-btn {
+  justify-content: center;
+  height: 38px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--es-color-primary);
+  color: var(--es-color-text-light-solid, #fff);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--es-color-text) 10%, transparent);
+  font-weight: 600;
+}
+
+.workspace-new-chat.ant-btn:hover,
+.workspace-new-chat.ant-btn:focus-visible {
+  background: var(--es-color-primary-hover, var(--es-color-primary)) !important;
+  color: var(--es-color-text-light-solid, #fff) !important;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--es-color-primary) 24%, transparent);
+}
+
+.workspace-sidebar-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 9px;
+  background: var(--es-color-bg-container);
+  color: var(--es-color-text-tertiary);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: text;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.workspace-sidebar-search:hover {
+  border-color: var(--es-color-border);
+  background: var(--es-color-bg-container);
+  color: var(--es-color-text-secondary);
+}
+
+.workspace-sidebar-search:focus-visible {
+  outline: 2px solid var(--es-color-primary);
+  outline-offset: -1px;
+}
+
+.workspace-sidebar-search .anticon {
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
+.workspace-sidebar .ai-chat-sidebar-list {
+  padding: 2px 10px 18px;
+}
+
+.workspace-sidebar-section {
+  margin-top: 4px;
+}
+
+.workspace-section-toggle {
+  height: 30px;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--es-color-text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.workspace-section-toggle:hover {
+  background: transparent;
+  color: var(--es-color-text-secondary);
+}
+
+.workspace-section-toggle .workspace-disclosure-caret {
+  width: 10px;
+  font-size: 9px;
+  opacity: 0.7;
+}
+
+.workspace-section-count {
+  margin-inline-start: auto;
+  color: var(--es-color-text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.workspace-sidebar-section-body {
+  padding-top: 2px;
+}
+
+.workspace-running-label {
+  min-height: 30px;
+  margin: 6px 8px 2px;
+  padding: 0;
+  color: var(--es-color-text-tertiary);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.workspace-running-label .workspace-section-count {
+  margin-inline-start: auto;
+}
+
+.workspace-session {
+  height: 34px;
+  min-height: 34px;
+  max-height: 34px;
+  margin: 1px 0;
+  padding-right: 2px;
+  border-radius: 8px;
+  transition: background-color 0.14s ease;
+}
+
+.workspace-session:hover {
+  background: var(--es-color-fill-tertiary);
+}
+
+.workspace-session.is-active {
+  background: color-mix(in srgb, var(--es-color-primary) 7%, var(--es-color-bg-container)) !important;
+  box-shadow: inset 2px 0 0 var(--es-color-primary);
+}
+
+.workspace-session.is-active .workspace-session-title {
+  color: var(--es-color-primary-text, var(--es-color-text));
+  font-weight: 600;
+}
+
+.workspace-session.is-active .workspace-session-more {
+  color: var(--es-color-primary-text, var(--es-color-text)) !important;
+}
+
+.workspace-session-select {
+  height: 34px;
+  gap: 8px;
+  padding: 6px 8px;
+}
+
+.workspace-session-title {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.workspace-session-more.ant-btn {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  opacity: 0;
+}
+
+.workspace-session:hover .workspace-session-more,
+.workspace-session:focus-within .workspace-session-more,
+.workspace-session.is-active .workspace-session-more {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .workspace-session-more.ant-btn { opacity: 1; }
+}
+
+.workspace-session-running {
+  gap: 4px;
+  padding: 0 2px;
+  color: var(--es-color-text-tertiary);
+  font-size: 10px;
+}
+
+.workspace-session-waiting {
+  margin-inline-start: 0;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.workspace-child-toggle,
+.workspace-child-toggle-spacer {
+  width: 14px;
+  min-width: 14px;
+  height: 26px;
+  font-size: 9px;
+}
+
+.workspace-project {
+  margin-top: 2px;
+}
+
+.workspace-project-heading {
+  min-height: 30px;
+  gap: 4px;
+}
+
+.workspace-cluster-select {
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: var(--es-color-text-secondary) !important;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.workspace-cluster-select:hover {
+  background: var(--es-color-fill-tertiary);
+}
+
+.workspace-project-sessions {
+  margin-left: 8px;
+  padding-left: 4px;
+  border-left-color: color-mix(in srgb, var(--es-color-border-secondary) 80%, transparent);
+}
+
+.workspace-project-sessions > .ant-btn-link,
+.workspace-sidebar-section-body > .ant-btn-link {
+  height: 26px;
+  padding-inline: 8px;
+  color: var(--es-color-text-tertiary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.workspace-project-sessions > .ant-btn-link:hover,
+.workspace-sidebar-section-body > .ant-btn-link:hover {
+  color: var(--es-color-primary-text, var(--es-color-text));
+}
+
+.workspace-sidebar-label {
+  margin: 10px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.workspace-clusters-status,
+.workspace-group-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.workspace-search-result {
+  border-radius: 8px;
+}
+
+@media (max-width: 767px) {
+  .workspace-sidebar-header {
+    padding: 12px 12px 8px;
+  }
+
+  .workspace-session {
+    height: 40px;
+    min-height: 40px;
+    max-height: 40px;
+  }
+
+  .workspace-session-select {
+    height: 40px;
+  }
+
+  .workspace-sidebar .ai-chat-sidebar-list {
+    padding-inline: 8px;
+  }
+}

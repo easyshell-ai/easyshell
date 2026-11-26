@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState } from 'react';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { riskLevelMap } from '../../../utils/status';
 import { getTaskDetail } from '../../../api/task';
 import { useTranslation } from 'react-i18next';
 import { Button, Spin, Tag, Tooltip, theme } from 'antd';
@@ -235,8 +236,8 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
         <StatusIcon style={{ color: iconColor, flexShrink: 0 }} />
         <Tag color={tone} style={{ margin: 0, fontSize: 11 }}>{label}</Tag>
         {approval.riskLevel && (
-          <Tag color={approval.riskLevel === 'HIGH' ? 'error' : 'warning'} style={{ margin: 0, fontSize: 11 }}>
-            {approval.riskLevel}
+          <Tag color={riskLevelMap[approval.riskLevel]?.color || 'warning'} style={{ margin: 0, fontSize: 12 }}>
+            {t(riskLevelMap[approval.riskLevel]?.text || approval.riskLevel)}
           </Tag>
         )}
         <span className="workspace-disclosure-summary">

@@ -25,11 +25,10 @@ import type { PropKind } from './officeFloorplan';
 import { officeMessages } from './officeMessages';
 import type { OfficeKey } from './officeMessages';
 import { GameHud } from './components/GameHud';
+import DashboardOverview from './components/DashboardOverview';
 import type { DashboardViewMode } from './components/GameHud';
 import { OfficeWorld } from './components/OfficeWorld';
 import type { ScreenPoint } from './components/OfficeWorld';
-import { CardBoardView } from './components/CardBoardView';
-import { EmployeeDesk } from './components/EmployeeDesk';
 import { OpsBulletin } from './components/OpsBulletin';
 import { AnchoredPopup } from './components/AnchoredPopup';
 import type { AnchorPoint, PopupTarget } from './components/AnchoredPopup';
@@ -50,6 +49,8 @@ type Selection = { kind: 'host'; id: string } | { kind: 'cluster'; id: number } 
 
 const MOTION_STORAGE_KEY = 'easyshell.studio.motion';
 const VIEW_STORAGE_KEY = 'easyshell.studio.view';
+const VIEW_VERSION_KEY = 'easyshell.studio.view.version';
+const VIEW_VERSION = 'charts-default-v2';
 
 function readInitialMotion(): boolean {
   try {
@@ -64,12 +65,19 @@ function readInitialMotion(): boolean {
 
 function readInitialView(): DashboardViewMode {
   try {
+    // Existing users may have "scene" saved from the old default. Version the
+    // preference so the new statistics view becomes the default once.
+    if (window.localStorage?.getItem(VIEW_VERSION_KEY) !== VIEW_VERSION) {
+      window.localStorage?.setItem(VIEW_VERSION_KEY, VIEW_VERSION);
+      return 'charts';
+    }
     const saved = window.localStorage?.getItem(VIEW_STORAGE_KEY);
-    if (saved === 'board' || saved === 'list' || saved === 'scene') return saved;
+    if (saved === 'charts' || saved === 'scene') return saved;
+    if (saved === 'board' || saved === 'list') return 'charts';
   } catch {
     // Ignore storage errors.
   }
-  return 'scene';
+  return 'charts';
 }
 
 function data<T>(response: ApiResponse<T>): T {
@@ -289,6 +297,7 @@ export default function Dashboard() {
   }, [reload]);
 
   const changeView = (next: DashboardViewMode) => {
+    try { window.localStorage?.setItem(VIEW_VERSION_KEY, VIEW_VERSION); } catch { /* storage unavailable */ }
     setView(next);
     setPopupTarget(null);
     try {
@@ -507,6 +516,21 @@ export default function Dashboard() {
         text={text}
       />
 
+      {view === 'charts' ? (
+        <DashboardOverview
+          stats={snapshot?.stats ?? null}
+          statsError={Boolean(snapshot?.statsError)}
+          hosts={office.hosts}
+          clusters={snapshot?.clusters ?? []}
+          details={snapshot?.details ?? new Map()}
+          pendingApprovalsCount={pendingApprovalsCount}
+          securityOverview={securityOverview}
+          onOpenHost={id => navigate(`/host/${encodeURIComponent(id)}`)}
+          onOpenSecurity={() => navigate('/security')}
+          onOpenApprovals={() => navigate('/approvals')}
+        />
+      ) : null}
+
       {(error || (snapshot && snapshot.details.size !== snapshot.clusters.length)) && (
         <div className="floor-alerts">
           {error && (
@@ -524,7 +548,7 @@ export default function Dashboard() {
       )}
 
       {/* Main Stage: Game View (2D Living Floorplan) | Card Board (Metric Big-Screen) | Roster */}
-      <main className="office-map floor-main" aria-busy={pending}>
+      {view !== 'charts' && <main className="office-map floor-main" aria-busy={pending}>
         {!snapshot && pending ? (
           <div className="floor-center-state">
             <Spin />
@@ -582,92 +606,8 @@ export default function Dashboard() {
               </div>
             )}
           </>
-        ) : view === 'board' ? (
-          <CardBoardView
-            hasSnapshot={Boolean(snapshot)}
-            hosts={office.hosts}
-            zones={visibleZones}
-            memberships={office.memberships}
-            summary={summary}
-            stats={missionStats}
-            recentTasks={recentTasks}
-            pendingApprovalsCount={pendingApprovalsCount}
-            securityOverview={securityOverview}
-            activeFilter={filter}
-            visibleCount={visibleCount}
-            matchedCount={matches.length}
-            now={now}
-            onFilterChange={next => {
-              setFilter(next);
-              setVisibleCount(48);
-            }}
-            onSelectHost={(hostId, trigger) => {
-              detailTrigger.current = trigger;
-              setSelection({ kind: 'host', id: hostId });
-            }}
-            onSelectCluster={(clusterId, trigger) => {
-              detailTrigger.current = trigger;
-              setSelection({ kind: 'cluster', id: clusterId });
-            }}
-            onNavigate={url => navigate(url)}
-            onShowMore={() => setVisibleCount(count => count + 48)}
-            text={text}
-          />
-        ) : (
-          <div className="floor-roster-view">
-            {visibleZones.map(({ zone, visibleHosts }) => {
-              const zoneKey = zone.id === null ? 'ungrouped' : String(zone.id);
-              const zoneLabel = zone.id === null ? text('ungrouped') : zone.name;
-              return (
-                <section key={zoneKey} className="floor-roster-group" data-testid={`office-zone-${zoneKey}`}>
-                  <header className="floor-roster-head office-zone-header">
-                    <h2>{zoneLabel}</h2>
-                    {zone.id !== null && (
-                      <button
-                        type="button"
-                        className="floor-sup-btn"
-                        aria-label={`${zone.name} · ${text('zoneDetails')}`}
-                        onClick={event => {
-                          detailTrigger.current = event.currentTarget;
-                          setSelection({ kind: 'cluster', id: zone.id! });
-                        }}
-                      >
-                        <span>#{zone.id}</span>
-                      </button>
-                    )}
-                  </header>
-                  <div className="office-fleet-grid">
-                    {visibleHosts.map(host => (
-                      <EmployeeDesk
-                        key={host.id}
-                        host={host}
-                        now={now}
-                        zoneLabel={zoneLabel}
-                        otherClusters={(office.memberships.get(host.id) ?? []).slice(1)}
-                        selected={selection?.kind === 'host' && selection.id === host.id}
-                        hasActiveTask={activeTaskHosts.has(host.id)}
-                        onSelect={trigger => {
-                          detailTrigger.current = trigger;
-                          setSelection({ kind: 'host', id: host.id });
-                        }}
-                        text={text}
-                      />
-                    ))}
-                  </div>
-                </section>
-              );
-            })}
-            {snapshot && matches.length === 0 && office.hosts.length > 0 && <Empty description={text('noMatches')} />}
-            {visibleCount < matches.length && (
-              <div className="office-load-more-wrap">
-                <Button className="office-load-more" onClick={() => setVisibleCount(count => count + 48)}>
-                  {text('showMore')}
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </main>
+        ) : null}
+      </main>}
 
       {/* Unified In-Place Anchored Mini-Window right beside clicked Desk / Supervisor / Prop / Boss */}
       <AnchoredPopup
@@ -700,7 +640,7 @@ export default function Dashboard() {
               : { kind: 'cluster', clusterId, anchor: computeAnchor(null) },
           );
         }}
-        onSwitchToBoard={() => changeView('board')}
+        onSwitchToOverview={() => changeView('charts')}
         onOpenBulletin={() => setBulletinOpen(true)}
         onToggleMotion={toggleMotion}
         onPetCat={() => setPetCatSeq(seq => seq + 1)}

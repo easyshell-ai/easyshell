@@ -23,6 +23,7 @@ import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanSummaryVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanTargetBriefVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanTargetVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
+import com.easyshell.server.hostsecurity.model.vo.HostSecurityVulnerabilityVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityStateEventVO;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
@@ -46,6 +47,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -123,6 +125,97 @@ public class HostSecurityQueryService {
     @Autowired(required = false)
     public void setSensitive(SensitiveDataFilter sensitive) {
         this.sensitive = sensitive;
+    }
+
+    public List<HostSecurityVulnerabilityVO> vulnerabilities(String keyword, String severity, int limit) {
+        String normalizedKeyword = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+        int safeLimit = Math.min(Math.max(limit, 1), 200);
+        List<VulnerabilityFact> facts = new ArrayList<>();
+        try {
+            facts = jdbc.query("SELECT id,title,severity,agent_id,references_json,last_seen_at "
+                            + "FROM host_security_finding WHERE references_json IS NOT NULL "
+                            + "OR title LIKE '%CVE-%' ORDER BY last_seen_at DESC LIMIT 2000",
+                    (rs, n) -> new VulnerabilityFact(rs.getLong(1), rs.getString(2),
+                            parseSeverity(rs.getString(3)), rs.getString(4), rs.getString(5),
+                            rs.getObject(6, LocalDateTime.class)));
+        } catch (RuntimeException unavailable) {
+            return List.of();
+        }
+        java.util.regex.Pattern cvePattern = java.util.regex.Pattern.compile("CVE-\\d{4}-\\d{4,}");
+        Map<String, Aggregate> byCve = new LinkedHashMap<>();
+        for (VulnerabilityFact fact : facts) {
+            var matches = cvePattern.matcher((fact.title == null ? "" : fact.title) + " "
+                    + (fact.references == null ? "" : fact.references));
+            Set<String> seen = new LinkedHashSet<>();
+            while (matches.find()) {
+                String cve = matches.group().toUpperCase(Locale.ROOT);
+                if (!seen.add(cve)) continue;
+                if (!normalizedKeyword.isEmpty()
+                        && !cve.toLowerCase(Locale.ROOT).contains(normalizedKeyword)
+                        && !(fact.title != null && fact.title.toLowerCase(Locale.ROOT).contains(normalizedKeyword))) {
+                    continue;
+                }
+                Aggregate aggregate = byCve.computeIfAbsent(cve, key -> new Aggregate(key, fact.title));
+                aggregate.add(fact);
+            }
+        }
+        return byCve.values().stream()
+                .filter(item -> severity == null || severity.isBlank()
+                        || item.severity != null && item.severity.name().equalsIgnoreCase(severity.trim()))
+                .sorted((a, b) -> {
+                    int bySeverity = Integer.compare(severityRank(b.severity), severityRank(a.severity));
+                    if (bySeverity != 0) return bySeverity;
+                    int byHosts = Long.compare(b.hosts.size(), a.hosts.size());
+                    return byHosts != 0 ? byHosts : a.cve.compareTo(b.cve);
+                })
+                .limit(safeLimit)
+                .map(Aggregate::view)
+                .toList();
+    }
+
+    private static int severityRank(com.easyshell.server.hostsecurity.model.HostSecuritySeverity severity) {
+        if (severity == null) return 0;
+        return switch (severity) {
+            case HIGH -> 3;
+            case MEDIUM -> 2;
+            case LOW -> 1;
+        };
+    }
+
+    private record VulnerabilityFact(long id, String title,
+                                     com.easyshell.server.hostsecurity.model.HostSecuritySeverity severity,
+                                     String agentId, String references, LocalDateTime lastSeenAt) { }
+
+    private static final class Aggregate {
+        private final String cve;
+        private String title;
+        private com.easyshell.server.hostsecurity.model.HostSecuritySeverity severity;
+        private final Set<String> hosts = new LinkedHashSet<>();
+        private final Set<Long> findingSet = new LinkedHashSet<>();
+        private final List<Long> findingIds = new ArrayList<>();
+        private LocalDateTime lastSeenAt;
+
+        private Aggregate(String cve, String title) {
+            this.cve = cve;
+            this.title = title;
+        }
+
+        private void add(VulnerabilityFact fact) {
+            if (severityRank(fact.severity) > severityRank(severity)) {
+                severity = fact.severity;
+                if (fact.title != null && !fact.title.isBlank()) title = fact.title;
+            }
+            if (fact.agentId != null && !fact.agentId.isBlank()) hosts.add(fact.agentId);
+            if (findingSet.add(fact.id) && findingIds.size() < 20) findingIds.add(fact.id);
+            if (fact.lastSeenAt != null && (lastSeenAt == null || fact.lastSeenAt.isAfter(lastSeenAt))) {
+                lastSeenAt = fact.lastSeenAt;
+            }
+        }
+
+        private HostSecurityVulnerabilityVO view() {
+            return new HostSecurityVulnerabilityVO(cve, title, severity, findingSet.size(), hosts.size(),
+                    List.copyOf(findingIds), "https://nvd.nist.gov/vuln/detail/" + cve, lastSeenAt);
+        }
     }
 
     public HostSecurityScanVO scanDetail(HostSecurityScan scan) {

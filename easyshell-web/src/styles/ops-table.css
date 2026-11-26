@@ -59,7 +59,7 @@
   border-radius: 999px;
   background: var(--es-color-fill-tertiary);
   color: var(--es-color-text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 18px;
 }
@@ -235,3 +235,14 @@
     transition: none;
   }
 }
+
+/* Script library: keep the action cell on one line instead of widening the table. */
+.script-table .ant-table-cell { white-space: nowrap; }
+.script-table .script-row-actions { flex-wrap: nowrap; }
+.script-table .script-row-actions .ant-btn { padding-inline: 5px; }
+.script-table .script-row-actions .ant-btn-link { padding-inline: 4px; }
+
+.task-filter-bar { padding: 12px 16px 0; }
+
+.script-table-wrap { width: 100%; overflow-x: auto; }
+.script-table-wrap .script-table { min-width: 940px; }

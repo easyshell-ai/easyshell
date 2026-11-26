@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "dashboard": "Übersicht",
+    "host": "Hosts",
+    "cluster": "Cluster",
+    "task": "Aufgaben",
+    "script": "Skripte",
+    "workflow": "Workflows",
+    "audit": "Audit-Protokoll",
+    "ai_chat": "AI-Chat",
+    "ai_scheduled": "AI-Zeitpläne",
+    "ai_reports": "AI-Berichte",
+    "security": "Host-Sicherheit",
+    "system": "System",
+    "system_users": "Benutzer",
+    "system_config": "Systemkonfiguration",
+    "system_appearance": "Darstellung",
+    "system_ai": "AI",
+    "system_bot": "Bot",
+    "system_risk": "Risikoregeln",
+    "terminal": "Terminal",
+    "group": "Navigation"
+  },
+  "common": {
+    "confirm": "Bestätigen",
+    "cancel": "Abbrechen",
+    "save": "Speichern",
+    "delete": "Löschen",
+    "edit": "Bearbeiten",
+    "create": "Erstellen",
+    "add": "Hinzufügen",
+    "refresh": "Aktualisieren",
+    "loading": "Lädt",
+    "success": "Erfolg",
+    "error": "Fehler",
+    "status": "Status",
+    "total": "Gesamt {{count}}",
+    "noData": "Keine Daten",
+    "detail": "Details",
+    "retry": "Erneut versuchen",
+    "close": "Schließen",
+    "copy": "Kopieren",
+    "reset": "Zurücksetzen",
+    "actions": "Aktionen"
+  },
+  "login": {
+    "title": "Anmelden",
+    "subtitle": "Host-Automatisierung und Sicherheitsbetrieb",
+    "username": "Benutzername",
+    "usernamePlaceholder": "Benutzername eingeben",
+    "usernameRequired": "Benutzername erforderlich",
+    "password": "Passwort",
+    "passwordPlaceholder": "Passwort eingeben",
+    "passwordRequired": "Passwort erforderlich",
+    "submit": "Anmelden",
+    "loggingIn": "Anmeldung läuft",
+    "success": "Angemeldet",
+    "failed": "Anmeldung fehlgeschlagen",
+    "errorCheck": "Eingaben prüfen",
+    "tooManyAttempts": "Zu viele Versuche. Bitte später erneut versuchen."
+  },
+  "header": {
+    "help": "Hilfe",
+    "docs": "Dokumentation",
+    "website": "Website",
+    "discord": "Community",
+    "logout": "Abmelden",
+    "reset_theme_default": "Standarddesign wiederherstellen",
+    "theme_light": "Hell",
+    "theme_dark": "Dunkel",
+    "account_menu": "Kontomenü: {{username}}"
+  },
+  "audit": {
+    "title": "Audit-Protokoll",
+    "stats": {
+      "total": "Gesamt",
+      "success": "Erfolgreich",
+      "failed": "Fehlgeschlagen",
+      "today": "Heute",
+      "users": "Konten",
+      "topActions": "Häufige Aktionen"
+    },
+    "filterAction": "Aktion filtern",
+    "filterResourceType": "Ressourcentyp",
+    "filterResult": "Ergebnis",
+    "searchPlaceholder": "Benutzer oder Ressourcen-ID suchen",
+    "result": {
+      "success": "Erfolgreich",
+      "failed": "Fehlgeschlagen"
+    }
+  },
+  "host": {
+    "summaryTotal": "Hosts",
+    "summaryOnline": "Online",
+    "summaryOffline": "Offline",
+    "summaryAttention": "Beachtung",
+    "filterAll": "Alle Hosts",
+    "filterOnline": "Online",
+    "filterOffline": "Offline",
+    "filterAttention": "Beachtung"
+  },
+  "dashboard": {
+    "charts": {
+      "fleet": "Hosts",
+      "todayTasks": "Heutige Aufgaben",
+      "successRate": "Erfolgsquote",
+      "unresolvedFindings": "Offene Risiken",
+      "pendingApprovals": "Offene Freigaben",
+      "hostHealth": "Host-Zustand",
+      "topLoad": "Ausgelastete Hosts",
+      "taskActivity": "Task-Aktivität",
+      "security": "Sicherheit",
+      "clusterCoverage": "Cluster",
+      "cpu": "CPU",
+      "memory": "Arbeitsspeicher",
+      "disk": "Festplatte"
+    }
+  },
+  "security": {
+    "title": "Host-Sicherheit",
+    "tabs": {
+      "scans": "Untersuchungen",
+      "findings": "Risiken",
+      "schedules": "Zeitpläne",
+      "vulnerabilities": "Schwachstellen"
+    },
+    "console": {
+      "unresolved": "Offen",
+      "activeScans": "Aktive Untersuchungen"
+    },
+    "vulnerability": {
+      "title": "Schwachstellenbibliothek",
+      "findings": "Zugehörige Funde",
+      "hosts": "Betroffene Hosts",
+      "lastSeen": "Zuletzt gesehen",
+      "openFinding": "Fund öffnen",
+      "total": "CVEs",
+      "high": "Kritische CVEs",
+      "search": "CVE oder Titel suchen"
+    }
+  }
+}

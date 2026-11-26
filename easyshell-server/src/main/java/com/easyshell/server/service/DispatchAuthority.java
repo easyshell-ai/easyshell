@@ -21,5 +21,8 @@ public enum DispatchAuthority {
     BUILTIN_READONLY_SCRIPT,
 
     /** 用户自建定时巡检：证据 = ai_scheduled_task 行存在且 createdBy 与派发用户一致；BANNED 仍不可豁免 */
-    USER_SCHEDULED_TASK
+    USER_SCHEDULED_TASK,
+
+    /** 用户显式启用并绑定脚本哈希、目标与代次的监控 Shell；BANNED 仍不可豁免 */
+    MONITOR_PROBE
 }

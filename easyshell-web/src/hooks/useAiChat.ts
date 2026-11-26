@@ -1022,9 +1022,10 @@ export function useAiChat(options?: {
   const handleSelectSession = useCallback((sessionId: string) => {
     if (deletedSessions.has(sessionId)) return false;
     const epoch = getSessionEpoch();
+    const sessionChanged = currentSessionIdRef.current !== sessionId;
     clearAttachments();
     viewVersionRef.current++;
-    if (currentSessionIdRef.current !== sessionId) setChatView(view => view + 1);
+    if (sessionChanged) setChatView(view => view + 1);
     currentSessionIdRef.current = sessionId;
     detachStream();
     setTerminalReply();
@@ -1038,6 +1039,16 @@ export function useAiChat(options?: {
     }
 
     setCurrentSessionId(sessionId);
+
+    // A decision queue belongs to the conversation that produced it. Switching to a
+    // cached or completed conversation must not keep another session's pending cards.
+    const targetStream = activeStream && activeStream.sessionId === sessionId ? activeStream : null;
+    if (sessionChanged && !targetStream) {
+      setPendingApprovals([]);
+      setPendingPlatformOperations(EMPTY_PLATFORM_OPERATIONS);
+      setApprovalLoading(false);
+      setDecidingApprovalTaskIds(EMPTY_DECIDING_APPROVALS);
+    }
 
     if (activeStream && activeStream.sessionId === sessionId) {
       setLoadingMessages(false);
@@ -1281,8 +1292,12 @@ export function useAiChat(options?: {
   const viewVersion = viewVersionRef.current;
   const doSend = useCallback(async (text: string, retryMessages?: AiChatMessage[], recovered?: ChatRunSnapshot) => {
     if (!mountedRef.current || sessionEpoch !== getSessionEpoch()) return;
-    if (!recovered && currentSessionIdRef.current && contextRefreshBlocked.current.has(currentSessionIdRef.current)) return;
+    if (!recovered && currentSessionIdRef.current && contextRefreshBlocked.current.has(currentSessionIdRef.current)) {
+      message.warning(t('workspace.contextRefreshRequired'));
+      return;
+    }
     if (!recovered && currentSessionIdRef.current && !targetPreferencesLoaded) return;
+    if (!recovered && loadingMessages) return;
     if (recovered ? recovered.sessionId !== currentSessionIdRef.current
       : viewVersion !== viewVersionRef.current || currentSessionIdRef.current !== currentSessionId) return;
     if (!recovered && messages !== messagesRef.current) return;
@@ -1442,7 +1457,9 @@ export function useAiChat(options?: {
               if (!recovered) markRecentSession(assignedSessionId);
               streamSessionId = assignedSessionId;
               singletonState.sessionId = assignedSessionId;
-              if (!currentSessionIdRef.current) {
+              // New Chat detaches this reader before a late SESSION event; never drag the
+              // user back into the conversation they just left.
+              if (!currentSessionIdRef.current && attachedStreamRef.current === singletonState) {
                 currentSessionIdRef.current = assignedSessionId;
                 setCurrentSessionId(assignedSessionId);
               }
@@ -2034,7 +2051,7 @@ export function useAiChat(options?: {
 
     singletonState.controller = controller;
     abortRef.current = controller;
-  }, [sessionEpoch, viewVersion, loading, currentSessionId, activeWorkspaceClusterId, provider, model, reasoningEffort, enableTools, executionMode, selectedTargetIds, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream, messages, removePendingOutgoing, setTerminalReply, t]);
+  }, [sessionEpoch, viewVersion, loading, loadingMessages, currentSessionId, activeWorkspaceClusterId, provider, model, reasoningEffort, enableTools, executionMode, selectedTargetIds, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream, messages, removePendingOutgoing, setTerminalReply, t]);
 
   useLayoutEffect(() => {
     recoverRunRef.current = (run, history) => {
@@ -2123,7 +2140,7 @@ export function useAiChat(options?: {
     const epoch = getSessionEpoch();
     try {
       const response = await steerChat(sessionId, { ...request, sessionId, message: value });
-      if (epoch !== getSessionEpoch()) return null;
+      if (epoch !== getSessionEpoch() || currentSessionIdRef.current !== sessionId) return null;
       if (response.code !== 200 || !response.data) {
         message.error(response.message || t('workspace.steerFailed'));
         return null;

@@ -53,6 +53,9 @@ public class AiChatContinuationService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ChatTurnService chatTurns;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher events;
+
     public AiChatContinuationService(JdbcTemplate jdbc, ObjectMapper json,
                                      PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
@@ -124,23 +127,31 @@ public class AiChatContinuationService {
                                                ContinuationPayload payload, Fingerprint fingerprint,
                                                LocalDateTime expiresAt, String parentContinuationId) {
         Fingerprint stable = fingerprint == null ? new Fingerprint(null, null, "") : fingerprint;
-        return transaction.execute(status -> {
+        String id = transaction.execute(status -> {
             List<String> active = jdbc.query("SELECT id FROM ai_chat_continuation WHERE session_id=? "
                             + "AND state IN ('WAITING','READY','RESUMING') FOR UPDATE",
                     (rs, n) -> rs.getString(1), sessionId);
             if (!active.isEmpty()) throw new BusinessException(409, "SESSION_ALREADY_WAITING");
-            String id = UUID.randomUUID().toString();
+            String created = UUID.randomUUID().toString();
             jdbc.update("INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,"
                             + "wait_kind,wait_ref,pending_tool_call_id,pending_tool_name,state,version,"
                             + "payload_version,payload_json,context_fingerprint,authorization_digest,"
                             + "runtime_digest,parent_continuation_id,created_at,expires_at) "
                             + "VALUES(?,?,?,?,?,?,?,?,?,'WAITING',1,?,?,?,?,?,?,NOW(6),?)",
-                    id, sessionId, userId, suspendedRunId == null ? "" : suspendedRunId, loopKind,
+                    created, sessionId, userId, suspendedRunId == null ? "" : suspendedRunId, loopKind,
                     waitKind, waitRef, pendingToolCallId, pendingToolName, ContinuationPayload.CURRENT_VERSION,
                     write(payload), stable.combined(), stable.authorizationDigest(), stable.runtimeDigest(),
                     parentContinuationId, expiresAt);
-            return id;
+            return created;
         });
+        if (id != null && events != null && "RISK_CONFIRMATION".equals(waitKind)) {
+            try {
+                events.publishEvent(new ChatContinuationWaitingEvent(sessionId, userId, waitKind, waitRef));
+            } catch (RuntimeException ignored) {
+                // Auto-approve reconciliation remains the fallback when a listener is unavailable.
+            }
+        }
+        return id;
     }
 
     public Row find(String id) {
@@ -391,11 +402,11 @@ public class AiChatContinuationService {
      */
     public List<String> cancelActiveBySession(String sessionId) {
         List<Row> active = jdbc.query("SELECT * FROM ai_chat_continuation WHERE session_id=? "
-                        + "AND state IN ('WAITING','READY')", (rs, n) -> row(rs), sessionId);
+                        + "AND state IN ('WAITING','READY','RESUMING')", (rs, n) -> row(rs), sessionId);
         List<String> refs = new ArrayList<>();
         for (Row row : active) {
             int updated = jdbc.update("UPDATE ai_chat_continuation SET state='CANCELLED',payload_json=NULL,"
-                            + "resolved_at=NOW(6),version=version+1 WHERE id=? AND state IN ('WAITING','READY')",
+                            + "resolved_at=NOW(6),version=version+1 WHERE id=? AND state IN ('WAITING','READY','RESUMING')",
                     row.id());
             if (updated == 1) {
                 refs.add(row.waitRef());

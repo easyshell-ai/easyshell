@@ -1,13 +1,24 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
-import { Table, Tag, Select, Space, Typography, Card, theme, Alert, Button, Input } from 'antd';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Alert, Avatar, Button, Card, DatePicker, Descriptions, Empty, Input, Select, Space, Table, Tag,
+  Typography, theme,
+} from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { AuditOutlined } from '@ant-design/icons';
+import {
+  AuditOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined,
+  ReloadOutlined, TeamOutlined, ThunderboltOutlined,
+} from '@ant-design/icons';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import dayjs from 'dayjs';
-import { getAuditLogList } from '../../api/audit';
-import type { AuditLog } from '../../types';
+import dayjs, { type Dayjs } from 'dayjs';
+import { getAuditLogList, getAuditStats } from '../../api/audit';
+import type { AuditLog, AuditLogStats } from '../../types';
+import PageShell from '../../layouts/PageShell';
+import PageStats from '../../components/common/PageStats';
+import HelpTip from '../../components/common/HelpTip';
 import '../../styles/ops-table.css';
+
+const { RangePicker } = DatePicker;
 
 const actionColorMap: Record<string, string> = {
   CREATE_CLUSTER: 'green',
@@ -18,19 +29,24 @@ const actionColorMap: Record<string, string> = {
   CREATE_TAG: 'green',
   UPDATE_TAG: 'blue',
   DELETE_TAG: 'red',
-  ADD_AGENT_TAG: 'cyan',
-  REMOVE_AGENT_TAG: 'orange',
   CREATE_SCRIPT: 'green',
   UPDATE_SCRIPT: 'blue',
   DELETE_SCRIPT: 'red',
   CREATE_TASK: 'green',
-  AI_PLATFORM_OPERATION_CONFIRM: 'purple',
-  AI_PLATFORM_OPERATION_REJECT: 'orange',
-  AI_PLATFORM_CREATE_CLUSTER: 'purple',
-  AI_PLATFORM_UPDATE_CLUSTER: 'purple',
-  AI_PLATFORM_DELETE_CLUSTER: 'red',
-  AI_PLATFORM_ADD_CLUSTER_MEMBERS: 'purple',
-  AI_PLATFORM_REMOVE_CLUSTER_MEMBER: 'orange',
+  UPDATE_AI_CONFIG: 'purple',
+  UPDATE_RISK_RULES: 'purple',
+  AI_SCRIPT_ASSESS: 'purple',
+  AI_AUTO_EXECUTE: 'purple',
+  SCRIPT_DISPATCH: 'blue',
+  UPDATE_CONFIG: 'purple',
+  DELETE_CONFIG: 'red',
+  DISPATCH_CONFIRMATION_SUBMIT: 'gold',
+  DISPATCH_CONFIRMATION_APPROVE: 'green',
+  DISPATCH_CONFIRMATION_REJECT: 'red',
+  DISPATCH_CONFIRMATION_EXPIRE: 'default',
+  UPDATE_AGENT_CONFIG: 'purple',
+  DELETE_HOST: 'red',
+  HOST_CREDENTIAL_SAVED: 'cyan',
 };
 
 const actionLabelMap: Record<string, string> = {
@@ -76,13 +92,27 @@ const resourceTypeLabelMap: Record<string, string> = {
   tag: 'audit.resource.tag',
   script: 'audit.resource.script',
   task: 'audit.resource.task',
+  workflow: 'audit.resource.workflow',
+  workflow_run: 'audit.resource.workflowRun',
+  host: 'audit.resource.host',
+  system_config: 'audit.resource.systemConfig',
+  ai_config: 'audit.resource.aiConfig',
+  ai_chat_session: 'audit.resource.aiChatSession',
+  host_security_scan: 'audit.resource.securityScan',
+  host_security_finding: 'audit.resource.securityFinding',
+};
+
+const emptyStats: AuditLogStats = {
+  total: 0, success: 0, failed: 0, today: 0, uniqueUsers: 0, topActions: [], topResources: [],
 };
 
 const AuditPage: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [data, setData] = useState<AuditLog[]>([]);
+  const [stats, setStats] = useState<AuditLogStats>(emptyStats);
   const [loading, setLoading] = useState(true);
+  const [statsLoading, setStatsLoading] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
@@ -90,8 +120,22 @@ const AuditPage: React.FC = () => {
   const [filterResourceType, setFilterResourceType] = useState<string | undefined>(undefined);
   const [filterResult, setFilterResult] = useState<string | undefined>(undefined);
   const [keyword, setKeyword] = useState('');
+  const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
   const [error, setError] = useState(false);
   const generation = useRef(0);
+  const statsGeneration = useRef(0);
+
+  const fetchStats = useCallback(() => {
+    const request = ++statsGeneration.current;
+    setStatsLoading(true);
+    getAuditStats()
+      .then(res => {
+        if (request !== statsGeneration.current) return;
+        if (res.code === 200 && res.data) setStats(res.data);
+      })
+      .catch(() => { /* keep the last known aggregate */ })
+      .finally(() => { if (request === statsGeneration.current) setStatsLoading(false); });
+  }, []);
 
   const fetchData = useCallback(() => {
     const request = ++generation.current;
@@ -102,6 +146,8 @@ const AuditPage: React.FC = () => {
       resourceType: filterResourceType,
       result: filterResult,
       keyword: keyword.trim() || undefined,
+      from: range?.[0]?.startOf('day').toISOString(),
+      to: range?.[1]?.endOf('day').toISOString(),
       page,
       size: pageSize,
     })
@@ -114,99 +160,219 @@ const AuditPage: React.FC = () => {
       })
       .catch(() => { if (request === generation.current) setError(true); })
       .finally(() => { if (request === generation.current) setLoading(false); });
-  }, [page, pageSize, filterAction, filterResourceType, filterResult, keyword]);
+  }, [page, pageSize, filterAction, filterResourceType, filterResult, keyword, range]);
+
+  useEffect(() => {
+    fetchStats();
+  }, [fetchStats]);
 
   useEffect(() => {
     fetchData();
     return () => { ++generation.current; };
   }, [fetchData]);
 
+  const actionOptions = useMemo(() => {
+    const keys = new Set<string>([...Object.keys(actionLabelMap), ...stats.topActions.map(item => item.key)]);
+    return [...keys].map(value => ({
+      value,
+      label: actionLabelMap[value] ? t(actionLabelMap[value]) : value.replaceAll('_', ' ').toLowerCase(),
+    }));
+  }, [stats.topActions, t]);
+
+  const resourceOptions = useMemo(() => {
+    const keys = new Set<string>([...Object.keys(resourceTypeLabelMap), ...stats.topResources.map(item => item.key)]);
+    return [...keys].map(value => ({
+      value,
+      label: resourceTypeLabelMap[value] ? t(resourceTypeLabelMap[value]) : value,
+    }));
+  }, [stats.topResources, t]);
+
+  const actionLabel = useCallback((action: string) =>
+    actionLabelMap[action] ? t(actionLabelMap[action]) : action.replaceAll('_', ' ').toLowerCase(), [t]);
+
   const columns: ColumnsType<AuditLog> = [
     {
-      title: t('audit.col.username'), dataIndex: 'username', key: 'username', width: 110,
-      render: (username: string) => username || '—',
+      title: t('audit.col.user'),
+      dataIndex: 'username',
+      key: 'username',
+      width: 170,
+      render: (username: string, record) => (
+        <Space size={8}>
+          <Avatar size={24} style={{ background: token.colorFillSecondary, color: token.colorTextSecondary }}>
+            {(username || '?').slice(0, 1).toUpperCase()}
+          </Avatar>
+          <span>
+            <Typography.Text>{username || '—'}</Typography.Text>
+            {record.userId != null && <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+              ID {record.userId}
+            </Typography.Text>}
+          </span>
+        </Space>
+      ),
     },
     {
-      title: t('audit.col.action'), dataIndex: 'action', key: 'action', width: 170,
+      title: t('audit.col.action'),
+      dataIndex: 'action',
+      key: 'action',
+      width: 190,
       render: (action: string) => (
         <Tag className="ops-chip" color={actionColorMap[action] || 'default'}>
-          {actionLabelMap[action] ? t(actionLabelMap[action]) : action.replaceAll('_', ' ').toLowerCase()}
+          {actionLabel(action)}
         </Tag>
       ),
     },
     {
-      title: t('audit.col.resourceType'), dataIndex: 'resourceType', key: 'resourceType', width: 110,
-      render: (type: string) => (
-        <Tag className="ops-chip">{resourceTypeLabelMap[type] ? t(resourceTypeLabelMap[type]) : type}</Tag>
-      ),
+      title: t('audit.col.resource'),
+      key: 'resource',
+      width: 210,
+      render: (_, record) => {
+        const type = record.resourceType
+          ? (resourceTypeLabelMap[record.resourceType] ? t(resourceTypeLabelMap[record.resourceType]) : record.resourceType)
+          : '—';
+        return <Space direction="vertical" size={2}>
+          <Tag className="ops-chip">{type}</Tag>
+          {record.resourceId && (record.resourceType === 'task'
+            ? <Link to={`/task?taskId=${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
+            : record.resourceType === 'workflow_run'
+              ? <Link to={`/workflow/run/${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
+              : record.resourceType === 'host_security_scan'
+                ? <Link to={`/security/scans/${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
+                : <Typography.Text type="secondary">{record.resourceId}</Typography.Text>)}
+        </Space>;
+      },
     },
     {
-      title: t('audit.col.resourceId'), dataIndex: 'resourceId', key: 'resourceId', width: 140, ellipsis: true,
-      render: (id: string, record) => !id ? '—' : record.resourceType === 'task' ? <Link to={`/task?taskId=${encodeURIComponent(id)}`}>{id}</Link> : record.resourceType === 'workflow_run' ? <Link to={`/workflow/run/${encodeURIComponent(id)}`}>{id}</Link> : id,
+      title: t('audit.col.detail'),
+      dataIndex: 'detail',
+      key: 'detail',
+      ellipsis: true,
+      render: (detail: string) => detail
+        ? <Typography.Text ellipsis={{ tooltip: detail }} style={{ maxWidth: 360 }}>{detail}</Typography.Text>
+        : <Typography.Text type="secondary">—</Typography.Text>,
     },
     {
-      title: t('audit.col.detail'), dataIndex: 'detail', key: 'detail', ellipsis: true,
+      title: t('audit.col.ip'),
+      dataIndex: 'ip',
+      key: 'ip',
+      width: 140,
+      render: (ip: string) => ip ? <Typography.Text code>{ip}</Typography.Text> : '—',
     },
     {
-      title: t('audit.col.ip'), dataIndex: 'ip', key: 'ip', width: 130,
-      render: (ip: string) => ip || '—',
-    },
-    {
-      title: t('audit.col.result'), dataIndex: 'result', key: 'result', width: 90,
+      title: t('audit.col.result'),
+      dataIndex: 'result',
+      key: 'result',
+      width: 100,
+      filters: [
+        { text: t('audit.result.success'), value: 'success' },
+        { text: t('audit.result.failed'), value: 'failed' },
+      ],
+      onFilter: (value, record) => record.result === value,
       render: (result: string) => (
         <Tag className="ops-chip" color={result === 'success' ? 'success' : result === 'failed' ? 'error' : 'default'}>
-          {result === 'success' ? t('audit.result.success') : result === 'failed' ? t('audit.result.failed') : result || '—'}
+          {result === 'success' ? t('audit.result.success')
+            : result === 'failed' ? t('audit.result.failed') : result || '—'}
         </Tag>
       ),
     },
     {
-      title: t('audit.col.time'), dataIndex: 'createdAt', key: 'createdAt', width: 170,
-      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
+      title: t('audit.col.time'),
+      dataIndex: 'createdAt',
+      key: 'createdAt',
+      width: 180,
+      sorter: (a, b) => String(a.createdAt).localeCompare(String(b.createdAt)),
+      render: (value: string) => value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '—',
     },
   ];
 
-  const showTable = !error || data.length > 0;
-
   return (
-    <>
-      <div className="ops-toolbar">
-        <Typography.Title level={4} style={{ margin: 0, color: token.colorText }}>
-          <AuditOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('audit.title')}
-          <span className="ops-count" style={{ marginInlineStart: 8 }}>{total}</span>
-        </Typography.Title>
-        <Space className="ops-toolbar-filters" wrap>
-          <Input.Search allowClear style={{ width: 240 }} placeholder={t('audit.searchPlaceholder')}
+    <PageShell
+      title={<><AuditOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('audit.title')}</>}
+      extra={
+        <Space>
+          <HelpTip title={t('audit.stats.hint')} ariaLabel={t('audit.stats.hintAria')} />
+          <Button icon={<ReloadOutlined />} loading={loading || statsLoading}
+            onClick={() => { fetchData(); fetchStats(); }}>
+            {t('common.refresh')}
+          </Button>
+        </Space>
+      }
+      filter={
+        <Space wrap size={[8, 8]} className="ops-toolbar-filters">
+          <Input.Search allowClear style={{ width: 250 }} placeholder={t('audit.searchPlaceholder')}
             onSearch={value => { setKeyword(value); setPage(0); }} />
+          <RangePicker
+            value={range as never}
+            onChange={values => {
+              setRange(values ? [values[0], values[1]] : null);
+              setPage(0);
+            }}
+          />
           <Select
             placeholder={t('audit.filterAction')}
             allowClear
-            style={{ width: 180 }}
+            showSearch
+            style={{ width: 190 }}
             value={filterAction}
             onChange={(val) => { setFilterAction(val); setPage(0); }}
-            options={Object.entries(actionLabelMap).map(([value, label]) => ({ value, label: t(label) }))}
+            options={actionOptions}
           />
           <Select
             placeholder={t('audit.filterResourceType')}
             allowClear
-            style={{ width: 150 }}
+            showSearch
+            style={{ width: 170 }}
             value={filterResourceType}
             onChange={(val) => { setFilterResourceType(val); setPage(0); }}
-            options={Object.entries(resourceTypeLabelMap).map(([value, label]) => ({ value, label: t(label) }))}
+            options={resourceOptions}
           />
           <Select
             placeholder={t('audit.filterResult')}
-            allowClear style={{ width: 110 }} value={filterResult}
+            allowClear style={{ width: 120 }} value={filterResult}
             onChange={(val) => { setFilterResult(val); setPage(0); }}
             options={[
               { value: 'success', label: t('audit.result.success') },
               { value: 'failed', label: t('audit.result.failed') },
             ]}
           />
-          <Button onClick={() => { setKeyword(''); setFilterAction(undefined); setFilterResourceType(undefined); setFilterResult(undefined); setPage(0); }}>
+          <Button onClick={() => {
+            setKeyword(''); setFilterAction(undefined); setFilterResourceType(undefined);
+            setFilterResult(undefined); setRange(null); setPage(0);
+          }}>
             {t('common.reset')}
           </Button>
         </Space>
-      </div>
+      }
+    >
+      <PageStats items={[
+        { key: 'total', label: t('audit.stats.total'), value: stats.total, icon: <AuditOutlined />,
+          hint: t('audit.stats.totalHint') },
+        { key: 'success', label: t('audit.stats.success'), value: stats.success, tone: 'success',
+          icon: <CheckCircleOutlined />, hint: t('audit.stats.successHint') },
+        { key: 'failed', label: t('audit.stats.failed'), value: stats.failed, tone: 'error',
+          icon: <CloseCircleOutlined />, hint: t('audit.stats.failedHint') },
+        { key: 'today', label: t('audit.stats.today'), value: stats.today, tone: 'info',
+          icon: <ClockCircleOutlined />, hint: t('audit.stats.todayHint') },
+        { key: 'users', label: t('audit.stats.users'), value: stats.uniqueUsers,
+          icon: <TeamOutlined />, hint: t('audit.stats.usersHint') },
+      ]} />
+
+      {stats.topActions.length > 0 && (
+        <Card size="small" className="audit-quick-filter" styles={{ body: { padding: '10px 14px' } }}>
+          <Space wrap size={[6, 6]} align="center">
+            <Typography.Text type="secondary"><ThunderboltOutlined /> {t('audit.stats.topActions')}</Typography.Text>
+            {stats.topActions.map(item => (
+              <Tag
+                key={item.key}
+                color={filterAction === item.key ? 'blue' : undefined}
+                style={{ cursor: 'pointer' }}
+                onClick={() => { setFilterAction(filterAction === item.key ? undefined : item.key); setPage(0); }}
+              >
+                {actionLabel(item.key)} · {item.count}
+              </Tag>
+            ))}
+          </Space>
+        </Card>
+      )}
 
       {error && (
         <Alert
@@ -217,30 +383,46 @@ const AuditPage: React.FC = () => {
           action={<Button size="small" onClick={fetchData}>{t('common.retry')}</Button>}
         />
       )}
-      {showTable && (
-        <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
-          <Table<AuditLog>
-            className="ops-table"
-            columns={columns}
-            dataSource={data}
-            rowKey="id"
-            size="small"
-            loading={loading}
-            sticky
-            scroll={{ x: 1100 }}
-            locale={{ emptyText: t('common.noData') }}
-            pagination={{
-              current: page + 1,
-              pageSize,
-              total,
-              showSizeChanger: true,
-              showTotal: (value) => t('common.total', { count: value }),
-              onChange: (p, s) => { setPage(p - 1); setPageSize(s); },
-            }}
-          />
-        </Card>
-      )}
-    </>
+
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
+        <Table<AuditLog>
+          className="ops-table"
+          columns={columns}
+          dataSource={data}
+          rowKey="id"
+          size="middle"
+          loading={loading}
+          sticky
+          scroll={{ x: 1280 }}
+          locale={{ emptyText: <Empty description={t('common.noData')} /> }}
+          expandable={{
+            expandedRowRender: record => (
+              <Descriptions size="small" column={{ xs: 1, sm: 2, lg: 3 }} bordered
+                items={[
+                  { key: 'id', label: 'ID', children: record.id },
+                  { key: 'user', label: t('audit.col.user'), children: `${record.username || '—'} (${record.userId ?? '—'})` },
+                  { key: 'resource', label: t('audit.col.resource'), children: `${record.resourceType || '—'} / ${record.resourceId || '—'}` },
+                  { key: 'result', label: t('audit.col.result'), children: record.result || '—' },
+                  { key: 'ip', label: t('audit.col.ip'), children: record.ip || '—' },
+                  { key: 'time', label: t('audit.col.time'), children: record.createdAt ? dayjs(record.createdAt).format('YYYY-MM-DD HH:mm:ss') : '—' },
+                  { key: 'detail', label: t('audit.col.detail'), span: 3, children:
+                    record.detail ? <Typography.Paragraph copyable style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{record.detail}</Typography.Paragraph> : '—' },
+                ]}
+              />
+            ),
+            rowExpandable: record => Boolean(record.detail),
+          }}
+          pagination={{
+            current: page + 1,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            showTotal: (value) => t('common.total', { count: value }),
+            onChange: (p, s) => { setPage(p - 1); setPageSize(s); },
+          }}
+        />
+      </Card>
+    </PageShell>
   );
 };
 

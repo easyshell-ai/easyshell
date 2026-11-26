@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
+  Input,
   Card,
   Descriptions,
   Modal,
@@ -28,11 +29,12 @@ type ApprovalItem = WorkflowApproval & { canApprove?: boolean; canReject?: boole
 const missingContext = (item: ApprovalItem) => !item.title || !item.nodeType || !item.runId;
 
 /** 工作流审批中心（仿 pages/ai/approval.tsx：待我审批 + 通过/拒绝） */
-const WorkflowApprovalsPage: React.FC = () => {
+const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [loading, setLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'timeout' | 'cancelled'>('all');
+  const [keyword, setKeyword] = useState('');
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [detail, setDetail] = useState<ApprovalItem | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -96,6 +98,13 @@ const WorkflowApprovalsPage: React.FC = () => {
     },
     [fetchApprovals, t, approvals, staleIds]
   );
+
+  const visibleApprovals = useMemo(() => {
+    const term = keyword.trim().toLowerCase();
+    if (!term) return approvals;
+    return approvals.filter(item => [item.title, item.workflowName, item.nodeKey, item.runId]
+      .some(value => String(value || '').toLowerCase().includes(term)));
+  }, [approvals, keyword]);
 
   const columns: ColumnsType<ApprovalItem> = [
     {
@@ -187,12 +196,12 @@ const WorkflowApprovalsPage: React.FC = () => {
     },
   ];
 
-  return (
-    <PageShell
-      title={t('workflow.approval.title')}
-      icon={<SafetyOutlined />}
-      extra={
-        <Space>
+  const toolbar = (
+        <Space className="ops-toolbar-filters" wrap>
+          <Input.Search allowClear value={keyword} onChange={event => setKeyword(event.target.value)}
+            placeholder={t('approval.searchWorkflowPlaceholder')}
+            aria-label={t('approval.searchWorkflowPlaceholder')}
+            style={{ width: 220 }} />
           <Select size="small" value={statusFilter} style={{ width: 130 }} onChange={setStatusFilter}
             options={[
               { value: 'all', label: t('approval.filter.all') },
@@ -206,14 +215,16 @@ const WorkflowApprovalsPage: React.FC = () => {
             {t('common.refresh')}
           </Button>
         </Space>
-      }
-    >
+  );
+
+  const content = (
+    <>
       <Alert type="info" showIcon style={{ marginBottom: 16 }} message={t('workflow.approval.confirmationKinds')} />
       {unavailable && <Alert type="warning" showIcon message={t('workflow.approval.dataUnavailable')} />}
       <Card styles={{ body: { padding: 0 } }}>
         <Table<ApprovalItem>
           columns={columns}
-          dataSource={approvals}
+          dataSource={visibleApprovals}
           rowKey="id"
           loading={loading && approvals.length === 0}
           pagination={{ pageSize: 20, showTotal: (total) => t('common.totalItems', { count: total }) }}
@@ -273,6 +284,27 @@ const WorkflowApprovalsPage: React.FC = () => {
           </Descriptions>
         )}
       </Modal>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div>
+        <div className="ops-toolbar" style={{ justifyContent: 'flex-end' }}>
+          {toolbar}
+        </div>
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <PageShell
+      title={t('workflow.approval.title')}
+      icon={<SafetyOutlined />}
+      extra={toolbar}
+    >
+      {content}
     </PageShell>
   );
 };

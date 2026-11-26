@@ -225,7 +225,7 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
 
 // --- Main Component ---
 
-const AiScheduled: React.FC = () => {
+const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
@@ -768,10 +768,10 @@ const AiScheduled: React.FC = () => {
 
   return (
     <div>
-      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Title level={4} style={{ margin: 0, color: token.colorText }}>
+      <div style={{ marginBottom: embedded ? 12 : 16, display: 'flex', justifyContent: embedded ? 'flex-end' : 'space-between', alignItems: 'center' }}>
+        {!embedded && <Title level={4} style={{ margin: 0, color: token.colorText }}>
           {t('scheduled.title')}
-        </Title>
+        </Title>}
         <Space>
           <Button icon={<ReloadOutlined />} onClick={fetchTasks}>
             {t('common.refresh')}

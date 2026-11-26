@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "dashboard": "Tableau de bord",
+    "host": "Hôtes",
+    "cluster": "Clusters",
+    "task": "Tâches",
+    "script": "Scripts",
+    "workflow": "Workflows",
+    "audit": "Journal d’audit",
+    "ai_chat": "Chat IA",
+    "ai_scheduled": "Planifications IA",
+    "ai_reports": "Rapports IA",
+    "security": "Sécurité des hôtes",
+    "system": "Système",
+    "system_users": "Utilisateurs",
+    "system_config": "Configuration",
+    "system_appearance": "Apparence",
+    "system_ai": "IA",
+    "system_bot": "Bot",
+    "system_risk": "Règles de risque",
+    "terminal": "Terminal",
+    "group": "Navigation"
+  },
+  "common": {
+    "confirm": "Confirmer",
+    "cancel": "Annuler",
+    "save": "Enregistrer",
+    "delete": "Supprimer",
+    "edit": "Modifier",
+    "create": "Créer",
+    "add": "Ajouter",
+    "refresh": "Actualiser",
+    "loading": "Chargement",
+    "success": "Succès",
+    "error": "Erreur",
+    "status": "Statut",
+    "total": "Total {{count}}",
+    "noData": "Aucune donnée",
+    "detail": "Détails",
+    "retry": "Réessayer",
+    "close": "Fermer",
+    "copy": "Copier",
+    "reset": "Réinitialiser",
+    "actions": "Actions"
+  },
+  "login": {
+    "title": "Connexion",
+    "subtitle": "Automatisation des hôtes et opérations de sécurité",
+    "username": "Nom d’utilisateur",
+    "usernamePlaceholder": "Saisir le nom d’utilisateur",
+    "usernameRequired": "Nom d’utilisateur requis",
+    "password": "Mot de passe",
+    "passwordPlaceholder": "Saisir le mot de passe",
+    "passwordRequired": "Mot de passe requis",
+    "submit": "Se connecter",
+    "loggingIn": "Connexion",
+    "success": "Connecté",
+    "failed": "Échec de connexion",
+    "errorCheck": "Vérifiez la saisie",
+    "tooManyAttempts": "Trop de tentatives. Réessayez plus tard."
+  },
+  "header": {
+    "help": "Aide",
+    "docs": "Documentation",
+    "website": "Site web",
+    "discord": "Communauté",
+    "logout": "Déconnexion",
+    "reset_theme_default": "Rétablir le thème par défaut",
+    "theme_light": "Clair",
+    "theme_dark": "Sombre",
+    "account_menu": "Menu du compte : {{username}}"
+  },
+  "audit": {
+    "title": "Journal d’audit",
+    "stats": {
+      "total": "Total",
+      "success": "Réussis",
+      "failed": "Échoués",
+      "today": "Aujourd’hui",
+      "users": "Comptes",
+      "topActions": "Actions fréquentes"
+    },
+    "filterAction": "Filtrer l’action",
+    "filterResourceType": "Type de ressource",
+    "filterResult": "Résultat",
+    "searchPlaceholder": "Rechercher un utilisateur ou un ID",
+    "result": {
+      "success": "Réussi",
+      "failed": "Échoué"
+    }
+  },
+  "host": {
+    "summaryTotal": "Hôtes",
+    "summaryOnline": "En ligne",
+    "summaryOffline": "Hors ligne",
+    "summaryAttention": "Attention",
+    "filterAll": "Tous",
+    "filterOnline": "En ligne",
+    "filterOffline": "Hors ligne",
+    "filterAttention": "Attention"
+  },
+  "dashboard": {
+    "charts": {
+      "fleet": "Hôtes",
+      "todayTasks": "Tâches du jour",
+      "successRate": "Taux de réussite",
+      "unresolvedFindings": "Risques ouverts",
+      "pendingApprovals": "Approbations en attente",
+      "hostHealth": "Santé des hôtes",
+      "topLoad": "Hôtes les plus chargés",
+      "taskActivity": "Activité des tâches",
+      "security": "Sécurité",
+      "clusterCoverage": "Clusters",
+      "cpu": "CPU",
+      "memory": "Mémoire",
+      "disk": "Disque"
+    }
+  },
+  "security": {
+    "title": "Sécurité des hôtes",
+    "tabs": {
+      "scans": "Investigations",
+      "findings": "Risques",
+      "schedules": "Planifications",
+      "vulnerabilities": "Vulnérabilités"
+    },
+    "console": {
+      "unresolved": "Non résolus",
+      "activeScans": "Investigations actives"
+    },
+    "vulnerability": {
+      "title": "Bibliothèque de vulnérabilités",
+      "findings": "Constats liés",
+      "hosts": "Hôtes affectés",
+      "lastSeen": "Dernière détection",
+      "openFinding": "Ouvrir le constat",
+      "total": "CVE",
+      "high": "CVE critiques",
+      "search": "Rechercher une CVE ou un titre"
+    }
+  }
+}

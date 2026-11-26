@@ -128,6 +128,17 @@ body {
   padding: 0 8px;
 }
 
+/* Readability floor for the dense operational surfaces. */
+.ant-table-tbody > tr > td {
+  font-size: 13px;
+}
+.ant-form-item-extra,
+.ant-form-item-explain,
+.ant-table-thead > tr > th {
+  font-size: 12px;
+}
+
+
 /* ─── Pro Table toolbar refinement ─── */
 /* 0,2,0 特异性稳定胜过 pro-components 的 0,1,0（§4.10.1 :166，原 important 声明已删） */
 .ant-pro-table .ant-pro-table-list-toolbar {

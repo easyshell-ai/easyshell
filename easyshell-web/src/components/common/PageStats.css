@@ -1,0 +1,49 @@
+.es-page-stats {
+  margin-bottom: 4px;
+}
+
+.es-stat-card.ant-card {
+  height: 100%;
+  border-radius: 12px;
+  border-color: var(--es-color-border-secondary);
+  background: var(--es-color-bg-container);
+}
+
+.es-stat-card.ant-card:hover {
+  border-color: var(--es-color-border);
+}
+
+.es-stat-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.es-stat-card-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--es-color-text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.es-stat-card-icon {
+  display: inline-flex;
+  color: var(--es-color-text-tertiary);
+}
+
+.es-help-tip {
+  color: var(--es-color-text-tertiary);
+  cursor: help;
+  font-size: 14px;
+}
+
+.es-help-tip:hover,
+.es-help-tip:focus-visible {
+  color: var(--es-color-text);
+}

@@ -234,11 +234,20 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     const pending: ApprovalRequest[] = [];
     let liveAnchored: Map<string, ApprovalRequest> | undefined;
     let historicalAnchored: Map<number, Map<string, ApprovalRequest>> | undefined;
+    // A resumed run has a new run id while the approval still points at the suspended
+    // run. The live tool call id is the stable anchor across that handoff.
+    const liveToolCallIds = new Set(streamingToolCalls
+      .map(call => call.toolCallId)
+      .filter((callId): callId is string => !!callId));
     for (const entry of timelineEntries) {
       if (entry.kind === 'approval') {
         const { approval } = entry;
+        const belongsToCurrentSession = !approval.sessionId || approval.sessionId === currentSessionId;
         let liveAnchoredMatch = false;
-        if (approval.sessionId === currentSessionId && streamingRunId && approval.runId === streamingRunId && approval.toolCallId) {
+        if (belongsToCurrentSession && approval.toolCallId && (
+          (!!streamingRunId && approval.runId === streamingRunId)
+          || liveToolCallIds.has(approval.toolCallId)
+        )) {
           if (!liveAnchored) liveAnchored = new Map();
           liveAnchored.set(approval.toolCallId, approval);
           liveAnchoredMatch = true;
@@ -259,9 +268,12 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           }
           byCall.set(historicalAnchor.toolCallId, approval);
         }
-        const belongsToCurrentSession = !approval.sessionId || approval.sessionId === currentSessionId;
-        if (approval.status === 'pending') pending.push(approval);
-        else if (!historicalAnchor && !liveAnchoredMatch && belongsToCurrentSession) history.push(entry);
+        // The dock is a per-conversation decision queue, never a cross-session inbox.
+        if (approval.status === 'pending') {
+          if (belongsToCurrentSession) pending.push(approval);
+        } else if (!historicalAnchor && !liveAnchoredMatch && belongsToCurrentSession) {
+          history.push(entry);
+        }
       } else {
         history.push(entry);
       }
@@ -272,7 +284,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       liveApprovalsByCallId: liveAnchored,
       historicalApprovalsByMessage: historicalAnchored,
     };
-  }, [currentSessionId, storedAnchorByApprovalTaskId, storedToolCallIdsByMessage, streamingRunId, timelineEntries]);
+  }, [currentSessionId, storedAnchorByApprovalTaskId, storedToolCallIdsByMessage, streamingRunId, streamingToolCalls, timelineEntries]);
   const streamingResults = useMemo(() => new Map<string, unknown>(
     uniqueWorkflowDraftResults(streamingToolCalls.map(tc => tc.workflowDraftResult))
       .filter(result => !shownCallIds.has(result.callId))

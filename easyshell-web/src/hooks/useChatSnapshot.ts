@@ -195,8 +195,13 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     setQuestions([]);
     setHistory([]);
     setApprovalHistory([]);
+    setAnswering(null);
     setRunEnded(false);
   }, [sessionId]);
+
+  useEffect(() => {
+    if (running) setRunEnded(false);
+  }, [running]);
 
   useEffect(() => {
     let disposed = false;
@@ -214,7 +219,9 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
       if (!sessionId || (detail?.sessionId && detail.sessionId !== sessionId)) return;
       const optimistic = detail?.optimisticApproval;
       if (optimistic?.id && !decidedApprovalsRef.current.has(optimistic.id)) {
-        const minSeq = requestSeqRef.current + 1;
+        // Keep the optimistic bridge through the refresh it triggers; only a later
+        // authoritative snapshot may retire it.
+        const minSeq = requestSeqRef.current + 2;
         bridgedApprovalsRef.current.set(optimistic.id, {
           item: optimistic,
           minSeq,
@@ -309,9 +316,13 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   const reject = useCallback((taskId: string) => decideApproval(taskId, 'rejected'), [decideApproval]);
 
   const decide = useCallback(async (questionId: string, decision: ChatQuestionDecision) => {
+    const targetSessionId = sessionId;
+    const epoch = getSessionEpoch();
+    const visible = () => epoch === getSessionEpoch() && sessionRef.current === targetSessionId;
     setAnswering(questionId);
     try {
       const response = await decideChatQuestion(questionId, decision);
+      if (!visible()) return false;
       if (response.code !== 200) {
         if (response.code === 409 && response.message === 'QUESTION_RUN_ENDED') setRunEnded(true);
         return false;
@@ -324,8 +335,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
         setHistory(previous => [...previous.filter(item => item.id !== decided.id), decided]);
       }
       const resumed = response.data;
-      if (resumed?.suspended && sessionId) window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
-        detail: { sessionId, runId: resumed.resumedRunId ?? null },
+      if (resumed?.suspended && targetSessionId) window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+        detail: { sessionId: targetSessionId, runId: resumed.resumedRunId ?? null },
       }));
       await refresh();
       return true;

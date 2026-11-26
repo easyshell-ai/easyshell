@@ -2,6 +2,7 @@ package com.easyshell.server.hostsecurity.repository;
 
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import jakarta.persistence.LockModeType;
@@ -33,9 +34,16 @@ public interface HostSecurityScanRepository extends JpaRepository<HostSecuritySc
 
     boolean existsByAiSessionIdIn(Collection<String> aiSessionIds);
 
+    @Query("select distinct s.aiSessionId from HostSecurityScan s where s.aiSessionId in :aiSessionIds")
+    List<String> findAiSessionIdsIn(@Param("aiSessionIds") Collection<String> aiSessionIds);
+
     Optional<HostSecurityScan> findByActiveSessionId(String activeSessionId);
 
     Optional<HostSecurityScan> findByAiTurnId(String aiTurnId);
+
+    /** Latest investigation admitted for a chat session; used when a failed manual scan resumes. */
+    Optional<HostSecurityScan> findFirstByAiSessionIdAndScanTypeOrderByIdDesc(
+            String aiSessionId, HostSecurityScanType scanType);
 
     boolean existsByScheduledTaskIdAndStatusIn(Long scheduledTaskId,
                                                Collection<HostSecurityScanStatus> statuses);

@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "dashboard": "대시보드",
+    "host": "호스트",
+    "cluster": "클러스터",
+    "task": "작업",
+    "script": "스크립트",
+    "workflow": "워크플로",
+    "audit": "감사 로그",
+    "ai_chat": "AI 채팅",
+    "ai_scheduled": "AI 일정",
+    "ai_reports": "AI 보고서",
+    "security": "호스트 보안",
+    "system": "시스템",
+    "system_users": "사용자",
+    "system_config": "시스템 설정",
+    "system_appearance": "화면",
+    "system_ai": "AI",
+    "system_bot": "봇",
+    "system_risk": "위험 규칙",
+    "terminal": "터미널",
+    "group": "탐색"
+  },
+  "common": {
+    "confirm": "확인",
+    "cancel": "취소",
+    "save": "저장",
+    "delete": "삭제",
+    "edit": "편집",
+    "create": "생성",
+    "add": "추가",
+    "refresh": "새로고침",
+    "loading": "불러오는 중",
+    "success": "성공",
+    "error": "오류",
+    "status": "상태",
+    "total": "총 {{count}}건",
+    "noData": "데이터 없음",
+    "detail": "상세",
+    "retry": "재시도",
+    "close": "닫기",
+    "copy": "복사",
+    "reset": "초기화",
+    "actions": "작업"
+  },
+  "login": {
+    "title": "로그인",
+    "subtitle": "호스트 자동화와 보안 운영",
+    "username": "사용자 이름",
+    "usernamePlaceholder": "사용자 이름 입력",
+    "usernameRequired": "사용자 이름을 입력하세요",
+    "password": "비밀번호",
+    "passwordPlaceholder": "비밀번호 입력",
+    "passwordRequired": "비밀번호를 입력하세요",
+    "submit": "로그인",
+    "loggingIn": "로그인 중",
+    "success": "로그인했습니다",
+    "failed": "로그인 실패",
+    "errorCheck": "입력 내용을 확인하세요",
+    "tooManyAttempts": "시도 횟수가 너무 많습니다. 잠시 후 다시 시도하세요"
+  },
+  "header": {
+    "help": "도움말",
+    "docs": "문서",
+    "website": "웹사이트",
+    "discord": "커뮤니티",
+    "logout": "로그아웃",
+    "reset_theme_default": "기본 테마로 초기화",
+    "theme_light": "라이트",
+    "theme_dark": "다크",
+    "account_menu": "계정 메뉴: {{username}}"
+  },
+  "audit": {
+    "title": "감사 로그",
+    "stats": {
+      "total": "전체 감사",
+      "success": "성공",
+      "failed": "실패",
+      "today": "오늘",
+      "users": "계정",
+      "topActions": "빈번한 작업"
+    },
+    "filterAction": "작업 필터",
+    "filterResourceType": "리소스 유형",
+    "filterResult": "결과",
+    "searchPlaceholder": "사용자 또는 리소스 ID 검색",
+    "result": {
+      "success": "성공",
+      "failed": "실패"
+    }
+  },
+  "host": {
+    "summaryTotal": "호스트",
+    "summaryOnline": "온라인",
+    "summaryOffline": "오프라인",
+    "summaryAttention": "주의 필요",
+    "filterAll": "전체",
+    "filterOnline": "온라인",
+    "filterOffline": "오프라인",
+    "filterAttention": "주의 필요"
+  },
+  "dashboard": {
+    "charts": {
+      "fleet": "호스트",
+      "todayTasks": "오늘 작업",
+      "successRate": "성공률",
+      "unresolvedFindings": "미해결 위험",
+      "pendingApprovals": "승인 대기",
+      "hostHealth": "호스트 상태",
+      "topLoad": "부하 높은 호스트",
+      "taskActivity": "작업 현황",
+      "security": "보안",
+      "clusterCoverage": "클러스터",
+      "cpu": "CPU",
+      "memory": "메모리",
+      "disk": "디스크"
+    }
+  },
+  "security": {
+    "title": "호스트 보안",
+    "tabs": {
+      "scans": "조사 기록",
+      "findings": "위험",
+      "schedules": "일정",
+      "vulnerabilities": "취약점"
+    },
+    "console": {
+      "unresolved": "미해결",
+      "activeScans": "진행 중 조사"
+    },
+    "vulnerability": {
+      "title": "취약점 라이브러리",
+      "findings": "관련 발견",
+      "hosts": "영향 호스트",
+      "lastSeen": "최근 발견",
+      "openFinding": "발견 열기",
+      "total": "CVE 수",
+      "high": "고위험 CVE",
+      "search": "CVE 또는 제목 검색"
+    }
+  }
+}

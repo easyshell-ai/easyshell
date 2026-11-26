@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "dashboard": "儀表板",
+    "host": "主機",
+    "cluster": "叢集",
+    "task": "任務",
+    "script": "腳本",
+    "workflow": "工作流程",
+    "audit": "稽核日誌",
+    "ai_chat": "AI 對話",
+    "ai_scheduled": "AI 排程",
+    "ai_reports": "AI 報告",
+    "security": "主機安全",
+    "system": "系統",
+    "system_users": "使用者",
+    "system_config": "系統設定",
+    "system_appearance": "外觀",
+    "system_ai": "AI 設定",
+    "system_bot": "機器人",
+    "system_risk": "風險規則",
+    "terminal": "終端",
+    "group": "導覽"
+  },
+  "common": {
+    "confirm": "確認",
+    "cancel": "取消",
+    "save": "儲存",
+    "delete": "刪除",
+    "edit": "編輯",
+    "create": "建立",
+    "add": "新增",
+    "refresh": "重新整理",
+    "loading": "載入中",
+    "success": "成功",
+    "error": "錯誤",
+    "status": "狀態",
+    "total": "共 {{count}} 項",
+    "noData": "暫無資料",
+    "detail": "詳情",
+    "retry": "重試",
+    "close": "關閉",
+    "copy": "複製",
+    "reset": "重設",
+    "actions": "操作"
+  },
+  "login": {
+    "title": "登入",
+    "subtitle": "主機自動化與安全營運",
+    "username": "使用者名稱",
+    "usernamePlaceholder": "輸入使用者名稱",
+    "usernameRequired": "請輸入使用者名稱",
+    "password": "密碼",
+    "passwordPlaceholder": "輸入密碼",
+    "passwordRequired": "請輸入密碼",
+    "submit": "登入",
+    "loggingIn": "登入中",
+    "success": "登入成功",
+    "failed": "登入失敗",
+    "errorCheck": "請檢查輸入",
+    "tooManyAttempts": "嘗試次數過多，請稍後再試"
+  },
+  "header": {
+    "help": "說明",
+    "docs": "文件",
+    "website": "官網",
+    "discord": "社群",
+    "logout": "登出",
+    "reset_theme_default": "恢復預設主題",
+    "theme_light": "淺色模式",
+    "theme_dark": "深色模式",
+    "account_menu": "帳號選單：{{username}}"
+  },
+  "audit": {
+    "title": "稽核日誌",
+    "stats": {
+      "total": "稽核總數",
+      "success": "成功",
+      "failed": "失敗",
+      "today": "今日操作",
+      "users": "涉及帳號",
+      "topActions": "高頻操作"
+    },
+    "filterAction": "篩選操作",
+    "filterResourceType": "篩選資源類型",
+    "filterResult": "結果",
+    "searchPlaceholder": "搜尋使用者或資源 ID",
+    "result": {
+      "success": "成功",
+      "failed": "失敗"
+    }
+  },
+  "host": {
+    "summaryTotal": "主機總數",
+    "summaryOnline": "線上",
+    "summaryOffline": "離線",
+    "summaryAttention": "需關注",
+    "filterAll": "全部主機",
+    "filterOnline": "線上",
+    "filterOffline": "離線",
+    "filterAttention": "需關注"
+  },
+  "dashboard": {
+    "charts": {
+      "fleet": "主機總量",
+      "todayTasks": "今日任務",
+      "successRate": "任務成功率",
+      "unresolvedFindings": "未關閉風險",
+      "pendingApprovals": "待審批",
+      "hostHealth": "主機健康度",
+      "topLoad": "高負載主機",
+      "taskActivity": "任務動態",
+      "security": "安全態勢",
+      "clusterCoverage": "叢集覆蓋",
+      "cpu": "CPU",
+      "memory": "記憶體",
+      "disk": "磁碟"
+    }
+  },
+  "security": {
+    "title": "主機安全",
+    "tabs": {
+      "scans": "調查記錄",
+      "findings": "風險",
+      "schedules": "排程",
+      "vulnerabilities": "漏洞庫"
+    },
+    "console": {
+      "unresolved": "未關閉",
+      "activeScans": "進行中調查"
+    },
+    "vulnerability": {
+      "title": "漏洞庫",
+      "findings": "關聯發現",
+      "hosts": "影響主機",
+      "lastSeen": "最近發現",
+      "openFinding": "開啟發現",
+      "total": "CVE 總數",
+      "high": "高危 CVE",
+      "search": "搜尋 CVE 或標題"
+    }
+  }
+}

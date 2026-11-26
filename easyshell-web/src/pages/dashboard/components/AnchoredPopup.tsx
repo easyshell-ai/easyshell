@@ -63,7 +63,7 @@ export interface AnchoredPopupProps {
   onNavigate: (url: string) => void;
   onSelectHost: (hostId: string) => void;
   onSelectCluster: (clusterId: number) => void;
-  onSwitchToBoard: () => void;
+  onSwitchToOverview: () => void;
   onOpenBulletin: () => void;
   onToggleMotion: () => void;
   onPetCat: () => void;
@@ -123,7 +123,7 @@ export function AnchoredPopup({
   onNavigate,
   onSelectHost,
   onSelectCluster,
-  onSwitchToBoard,
+  onSwitchToOverview,
   onOpenBulletin,
   onToggleMotion,
   onPetCat,
@@ -536,8 +536,8 @@ export function AnchoredPopup({
               })}
             </div>
             <div className="prop-actions">
-              <Button size="small" type="primary" onClick={() => { onClose(); onSwitchToBoard(); }}>
-                {text('openCardBoard')}
+              <Button size="small" type="primary" onClick={() => { onClose(); onSwitchToOverview(); }}>
+                {text('openOverview')}
               </Button>
               <Button size="small" icon={<ExpandOutlined />} onClick={() => { onClose(); onExpandBossDrawer(); }}>
                 {text('openFullDrawer')}
@@ -657,7 +657,7 @@ export function AnchoredPopup({
             <div className="prop-link-grid">
               <a href="/script">{text('scriptLibrary')} <ArrowRightOutlined /></a>
               <a href="/workflow">{text('workflows')} <ArrowRightOutlined /></a>
-              <a href="/ai/scheduled">{text('schedules')} <ArrowRightOutlined /></a>
+              <a href="/ai/inspection?tab=schedules">{text('schedules')} <ArrowRightOutlined /></a>
             </div>
           </div>
         )}
@@ -693,7 +693,7 @@ export function AnchoredPopup({
           <div className="prop-stack">
             <div className="prop-link-grid">
               <a href="/task">{text('taskCenter')} <ArrowRightOutlined /></a>
-              <a href="/ai/reports">{text('inspectReports')} <ArrowRightOutlined /></a>
+              <a href="/ai/inspection?tab=reports">{text('inspectReports')} <ArrowRightOutlined /></a>
               <a href="/audit">{text('auditLogs')} <ArrowRightOutlined /></a>
             </div>
             <Button size="small" icon={<CodeOutlined />} onClick={() => { onClose(); onOpenBulletin(); }}>

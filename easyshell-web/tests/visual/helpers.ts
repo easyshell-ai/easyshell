@@ -17,6 +17,8 @@ async function bootstrapSession(page: Page, theme: 'dark' | 'light'): Promise<vo
     sessionStorage.setItem('token', 'stub-token');
     localStorage.setItem('locale', 'zh-CN');
     localStorage.setItem('easyshell-theme-mode', t);
+    localStorage.setItem('easyshell.studio.view.version', 'charts-default-v2');
+    localStorage.setItem('easyshell.studio.view', 'scene');
   }, theme);
   // 防误报：钉死 prefers-reduced-motion，避免运行环境（操作系统"减少动态效果"）泄漏进截图。
   // config 的 use 里没有这个键（1.49 的 UseOptions 不含 reducedMotion），只能在页面级 emulate。
