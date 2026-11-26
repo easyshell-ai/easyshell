@@ -62,6 +62,7 @@ export function writeStoredAutoApprovePolicy(policy: AutoApprovePolicy): void {
 export function useAutoApprovePolicy(onSaveError?: () => void) {
   const [policy, setPolicyState] = useState<AutoApprovePolicy>(readStoredAutoApprovePolicy);
   const [saving, setSaving] = useState(false);
+  const [ready, setReady] = useState(false);
   const policyRef = useRef(policy);
   const lastSavedRef = useRef(policy);
   const pendingSaveRef = useRef<Promise<boolean> | null>(null);
@@ -109,6 +110,10 @@ export function useAutoApprovePolicy(onSaveError?: () => void) {
       }
     }).catch(() => {
       // Keep the locally stored page-only policy when the server is unavailable.
+    }).finally(() => {
+      // Auto-approval must not run on a stale local policy while the server policy
+      // is still being reconciled. A failed read still unlocks the local fallback.
+      if (!cancelled) setReady(true);
     });
     return () => { cancelled = true; };
   }, []);
@@ -158,5 +163,5 @@ export function useAutoApprovePolicy(onSaveError?: () => void) {
     return pending ? pending : true;
   }, []);
 
-  return { policy, setPolicy, saving, flush };
+  return { policy, setPolicy, saving, flush, ready };
 }

@@ -173,7 +173,7 @@
       "modePageShort": "Page",
       "modeServerShort": "Server",
       "serverConfirmTitle": "Enable server-side auto-approve?",
-      "serverConfirmContent": "Server-side auto-approve continues after you close this page or browser. If HIGH is selected, destructive commands may run without anyone watching. It applies only to new approvals; BANNED commands remain blocked.",
+      "serverConfirmContent": "Server-side auto-approve continues after you close this page or browser. If HIGH is selected, destructive commands may run without anyone watching. It also applies to matching pending approvals that have not expired; BANNED commands remain blocked.",
       "serverConfirmOk": "Enable server auto-approve",
       "hintServer": "Server mode: the backend keeps handling new approvals after you leave this page.",
       "hintPage": "Page mode: auto-confirms only while this page is open; leaving or closing stops it.",

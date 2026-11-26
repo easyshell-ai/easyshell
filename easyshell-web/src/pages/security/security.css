@@ -2167,6 +2167,42 @@
   cursor: pointer;
 }
 
+/* Expired approvals render the chat inline row, but this route does not load
+   chat-workspace.css. Keep the row usable without pulling the whole chat sheet in. */
+.security-approval-card .workspace-approval-inline {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: 0;
+}
+
+.security-approval-card .tool-call-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.security-approval-card .tool-call-body {
+  padding: 4px 8px 6px 22px;
+}
+
+.security-approval-card .workspace-disclosure-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--es-color-text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.security-approval-card .tool-call-status {
+  margin-inline-start: auto;
+  color: var(--security-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .security-approval-card .workspace-disclosure:hover {
   background: var(--es-color-fill-tertiary);
 }

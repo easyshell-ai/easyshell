@@ -515,6 +515,8 @@ export const ApprovalCard: React.FC<{
   // Confirmation state comes from the page-level chat snapshot poll; a card must not
   // start its own getTaskDetail loop (N cards would mean N polling streams).
   const confirmable = approval.canConfirm === true;
+  const risk = (approval.riskLevel || '').toUpperCase();
+  const riskMeta = risk ? riskLevelMap[risk] : undefined;
   return (
     <div style={{
       border: `1px solid ${token.colorWarningBorder}`,
@@ -523,9 +525,14 @@ export const ApprovalCard: React.FC<{
       marginBottom: 12,
       background: token.colorWarningBg,
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
         <ExclamationCircleOutlined style={{ color: token.colorWarning, fontSize: 18 }} />
         <span style={{ fontWeight: 600, fontSize: 14, color: token.colorText }}>{t('components.approval.needConfirm')}</span>
+        {riskMeta && (
+          <Tag color={riskMeta.color} style={{ margin: 0, marginInlineStart: 'auto', fontSize: 11 }}>
+            {t(riskMeta.text)}
+          </Tag>
+        )}
       </div>
       <div style={{ fontSize: 13, color: token.colorTextSecondary, marginBottom: 12 }}>
         {maskChatSecrets(approval.description || '')}
@@ -559,7 +566,7 @@ export const ApprovalCard: React.FC<{
       <div style={{ marginBottom: 10 }}>
         <ApprovalScriptDetails taskId={approval.taskId} />
       </div>
-      <div style={{ display: 'flex', gap: 8 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         <Button
           type="primary"
           icon={<CheckCircleOutlined />}

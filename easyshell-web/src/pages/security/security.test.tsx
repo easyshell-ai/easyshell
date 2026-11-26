@@ -1788,4 +1788,44 @@ describe('security scan launch', () => {
     await waitFor(() => expect(approveExecution).toHaveBeenCalledWith('task-auto-1'));
     expect(screen.queryByText('Inspect SSH authentication configuration')).toBeNull();
   });
+
+  it('does not auto-approve from a stale local policy before the server policy loads', async () => {
+    window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({
+      enabled: true,
+      levels: ['HIGH'],
+      mode: 'frontend',
+    }));
+    let resolvePolicy!: (value: Awaited<ReturnType<typeof getAutoApprovePolicy>>) => void;
+    vi.mocked(getAutoApprovePolicy).mockImplementationOnce(() =>
+      new Promise<Awaited<ReturnType<typeof getAutoApprovePolicy>>>(resolve => {
+        resolvePolicy = resolve;
+      }));
+    const waiting: SecurityScan = {
+      ...scanDetail,
+      status: 'WAITING',
+      waitingSummary: '等待命令风险二次确认',
+    };
+    const approval: SessionApproval = {
+      id: 'task-stale-policy-1',
+      name: 'High risk command from a stale policy',
+      riskLevel: 'HIGH',
+      approvalStatus: 'pending',
+      sessionId: 'sess-1',
+      canConfirm: true,
+    };
+    vi.mocked(getSecurityScan).mockResolvedValue(response(waiting));
+    vi.mocked(getSessionApprovals).mockResolvedValue(response([approval]));
+
+    mountInvestigation();
+    expect(await screen.findByText('High risk command from a stale policy')).toBeTruthy();
+    expect(approveExecution).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolvePolicy(response({ mode: 'BACKEND', levels: ['LOW'] }));
+      await Promise.resolve();
+    });
+
+    expect(approveExecution).not.toHaveBeenCalled();
+    expect(screen.getByText('High risk command from a stale policy')).toBeTruthy();
+  });
 });

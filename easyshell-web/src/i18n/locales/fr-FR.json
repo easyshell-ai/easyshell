@@ -147,23 +147,23 @@
     "contextRefreshRequired": "Le contexte de la conversation n'a pas pu être rafraîchi. Réouvrir cette conversation avant d'envoyer à nouveau.",
     "autoApprove": {
       "title": "Approbation automatique",
-      "toggle": "Activer l'approbation automatique",
-      "saveFailed": "Impossible d'enregistrer les paramètres d'approbation automatique; le réglage précédent a été restauré.",
+      "toggle": "Activer l’approbation automatique",
+      "saveFailed": "Impossible d’enregistrer les paramètres d’approbation automatique ; le réglage précédent a été restauré.",
       "risk": {
         "low": {
           "label": "Risque faible",
-          "short": "L",
-          "desc": "Vérifications en lecture seule (auto-exécution par défaut)"
+          "short": "F",
+          "desc": "Vérifications en lecture seule (exécutées automatiquement par défaut)"
         },
         "medium": {
           "label": "Risque moyen",
           "short": "M",
-          "desc": "État des modifications ou des commandes non classifiées"
+          "desc": "Modifications d’état ou commandes non classées"
         },
         "high": {
           "label": "Risque élevé",
-          "short": "H",
-          "desc": "Opérations destructives ou sensibles"
+          "short": "É",
+          "desc": "Opérations destructrices ou sensibles"
         }
       },
       "summaryAuto": "Automatique",
@@ -172,11 +172,11 @@
       "modeServer": "Serveur",
       "modePageShort": "Page",
       "modeServerShort": "Serveur",
-      "serverConfirmTitle": "Activer l'auto-approbation côté serveur ?",
-      "serverConfirmContent": "L'approbation automatique côté serveur se poursuit après la fermeture de cette page ou de ce navigateur. Si HAUT est sélectionné, les commandes destructrices peuvent fonctionner sans que personne ne les regarde. Il ne s'applique qu'aux nouvelles homologations; les commandes BANNED restent bloquées.",
-      "serverConfirmOk": "Activer l'approbation automatique du serveur",
-      "hintServer": "Mode serveur : le backend continue de traiter les nouvelles approbations après votre départ de cette page.",
-      "hintPage": "Mode page : confirme automatiquement uniquement tant que cette page est ouverte ; quitter ou fermer l'arrête.",
+      "serverConfirmTitle": "Activer l’approbation automatique côté serveur ?",
+      "serverConfirmContent": "L’approbation automatique côté serveur continue après la fermeture de cette page ou du navigateur. Si ÉLEVÉ est sélectionné, des commandes destructrices peuvent s’exécuter sans surveillance. Elle s’applique aussi aux approbations en attente correspondantes qui n’ont pas expiré ; les commandes BANNED restent bloquées.",
+      "serverConfirmOk": "Activer l’approbation automatique serveur",
+      "hintServer": "Mode serveur : le backend continue de traiter les nouvelles approbations après avoir quitté cette page.",
+      "hintPage": "Mode page : confirme automatiquement uniquement tant que cette page est ouverte ; quitter ou fermer l’arrête.",
       "bannedNote": "Les commandes BANNED sont toujours bloquées.",
       "openRiskSettings": "Règles de risque"
     },

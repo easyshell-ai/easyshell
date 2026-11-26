@@ -139,7 +139,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   const onAutoApproveSaveError = useCallback(() => {
     message.error(t('workspace.autoApprove.saveFailed'));
   }, [t]);
-  const { policy: autoApprove, setPolicy: setAutoApprove } = useAutoApprovePolicy(onAutoApproveSaveError);
+  const { policy: autoApprove, setPolicy: setAutoApprove, ready: autoApproveReady } = useAutoApprovePolicy(onAutoApproveSaveError);
   const scanSessionId = scan?.aiSessionId ?? null;
 
   const scanReqRef = useRef(0);
@@ -334,7 +334,9 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   useEffect(() => {
     // Never auto-approve a command after the investigation became terminal:
     // a cancelled/completed run must not dispatch work from a stale pending card.
-    if (!shouldPoll || !autoApprove.enabled || autoApprove.mode !== 'frontend' || approvals.length === 0) return;
+    // Also wait for the server policy read so a stale localStorage value cannot
+    // approve work that the account has already restricted elsewhere.
+    if (!autoApproveReady || !shouldPoll || !autoApprove.enabled || autoApprove.mode !== 'frontend' || approvals.length === 0) return;
     const allowed = new Set<string>(autoApprove.levels);
     for (const approval of approvals) {
       if ((approval.approvalStatus || '').toLowerCase() !== 'pending' || approval.canConfirm !== true) continue;
@@ -344,7 +346,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
       autoApprovedRef.current.add(approval.id);
       void decideApproval(approval.id, 'approved', true);
     }
-  }, [approvals, autoApprove, decideApproval, shouldPoll]);
+  }, [approvals, autoApprove, autoApproveReady, decideApproval, shouldPoll]);
 
   const handleCopyLink = async () => {
     try {

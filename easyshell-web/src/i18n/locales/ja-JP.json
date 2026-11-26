@@ -148,35 +148,35 @@
     "autoApprove": {
       "title": "自動承認",
       "toggle": "自動承認を有効にする",
-      "saveFailed": "自動承認設定を保存できません。以前の設定は復元されました。",
+      "saveFailed": "自動承認の設定を保存できませんでした。以前の設定に戻しました。",
       "risk": {
         "low": {
-          "label": "リスクの低減",
-          "short": "フリガナ",
-          "desc": "読み取り専用チェック (デフォルトで自動実行)"
+          "label": "低リスク",
+          "short": "低",
+          "desc": "読み取り専用のチェック（既定で自動実行）"
         },
         "medium": {
           "label": "中リスク",
-          "short": "ツイート",
-          "desc": "状態の変更または未分類のコマンド"
+          "short": "中",
+          "desc": "状態変更、または未分類のコマンド"
         },
         "high": {
-          "label": "高いリスク",
-          "short": "フリガナ",
-          "desc": "破壊的または敏感な操作"
+          "label": "高リスク",
+          "short": "高",
+          "desc": "破壊的または機密性の高い操作"
         }
       },
-      "summaryAuto": "オートマチック",
+      "summaryAuto": "自動",
       "summaryManual": "手動",
-      "modePage": "このページの先頭へ",
-      "modeServer": "サーバ",
-      "modePageShort": "サイトマップ",
-      "modeServerShort": "サーバ",
-      "serverConfirmTitle": "サーバサイドの自動承認を有効にする?",
-      "serverConfirmContent": "このページやブラウザを閉じた後、サーバー側の自動承認が続行されます。 Highが選択されている場合は、監視せずに破壊的なコマンドを実行できます。 新規の承認にのみ適用されます。 BANNED コマンドはブロックされます。",
-      "serverConfirmOk": "サーバの自動承認を有効にする",
-      "hintServer": "サーバーモード: バックエンドは、このページを離れると新しい承認を処理し続けます。",
-      "hintPage": "ページモード: このページが開いている間だけ自動確認; 退去または終了が停止します。",
+      "modePage": "このページのみ",
+      "modeServer": "サーバー",
+      "modePageShort": "ページ",
+      "modeServerShort": "サーバー",
+      "serverConfirmTitle": "サーバー側の自動承認を有効にしますか？",
+      "serverConfirmContent": "サーバー側の自動承認は、このページやブラウザーを閉じた後も継続されます。HIGH を選択すると、誰も監視していない間に破壊的なコマンドが実行される可能性があります。有効期限内の既存の承認にも適用され、BANNED コマンドは引き続きブロックされます。",
+      "serverConfirmOk": "サーバー側の自動承認を有効にする",
+      "hintServer": "サーバーモード：このページを離れた後も、バックエンドが新しい承認を処理し続けます。",
+      "hintPage": "ページモード：このページを開いている間だけ自動確認します。離れるか閉じると停止します。",
       "bannedNote": "BANNED コマンドは常にブロックされます。",
       "openRiskSettings": "リスクルール"
     },

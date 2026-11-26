@@ -148,37 +148,37 @@
     "autoApprove": {
       "title": "Aprobación automática",
       "toggle": "Activar la aprobación automática",
-      "saveFailed": "No podía guardar ajustes de autoaprobar; el ajuste anterior fue restaurado.",
+      "saveFailed": "No se pudo guardar la configuración de aprobación automática; se restauró la configuración anterior.",
       "risk": {
         "low": {
-          "label": "Bajo riesgo",
-          "short": "L",
-          "desc": "Comprobaciones sólo lectura (auto-run por defecto)"
+          "label": "Riesgo bajo",
+          "short": "B",
+          "desc": "Comprobaciones de solo lectura (se ejecutan automáticamente de forma predeterminada)"
         },
         "medium": {
           "label": "Riesgo medio",
           "short": "M",
-          "desc": "Cambios de Estado o órdenes no clasificadas"
+          "desc": "Cambios de estado o comandos sin clasificar"
         },
         "high": {
-          "label": "Alto riesgo",
-          "short": "H",
+          "label": "Riesgo alto",
+          "short": "A",
           "desc": "Operaciones destructivas o sensibles"
         }
       },
-      "summaryAuto": "Auto",
+      "summaryAuto": "Automática",
       "summaryManual": "Manual",
       "modePage": "Esta página",
       "modeServer": "Servidor",
       "modePageShort": "Página",
       "modeServerShort": "Servidor",
-      "serverConfirmTitle": "¿Se puede habilitar autoaprobar el lado del servidor?",
-      "serverConfirmContent": "Auto-aprobar del lado del servidor continúa después de cerrar esta página o navegador. Si ALTO es seleccionado, comandos destructivos pueden funcionar sin que nadie vea. Se aplica sólo a nuevas aprobaciones; los comandos BANNED permanecen bloqueados.",
-      "serverConfirmOk": "Activar el servidor autoaprobar",
-      "hintServer": "Modo servidor: el backend sigue procesando nuevas aprobaciones después de salir de esta página.",
+      "serverConfirmTitle": "¿Activar la aprobación automática en el servidor?",
+      "serverConfirmContent": "La aprobación automática del servidor continúa después de cerrar esta página o el navegador. Si se selecciona ALTO, los comandos destructivos pueden ejecutarse sin supervisión. También se aplica a las aprobaciones pendientes coincidentes que no hayan caducado; los comandos BANNED siguen bloqueados.",
+      "serverConfirmOk": "Activar la aprobación automática del servidor",
+      "hintServer": "Modo servidor: el backend sigue procesando nuevas aprobaciones después de que salgas de esta página.",
       "hintPage": "Modo página: confirma automáticamente solo mientras esta página está abierta; al salir o cerrarla se detiene.",
-      "bannedNote": "Los comandos BANNED siempre se bloquean.",
-      "openRiskSettings": "Normas de riesgo"
+      "bannedNote": "Los comandos BANNED siempre están bloqueados.",
+      "openRiskSettings": "Reglas de riesgo"
     },
     "queue": {
       "editTitle": "Editar mensaje apagado",

@@ -663,7 +663,7 @@ const AiChat: React.FC = () => {
   const onAutoApproveSaveError = useCallback(() => {
     message.error(t('workspace.autoApprove.saveFailed'));
   }, [t]);
-  const { policy: autoApprove, setPolicy: setAutoApprove } = useAutoApprovePolicy(onAutoApproveSaveError);
+  const { policy: autoApprove, setPolicy: setAutoApprove, ready: autoApproveReady } = useAutoApprovePolicy(onAutoApproveSaveError);
   const autoApprovedTaskIdsRef = useRef<Set<string>>(new Set());
   const [autoApproveInFlightIds, setAutoApproveInFlightIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
   const [autoApproveFailedIds, setAutoApproveFailedIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
@@ -671,9 +671,11 @@ const AiChat: React.FC = () => {
 
   const autoApproveLevels = useMemo(() => {
     // Backend mode is executed by the server; the page must never duplicate approvals.
-    return new Set<string>(autoApprove.enabled && autoApprove.mode === 'frontend'
+    // Wait for the server policy read so a stale localStorage value cannot approve work
+    // that the account has already restricted elsewhere.
+    return new Set<string>(autoApproveReady && autoApprove.enabled && autoApprove.mode === 'frontend'
       ? autoApprove.levels : []);
-  }, [autoApprove]);
+  }, [autoApprove, autoApproveReady]);
 
   useEffect(() => {
     if (autoApproveLevels.size === 0) return;

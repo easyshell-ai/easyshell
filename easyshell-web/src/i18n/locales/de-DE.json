@@ -148,12 +148,12 @@
     "autoApprove": {
       "title": "Automatische Genehmigung",
       "toggle": "Automatische Genehmigung aktivieren",
-      "saveFailed": "Konnte die Einstellungen für die automatische Genehmigung nicht speichern; die vorherige Einstellung wurde wiederhergestellt.",
+      "saveFailed": "Die Einstellungen für die automatische Genehmigung konnten nicht gespeichert werden; die vorherige Einstellung wurde wiederhergestellt.",
       "risk": {
         "low": {
           "label": "Geringes Risiko",
-          "short": "L",
-          "desc": "Read-Only-Checks (Auto-Run standardmäßig)"
+          "short": "N",
+          "desc": "Nur-Lese-Prüfungen (standardmäßig automatisch ausgeführt)"
         },
         "medium": {
           "label": "Mittleres Risiko",
@@ -163,18 +163,18 @@
         "high": {
           "label": "Hohes Risiko",
           "short": "H",
-          "desc": "Zerstörende oder empfindliche Vorgänge"
+          "desc": "Zerstörerische oder sensible Vorgänge"
         }
       },
-      "summaryAuto": "Auto",
+      "summaryAuto": "Automatisch",
       "summaryManual": "Manuell",
-      "modePage": "Diese Seite",
+      "modePage": "Nur diese Seite",
       "modeServer": "Server",
       "modePageShort": "Seite",
       "modeServerShort": "Server",
-      "serverConfirmTitle": "Serverseitige Auto-Approve aktivieren?",
-      "serverConfirmContent": "Serverseitige automatische Genehmigung wird fortgesetzt, nachdem Sie diese Seite oder diesen Browser geschlossen haben. Wenn HIGH ausgewählt wird, können destruktive Befehle ausgeführt werden, ohne dass jemand zuschaut. Es gilt nur für neue Genehmigungen; BANNED-Befehle bleiben blockiert.",
-      "serverConfirmOk": "Server Auto-Approve aktivieren",
+      "serverConfirmTitle": "Serverseitige automatische Genehmigung aktivieren?",
+      "serverConfirmContent": "Die serverseitige automatische Genehmigung läuft auch nach dem Schließen dieser Seite oder des Browsers weiter. Wenn HIGH ausgewählt ist, können zerstörerische Befehle ohne Aufsicht ausgeführt werden. Sie gilt auch für passende ausstehende Genehmigungen, die noch nicht abgelaufen sind; BANNED-Befehle bleiben blockiert.",
+      "serverConfirmOk": "Serverseitige Genehmigung aktivieren",
       "hintServer": "Servermodus: Das Backend verarbeitet neue Genehmigungen auch weiter, nachdem Sie diese Seite verlassen haben.",
       "hintPage": "Seitenmodus: Bestätigt nur, solange diese Seite geöffnet ist; beim Verlassen oder Schließen wird sie beendet.",
       "bannedNote": "BANNED-Befehle werden immer blockiert.",

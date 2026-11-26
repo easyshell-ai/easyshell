@@ -148,35 +148,35 @@
     "autoApprove": {
       "title": "자동 승인",
       "toggle": "자동 승인 사용",
-      "saveFailed": "자동 승인 설정을 저장할 수 없습니다; 이전 설정 복원되었습니다.",
+      "saveFailed": "자동 승인 설정을 저장하지 못했습니다. 이전 설정으로 복원했습니다.",
       "risk": {
         "low": {
           "label": "낮은 위험",
-          "short": "₢ 킹",
-          "desc": "읽기 전용 체크 (기본적으로 자동 실행)"
+          "short": "낮음",
+          "desc": "읽기 전용 검사(기본적으로 자동 실행)"
         },
         "medium": {
           "label": "중간 위험",
-          "short": "₢ 킹",
-          "desc": "국가 변경 또는 분류되지 않은 명령"
+          "short": "중간",
+          "desc": "상태 변경 또는 분류되지 않은 명령"
         },
         "high": {
           "label": "높은 위험",
-          "short": "₢ 킹",
-          "desc": "구조 또는 민감한 작업"
+          "short": "높음",
+          "desc": "파괴적이거나 민감한 작업"
         }
       },
-      "summaryAuto": "자동제어",
+      "summaryAuto": "자동",
       "summaryManual": "수동",
-      "modePage": "이 페이지",
-      "modeServer": "서버 정보",
-      "modePageShort": "의 의 의",
-      "modeServerShort": "서버 정보",
-      "serverConfirmTitle": "서버 측 자동 승인 가능?",
-      "serverConfirmContent": "Server-side 자동 승인은이 페이지 또는 브라우저를 닫은 후 계속됩니다. 선택된 경우, 파괴적인 명령은 누구나 볼 수 없이 실행할 수 있습니다. 그것은 새로운 승인에만 적용; BANNED 명령은 차단 남아.",
-      "serverConfirmOk": "Enable 서버 자동 승인",
-      "hintServer": "서버 모드: 백엔드는 이 페이지를 떠난 후 새로운 승인을 처리합니다.",
-      "hintPage": "페이지 모드: 자동 확인만 이 페이지가 열려있을 때; 떠나거나 닫히는 중지 그것.",
+      "modePage": "현재 페이지만",
+      "modeServer": "서버",
+      "modePageShort": "페이지",
+      "modeServerShort": "서버",
+      "serverConfirmTitle": "서버 측 자동 승인을 사용하시겠습니까?",
+      "serverConfirmContent": "서버 측 자동 승인은 이 페이지나 브라우저를 닫은 후에도 계속됩니다. HIGH를 선택하면 감시자가 없는 동안 파괴적인 명령이 실행될 수 있습니다. 만료되지 않은 기존 대기 승인에도 적용되며 BANNED 명령은 계속 차단됩니다.",
+      "serverConfirmOk": "서버 자동 승인 사용",
+      "hintServer": "서버 모드: 이 페이지를 떠난 후에도 백엔드가 새 승인을 계속 처리합니다.",
+      "hintPage": "페이지 모드: 이 페이지가 열려 있는 동안에만 자동 확인하며, 페이지를 떠나거나 닫으면 중지됩니다.",
       "bannedNote": "BANNED 명령은 항상 차단됩니다.",
       "openRiskSettings": "위험 규칙"
     },

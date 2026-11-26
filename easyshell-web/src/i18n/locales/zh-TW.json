@@ -148,36 +148,36 @@
     "autoApprove": {
       "title": "自動核准",
       "toggle": "啟用自動核准",
-      "saveFailed": "無法儲存自動接受的設定; 先前的設定已被恢復 。",
+      "saveFailed": "無法儲存自動核准設定；已還原先前的設定。",
       "risk": {
         "low": {
           "label": "低風險",
-          "short": "L級",
-          "desc": "只讀檢查( 預設情況下自動執行)"
+          "short": "低",
+          "desc": "唯讀檢查（預設自動執行）"
         },
         "medium": {
-          "label": "中度風險",
-          "short": "管理人員",
-          "desc": "狀態更改或未解密的命令"
+          "label": "中風險",
+          "short": "中",
+          "desc": "狀態變更或未分類的命令"
         },
         "high": {
           "label": "高風險",
-          "short": "H. 規 則",
-          "desc": "破壞或敏感行動"
+          "short": "高",
+          "desc": "破壞性或敏感操作"
         }
       },
       "summaryAuto": "自動",
       "summaryManual": "手動",
-      "modePage": "本頁",
+      "modePage": "僅目前頁面",
       "modeServer": "伺服器",
-      "modePageShort": "頁次",
+      "modePageShort": "頁面",
       "modeServerShort": "伺服器",
-      "serverConfirmTitle": "啟用伺服器側自動程式嗎 ?",
-      "serverConfirmContent": "伺服器側自動程式在您關閉此頁面或瀏覽器後繼續 。 如果選中了高頻, 破壞性命令可能會在無人監視的情況下執行 。 它只適用於新的批准;BANCD命令仍然被封禁.",
-      "serverConfirmOk": "啟用伺服器自動應用",
-      "hintServer": "伺服器模式:後端在您離開此頁面後繼續處理新的批准.",
-      "hintPage": "頁面模式:僅在此頁面開啟時自動確認;離開或關閉時停止.",
-      "bannedNote": "BANDD命令總是被遮蔽.",
+      "serverConfirmTitle": "啟用伺服器端自動核准？",
+      "serverConfirmContent": "伺服器端自動核准會在您關閉此頁面或瀏覽器後繼續運作。若選取 HIGH，破壞性命令可能在無人監看時執行。同時會處理尚未過期的待核准請求；BANNED 命令仍會被封鎖。",
+      "serverConfirmOk": "啟用伺服器自動核准",
+      "hintServer": "伺服器模式：後端會在您離開此頁面後繼續處理新的核准。",
+      "hintPage": "頁面模式：僅在此頁面開啟時自動確認；離開或關閉頁面後即停止。",
+      "bannedNote": "BANNED 命令一律封鎖。",
       "openRiskSettings": "風險規則"
     },
     "queue": {
