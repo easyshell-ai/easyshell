@@ -11,20 +11,16 @@ import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
 import { useResponsive } from '../../../hooks/useResponsive';
 import WorkspaceModelSelect from './WorkspaceModelSelect';
 import type { TreeNode } from './types';
+import {
+  ALL_AUTO_APPROVE_LEVELS,
+  type AutoApprovePolicy,
+  type AutoApproveRiskLevel,
+} from '../../../hooks/useAutoApprovePolicy';
 import './chat-workspace.css';
 
 const { TextArea } = Input;
 
-export type AutoApproveRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
-
-export interface AutoApprovePolicy {
-  enabled: boolean;
-  levels: AutoApproveRiskLevel[];
-  /** FRONTEND runs only while this page is open; BACKEND is persisted and executed by the server. */
-  mode: 'frontend' | 'backend';
-}
-
-const ALL_AUTO_APPROVE_LEVELS: AutoApproveRiskLevel[] = ['LOW', 'MEDIUM', 'HIGH'];
+export type { AutoApprovePolicy, AutoApproveRiskLevel } from '../../../hooks/useAutoApprovePolicy';
 
 interface ChatInputProps {
   attachments?: PendingChatAttachment[];

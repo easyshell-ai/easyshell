@@ -10,6 +10,7 @@ import {
   Space,
   Tag,
   Typography,
+  message,
 } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -35,6 +36,8 @@ import {
 } from './hostIdentity';
 import { resolveScanStatusPresentation } from './scanStatus';
 import { securityScanDetailPath } from './securityNavigation';
+import ScanAutoApproveField from './ScanAutoApproveField';
+import { useAutoApprovePolicy } from '../../hooks/useAutoApprovePolicy';
 
 export interface ScanLaunchDialogProps {
   open: boolean;
@@ -84,6 +87,14 @@ export default function ScanLaunchDialog({
 }: ScanLaunchDialogProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const onAutoApproveSaveError = useCallback(() => {
+    message.error(t('workspace.autoApprove.saveFailed'));
+  }, [t]);
+  const {
+    policy: autoApprove,
+    setPolicy: setAutoApprove,
+    flush: flushAutoApprove,
+  } = useAutoApprovePolicy(onAutoApproveSaveError);
   const [loadedHosts, setLoadedHosts] = useState<Agent[]>([]);
   const [hostsLoading, setHostsLoading] = useState(false);
   const [hostsError, setHostsError] = useState(false);
@@ -277,13 +288,16 @@ export default function ScanLaunchDialog({
       setSubmitErrorDetail(null);
       return;
     }
-
     inFlightRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
     setSubmitErrorDetail(null);
 
     try {
+      // The investigation uses the same auto-approve policy as chat. Do not start it
+      // against a policy that is still being persisted or that failed to save.
+      if (!(await flushAutoApprove())) return;
+
       let sessionId = createdSessionIdRef.current;
       if (!sessionId) {
         setSubmitStage('SESSION');
@@ -640,7 +654,11 @@ export default function ScanLaunchDialog({
             />
           )}
 
-          <Form.Item name="agentKey" label={t('security.invest.launch.agentLabel')}>
+          <Form.Item
+            name="agentKey"
+            label={t('security.invest.launch.agentLabel')}
+            extra={t('security.invest.launch.agentHint')}
+          >
             <Select
               id="security-scan-agent"
               aria-label={t('security.invest.launch.agentLabel')}
@@ -655,6 +673,13 @@ export default function ScanLaunchDialog({
             />
           </Form.Item>
           {agentSettingsError && <Typography.Text type="secondary">{t('security.invest.launch.agentLoadFailed')}</Typography.Text>}
+          <Form.Item label={t('workspace.autoApprove.title')}>
+            <ScanAutoApproveField
+              policy={autoApprove}
+              onChange={setAutoApprove}
+              disabled={submitting}
+            />
+          </Form.Item>
           <Form.Item
             name="objective"
             label={t('security.invest.launch.objectiveLabel')}

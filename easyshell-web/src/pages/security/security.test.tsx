@@ -42,7 +42,17 @@ import {
   type SecurityScriptVersion,
   type SecurityStateEvent,
 } from '../../api/security';
-import { createChatSession, getChatSessions, getScheduledOccurrences, getScheduledTasks } from '../../api/ai';
+import {
+  approveExecution,
+  createChatSession,
+  getChatSessions,
+  getScheduledOccurrences,
+  getScheduledTasks,
+  getSessionApprovals,
+  rejectExecution,
+  type SessionApproval,
+} from '../../api/ai';
+import { getAutoApprovePolicy, saveAutoApprovePolicy } from '../../api/autoApprove';
 import { getHostList } from '../../api/host';
 import { getAgentDefaults } from '../../api/agent';
 import type { Agent, AiChatSession, AiScheduledTask, ApiResponse } from '../../types';
@@ -75,11 +85,18 @@ vi.mock('../../api/security', async (importOriginal) => {
 });
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
 vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn() }));
+vi.mock('../../api/autoApprove', () => ({
+  getAutoApprovePolicy: vi.fn(),
+  saveAutoApprovePolicy: vi.fn(),
+}));
 vi.mock('../../api/ai', () => ({
+  approveExecution: vi.fn(),
+  rejectExecution: vi.fn(),
   createChatSession: vi.fn(),
   getChatSessions: vi.fn(),
   getScheduledTasks: vi.fn(),
   getScheduledOccurrences: vi.fn(),
+  getSessionApprovals: vi.fn(),
 }));
 vi.mock('react-i18next', () => {
   const t = (key: string, options?: Record<string, unknown>) =>
@@ -591,6 +608,11 @@ beforeEach(() => {
     ],
     defaultAgentKey: 'expert', legacyRoleMapping: {}, legacyExecutionIntegrated: true,
   }));
+  vi.mocked(getAutoApprovePolicy).mockResolvedValue(response({ mode: 'OFF', levels: [] }));
+  vi.mocked(saveAutoApprovePolicy).mockResolvedValue(response({ mode: 'OFF', levels: [] }));
+  vi.mocked(getSessionApprovals).mockResolvedValue(response([]));
+  vi.mocked(approveExecution).mockResolvedValue(response({ suspended: true, resumedRunId: 'run-resumed' }));
+  vi.mocked(rejectExecution).mockResolvedValue(response({ suspended: false }));
   vi.mocked(getSecurityOverview).mockResolvedValue(response(overview));
   vi.mocked(getSecurityFindings).mockResolvedValue(response(firstPage));
   vi.mocked(getSecurityFinding).mockResolvedValue(response(detail));
@@ -654,6 +676,7 @@ afterEach(() => {
   request.defaults.adapter = originalRequestAdapter;
   URL.createObjectURL = originalCreateObjectURL;
   URL.revokeObjectURL = originalRevokeObjectURL;
+  window.localStorage.removeItem('easyshell-chat-auto-approve');
   clearSession();
   vi.restoreAllMocks();
   vi.resetAllMocks();
@@ -1641,5 +1664,128 @@ describe('security scan launch', () => {
     fireEvent.click(await screen.findByText('security.invest.detail.stopConfirmOk'));
     expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.getByTestId('security-scan-stop-btn')).toBeTruthy();
+  });
+
+  it('shares the chat auto-approve policy from the investigation launch form', async () => {
+    mountDialog();
+    const toggle = screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+    expect(JSON.parse(window.localStorage.getItem('easyshell-chat-auto-approve') || '{}').enabled).toBe(true);
+    expect(saveAutoApprovePolicy).toHaveBeenCalled();
+  });
+
+  it('opens the same auto-approve settings from the investigation detail header', async () => {
+    mountInvestigation();
+    fireEvent.click(await screen.findByTestId('security-scan-auto-approve'));
+    expect(await screen.findByRole('switch', { name: 'workspace.autoApprove.toggle' })).toBeTruthy();
+  });
+
+  it('shows pending command approvals inline and confirms them from the investigation page', async () => {
+    const waiting: SecurityScan = {
+      ...scanDetail,
+      status: 'WAITING',
+      waitingSummary: '等待命令风险二次确认',
+      canStop: true,
+    };
+    const approval: SessionApproval = {
+      id: 'task-approval-1',
+      name: 'Inspect SSH authentication configuration',
+      riskLevel: 'HIGH',
+      approvalStatus: 'pending',
+      createdAt: '2026-11-22T01:02:00',
+      sessionId: 'sess-1',
+      expiresAt: '2026-11-22T01:12:00',
+      canConfirm: true,
+    };
+    vi.mocked(getSecurityScan).mockResolvedValue(response(waiting));
+    vi.mocked(getSessionApprovals).mockResolvedValue(response([approval]));
+    vi.mocked(approveExecution).mockResolvedValue(response({ suspended: true, resumedRunId: 'run-resumed' }));
+
+    mountInvestigation();
+    expect(await screen.findByText('Inspect SSH authentication configuration')).toBeTruthy();
+    expect(screen.getByTestId('security-scan-auto-approve')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /components\.approval\.confirmExecute/ }));
+
+    await waitFor(() => expect(approveExecution).toHaveBeenCalledWith('task-approval-1'));
+    await waitFor(() => expect(screen.queryByText('Inspect SSH authentication configuration')).toBeNull());
+    expect(approveExecution).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not surface another account\'s approval permissions as a page error', async () => {
+    const waiting: SecurityScan = {
+      ...scanDetail,
+      status: 'WAITING',
+      waitingSummary: '等待命令风险二次确认',
+      actorUserId: 99,
+    };
+    vi.mocked(getSecurityScan).mockResolvedValue(response(waiting));
+    vi.mocked(getSessionApprovals).mockResolvedValue({
+      code: 403,
+      message: 'Access denied',
+      data: null,
+    } as never);
+
+    mountInvestigation();
+    expect(await screen.findByText('等待命令风险二次确认')).toBeTruthy();
+    expect(screen.queryByText('common.error')).toBeNull();
+    expect(screen.queryByText('Access denied')).toBeNull();
+  });
+
+  it('never auto-approves a stale pending command after the investigation is terminal', async () => {
+    window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({
+      enabled: true,
+      levels: ['HIGH'],
+      mode: 'frontend',
+    }));
+    const approval: SessionApproval = {
+      id: 'task-stale-1',
+      name: 'Stale command after cancellation',
+      riskLevel: 'HIGH',
+      approvalStatus: 'pending',
+      sessionId: 'sess-1',
+      canConfirm: true,
+    };
+    vi.mocked(getSecurityScan).mockResolvedValue(response({ ...scanDetail, status: 'CANCELLED' }));
+    vi.mocked(getSessionApprovals).mockResolvedValue(response([approval]));
+
+    mountInvestigation();
+    await waitFor(() => expect(getSessionApprovals).toHaveBeenCalled());
+    expect(approveExecution).not.toHaveBeenCalled();
+    expect(screen.queryByText('Stale command after cancellation')).toBeNull();
+  });
+
+  it('auto-approves matching investigation commands on the detail page like chat', async () => {
+    window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({
+      enabled: true,
+      levels: ['HIGH'],
+      mode: 'frontend',
+    }));
+    const waiting: SecurityScan = {
+      ...scanDetail,
+      status: 'WAITING',
+      waitingSummary: '等待命令风险二次确认',
+    };
+    const approval: SessionApproval = {
+      id: 'task-auto-1',
+      name: 'Inspect SSH authentication configuration',
+      riskLevel: 'HIGH',
+      approvalStatus: 'pending',
+      sessionId: 'sess-1',
+      canConfirm: true,
+    };
+    let pending = true;
+    vi.mocked(getSecurityScan).mockResolvedValue(response(waiting));
+    vi.mocked(getSessionApprovals).mockImplementation(async () => response(pending ? [approval] : []));
+    vi.mocked(approveExecution).mockImplementation(async () => {
+      pending = false;
+      return response({ suspended: true, resumedRunId: 'run-auto-resumed' });
+    });
+
+    mountInvestigation();
+    expect(await screen.findByTestId('security-scan-auto-approve')).toBeTruthy();
+    await waitFor(() => expect(approveExecution).toHaveBeenCalledWith('task-auto-1'));
+    expect(screen.queryByText('Inspect SSH authentication configuration')).toBeNull();
   });
 });

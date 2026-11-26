@@ -37,6 +37,16 @@ import {
   type SecurityScanFinishStatus,
   type SecurityScanTargetState,
 } from '../../api/security';
+import {
+  approveExecution,
+  getSessionApprovals,
+  rejectExecution,
+  type SessionApproval,
+} from '../../api/ai';
+import { useAutoApprovePolicy } from '../../hooks/useAutoApprovePolicy';
+import { ApprovalCard } from '../ai/chat/components';
+import type { ApprovalRequest } from '../ai/chat/types';
+import ScanAutoApproveField from './ScanAutoApproveField';
 import FindingDetail from './FindingDetail';
 import FindingList from './FindingList';
 import HostIdentity from './HostIdentity';
@@ -73,6 +83,21 @@ function formatTime(value: string | null | undefined, fallback: string): string 
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : fallback;
 }
 
+function toApprovalRequest(approval: SessionApproval): ApprovalRequest {
+  return {
+    taskId: approval.id,
+    description: approval.name,
+    status: (approval.approvalStatus || '').toLowerCase() === 'expired' ? 'expired' : 'pending',
+    createdAt: approval.createdAt,
+    confirmationStatus: approval.confirmationStatus,
+    expiresAt: approval.expiresAt,
+    canConfirm: approval.canConfirm,
+    dispatchedTaskId: approval.dispatchedTaskId,
+    riskLevel: approval.riskLevel,
+    sessionId: approval.sessionId,
+  };
+}
+
 export default function ScanDetailPage() {
   const { scanId } = useParams<{ scanId: string }>();
   return <ScanDetail key={scanId} scanId={scanId} />;
@@ -104,9 +129,22 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   const [archiving, setArchiving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showAllTargets, setShowAllTargets] = useState(false);
+  const [approvals, setApprovals] = useState<SessionApproval[]>([]);
+  const [decidingApprovals, setDecidingApprovals] = useState<ReadonlySet<string>>(new Set());
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [autoApproveOpen, setAutoApproveOpen] = useState(false);
+  const autoApprovedRef = useRef<Set<string>>(new Set());
+  const decidingApprovalsRef = useRef<Set<string>>(new Set());
+  const resolvedApprovalIdsRef = useRef<Set<string>>(new Set());
+  const onAutoApproveSaveError = useCallback(() => {
+    message.error(t('workspace.autoApprove.saveFailed'));
+  }, [t]);
+  const { policy: autoApprove, setPolicy: setAutoApprove } = useAutoApprovePolicy(onAutoApproveSaveError);
+  const scanSessionId = scan?.aiSessionId ?? null;
 
   const scanReqRef = useRef(0);
   const findingsReqRef = useRef(0);
+  const approvalsReqRef = useRef(0);
 
   const loadScan = useCallback(
     async (quiet = false) => {
@@ -172,6 +210,75 @@ function ScanDetail({ scanId }: { scanId?: string }) {
     [validId, findingsPage, findingsPageSize],
   );
 
+  const loadApprovals = useCallback(async () => {
+    if (!scanSessionId) {
+      setApprovals([]);
+      setApprovalError(null);
+      return;
+    }
+    const req = ++approvalsReqRef.current;
+    try {
+      const res = await getSessionApprovals(scanSessionId);
+      if (req !== approvalsReqRef.current) return;
+      if (res.code === 200) {
+        const resolved = resolvedApprovalIdsRef.current;
+        setApprovals((res.data ?? []).filter(item => !resolved.has(item.id)));
+        setApprovalError(null);
+      } else if (res.code === 403 || res.code === 404) {
+        // Viewing another account's scan is allowed; personal approvals are not.
+        setApprovals([]);
+        setApprovalError(null);
+      } else {
+        setApprovalError(res.message || t('common.error'));
+      }
+    } catch (error) {
+      if (req !== approvalsReqRef.current) return;
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      if (status === 403 || status === 404) {
+        setApprovals([]);
+        setApprovalError(null);
+        return;
+      }
+      setApprovalError(t('common.error'));
+    }
+  }, [scanSessionId, t]);
+
+  const decideApproval = useCallback(async (
+    taskId: string,
+    decision: 'approved' | 'rejected',
+    automatic = false,
+  ) => {
+    if (decidingApprovalsRef.current.has(taskId)) return;
+    decidingApprovalsRef.current.add(taskId);
+    setDecidingApprovals(new Set(decidingApprovalsRef.current));
+    setApprovalError(null);
+    try {
+      const res = decision === 'approved'
+        ? await approveExecution(taskId)
+        : await rejectExecution(taskId);
+      if (res.code === 200) {
+        resolvedApprovalIdsRef.current.add(taskId);
+        setApprovals(previous => previous.filter(item => item.id !== taskId));
+        if (!automatic) {
+          message.success(t(decision === 'approved' ? 'chat.executionConfirmed' : 'chat.executionCancelled'));
+        }
+        void loadScan(true);
+      } else if (res.code === 409) {
+        // Another page/tab already made the same personal decision.
+        resolvedApprovalIdsRef.current.add(taskId);
+        setApprovals(previous => previous.filter(item => item.id !== taskId));
+      } else {
+        setApprovalError(res.message || t('common.error'));
+      }
+    } catch {
+      setApprovalError(t('common.error'));
+    } finally {
+      decidingApprovalsRef.current.delete(taskId);
+      setDecidingApprovals(new Set(decidingApprovalsRef.current));
+      void loadApprovals();
+    }
+  }, [loadApprovals, loadScan, t]);
+
   useEffect(() => {
     const reqRef = scanReqRef;
     void loadScan();
@@ -203,6 +310,41 @@ function ScanDetail({ scanId }: { scanId?: string }) {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [shouldPoll, loadScan, loadFindings]);
+
+  useEffect(() => {
+    ++approvalsReqRef.current;
+    autoApprovedRef.current.clear();
+    decidingApprovalsRef.current.clear();
+    resolvedApprovalIdsRef.current.clear();
+    setApprovals([]);
+    setDecidingApprovals(new Set());
+    setApprovalError(null);
+  }, [scanSessionId]);
+
+  useEffect(() => {
+    void loadApprovals();
+    if (!shouldPoll) return undefined;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void loadApprovals();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [loadApprovals, shouldPoll]);
+
+  useEffect(() => {
+    // Never auto-approve a command after the investigation became terminal:
+    // a cancelled/completed run must not dispatch work from a stale pending card.
+    if (!shouldPoll || !autoApprove.enabled || autoApprove.mode !== 'frontend' || approvals.length === 0) return;
+    const allowed = new Set<string>(autoApprove.levels);
+    for (const approval of approvals) {
+      if ((approval.approvalStatus || '').toLowerCase() !== 'pending' || approval.canConfirm !== true) continue;
+      const risk = (approval.riskLevel || '').toUpperCase();
+      if (!allowed.has(risk)) continue;
+      if (autoApprovedRef.current.has(approval.id) || decidingApprovalsRef.current.has(approval.id)) continue;
+      autoApprovedRef.current.add(approval.id);
+      void decideApproval(approval.id, 'approved', true);
+    }
+  }, [approvals, autoApprove, decideApproval, shouldPoll]);
 
   const handleCopyLink = async () => {
     try {
@@ -401,6 +543,31 @@ function ScanDetail({ scanId }: { scanId?: string }) {
                   <Tag color={scan.scanType === 'SCHEDULED' ? 'purple' : 'blue'}>
                     {t(`security.scanType.${scan.scanType}`)}
                   </Tag>
+                  <Tag
+                    color={!autoApprove.enabled
+                      ? 'default'
+                      : autoApprove.levels.includes('HIGH') ? 'red' : autoApprove.levels.includes('MEDIUM') ? 'orange' : 'green'}
+                    icon={<SafetyCertificateOutlined />}
+                    data-testid="security-scan-auto-approve"
+                    role="button"
+                    tabIndex={0}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => setAutoApproveOpen(true)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        setAutoApproveOpen(true);
+                      }
+                    }}
+                  >
+                    {!autoApprove.enabled
+                      ? t('workspace.autoApprove.summaryManual')
+                      : `${t('workspace.autoApprove.summaryAuto')} · ${autoApprove.mode === 'backend'
+                        ? t('workspace.autoApprove.modeServerShort')
+                        : t('workspace.autoApprove.modePageShort')} · ${autoApprove.levels
+                        .map(level => t(`workspace.autoApprove.risk.${level.toLowerCase()}.short`))
+                        .join('/')}`}
+                  </Tag>
                 </div>
                 <h2 className="security-scan-hero-title">
                   {objective || t('security.invest.detail.noObjective')}
@@ -492,12 +659,40 @@ function ScanDetail({ scanId }: { scanId?: string }) {
               </div>
             </section>
 
-            {scan.status === 'WAITING' && (
+            {scan.status === 'WAITING' && approvals.length === 0 && (
               <Alert
                 type="warning"
                 showIcon
                 title={scan.waitingSummary || t('security.invest.detail.waitingDefaultSummary')}
               />
+            )}
+
+            {approvalError && !isTerminalScanStatus(scan.status) && (
+              <Alert type="error" showIcon title={approvalError} />
+            )}
+
+            {approvals.length > 0 && !isTerminalScanStatus(scan.status) && (
+              <section className="security-panel security-approval-panel" aria-label={t('components.approval.needConfirm')}>
+                <header className="security-panel-head">
+                  <div>
+                    <span className="security-kicker">{t('security.console.riskKicker')}</span>
+                    <h2 className="security-panel-title">{t('components.approval.needConfirm')}</h2>
+                  </div>
+                  <span className="security-panel-count">{approvals.length}</span>
+                </header>
+                <div className="security-panel-body">
+                  {approvals.map((approval) => (
+                    <div className="security-approval-card" key={approval.id}>
+                      <ApprovalCard
+                        approval={toApprovalRequest(approval)}
+                        onApprove={taskId => void decideApproval(taskId, 'approved')}
+                        onReject={taskId => void decideApproval(taskId, 'rejected')}
+                        loading={decidingApprovals.has(approval.id)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </section>
             )}
 
             {scan.status === 'FAILED' && (
@@ -707,6 +902,20 @@ function ScanDetail({ scanId }: { scanId?: string }) {
           </>
         )}
       </div>
+
+      <Modal
+        open={autoApproveOpen}
+        title={t('workspace.autoApprove.title')}
+        footer={null}
+        width={560}
+        destroyOnHidden
+        onCancel={() => setAutoApproveOpen(false)}
+      >
+        <ScanAutoApproveField
+          policy={autoApprove}
+          onChange={setAutoApprove}
+        />
+      </Modal>
 
       <FindingDetail
         key={selectedFindingId ?? 'closed'}

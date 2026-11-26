@@ -8,7 +8,7 @@ import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import WorkspaceSidebar from './WorkspaceSidebar';
 import ChatMessages from './ChatMessages';
-import ChatInput, { type AutoApprovePolicy, type AutoApproveRiskLevel } from './ChatInput';
+import ChatInput from './ChatInput';
 import ProcessModal from './ProcessModal';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { useResourceSessionAdmission } from './useResourceSessionAdmission';
@@ -38,8 +38,8 @@ import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatConte
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
 import type { ApprovalRequest, ProcessData } from './types';
 import { getWorkspaceStatus } from '../../../api/workspaceStatus';
-import { getAutoApprovePolicy, saveAutoApprovePolicy } from '../../../api/autoApprove';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
+import { useAutoApprovePolicy } from '../../../hooks/useAutoApprovePolicy';
 
 type ContextAction = { sessionId: string; epoch: number; chatView: number; revision: number; kind: 'revert' | 'restore' | 'commit' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
 
@@ -49,31 +49,6 @@ const EMPTY_DECIDING_TASKS: ReadonlySet<string> = new Set();
 const TERMINAL_READ_DELAYS = [250, 750, 1_500, 2_500];
 const TERMINAL_READ_BUDGET = 8_000;
 const clusterDetailCache = new Map<number, ClusterDetailVO>();
-const AUTO_APPROVE_STORAGE_KEY = 'easyshell-chat-auto-approve';
-const VALID_AUTO_APPROVE_LEVELS = new Set<AutoApproveRiskLevel>(['LOW', 'MEDIUM', 'HIGH']);
-
-function readAutoApprovePolicy(): AutoApprovePolicy {
-  try {
-    const raw = window.localStorage.getItem(AUTO_APPROVE_STORAGE_KEY);
-    if (!raw) return { enabled: false, levels: ['LOW', 'MEDIUM'], mode: 'frontend' };
-    const parsed = JSON.parse(raw) as { enabled?: unknown; levels?: unknown; mode?: unknown };
-    const levels: AutoApproveRiskLevel[] = Array.isArray(parsed?.levels)
-      ? parsed.levels.filter((item): item is AutoApproveRiskLevel => typeof item === 'string' && VALID_AUTO_APPROVE_LEVELS.has(item as AutoApproveRiskLevel))
-      : ['LOW', 'MEDIUM'];
-    return { enabled: parsed?.enabled === true, levels, mode: parsed?.mode === 'backend' ? 'backend' : 'frontend' };
-  } catch {
-    return { enabled: false, levels: ['LOW', 'MEDIUM'], mode: 'frontend' };
-  }
-}
-
-function writeAutoApprovePolicy(policy: AutoApprovePolicy): void {
-  try {
-    const levels = policy.levels.filter(level => VALID_AUTO_APPROVE_LEVELS.has(level));
-    window.localStorage.setItem(AUTO_APPROVE_STORAGE_KEY, JSON.stringify({ enabled: policy.enabled, levels, mode: policy.mode }));
-  } catch {
-    // Ignore storage unavailability.
-  }
-}
 
 const AiChat: React.FC = () => {
   const { t } = useTranslation();
@@ -685,53 +660,10 @@ const AiChat: React.FC = () => {
     return new Set([...liveDecidingTasks, ...snapshotDecidingTasks]);
   }, [liveDecidingTasks, snapshotDecidingTasks]);
 
-  const [autoApprove, setAutoApproveState] = useState<AutoApprovePolicy>(readAutoApprovePolicy);
-  const autoApproveRef = useRef(autoApprove);
-  useEffect(() => { autoApproveRef.current = autoApprove; }, [autoApprove]);
-  useEffect(() => {
-    let cancelled = false;
-    getAutoApprovePolicy().then(response => {
-      if (cancelled || response.code !== 200) return;
-      if (response.data?.mode === 'BACKEND') {
-        const levels = (response.data.levels || []).filter(
-          (level): level is AutoApproveRiskLevel => VALID_AUTO_APPROVE_LEVELS.has(level as AutoApproveRiskLevel));
-        if (levels.length === 0) return;
-        const next: AutoApprovePolicy = { enabled: true, levels, mode: 'backend' };
-        setAutoApproveState(next);
-        autoApproveRef.current = next;
-        writeAutoApprovePolicy(next);
-        return;
-      }
-      if (autoApproveRef.current.mode === 'backend') {
-        // The server no longer has a backend policy; never keep showing a page-only
-        // "server" mode in this browser.
-        const next: AutoApprovePolicy = { ...autoApproveRef.current, enabled: false, mode: 'frontend' };
-        setAutoApproveState(next);
-        autoApproveRef.current = next;
-        writeAutoApprovePolicy(next);
-      }
-    }).catch(() => { /* Local page-only policy remains available. */ });
-    return () => { cancelled = true; };
-  }, []);
-  const setAutoApprove = useCallback((next: AutoApprovePolicy) => {
-    const sanitized: AutoApprovePolicy = {
-      enabled: next.enabled,
-      levels: next.levels.filter(level => VALID_AUTO_APPROVE_LEVELS.has(level)),
-      mode: next.enabled && next.mode === 'backend' ? 'backend' : 'frontend',
-    };
-    const previous = autoApproveRef.current;
-    autoApproveRef.current = sanitized;
-    setAutoApproveState(sanitized);
-    writeAutoApprovePolicy(sanitized);
-    const serverMode = sanitized.enabled && sanitized.mode === 'backend' ? 'BACKEND' : 'OFF';
-    const serverLevels = sanitized.enabled && sanitized.mode === 'backend' ? sanitized.levels : [];
-    void saveAutoApprovePolicy(serverMode, serverLevels).catch(() => {
-      autoApproveRef.current = previous;
-      setAutoApproveState(previous);
-      writeAutoApprovePolicy(previous);
-      message.error(t('workspace.autoApprove.saveFailed'));
-    });
+  const onAutoApproveSaveError = useCallback(() => {
+    message.error(t('workspace.autoApprove.saveFailed'));
   }, [t]);
+  const { policy: autoApprove, setPolicy: setAutoApprove } = useAutoApprovePolicy(onAutoApproveSaveError);
   const autoApprovedTaskIdsRef = useRef<Set<string>>(new Set());
   const [autoApproveInFlightIds, setAutoApproveInFlightIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
   const [autoApproveFailedIds, setAutoApproveFailedIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
@@ -739,11 +671,9 @@ const AiChat: React.FC = () => {
 
   const autoApproveLevels = useMemo(() => {
     // Backend mode is executed by the server; the page must never duplicate approvals.
-    const levels = new Set<string>(autoApprove.enabled && autoApprove.mode === 'frontend'
+    return new Set<string>(autoApprove.enabled && autoApprove.mode === 'frontend'
       ? autoApprove.levels : []);
-    if (autoApprove.mode === 'frontend' && chatSnapshot.securityInvestigation !== false) levels.delete('HIGH');
-    return levels;
-  }, [autoApprove, chatSnapshot.securityInvestigation]);
+  }, [autoApprove]);
 
   useEffect(() => {
     if (autoApproveLevels.size === 0) return;
@@ -768,7 +698,7 @@ const AiChat: React.FC = () => {
     for (const approval of mergedApprovals) {
       if (approval.status !== 'pending' || approval.canConfirm !== true) continue;
       const risk = (approval.riskLevel || '').toUpperCase();
-      if (!VALID_AUTO_APPROVE_LEVELS.has(risk as AutoApproveRiskLevel) || !autoApproveLevels.has(risk)) continue;
+      if (!autoApproveLevels.has(risk)) continue;
       if (decidingApprovalTaskIds.has(approval.taskId) || autoApprovedTaskIdsRef.current.has(approval.taskId)) continue;
       autoApprovedTaskIdsRef.current.add(approval.taskId);
       toStart.push(approval.taskId);
@@ -810,13 +740,13 @@ const AiChat: React.FC = () => {
         return false;
       }
       const risk = (approval.riskLevel || '').toUpperCase();
-      if (approval.canConfirm === true && VALID_AUTO_APPROVE_LEVELS.has(risk as AutoApproveRiskLevel) && autoApproveLevels.has(risk)) {
+      if (approval.canConfirm === true && autoApproveLevels.has(risk)) {
         return false;
       }
       return true;
     });
     return filtered.length ? filtered : EMPTY_APPROVALS;
-  }, [autoApproveLevels, chatSnapshot.securityInvestigation, mergedApprovals, resourceScopeLocked, autoApproveFailedIds, autoApproveInFlightIds, hydrationExpiredIds]);
+  }, [autoApproveLevels, mergedApprovals, resourceScopeLocked, autoApproveFailedIds, autoApproveInFlightIds, hydrationExpiredIds]);
   const handleSelectCluster = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
     const search = new URLSearchParams(location.search);

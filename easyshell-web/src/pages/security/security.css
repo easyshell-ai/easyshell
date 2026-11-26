@@ -1214,6 +1214,92 @@
   padding-inline-start: 20px;
 }
 
+/* Shared auto-approve policy inside the investigation launch form. */
+.security-auto-approve {
+  padding: 12px;
+  border: 1px solid var(--security-line);
+  border-radius: var(--security-radius);
+  background: var(--es-color-fill-quaternary);
+}
+
+.security-auto-approve-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.security-auto-approve-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--es-color-primary);
+}
+
+.security-auto-approve-summary {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--es-color-text);
+}
+
+.security-auto-approve-hint,
+.security-auto-approve-warning {
+  display: block;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.security-auto-approve-levels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+
+.security-auto-approve-levels.is-disabled {
+  opacity: 0.55;
+}
+
+.security-auto-approve-levels.is-disabled .security-auto-approve-row {
+  cursor: not-allowed;
+}
+
+.security-auto-approve-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--security-line);
+  border-radius: 9px;
+  background: var(--es-color-bg-container);
+  cursor: pointer;
+}
+
+.security-auto-approve-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.security-auto-approve-row-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.security-auto-approve-row-desc {
+  color: var(--security-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+
+
 @media (max-width: 900px) {
   .security-risk-row {
     grid-template-columns: 3px minmax(0, 1fr);
@@ -2056,6 +2142,77 @@
 
 .security-scan-detail .security-panel-reports {
   padding: 18px 20px 20px;
+}
+
+/* Inline approval cards reuse the chat approval component; these are the few
+   disclosure styles it needs when the chat stylesheet is not loaded. */
+.security-approval-panel {
+  margin-top: 2px;
+}
+
+.security-approval-panel .security-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.security-approval-card .workspace-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--es-color-text-secondary);
+  cursor: pointer;
+}
+
+.security-approval-card .workspace-disclosure:hover {
+  background: var(--es-color-fill-tertiary);
+}
+
+.security-approval-card .workspace-disclosure-caret {
+  color: var(--es-color-text-tertiary);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.security-approval-card .workspace-approval-script-details {
+  margin-top: 4px;
+}
+
+.security-approval-card .workspace-approval-details-toggle {
+  padding: 3px 4px;
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+.security-approval-card .workspace-approval-details-body {
+  margin-top: 4px;
+  padding-left: 16px;
+}
+
+.security-approval-card .workspace-approval-details-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.security-approval-card .workspace-approval-script-pre {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 200px;
+  overflow: auto;
+  border-radius: 4px;
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-text);
+  font-family: var(--es-font-mono, monospace);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .security-scan-detail .security-panel-reports .security-reports {
