@@ -3683,7 +3683,10 @@
       "newFolderName": "新建資料夾名稱",
       "emptyDirectory": "空目錄",
       "fileTooLarge": "檔案大小超過極限( {{max}}MB)",
-      "goUp": "上樓"
+      "goUp": "上樓",
+      "itemCount": "項目：{{count}}",
+      "emptyHint": "上傳檔案或新增資料夾開始使用。",
+      "go": "前往"
     }
   },
   "status": {
@@ -5362,7 +5365,9 @@
     "NOT_FOUND": "找不到請求的資源。",
     "VERSION_CONFLICT": "資源已被其他工作階段修改，請重新整理後再試。",
     "WORKFLOW_VALIDATION_FAILED": "工作流程未通過驗證。",
-    "WORKFLOW_RISK_BLOCKED": "工作流程已被風險閘門攔截。"
+    "WORKFLOW_RISK_BLOCKED": "工作流程已被風險閘門攔截。",
+    "FILE_NOT_FOUND": "路徑不存在",
+    "FILE_OPERATION_FAILED": "檔案操作失敗"
   },
   "commonTools": {
     "session": "工作階段",

@@ -3683,7 +3683,10 @@
       "newFolderName": "Nome da Nova Pasta",
       "emptyDirectory": "Pasta vazia",
       "fileTooLarge": "O tamanho do arquivo excede o limite máximo ({{max}}MB)",
-      "goUp": "Subir"
+      "goUp": "Subir",
+      "itemCount": "Itens: {{count}}",
+      "emptyHint": "Envie um arquivo ou crie uma pasta para começar.",
+      "go": "Ir"
     }
   },
   "status": {
@@ -5362,7 +5365,9 @@
     "NOT_FOUND": "O recurso solicitado não foi encontrado.",
     "VERSION_CONFLICT": "O recurso foi alterado por outra sessão. Recarregue e tente novamente.",
     "WORKFLOW_VALIDATION_FAILED": "O fluxo de trabalho não passou na validação.",
-    "WORKFLOW_RISK_BLOCKED": "O fluxo de trabalho foi bloqueado pelo controle de riscos."
+    "WORKFLOW_RISK_BLOCKED": "O fluxo de trabalho foi bloqueado pelo controle de riscos.",
+    "FILE_NOT_FOUND": "Caminho não encontrado",
+    "FILE_OPERATION_FAILED": "Falha na operação de arquivo"
   },
   "commonTools": {
     "session": "Sessão",

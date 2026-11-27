@@ -3683,7 +3683,10 @@
       "newFolderName": "Nouveau nom du dossier",
       "emptyDirectory": "Répertoire vide",
       "fileTooLarge": "La taille du fichier dépasse la limite maximale ({{max}}MB)",
-      "goUp": "Montez"
+      "goUp": "Montez",
+      "itemCount": "Éléments : {{count}}",
+      "emptyHint": "Importez un fichier ou créez un dossier pour commencer.",
+      "go": "Aller"
     }
   },
   "status": {
@@ -5362,7 +5365,9 @@
     "NOT_FOUND": "La ressource demandée est introuvable.",
     "VERSION_CONFLICT": "La ressource a été modifiée par une autre session. Rechargez et réessayez.",
     "WORKFLOW_VALIDATION_FAILED": "Le workflow n'a pas passé la validation.",
-    "WORKFLOW_RISK_BLOCKED": "Le workflow a été bloqué par le contrôle des risques."
+    "WORKFLOW_RISK_BLOCKED": "Le workflow a été bloqué par le contrôle des risques.",
+    "FILE_NOT_FOUND": "Chemin introuvable",
+    "FILE_OPERATION_FAILED": "Échec de l’opération sur le fichier"
   },
   "commonTools": {
     "session": "Session",

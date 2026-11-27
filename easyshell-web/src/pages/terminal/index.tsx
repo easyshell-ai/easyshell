@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Button, Space, Tag, Typography, theme, Tooltip } from 'antd';
-import { ArrowLeftOutlined, CodeOutlined } from '@ant-design/icons';
+import { Button, Tag, Tooltip } from 'antd';
+import { ArrowLeftOutlined, DesktopOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { SearchAddon } from '@xterm/addon-search';
 import { useResponsive } from '../../hooks/useResponsive';
+import { getHostDetail } from '../../api/host';
+import type { Agent } from '../../types';
 import TerminalInstance from './components/TerminalInstance';
 import type { TerminalInstanceRef } from './components/TerminalInstance';
 import TerminalTabs from './components/TerminalTabs';
@@ -24,11 +26,11 @@ function createTab(agentId: string): TerminalTab {
 }
 
 const TerminalPage: React.FC = () => {
-  const { token } = theme.useToken();
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
   const { agentId } = useParams<{ agentId: string }>();
   const navigate = useNavigate();
+  const [host, setHost] = useState<Agent | null>(null);
 
   const [tabs, setTabs] = useState<TerminalTab[]>(() =>
     agentId ? [createTab(agentId)] : []
@@ -37,12 +39,24 @@ const TerminalPage: React.FC = () => {
     tabs.length > 0 ? tabs[0].id : ''
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isFileManagerOpen, setIsFileManagerOpen] = useState(true);
+  // On a phone the file manager takes the full workbench width; start with the terminal visible.
+  const [isFileManagerOpen, setIsFileManagerOpen] = useState(() => !isMobile);
   const [searchVisible, setSearchVisible] = useState(false);
 
   // Refs map for terminal instances
   const instanceRefs = useRef<Map<string, TerminalInstanceRef>>(new Map());
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!agentId) return undefined;
+    let cancelled = false;
+    void getHostDetail(agentId)
+      .then(response => {
+        if (!cancelled && response.code === 200 && response.data) setHost(response.data);
+      })
+      .catch(() => { /* Header falls back to the agent id. */ });
+    return () => { cancelled = true; };
+  }, [agentId]);
 
   const setInstanceRef = useCallback((tabId: string) => (ref: TerminalInstanceRef | null) => {
     if (ref) {
@@ -158,16 +172,25 @@ const TerminalPage: React.FC = () => {
     >
       {/* Compact header: host identity + connection state only. */}
       <div className="terminal-page-head">
-        <Space size={8}>
-          <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate(-1)} aria-label={t('common.back')} />
-          <CodeOutlined style={{ color: token.colorPrimary }} />
-          <Typography.Text strong>{!isMobile && t('terminal.title')}</Typography.Text>
-          <Tag color="default" className="terminal-agent-tag">
-            <Tooltip title={agentId}>
-              <span>{agentId ? agentId.substring(0, 16) : ''}{agentId && agentId.length > 16 ? '…' : ''}</span>
-            </Tooltip>
-          </Tag>
-        </Space>
+        <div className="terminal-host-block">
+          <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/terminal')} aria-label={t('common.back')} />
+          <span className="terminal-host-avatar"><DesktopOutlined /></span>
+          <div className="terminal-host-copy">
+            <div className="terminal-host-name">
+              <strong>{host?.hostname || t('terminal.title')}</strong>
+              <Tag color="default" className="terminal-agent-tag">
+                <Tooltip title={agentId}>
+                  <span>{agentId ? agentId.substring(0, 14) : ''}{agentId && agentId.length > 14 ? '…' : ''}</span>
+                </Tooltip>
+              </Tag>
+            </div>
+            <span className="terminal-host-meta">
+              {host
+                ? [host.ip, host.os, host.arch].filter(Boolean).join(' · ')
+                : agentId || t('terminal.connectingHost')}
+            </span>
+          </div>
+        </div>
         <span className="terminal-status" data-status={activeTab?.status || 'disconnected'}>
           <span className="terminal-status-dot" style={{ background: statusInfo.color }} />
           {t(statusInfo.textKey)}
@@ -223,6 +246,7 @@ const TerminalPage: React.FC = () => {
             agentId={agentId}
             visible={isFileManagerOpen}
             onClose={() => setIsFileManagerOpen(false)}
+            hostLabel={host ? `${host.hostname || host.id}${host.ip ? ` · ${host.ip}` : ''}` : undefined}
           />
         )}
       </div>

@@ -104,6 +104,17 @@ class FileProxyServiceImplTest {
     }
 
     @Test
+    void missingPathIsReportedWithoutLeakingTheAgentSandboxPath() {
+        answer("owner", message -> "{\"success\":false,\"error\":\"open /tmp/agent/files/root: no such file or directory\"}");
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.listFiles("owner", "/root"));
+
+        assertEquals(404, error.getCode());
+        assertEquals("FILE_NOT_FOUND", error.getErrorCode());
+        assertFalse(error.getMessage().contains("/tmp/agent/files"));
+    }
+
+    @Test
     void legacyAgentGetsNoChunkRetries() {
         answer("owner", message -> "file_upload_start".equals(message.get("type").asText())
                 ? "{\"success\":true}"
@@ -113,7 +124,7 @@ class FileProxyServiceImplTest {
                 "owner", "/test",
                 new MockMultipartFile("file", "a.bin", "application/octet-stream", new byte[]{1})));
 
-        assertTrue(error.getMessage().contains("upload session not found"));
+        assertEquals("FILE_OPERATION_FAILED", error.getErrorCode());
         assertEquals(1, chunks().size(), "an agent without uploadProtocol must not receive retries");
     }
 }

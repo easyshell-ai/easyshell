@@ -73,7 +73,13 @@ export default function FileManagerPage() {
         />
       ) : agentId && host && online ? (
         <div className="file-page-manager" style={{ color: token.colorText }}>
-          <FileManager key={managerKey} agentId={agentId} visible variant="page" />
+          <FileManager
+            key={managerKey}
+            agentId={agentId}
+            visible
+            variant="page"
+            hostLabel={`${host.hostname || host.id}${host.ip ? ` · ${host.ip}` : ''}`}
+          />
         </div>
       ) : null}
     </PageShell>

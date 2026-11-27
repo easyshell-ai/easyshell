@@ -1,11 +1,13 @@
-import React, { useEffect, useState } from 'react';
-import { Button, Input, Space, Tooltip, Typography, Upload, Modal, theme, Progress } from 'antd';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Button, Input, Tooltip, Typography, Upload, Modal, theme, Progress } from 'antd';
 import {
+  ArrowUpOutlined,
+  RightOutlined,
   CloseOutlined,
-  UploadOutlined,
   FolderAddOutlined,
+  FolderOpenOutlined,
   ReloadOutlined,
-  ArrowUpOutlined
+  UploadOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useFileManager } from '../hooks/useFileManager';
@@ -19,9 +21,17 @@ interface FileManagerProps {
   onClose?: () => void;
   /** The in-terminal panel keeps its compact width; the standalone page fills the content area. */
   variant?: 'panel' | 'page';
+  /** Hostname/IP shown above the file browser, when available. */
+  hostLabel?: string;
 }
 
-const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose, variant = 'panel' }) => {
+const FileManager: React.FC<FileManagerProps> = ({
+  agentId,
+  visible,
+  onClose,
+  variant = 'panel',
+  hostLabel,
+}) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [pathInput, setPathInput] = useState('/');
@@ -42,12 +52,12 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose, va
     remove,
     rename,
     refresh,
-    goUp
+    goUp,
   } = useFileManager(agentId);
 
   useEffect(() => {
     if (visible && agentId) {
-      navigate('/');
+      void navigate('/');
     }
   }, [visible, agentId, navigate]);
 
@@ -55,15 +65,23 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose, va
     setPathInput(currentPath);
   }, [currentPath]);
 
+  const crumbs = useMemo(() => {
+    const segments = currentPath.split('/').filter(Boolean);
+    return segments.map((segment, index) => ({
+      label: segment,
+      path: `/${segments.slice(0, index + 1).join('/')}`,
+    }));
+  }, [currentPath]);
+
   const handlePathSubmit = () => {
     if (pathInput && pathInput !== currentPath) {
-      navigate(pathInput);
+      void navigate(pathInput);
     }
   };
 
   const handleNewFolder = () => {
-    if (newFolderName) {
-      mkdir(newFolderName);
+    if (newFolderName.trim()) {
+      void mkdir(newFolderName.trim());
       setNewFolderVisible(false);
       setNewFolderName('');
     }
@@ -90,89 +108,115 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose, va
         overflow: 'hidden',
       }}
     >
-      {/* Header */}
-      <div style={{
-        padding: '12px 16px',
-        borderBottom: `1px solid ${token.colorBorderSecondary}`,
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center'
-      }}>
-        <Text strong>{t('terminal.files.title')}</Text>
-        {!page && <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} />}
+      {!page && (
+        <div className="terminal-file-header">
+          <div className="terminal-file-header-copy">
+            <span className="terminal-file-header-icon"><FolderOpenOutlined /></span>
+            <div>
+              <strong>{t('terminal.files.title')}</strong>
+              {hostLabel && <span>{hostLabel}</span>}
+            </div>
+          </div>
+          <Tooltip title={t('common.close')}>
+            <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} aria-label={t('common.close')} />
+          </Tooltip>
+        </div>
+      )}
+
+      <div className="terminal-file-toolbar">
+        <div className="terminal-file-breadcrumb" aria-label={currentPath}>
+          <button type="button" className="terminal-file-crumb" onClick={() => void navigate('/')}>
+            <FolderOpenOutlined />
+            <span>/</span>
+          </button>
+          {crumbs.map((crumb, index) => (
+            <React.Fragment key={crumb.path}>
+              {index > 0 && <RightOutlined className="terminal-file-crumb-separator" />}
+              <button
+                type="button"
+                className="terminal-file-crumb"
+                onClick={() => void navigate(crumb.path)}
+                title={crumb.path}
+              >
+                {crumb.label}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+        <div className="terminal-file-toolbar-actions">
+          <Tooltip title={t('terminal.files.goUp')}>
+            <Button size="small" icon={<ArrowUpOutlined />} onClick={() => void goUp()} disabled={currentPath === '/'} />
+          </Tooltip>
+          <Tooltip title={t('terminal.files.refresh')}>
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void refresh()} loading={loading} />
+          </Tooltip>
+          <Tooltip title={t('terminal.files.newFolder')}>
+            <Button size="small" icon={<FolderAddOutlined />} onClick={() => setNewFolderVisible(true)} />
+          </Tooltip>
+          <Upload customRequest={({ file }) => { void upload(file as File); }} showUploadList={false}>
+            <Tooltip title={t('terminal.files.upload')}>
+              <Button size="small" type="primary" ghost icon={<UploadOutlined />} />
+            </Tooltip>
+          </Upload>
+        </div>
       </div>
 
-      {/* Toolbar & Path */}
-      <div style={{ padding: '8px 12px', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
-        <Space style={{ width: '100%', marginBottom: 8, justifyContent: 'space-between' }}>
-          <Space>
-            <Tooltip title={t('terminal.files.goUp')}>
-              <Button size="small" icon={<ArrowUpOutlined />} onClick={goUp} disabled={currentPath === '/'} />
-            </Tooltip>
-            <Tooltip title={t('terminal.files.refresh')}>
-              <Button size="small" icon={<ReloadOutlined />} onClick={refresh} loading={loading} />
-            </Tooltip>
-          </Space>
-          <Space>
-            <Tooltip title={t('terminal.files.newFolder')}>
-              <Button size="small" icon={<FolderAddOutlined />} onClick={() => setNewFolderVisible(true)} />
-            </Tooltip>
-            <Upload
-              customRequest={({ file }) => upload(file as File)}
-              showUploadList={false}
-            >
-              <Tooltip title={t('terminal.files.upload')}>
-                <Button size="small" icon={<UploadOutlined />} />
-              </Tooltip>
-            </Upload>
-          </Space>
-        </Space>
-        
+      <div className="terminal-file-path-row">
         <Input
           size="small"
           value={pathInput}
-          onChange={e => setPathInput(e.target.value)}
+          onChange={event => setPathInput(event.target.value)}
           onPressEnter={handlePathSubmit}
+          prefix={<FolderOpenOutlined />}
           placeholder={t('terminal.files.pathPlaceholder')}
+          aria-label={t('terminal.files.pathPlaceholder')}
         />
+        <Button size="small" onClick={handlePathSubmit} disabled={!pathInput.trim() || pathInput === currentPath}>
+          {t('terminal.files.go')}
+        </Button>
       </div>
 
-      {/* Upload Progress */}
+      <div className="terminal-file-summary">
+        <Text type="secondary">{t('terminal.files.itemCount', { count: files.length })}</Text>
+        <Text type="secondary" ellipsis={{ tooltip: currentPath }}>{currentPath}</Text>
+      </div>
+
       {uploadProgress !== null && (
-        <div style={{ padding: '8px 12px', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
+        <div className="terminal-file-progress">
           <Progress
             percent={uploadProgress}
             size="small"
-            status={uploadPhase === 'transferring' ? 'active' : 'active'}
+            status="active"
             strokeColor={uploadPhase === 'transferring' ? token.colorWarning : undefined}
-            format={(percent) =>
-              uploadPhase === 'transferring'
-                ? t('terminal.files.transferring')
-                : `${t('terminal.files.upload')} ${percent}%`
-            }
+            format={percent => uploadPhase === 'transferring'
+              ? t('terminal.files.transferring')
+              : `${t('terminal.files.upload')} ${percent}%`}
           />
         </div>
       )}
 
-      {/* Download Progress */}
       {downloadProgress !== null && (
-        <div style={{ padding: '8px 12px', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
-          <Progress percent={downloadProgress} size="small" status="active" strokeColor={token.colorSuccess} format={(percent) => `${t('terminal.files.download')} ${percent}%`} />
+        <div className="terminal-file-progress">
+          <Progress
+            percent={downloadProgress}
+            size="small"
+            status="active"
+            strokeColor={token.colorSuccess}
+            format={percent => `${t('terminal.files.download')} ${percent}%`}
+          />
         </div>
       )}
 
-      {/* File List */}
       <FileTree
         files={files}
         loading={loading}
         currentPath={currentPath}
-        onNavigate={navigate}
+        onNavigate={path => void navigate(path)}
         onDownload={download}
         onDelete={remove}
         onRename={rename}
       />
 
-      {/* New Folder Modal */}
       <Modal
         title={t('terminal.files.newFolder')}
         open={newFolderVisible}
@@ -188,7 +232,7 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose, va
         <Input
           autoFocus
           value={newFolderName}
-          onChange={e => setNewFolderName(e.target.value)}
+          onChange={event => setNewFolderName(event.target.value)}
           onPressEnter={handleNewFolder}
           placeholder={t('terminal.files.newFolderName')}
         />

@@ -3683,7 +3683,10 @@
       "newFolderName": "新建文件夹名称",
       "emptyDirectory": "空目录",
       "fileTooLarge": "文件大小超过最大限制（{{max}}MB）",
-      "goUp": "返回上级"
+      "goUp": "返回上级",
+      "itemCount": "项目：{{count}}",
+      "emptyHint": "上传文件或新建文件夹开始使用。",
+      "go": "前往"
     }
   },
   "status": {
@@ -5362,7 +5365,9 @@
     "NOT_FOUND": "未找到请求的资源。",
     "VERSION_CONFLICT": "资源已被其他会话修改，请刷新后重试。",
     "WORKFLOW_VALIDATION_FAILED": "工作流未通过校验。",
-    "WORKFLOW_RISK_BLOCKED": "工作流已被风险门禁拦截。"
+    "WORKFLOW_RISK_BLOCKED": "工作流已被风险门禁拦截。",
+    "FILE_NOT_FOUND": "路径不存在",
+    "FILE_OPERATION_FAILED": "文件操作失败"
   },
   "commonTools": {
     "session": "会话",

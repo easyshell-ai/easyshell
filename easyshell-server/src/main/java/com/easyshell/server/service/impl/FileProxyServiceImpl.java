@@ -57,16 +57,18 @@ public class FileProxyServiceImpl implements FileProxyService {
      */
     private static BusinessException mapAgentError(String error) {
         String lower = error.toLowerCase();
-        if (lower.contains("access denied") || lower.contains("blacklist") || lower.contains("security rules")) {
-            return new BusinessException(403, "Access denied by the host security policy");
+        if (lower.contains("access denied") || lower.contains("blacklist") || lower.contains("security rules")
+                || lower.contains("read-only") || lower.contains("read only")) {
+            return new BusinessException(403, "ACCESS_DENIED", "Access denied by the host security policy");
         }
         if (lower.contains("traversal") || lower.contains("symlink") || lower.contains("unsafe path")) {
-            return new BusinessException(400, "Rejected unsafe path: " + error);
+            return new BusinessException(400, "FILE_OPERATION_FAILED", "Rejected unsafe path");
         }
-        if (lower.contains("read-only") || lower.contains("read only")) {
-            return new BusinessException(403, "The host file system is read-only");
+        if (lower.contains("no such file") || lower.contains("does not exist")) {
+            return new BusinessException(404, "FILE_NOT_FOUND", "Path not found");
         }
-        return new BusinessException(400, error);
+        // Never echo an agent message: it can contain absolute sandbox paths.
+        return new BusinessException(400, "FILE_OPERATION_FAILED", "File operation failed");
     }
 
     /**
@@ -129,7 +131,7 @@ public class FileProxyServiceImpl implements FileProxyService {
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("File operation failed: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         } finally {
             pendingRequests.remove(requestId);
         }
@@ -409,7 +411,7 @@ public class FileProxyServiceImpl implements FileProxyService {
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("File operation failed: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         } finally {
             pendingRequests.remove(requestId);
         }
@@ -491,7 +493,7 @@ public class FileProxyServiceImpl implements FileProxyService {
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("File operation failed: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         } finally {
             pendingRequests.remove(requestId);
         }
@@ -516,16 +518,12 @@ public class FileProxyServiceImpl implements FileProxyService {
             JsonNode node = objectMapper.readTree(responseJson);
             if (node.has("success") && !node.get("success").asBoolean()) {
                 String error = node.has("error") ? node.get("error").asText() : "Operation failed";
-                if (error.contains("access denied") || error.contains("path traversal") ||
-                    error.contains("symlink") || error.contains("read-only")) {
-                    throw new BusinessException(403, "Access denied");
-                }
-                throw new BusinessException("File operation failed: " + error);
+                throw mapAgentError(error);
             }
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("Failed to parse agent response: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         }
     }
 
@@ -534,11 +532,7 @@ public class FileProxyServiceImpl implements FileProxyService {
             JsonNode node = objectMapper.readTree(responseJson);
             if (node.has("success") && !node.get("success").asBoolean()) {
                 String error = node.has("error") ? node.get("error").asText() : "List failed";
-                if (error.contains("access denied") || error.contains("path traversal") ||
-                    error.contains("symlink")) {
-                    throw new BusinessException(403, "Access denied");
-                }
-                throw new BusinessException("File operation failed: " + error);
+                throw mapAgentError(error);
             }
 
             List<FileInfoVO> files = new ArrayList<>();
@@ -557,7 +551,7 @@ public class FileProxyServiceImpl implements FileProxyService {
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("Failed to parse file list response: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         }
     }
 }

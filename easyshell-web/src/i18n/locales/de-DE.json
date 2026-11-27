@@ -3683,7 +3683,10 @@
       "newFolderName": "Neuer Ordnername",
       "emptyDirectory": "Leeres Verzeichnis",
       "fileTooLarge": "Dateigröße überschreitet die maximale Grenze ({{max}}MB)",
-      "goUp": "Geh hoch"
+      "goUp": "Geh hoch",
+      "itemCount": "Elemente: {{count}}",
+      "emptyHint": "Laden Sie eine Datei hoch oder erstellen Sie einen Ordner.",
+      "go": "Los"
     }
   },
   "status": {
@@ -5362,7 +5365,9 @@
     "NOT_FOUND": "Die angeforderte Ressource wurde nicht gefunden.",
     "VERSION_CONFLICT": "Die Ressource wurde von einer anderen Sitzung geändert. Laden Sie neu und versuchen Sie es erneut.",
     "WORKFLOW_VALIDATION_FAILED": "Der Workflow hat die Validierung nicht bestanden.",
-    "WORKFLOW_RISK_BLOCKED": "Der Workflow wurde vom Risiko-Gate blockiert."
+    "WORKFLOW_RISK_BLOCKED": "Der Workflow wurde vom Risiko-Gate blockiert.",
+    "FILE_NOT_FOUND": "Pfad nicht gefunden",
+    "FILE_OPERATION_FAILED": "Dateivorgang fehlgeschlagen"
   },
   "commonTools": {
     "session": "Sitzung",

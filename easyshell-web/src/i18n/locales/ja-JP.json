@@ -3683,7 +3683,10 @@
       "newFolderName": "新しいフォルダー名",
       "emptyDirectory": "空のディレクトリ",
       "fileTooLarge": "ファイルサイズが上限を超えた({{max}}MB)",
-      "goUp": "フォローする"
+      "goUp": "フォローする",
+      "itemCount": "項目数：{{count}}",
+      "emptyHint": "ファイルをアップロードするか、フォルダーを作成して開始します。",
+      "go": "移動"
     }
   },
   "status": {
@@ -5362,7 +5365,9 @@
     "NOT_FOUND": "要求されたリソースが見つかりません。",
     "VERSION_CONFLICT": "別のセッションでリソースが変更されました。再読み込みして再試行してください。",
     "WORKFLOW_VALIDATION_FAILED": "ワークフローは検証に合格しませんでした。",
-    "WORKFLOW_RISK_BLOCKED": "ワークフローはリスクゲートによってブロックされました。"
+    "WORKFLOW_RISK_BLOCKED": "ワークフローはリスクゲートによってブロックされました。",
+    "FILE_NOT_FOUND": "パスが見つかりません",
+    "FILE_OPERATION_FAILED": "ファイル操作に失敗しました"
   },
   "commonTools": {
     "session": "セッション",

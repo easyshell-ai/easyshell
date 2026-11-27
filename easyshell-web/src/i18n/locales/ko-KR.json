@@ -3683,7 +3683,10 @@
       "newFolderName": "새로운 폴더 이름",
       "emptyDirectory": "빈 디렉토리",
       "fileTooLarge": "파일 크기는 최대 제한을 초과합니다 ({{max}}MB)",
-      "goUp": "기타 제품"
+      "goUp": "기타 제품",
+      "itemCount": "항목: {{count}}",
+      "emptyHint": "파일을 업로드하거나 폴더를 만들어 시작하세요.",
+      "go": "이동"
     }
   },
   "status": {
@@ -5362,7 +5365,9 @@
     "NOT_FOUND": "요청한 리소스를 찾을 수 없습니다.",
     "VERSION_CONFLICT": "다른 세션에서 리소스를 변경했습니다. 새로 고친 후 다시 시도하세요.",
     "WORKFLOW_VALIDATION_FAILED": "워크플로가 유효성 검사를 통과하지 못했습니다.",
-    "WORKFLOW_RISK_BLOCKED": "워크플로가 위험 게이트에 의해 차단되었습니다."
+    "WORKFLOW_RISK_BLOCKED": "워크플로가 위험 게이트에 의해 차단되었습니다.",
+    "FILE_NOT_FOUND": "경로를 찾을 수 없습니다",
+    "FILE_OPERATION_FAILED": "파일 작업에 실패했습니다"
   },
   "commonTools": {
     "session": "세션",

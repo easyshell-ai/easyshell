@@ -3683,7 +3683,10 @@
       "newFolderName": "Nuevo nombre de carpeta",
       "emptyDirectory": "Directorio vacío",
       "fileTooLarge": "El tamaño de archivo supera el límite máximo ({{max}}MB)",
-      "goUp": "Sube"
+      "goUp": "Sube",
+      "itemCount": "Elementos: {{count}}",
+      "emptyHint": "Sube un archivo o crea una carpeta para empezar.",
+      "go": "Ir"
     }
   },
   "status": {
@@ -5362,7 +5365,9 @@
     "NOT_FOUND": "No se encontró el recurso solicitado.",
     "VERSION_CONFLICT": "Otra sesión modificó el recurso. Recargue y vuelva a intentarlo.",
     "WORKFLOW_VALIDATION_FAILED": "El flujo de trabajo no superó la validación.",
-    "WORKFLOW_RISK_BLOCKED": "El control de riesgos bloqueó el flujo de trabajo."
+    "WORKFLOW_RISK_BLOCKED": "El control de riesgos bloqueó el flujo de trabajo.",
+    "FILE_NOT_FOUND": "Ruta no encontrada",
+    "FILE_OPERATION_FAILED": "Error en la operación del archivo"
   },
   "commonTools": {
     "session": "Sesión",

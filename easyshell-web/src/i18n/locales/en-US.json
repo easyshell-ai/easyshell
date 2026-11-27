@@ -3683,7 +3683,10 @@
       "newFolderName": "New Folder Name",
       "emptyDirectory": "Empty directory",
       "fileTooLarge": "File size exceeds the maximum limit ({{max}}MB)",
-      "goUp": "Go Up"
+      "goUp": "Go Up",
+      "itemCount": "Items: {{count}}",
+      "emptyHint": "Upload a file or create a folder to get started.",
+      "go": "Go"
     }
   },
   "status": {
@@ -5362,7 +5365,9 @@
     "NOT_FOUND": "The requested resource was not found.",
     "VERSION_CONFLICT": "The resource was changed by another session. Reload and try again.",
     "WORKFLOW_VALIDATION_FAILED": "The workflow did not pass validation.",
-    "WORKFLOW_RISK_BLOCKED": "The workflow was blocked by the risk gate."
+    "WORKFLOW_RISK_BLOCKED": "The workflow was blocked by the risk gate.",
+    "FILE_NOT_FOUND": "Path not found",
+    "FILE_OPERATION_FAILED": "File operation failed"
   },
   "commonTools": {
     "session": "Session",
