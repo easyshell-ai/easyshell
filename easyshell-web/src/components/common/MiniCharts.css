@@ -27,7 +27,7 @@
 
 .es-mini-bar {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) 36px;
+  grid-template-columns: 52px minmax(0, 1fr) 36px;
   align-items: center;
   gap: 7px;
   min-width: 0;

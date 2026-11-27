@@ -72,7 +72,7 @@ export function MiniBars({ items, compact = false }: { items: MiniBarItem[]; com
         const value = typeof item.value === 'number' && Number.isFinite(item.value) ? item.value : null;
         return (
           <div className="es-mini-bar" key={item.key}>
-            <span className="es-mini-bar-label">{item.label}</span>
+            <span className="es-mini-bar-label" title={item.label}>{item.label}</span>
             <span className="es-mini-bar-track" aria-hidden="true">
               <span
                 className="es-mini-bar-fill"
