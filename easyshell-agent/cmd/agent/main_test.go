@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -121,6 +122,29 @@ func TestEnsureFileRootAllowsSystemRootOnlyWithOptIn(t *testing.T) {
 	}
 }
 
+func TestApplyLogLevelUpdatesLiveLevelVar(t *testing.T) {
+	oldLevel := logLevelVar.Level()
+	oldApplied := currentLogLevel()
+	defer func() {
+		logLevelVar.Set(oldLevel)
+		appliedLogLevel.Store(oldApplied)
+	}()
+
+	setupLogger("info")
+	if !applyLogLevel("DEBUG") {
+		t.Fatal("debug level rejected")
+	}
+	if logLevelVar.Level() != slog.LevelDebug || currentLogLevel() != "debug" {
+		t.Fatalf("level=%s applied=%q", logLevelVar.Level(), currentLogLevel())
+	}
+	if applyLogLevel("loud") {
+		t.Fatal("invalid level accepted")
+	}
+	if logLevelVar.Level() != slog.LevelDebug || currentLogLevel() != "debug" {
+		t.Fatal("invalid level changed the live logger")
+	}
+}
+
 func TestSIGTERMStopsRunningTaskAndExitsWithin30Seconds(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("agent requires a root-owned file root")
@@ -137,7 +161,9 @@ func TestSIGTERMStopsRunningTaskAndExitsWithin30Seconds(t *testing.T) {
 
 	root := filepath.Join(t.TempDir(), "files")
 	configPath := filepath.Join(t.TempDir(), "agent.yaml")
-	config := fmt.Sprintf("server:\n  url: %s\nagent:\n  id: ag_shutdown_test\n  file:\n    enabled: true\n    root: %s\nheartbeat:\n  interval: 60\nlog:\n  level: info\n", server.URL, root)
+	stateDir := t.TempDir()
+	config := fmt.Sprintf("server:\n  url: %s\nagent:\n  id: ag_shutdown_test\n  token-file: %s\n  bootstrap-token-file: %s\n  file:\n    enabled: true\n    root: %s\nheartbeat:\n  interval: 60\nlog:\n  level: info\n",
+		server.URL, filepath.Join(stateDir, "agent-token"), filepath.Join(stateDir, "bootstrap-token"), root)
 	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}

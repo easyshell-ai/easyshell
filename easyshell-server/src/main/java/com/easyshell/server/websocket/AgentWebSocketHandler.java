@@ -7,6 +7,7 @@ import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.service.TaskService;
 import com.easyshell.server.service.AgentConnectionFence;
 import com.easyshell.server.service.JobSendLedger;
+import com.easyshell.server.service.HostActionService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -55,8 +56,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     private final Map<WebSocketSession, Connection> connections = new ConcurrentHashMap<>();
     private record Connection(String id, long generation, WebSocketAuthInterceptor.AgentAuthKind kind, Instant expiry) {}
     public enum DispatchOutcome { SENT, NOT_SENT, UNKNOWN }
+    /** Host actions are at-most-once: only NOT_SENT proves that no frame was written. */
+    public enum HostActionSendOutcome { SENT, NOT_SENT, UNKNOWN }
     private TerminalWebSocketHandler terminalHandler;
     private FileProxyService fileProxyService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private HostActionService hostActionService;
     // The worker owns the WHOLE fence until the actual blocking write exits. Caller timeout
     // is not cancellation or proof of transport termination. A bounded queue absorbs bursts
     // without turning every saturation into UNKNOWN.
@@ -280,6 +286,22 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                         fileProxyService.handleFileResponse(fileAgentId, requestId, message.getPayload());
                     }
                 }
+                case "host_action_result" -> {
+                    String actionId = node.has("actionId") && node.get("actionId").isTextual()
+                            ? node.get("actionId").asText() : "";
+                    String status = node.has("status") && node.get("status").isTextual()
+                            ? node.get("status").asText() : "";
+                    String detail = node.has("detail") && node.get("detail").isTextual()
+                            ? node.get("detail").asText() : null;
+                    Connection connection = connections.get(session);
+                    HostActionService actions = hostActionService;
+                    if (actions != null && connection != null) {
+                        // The generation check rejects a result from a replaced/retired identity.
+                        actions.applyResult(agentId, connection.generation(), actionId, status, detail);
+                    } else {
+                        log.warn("Ignoring host_action_result for {} without an active action ledger", agentId);
+                    }
+                }
                 default -> log.warn("Unknown message type from agent {}: {}", agentId, type);
             }
         } catch (Exception e) {
@@ -372,6 +394,63 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 .toList();
     }
 
+    /**
+     * Writes one {@code host_action} frame on the authenticated, fenced connection.
+     * Returns NOT_SENT only when no write was attempted; every possible write is UNKNOWN.
+     */
+    public HostActionSendOutcome sendHostAction(String agentId, String actionId, String action) {
+        if (agentId == null || agentId.isBlank() || actionId == null || actionId.isBlank()
+                || action == null || action.isBlank()) return HostActionSendOutcome.NOT_SENT;
+        SendDeadline deadline = new SendDeadline();
+        try {
+            var send = socketWriters.submit(() -> sendHostActionFenced(agentId, actionId, action, deadline));
+            return send.get(SEND_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            deadline.expire();
+            if (rejectedDispatches != null) rejectedDispatches.increment();
+            // The worker never started, so no frame can have reached the Agent.
+            return HostActionSendOutcome.NOT_SENT;
+        } catch (Exception failure) {
+            deadline.expire();
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            // A caller timeout cannot prove the blocking write stopped; never report it safe.
+            return HostActionSendOutcome.UNKNOWN;
+        }
+    }
+
+    private HostActionSendOutcome sendHostActionFenced(String agentId, String actionId, String action,
+                                                       SendDeadline deadline) {
+        try {
+            return connectionFence.withIdentity(agentId, identity -> {
+                if (!deadline.open()) return HostActionSendOutcome.UNKNOWN;
+                WebSocketSession session = agentSessions.get(agentId);
+                if (session == null || !validSessionLocked(session, agentId, identity)) {
+                    return HostActionSendOutcome.NOT_SENT;
+                }
+                Connection connection = connections.get(session);
+                if (connection == null) return HostActionSendOutcome.NOT_SENT;
+                try {
+                    String payload = objectMapper.writeValueAsString(Map.of(
+                            "type", "host_action",
+                            "actionId", actionId,
+                            "action", action,
+                            "delaySeconds", 1));
+                    if (!deadline.open()) return HostActionSendOutcome.NOT_SENT;
+                    session.sendMessage(new TextMessage(payload));
+                    return deadline.open() ? HostActionSendOutcome.SENT : HostActionSendOutcome.UNKNOWN;
+                } catch (Exception failure) {
+                    log.warn("Agent {} host action send failed: {}", agentId,
+                            failure.getClass().getSimpleName());
+                    closeRejected(session);
+                    return HostActionSendOutcome.UNKNOWN;
+                }
+            });
+        } catch (Exception failure) {
+            log.warn("Unresolved host action send for agent {}", agentId, failure);
+            return HostActionSendOutcome.UNKNOWN;
+        }
+    }
+
     public boolean sendToAgent(String agentId, String jsonMessage) {
         SendDeadline deadline = new SendDeadline();
         try {
@@ -404,6 +483,11 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
 
     public void setTerminalHandler(TerminalWebSocketHandler handler) {
         this.terminalHandler = handler;
+    }
+
+    /** Test hook; production wiring uses the lazy field injection above to avoid a bean cycle. */
+    void setHostActionService(HostActionService service) {
+        this.hostActionService = service;
     }
 
     private boolean validSessionLocked(WebSocketSession session, String agentId,

@@ -88,7 +88,7 @@ class AgentIdentityConcurrencyMySqlTest {
             var validator = new AgentCredentialGenerationValidator(jwt, jdbc);
             var configs = mock(SystemConfigService.class);
             var gate = new AgentCredentialGate(identities, validator, configs);
-            var service = new AgentServiceImpl(agents, metrics, identities, validator, gate, mock(com.easyshell.server.service.AuditLogService.class));
+            var service = new AgentServiceImpl(agents, metrics, identities, validator, gate, mock(com.easyshell.server.service.AuditLogService.class), mock(com.easyshell.server.service.AgentRuntimeService.class));
             for (boolean rebuild : List.of(false, true)) {
                 postFilterHeartbeatRejected(jdbc, tx, heartbeatTx, identities, service, jwt, validator, secret, rebuild);
             }

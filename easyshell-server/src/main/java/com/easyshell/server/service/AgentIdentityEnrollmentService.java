@@ -50,6 +50,7 @@ public class AgentIdentityEnrollmentService {
                 decode(request.publicKey, 44), decode(request.signature, 64))) {
             throw new BusinessException(401, "Invalid agent binding proof");
         }
+        completeBootstrapSession(request.agentId, request.generation);
     }
     @Transactional
     public ChallengeResult challenge(Target request) {
@@ -74,12 +75,25 @@ public class AgentIdentityEnrollmentService {
                             agent.setCpuModel(metadata.cpuModel); agent.setCpuCores(metadata.cpuCores);
                             agent.setMemTotal(metadata.memTotal); agent.setAgentVersion(metadata.agentVersion);
                             agent.setStatus(1); agent.setLastHeartbeat(java.time.LocalDateTime.now());
+                            if (agent.getRegisteredAt() == null) agent.setRegisteredAt(java.time.LocalDateTime.now());
                             agents.saveAndFlush(agent);
                         }
                         result[0] = agent;
                     });
+            completeBootstrapSession(request.agentId, request.generation);
             return new AgentRegisterVO(result[0], token);
         } catch (IllegalArgumentException e) { throw new BusinessException(401, "Invalid agent proof"); }
+    }
+
+    /** A bound bind/authenticate completes any waiting install or mode-switch session. */
+    private void completeBootstrapSession(String agentId, long generation) {
+        // A generic token refresh only completes a session that actually established a
+        // new binding/install. A bound REINSTALL reuses the existing key and must not be
+        // reported complete merely because the Agent reconnected.
+        jdbc.update("UPDATE agent_bootstrap_session SET status='COMPLETED', completed_at=CURRENT_TIMESTAMP(6), "
+                + "secret_encrypted=NULL WHERE agent_id=? AND generation=? AND mode='bound' AND status='WAITING' "
+                + "AND operation IN ('INSTALL','SWITCH_MODE','REBIND')",
+                agentId, generation);
     }
     /**
      * Offline-host recovery for a lost or expired bound key. This is deliberately narrower
@@ -96,6 +110,10 @@ public class AgentIdentityEnrollmentService {
             throw new BusinessException(400, "Invalid agent identity");
         }
         Agent agent = agents.findById(agentId).orElseThrow(() -> new BusinessException(404, "Agent not found"));
+        if (agent.getRegisteredAt() == null && agent.getLastHeartbeat() == null
+                && (agent.getAgentVersion() == null || agent.getAgentVersion().isBlank())) {
+            throw new BusinessException(409, "Agent has not completed first registration; use the pending install session");
+        }
         requireOffline(agent);
         var identity = identities.lock(agentId);
         if (!identity.active() || identity.generation() <= 0) {

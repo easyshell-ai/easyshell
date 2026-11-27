@@ -7,7 +7,7 @@ package com.easyshell.server.service;
  */
 public record RegistrationAuthority(Kind kind, Long userId, String username) {
 
-    public enum Kind { LEGACY_TOKEN, REGISTER_SECRET, USER }
+    public enum Kind { LEGACY_TOKEN, REGISTER_SECRET, USER, BOOTSTRAP }
 
     public RegistrationAuthority {
         if (kind == null) {
@@ -28,6 +28,10 @@ public record RegistrationAuthority(Kind kind, Long userId, String username) {
 
     public static RegistrationAuthority user(Long userId, String username) {
         return new RegistrationAuthority(Kind.USER, userId, username);
+    }
+
+    public static RegistrationAuthority bootstrap() {
+        return new RegistrationAuthority(Kind.BOOTSTRAP, null, null);
     }
 
     public boolean isUser() {

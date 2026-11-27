@@ -12,7 +12,7 @@ import java.util.Map;
 @RequestMapping("/api/v1/system/version")
 public class VersionController {
 
-    @Value("${easyshell.version:1.2.1-lite-rc.2}")
+    @Value("${easyshell.version:1.2.2-lite-rc.1}")
     private String version;
 
     @GetMapping

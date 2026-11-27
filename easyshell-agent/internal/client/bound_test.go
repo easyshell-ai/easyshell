@@ -128,6 +128,9 @@ func TestBoundLifecycleRealSignatures(t *testing.T) {
 	if err = c.StartBound(ctx, file, &RegisterRequest{Hostname: "host", IP: "127.0.0.1", InstallationProof: "must-not-send"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("successful bind/proof left the enrollment token file behind: %v", err)
+	}
 	if binds != 1 || proofs != 1 {
 		t.Fatalf("binds=%d proofs=%d", binds, proofs)
 	}
@@ -351,5 +354,82 @@ func TestBoundHTTPSCertificateVerificationRequired(t *testing.T) {
 	}
 	if err = c.boundPost(context.Background(), "bind", map[string]string{"enrollmentToken": "secret"}, nil); err == nil {
 		t.Fatal("untrusted certificate accepted")
+	}
+}
+
+func TestBoundPublicHTTPRequiresExplicitOptIn(t *testing.T) {
+	if _, err := boundServerOrigin("http://public.example.com:8080"); err == nil {
+		t.Fatal("public HTTP accepted without allow-insecure-http")
+	}
+	got, err := boundServerOrigin("http://public.example.com:8080", true)
+	if err != nil || got != "http://public.example.com:8080" {
+		t.Fatalf("opted-in public HTTP = %q, %v", got, err)
+	}
+	// HTTPS and loopback HTTP keep working under the default policy.
+	if got, err := boundServerOrigin("https://example.com", false); err != nil || got != "https://example.com" {
+		t.Fatalf("HTTPS default policy = %q, %v", got, err)
+	}
+	if got, err := boundServerOrigin("http://127.0.0.1:8080", false); err != nil || got != "http://127.0.0.1:8080" {
+		t.Fatalf("loopback HTTP default policy = %q, %v", got, err)
+	}
+	// The opt-in never relaxes userinfo/path/query validation.
+	for _, unsafe := range []string{
+		"http://user:secret@public.example.com",
+		"http://public.example.com/path",
+		"http://public.example.com?token=x",
+	} {
+		if _, err := boundServerOrigin(unsafe, true); err == nil {
+			t.Fatalf("unsafe opted-in origin accepted: %s", unsafe)
+		}
+	}
+
+	dir := filepath.Join(t.TempDir(), "identity")
+	if _, err := NewBoundWithIdentityOrigin("http://public.example.com", "", dir, "ag_test", 1); err == nil {
+		t.Fatal("bound client accepted public HTTP without opt-in")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("rejected origin created identity material")
+	}
+	if _, err := NewBoundWithIdentityOrigin("http://public.example.com", "", dir, "ag_test", 1, true); err != nil {
+		t.Fatalf("opted-in bound client rejected public HTTP: %v", err)
+	}
+}
+
+func TestBoundEnrollmentTokenSurvivesFailedProof(t *testing.T) {
+	var bound bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ok := func(data any) { json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": data}) }
+		switch r.URL.Path {
+		case "/api/v1/agent/identity/challenge":
+			if !bound {
+				http.Error(w, "not enrolled", 403)
+				return
+			}
+			ok(map[string]any{"challenge": strings.Repeat("a", 43), "expiresAt": time.Now().Add(time.Minute)})
+		case "/api/v1/agent/identity/bind":
+			bound = true
+			ok(nil)
+		case "/api/v1/agent/identity/authenticate":
+			http.Error(w, "temporary failure", 500)
+		default:
+			http.Error(w, "unexpected", 404)
+		}
+	}))
+	defer server.Close()
+
+	dir := filepath.Join(t.TempDir(), "identity")
+	tokenFile := filepath.Join(t.TempDir(), "enrollment")
+	if err := os.WriteFile(tokenFile, []byte(strings.Repeat("b", 43)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewBoundWithIdentityOrigin(server.URL, "", dir, "ag_test", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.StartBound(context.Background(), tokenFile, nil); err == nil {
+		t.Fatal("failed proof accepted")
+	}
+	if _, err := os.Stat(tokenFile); err != nil {
+		t.Fatalf("enrollment token was removed after an ambiguous failure: %v", err)
 	}
 }

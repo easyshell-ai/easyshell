@@ -34,9 +34,10 @@ class AgentHttpGenerationBarrierTest {
     private final SystemConfigService configs = mock(SystemConfigService.class);
     private final AgentCredentialGate gate = new AgentCredentialGate(identities, validator, configs);
     private final AgentServiceImpl service = new AgentServiceImpl(agents, metrics, identities, validator, gate,
-            mock(AuditLogService.class));
+            mock(AuditLogService.class), mock(com.easyshell.server.service.AgentRuntimeService.class));
     private final AgentController controller = new AgentController(service, mock(TaskService.class), mock(JobRepository.class),
-            configs, mock(JwtUtils.class), mock(TaskRepository.class), mock(TaskTargetSnapshotRepository.class), mock(HostAclService.class));
+            configs, mock(JwtUtils.class), mock(TaskRepository.class), mock(TaskTargetSnapshotRepository.class), mock(HostAclService.class),
+            mock(com.easyshell.server.service.AgentBootstrapService.class), mock(com.easyshell.server.service.AgentConfigService.class));
 
     @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 

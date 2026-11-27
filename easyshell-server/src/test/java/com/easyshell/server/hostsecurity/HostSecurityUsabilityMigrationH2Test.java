@@ -40,13 +40,13 @@ class HostSecurityUsabilityMigrationH2Test {
                 .locations("classpath:db/migration").load();
         assertThat(legacy.migrate().migrationsExecuted).isPositive();
         assertThat(legacy.migrate().migrationsExecuted).isZero();
-        assertThat(legacy.info().current().getVersion().getVersion()).isEqualTo("1.2.65");
+        assertThat(legacy.info().current().getVersion().getVersion()).isEqualTo("1.2.68");
 
         Flyway finalChain = Flyway.configure().dataSource(finalUrl, "sa", "")
                 .locations("classpath:db/finalmigration").load();
         assertThat(finalChain.migrate().migrationsExecuted).isPositive();
         assertThat(finalChain.migrate().migrationsExecuted).isZero();
-        assertThat(finalChain.info().current().getVersion().getVersion()).isEqualTo("1.2.35");
+        assertThat(finalChain.info().current().getVersion().getVersion()).isEqualTo("1.2.38");
 
         try (Connection lConn = DriverManager.getConnection(legacyUrl, "sa", "");
              Connection fConn = DriverManager.getConnection(finalUrl, "sa", "")) {

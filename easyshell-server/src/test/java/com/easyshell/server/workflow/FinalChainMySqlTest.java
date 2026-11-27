@@ -22,9 +22,9 @@ class FinalChainMySqlTest {
                 .locations("classpath:db/finalmigration")
                 .baselineVersion("1.1.2").baselineOnMigrate(true)
                 .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(37);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(40);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.35");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.38");
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
@@ -122,6 +122,20 @@ class FinalChainMySqlTest {
                     + "AND table_name='ai_chat_subagent_notification'")).isEqualTo(1);
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
                     + "AND table_name='ai_chat_compaction'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                    + "AND table_name IN ('agent_bootstrap_session','agent_config_override')")).isEqualTo(2);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_credential' AND column_name='bootstrap_session_id'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='agent_bootstrap_session' AND column_name IN "
+                    + "('token_hash','agent_id','mode','operation','generation','server_url','status','initiated_by',"
+                    + "'secret_encrypted','expires_at','consumed_at','completed_at')")).isEqualTo(12);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_action'")).isEqualTo(1);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='host_action' AND column_name IN "
+                    + "('id','agent_id','generation','action','status','requested_by','reason',"
+                    + "'created_at','sent_at','completed_at','error')")).isEqualTo(11);
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
                     + "AND table_name='ai_chat_subagent_notification' AND index_name='uk_subagent_notif_child_run' "
                     + "AND non_unique=0")).isEqualTo(1);

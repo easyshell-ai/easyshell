@@ -49,7 +49,8 @@ class HostProvisionAttemptsTest {
         var coordinator = new HostProvisionAttempts(jdbc, new DataSourceTransactionManager(source), users, accounts, audit, transport);
         ReflectionTestUtils.setField(coordinator, "ownership", new com.easyshell.server.service.provision.HostProvisionOwner(source));
         var settings=mock(com.easyshell.server.service.provision.HostProvisionSettings.class);
-        when(settings.freeze()).thenReturn(mock(com.easyshell.server.service.provision.HostProvisionSettings.Snapshot.class));
+        when(settings.freeze()).thenReturn(new com.easyshell.server.service.provision.HostProvisionSettings.Snapshot(
+                "https://example.test","synthetic","unused","unused","","","","test","go1.26.0",new byte[]{1}));
         ReflectionTestUtils.setField(coordinator, "settings", settings);
         coordinator.recover();
         return coordinator;

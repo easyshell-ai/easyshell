@@ -17,6 +17,7 @@ import (
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/client"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/executor"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/fileserver"
+	"github.com/easyshell-org/easyshell/easyshell-agent/internal/hostaction"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/terminal"
 )
 
@@ -41,6 +42,7 @@ type Client struct {
 	executor    *executor.Executor
 	termManager *terminal.Manager
 	fileHandler *fileserver.Handler
+	hostActions *hostaction.Handler
 	conn        *websocket.Conn
 	mu          sync.Mutex
 	jobs        chan struct{}
@@ -78,6 +80,30 @@ type ResultMessage struct {
 	ExitCode      int    `json:"exitCode"`
 	Output        string `json:"output"`
 	ResultPayload string `json:"resultPayload,omitempty"`
+}
+
+// HostActionMessage is the server -> agent lifecycle action frame.
+type HostActionMessage struct {
+	Type         string `json:"type"`
+	ActionID     string `json:"actionId"`
+	Action       string `json:"action"`
+	DelaySeconds int    `json:"delaySeconds"`
+}
+
+// HostActionResultMessage is the agent -> server acknowledgement.
+type HostActionResultMessage struct {
+	Type     string `json:"type"`
+	ActionID string `json:"actionId"`
+	Status   string `json:"status"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// SetHostActionHandler installs the lifecycle action executor. Tests and
+// embedders that do not need host actions may leave it unset.
+func (c *Client) SetHostActionHandler(handler *hostaction.Handler) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hostActions = handler
 }
 
 func NewClient(serverURL string, agentID string, httpClient *client.HTTPClient, exec *executor.Executor, fileHandler *fileserver.Handler) *Client {
@@ -330,9 +356,34 @@ func (c *Client) handleMessage(ctx context.Context, data []byte) {
 		c.handleDownloadMessage(data)
 	case "file_list", "file_upload_start", "file_upload_chunk", "file_mkdir", "file_delete", "file_rename":
 		c.handleFileMessage(data)
+	case "host_action":
+		c.handleHostAction(ctx, data)
 	default:
 		slog.Warn("unknown message type", "type", msgType)
 	}
+}
+
+func (c *Client) handleHostAction(ctx context.Context, data []byte) {
+	var msg HostActionMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		slog.Error("failed to parse host action message", "error", err)
+		return
+	}
+	c.mu.Lock()
+	handler := c.hostActions
+	c.mu.Unlock()
+	if handler == nil {
+		slog.Warn("host action received but the agent has no executor", "action", msg.Action)
+		return
+	}
+	handler.Handle(ctx, msg.ActionID, msg.Action, msg.DelaySeconds, func(result hostaction.Result) error {
+		return c.sendJSON(HostActionResultMessage{
+			Type:     "host_action_result",
+			ActionID: result.ActionID,
+			Status:   result.Status,
+			Detail:   result.Detail,
+		})
+	})
 }
 
 func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {

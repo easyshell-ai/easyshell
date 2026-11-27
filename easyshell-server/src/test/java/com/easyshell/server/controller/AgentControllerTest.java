@@ -30,9 +30,11 @@ class AgentControllerTest {
     private final JobSendLedger ledger = mock(JobSendLedger.class);
     private final AgentService agentService = mock(AgentService.class);
     private final JwtUtils jwtUtils = mock(JwtUtils.class);
+    private final AgentBootstrapService bootstrap = mock(AgentBootstrapService.class);
     private final AgentController controller = new AgentController(agentService, taskService,
             jobs, mock(SystemConfigService.class), jwtUtils, mock(TaskRepository.class),
-            mock(TaskTargetSnapshotRepository.class), mock(HostAclService.class));
+            mock(TaskTargetSnapshotRepository.class), mock(HostAclService.class),
+            bootstrap, mock(AgentConfigService.class));
     private final UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
             "host", null, List.of(new SimpleGrantedAuthority("ROLE_AGENT")));
 
@@ -104,6 +106,25 @@ class AgentControllerTest {
         assertEquals(RegistrationAuthority.Kind.USER, authority.getValue().kind());
         assertEquals(7L, authority.getValue().userId());
         assertEquals("alice", authority.getValue().username());
+    }
+
+    @Test void bootstrapRegistrationHeaderIsConsumedAndUsesBootstrapAuthority() {
+        ReflectionTestUtils.setField(controller, "registrationDetection", mock(RegistrationDetectionService.class));
+        var agent = new com.easyshell.server.model.entity.Agent();
+        agent.setId("ag_new");
+        when(agentService.register(any(), anyString(), any())).thenReturn(new AgentService.Registration(agent, 1));
+        when(jwtUtils.generateAgentToken("ag_new", 1)).thenReturn("issued-token");
+        var request = new AgentRegisterRequest();
+        request.setAgentId("ag_new");
+        request.setHostname("new-host");
+        request.setIp("192.0.2.30");
+        var http = new MockHttpServletRequest();
+        http.addHeader(AgentBootstrapService.REGISTRATION_TOKEN_HEADER, "b".repeat(43));
+        controller.register(request, null, null, http);
+        verify(bootstrap).consumeForLegacyRegistration("b".repeat(43), "ag_new");
+        var authority = ArgumentCaptor.forClass(RegistrationAuthority.class);
+        verify(agentService).register(eq(request), anyString(), authority.capture());
+        assertEquals(RegistrationAuthority.Kind.BOOTSTRAP, authority.getValue().kind());
     }
 
     @Test void forwardedHeadersAreOnlyAppliedByTheContainerValve() {

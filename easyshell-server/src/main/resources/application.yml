@@ -115,7 +115,7 @@ ai:
     default-ttl: ${AI_QUESTION_DEFAULT_TTL:PT24H}
 
 easyshell:
-  version: ${EASYSHELL_VERSION:1.2.1-lite-rc.2}
+  version: ${EASYSHELL_VERSION:1.2.2-lite-rc.1}
   auth:
     # No defaults on purpose - see SecretValidator.
     jwt-secret: ${JWT_SECRET}
@@ -143,6 +143,10 @@ easyshell:
   agent:
     # Shared secret a brand new agent must present to obtain its first token.
     register-secret: ${AGENT_REGISTER_SECRET:}
+    # Product decision: bound identity is allowed over plain HTTP with warnings. Set false
+    # to make the identity endpoints reject non-TLS requests again.
+    bound:
+      allow-insecure-http: ${EASYSHELL_AGENT_BOUND_ALLOW_INSECURE_HTTP:true}
     # Unversioned legacy agent tokens are accepted only until this instant, and only while
     # the host identity is still at generation 1. Remove this compatibility after 30 days.
     legacy-token-cutoff: ${EASYSHELL_AGENT_LEGACY_TOKEN_CUTOFF:2026-11-20T00:00:00Z}
@@ -198,5 +202,5 @@ easyshell:
       queue-capacity: ${CODE_WORKER_MAX_QUEUE:8}
       request-timeout-ms: ${CODE_WORKER_REQUEST_TIMEOUT_MS:25000}
   provision:
-    server-url: ${PROVISION_SERVER_URL:http://127.0.0.1:18880}
+    server-url: ${PROVISION_SERVER_URL:}
     agent-binary-dir: ${AGENT_BINARY_DIR:/opt/easyshell/agent-binaries}

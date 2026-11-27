@@ -17,6 +17,8 @@ type HTTPClient struct {
 	ServerURL      string
 	registerSecret string
 	agentToken     string
+	tokenFile      string
+	bootstrapFile  string
 	tokenMu        sync.Mutex
 	httpClient     *http.Client
 	bound          *boundAuth
@@ -49,6 +51,44 @@ func (c *HTTPClient) AgentToken() string {
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 	return c.agentToken
+}
+
+// SetTokenFile configures where the legacy agent token is persisted. An empty
+// path disables persistence.
+func (c *HTTPClient) SetTokenFile(path string) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	c.tokenFile = path
+}
+
+// SetBootstrapTokenFile configures the one-time legacy registration token.
+func (c *HTTPClient) SetBootstrapTokenFile(path string) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	c.bootstrapFile = path
+}
+
+// LoadPersistedToken installs the token from the configured token file. It is
+// called at startup before registration; a missing file leaves the client
+// unregistered.
+func (c *HTTPClient) LoadPersistedToken() error {
+	c.tokenMu.Lock()
+	path := c.tokenFile
+	c.tokenMu.Unlock()
+	token, err := LoadAgentToken(path)
+	if err != nil {
+		return err
+	}
+	if token != "" {
+		c.SetAgentToken(token)
+	}
+	return nil
+}
+
+func (c *HTTPClient) tokenPaths() (tokenFile, bootstrapFile string) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	return c.tokenFile, c.bootstrapFile
 }
 
 func (c *HTTPClient) authHeader(req *http.Request) error {
@@ -85,10 +125,36 @@ type RegisterRequest struct {
 
 // HeartbeatRequest matches AgentHeartbeatRequest on server
 type HeartbeatRequest struct {
-	AgentID   string  `json:"agentId"`
-	CPUUsage  float64 `json:"cpuUsage"`
-	MemUsage  float64 `json:"memUsage"`
-	DiskUsage float64 `json:"diskUsage"`
+	AgentID   string       `json:"agentId"`
+	CPUUsage  float64      `json:"cpuUsage"`
+	MemUsage  float64      `json:"memUsage"`
+	DiskUsage float64      `json:"diskUsage"`
+	Runtime   *RuntimeInfo `json:"runtime,omitempty"`
+}
+
+// RuntimeInfo is bounded diagnostic metadata shown in the console. It must never
+// contain tokens, private keys, registration secrets or raw command output.
+type RuntimeInfo struct {
+	AgentVersion       string   `json:"agentVersion,omitempty"`
+	BuildCommit        string   `json:"buildCommit,omitempty"`
+	BuildTime          string   `json:"buildTime,omitempty"`
+	GoVersion          string   `json:"goVersion,omitempty"`
+	ProtocolVersion    int      `json:"protocolVersion,omitempty"`
+	AuthMode           string   `json:"authMode,omitempty"`
+	ServerURL          string   `json:"serverUrl,omitempty"`
+	IdentityServerURL  string   `json:"identityServerUrl,omitempty"`
+	HeartbeatInterval  int      `json:"heartbeatInterval,omitempty"`
+	MetricsInterval    int      `json:"metricsInterval,omitempty"`
+	LogLevel           string   `json:"logLevel,omitempty"`
+	FileRoot           string   `json:"fileRoot,omitempty"`
+	FileReadOnly       bool     `json:"fileReadOnly"`
+	FileMaxSizeMb      int      `json:"fileMaxSizeMb,omitempty"`
+	FileMaxListEntries int      `json:"fileMaxListEntries,omitempty"`
+	AllowSystemRoot    bool     `json:"allowSystemRoot"`
+	ConfigHash         string   `json:"configHash,omitempty"`
+	ConfigAppliedAt    string   `json:"configAppliedAt,omitempty"`
+	UptimeSeconds      int64    `json:"uptimeSeconds,omitempty"`
+	Capabilities       []string `json:"capabilities,omitempty"`
 }
 
 // JobResultRequest matches JobResultRequest on server
@@ -163,6 +229,10 @@ func (c *HTTPClient) postJSONContext(ctx context.Context, path string, body inte
 	return &apiResp, nil
 }
 
+// Register obtains the legacy bearer token. The persisted token is tried
+// first; only a 401/403 is retried once without the bearer when a one-time
+// bootstrap token is available. Transport failures, 5xx responses and other
+// rejections are never retried.
 func (c *HTTPClient) Register(req *RegisterRequest) error {
 	if c.bound != nil {
 		return fmt.Errorf("bound identity cannot use legacy registration")
@@ -174,31 +244,42 @@ func (c *HTTPClient) Register(req *RegisterRequest) error {
 		return fmt.Errorf("marshal register request: %w", err)
 	}
 
-	httpReq, err := http.NewRequest(http.MethodPost, c.ServerURL+"/api/v1/agent/register", bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("build register request: %w", err)
+	tokenFile, bootstrapFile := c.tokenPaths()
+	if c.AgentToken() == "" && tokenFile != "" {
+		if err := c.LoadPersistedToken(); err != nil {
+			slog.Warn("ignoring unusable persisted agent token", "error", err)
+		}
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if err := c.authHeader(httpReq); err != nil {
+	bootstrapToken, err := LoadAgentToken(bootstrapFile)
+	if err != nil {
+		// Fail closed: never send a token file that is not private. A valid
+		// persisted bearer can still register without it.
+		slog.Warn("ignoring unusable bootstrap token file", "error", err)
+		bootstrapToken = ""
+	}
+
+	token := c.AgentToken()
+	status, body, apiCode, err := c.registerAttempt(data, token, bootstrapToken)
+	if err != nil {
 		return err
 	}
-	if c.registerSecret != "" {
-		// Only used to bootstrap the very first token; afterwards the token itself is sent.
-		httpReq.Header.Set("X-Agent-Register-Secret", c.registerSecret)
+	if (status == http.StatusUnauthorized || status == http.StatusForbidden || apiCode == http.StatusUnauthorized || apiCode == http.StatusForbidden) &&
+		token != "" && (bootstrapToken != "" || c.registerSecret != "") {
+		slog.Warn("stored agent token was rejected; retrying registration with the configured recovery credential", "agent_id", req.AgentID)
+		status, body, apiCode, err = c.registerAttempt(data, "", bootstrapToken)
+		if err != nil {
+			c.SetAgentToken("")
+			return err
+		}
+		if status < 200 || status >= 300 || (apiCode != 0 && apiCode != 200) {
+			c.SetAgentToken("")
+		}
 	}
 
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("register: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := readLimited(resp.Body, maxAPIResponseBytes)
-	if err != nil {
-		return fmt.Errorf("register: read response: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("register returned %d: %s", resp.StatusCode, string(body))
+	if status < 200 || status >= 300 {
+		// Do not include the response body: a server error could echo request
+		// material, and these errors are logged.
+		return fmt.Errorf("register returned %d", status)
 	}
 
 	var apiResp struct {
@@ -217,14 +298,71 @@ func (c *HTTPClient) Register(req *RegisterRequest) error {
 		AgentToken string `json:"agentToken"`
 	}
 	if len(apiResp.Data) > 0 {
-		if err := json.Unmarshal(apiResp.Data, &registerResp); err == nil && registerResp.AgentToken != "" {
-			c.SetAgentToken(registerResp.AgentToken)
-			slog.Info("agent credential received", "agent_id", req.AgentID, "token_length", len(registerResp.AgentToken))
+		if err := json.Unmarshal(apiResp.Data, &registerResp); err != nil {
+			return fmt.Errorf("register: invalid response payload")
+		}
+	}
+	if registerResp.AgentToken == "" {
+		return fmt.Errorf("register: server did not return an agent token")
+	}
+	c.SetAgentToken(registerResp.AgentToken)
+	slog.Info("agent credential received", "agent_id", req.AgentID, "token_length", len(registerResp.AgentToken))
+
+	if tokenFile != "" {
+		if err := SaveAgentToken(tokenFile, registerResp.AgentToken); err != nil {
+			// The credential is valid in memory. Failing startup here would strand
+			// an agent whose server already consumed the bootstrap token.
+			slog.Error("failed to persist agent token; a restart may require reinstallation", "error", err)
+		}
+	}
+	if bootstrapToken != "" {
+		if err := RemoveTokenFile(bootstrapFile); err != nil {
+			slog.Warn("failed to remove consumed bootstrap token file", "error", err)
 		}
 	}
 
 	slog.Info("agent registered successfully", "agent_id", req.AgentID)
 	return nil
+}
+
+// registerAttempt performs one registration request and returns the HTTP
+// status, raw body and any API envelope code (zero when the body is not an
+// envelope). An empty bearer deliberately omits the Authorization header.
+func (c *HTTPClient) registerAttempt(data []byte, bearer, bootstrapToken string) (int, []byte, int, error) {
+	httpReq, err := http.NewRequest(http.MethodPost, c.ServerURL+"/api/v1/agent/register", bytes.NewReader(data))
+	if err != nil {
+		return 0, nil, 0, fmt.Errorf("build register request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if bootstrapToken != "" {
+		httpReq.Header.Set("X-Agent-Bootstrap-Token", bootstrapToken)
+	}
+	if c.registerSecret != "" {
+		// Only used to bootstrap the very first token; afterwards the token itself is sent.
+		httpReq.Header.Set("X-Agent-Register-Secret", c.registerSecret)
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return 0, nil, 0, fmt.Errorf("register: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := readLimited(resp.Body, maxAPIResponseBytes)
+	if err != nil {
+		return resp.StatusCode, nil, 0, fmt.Errorf("register: read response: %w", err)
+	}
+	var envelope struct {
+		Code int `json:"code"`
+	}
+	apiCode := 0
+	if json.Unmarshal(body, &envelope) == nil {
+		apiCode = envelope.Code
+	}
+	return resp.StatusCode, body, apiCode, nil
 }
 
 func (c *HTTPClient) SendHeartbeat(req *HeartbeatRequest) error {
@@ -344,6 +482,62 @@ func (c *HTTPClient) GetConfig(agentID string) (map[string]string, error) {
 	}
 
 	return configMap, nil
+}
+
+// ConfigV2 is the server-merged desired configuration. Values are restricted to
+// the server's whitelist; the agent still applies only keys it understands.
+type ConfigV2 struct {
+	Hash      string            `json:"hash"`
+	Values    map[string]string `json:"values"`
+	ServerURL string            `json:"serverUrl"`
+	Mode      string            `json:"mode"`
+}
+
+// GetConfigV2 fetches the versioned configuration endpoint. Callers that need
+// compatibility with an older server should fall back to GetConfig.
+func (c *HTTPClient) GetConfigV2() (*ConfigV2, error) {
+	req, err := http.NewRequest(http.MethodGet, c.ServerURL+"/api/v1/agent/config/v2", nil)
+	if err != nil {
+		return nil, fmt.Errorf("build config v2 request: %w", err)
+	}
+	if err := c.authHeader(req); err != nil {
+		return nil, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("GET config v2: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := readLimited(resp.Body, maxAPIResponseBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read config v2 response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("GET config v2 returned %d", resp.StatusCode)
+	}
+
+	var apiResp APIResponse
+	if err := json.Unmarshal(respBody, &apiResp); err != nil {
+		return nil, fmt.Errorf("unmarshal config v2 response: %w", err)
+	}
+	if apiResp.Code != 200 {
+		if c.bound != nil {
+			return nil, fmt.Errorf("config v2 API error %d", apiResp.Code)
+		}
+		return nil, fmt.Errorf("config v2 API error %d: %s", apiResp.Code, apiResp.Message)
+	}
+
+	var cfg ConfigV2
+	if len(apiResp.Data) > 0 {
+		if err := json.Unmarshal(apiResp.Data, &cfg); err != nil {
+			return nil, fmt.Errorf("unmarshal config v2 payload: %w", err)
+		}
+	}
+	if cfg.Values == nil {
+		cfg.Values = map[string]string{}
+	}
+	return &cfg, nil
 }
 
 const (

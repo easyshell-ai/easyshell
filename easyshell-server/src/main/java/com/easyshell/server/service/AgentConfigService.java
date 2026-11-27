@@ -1,0 +1,237 @@
+package com.easyshell.server.service;
+
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.AgentRuntimeReport;
+import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.repository.AgentRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * Agent configuration v2 and per-host overrides. Only heartbeatInterval and logLevel are
+ * editable; everything else remains an Agent-reported diagnostic value.
+ */
+@Service
+public class AgentConfigService {
+
+    public static final String KEY_HEARTBEAT = "agent.heartbeat.interval";
+    public static final String KEY_LOG_LEVEL = "agent.log.level";
+    public static final List<String> EDITABLE = List.of("heartbeatInterval", "logLevel");
+    private static final Set<String> ALLOWED = Set.of("heartbeatInterval", "logLevel");
+    private static final Set<String> LOG_LEVELS = Set.of("debug", "info", "warn", "error");
+
+    private final JdbcTemplate jdbc;
+    private final AgentRepository agents;
+    private final SystemConfigService systemConfigs;
+    private final AgentRuntimeService runtime;
+    private final AgentServerUrlService serverUrls;
+    private final AuditLogService audit;
+    private final ObjectMapper json;
+
+    public AgentConfigService(JdbcTemplate jdbc, AgentRepository agents, SystemConfigService systemConfigs,
+            AgentRuntimeService runtime, AgentServerUrlService serverUrls, AuditLogService audit, ObjectMapper json) {
+        this.jdbc = jdbc;
+        this.agents = agents;
+        this.systemConfigs = systemConfigs;
+        this.runtime = runtime;
+        this.serverUrls = serverUrls;
+        this.audit = audit;
+        this.json = json;
+    }
+
+    @Transactional(readOnly = true)
+    public ConfigV2 configV2(String agentId) {
+        Map<String, String> values = desiredValues(agentId);
+        String serverUrl;
+        try {
+            serverUrl = serverUrls.resolve().orElse("");
+        } catch (BusinessException invalid) {
+            // A broken advertised URL must not stop Agents from applying live config.
+            serverUrl = "";
+        }
+        return new ConfigV2(hash(values), values, serverUrl, runtime.mode(agentId));
+    }
+
+    @Transactional(readOnly = true)
+    public HostConfig hostConfig(String agentId) {
+        requireAgent(agentId);
+        Map<String, String> desired = desiredValues(agentId);
+        Map<String, Object> desiredView = view(desired);
+        AgentRuntimeReport reported = runtimeReport(agentId);
+        Map<String, Object> appliedView = new LinkedHashMap<>();
+        String appliedHash = null;
+        if (reported != null) {
+            if (reported.getHeartbeatInterval() != null) {
+                appliedView.put("heartbeatInterval", reported.getHeartbeatInterval());
+            }
+            if (reported.getLogLevel() != null) appliedView.put("logLevel", reported.getLogLevel());
+            if (reported.getConfigHash() != null && reported.getConfigHash().matches("[a-f0-9]{64}")) {
+                appliedHash = reported.getConfigHash();
+            }
+        }
+        String desiredHash = hash(desired);
+        boolean pending = appliedHash != null && !appliedHash.equals(desiredHash);
+        return new HostConfig(desiredView, appliedView, desiredHash, appliedHash, pending, EDITABLE);
+    }
+
+    @Transactional
+    public HostConfig updateHostConfig(String agentId, Map<String, Object> body, long actorId, String actorName) {
+        requireAgent(agentId);
+        if (body == null) throw new BusinessException(400, "CONFIG_BODY_REQUIRED");
+        Map<String, Object> overrides = readOverride(agentId, true);
+        for (Map.Entry<String, Object> entry : body.entrySet()) {
+            if (!ALLOWED.contains(entry.getKey())) {
+                throw new BusinessException(400, "CONFIG_KEY_NOT_EDITABLE");
+            }
+            if ("heartbeatInterval".equals(entry.getKey())) {
+                int value = integerValue(entry.getValue());
+                if (value < 1 || value > 3600) throw new BusinessException(400, "HEARTBEAT_INTERVAL_OUT_OF_RANGE");
+                overrides.put("heartbeatInterval", value);
+            } else {
+                String level = stringValue(entry.getValue());
+                if (!LOG_LEVELS.contains(level)) throw new BusinessException(400, "LOG_LEVEL_INVALID");
+                overrides.put("logLevel", level);
+            }
+        }
+        if (overrides.isEmpty()) {
+            jdbc.update("DELETE FROM agent_config_override WHERE agent_id=?", agentId);
+        } else {
+            String serialized;
+            try {
+                serialized = json.writeValueAsString(overrides);
+            } catch (Exception invalid) {
+                throw new BusinessException(400, "CONFIG_SERIALIZATION_FAILED");
+            }
+            jdbc.update("INSERT INTO agent_config_override(agent_id, config_json, updated_by, updated_at) "
+                            + "VALUES(?,?,?,CURRENT_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE "
+                            + "config_json=?, updated_by=?, updated_at=CURRENT_TIMESTAMP(6)",
+                    agentId, serialized, actorId, serialized, actorId);
+        }
+        audit.logSync(actorId, actorName == null || actorName.isBlank() ? "system" : actorName,
+                "AGENT_CONFIG_UPDATE", "agent", agentId,
+                "keys=" + String.join(",", new java.util.TreeSet<>(body.keySet())), null, "success");
+        return hostConfig(agentId);
+    }
+
+    /** Canonical effective map used by both Agent v2 polling and per-host comparisons. */
+    public Map<String, String> desiredValues(String agentId) {
+        Map<String, String> values = new TreeMap<>();
+        String globalHeartbeat = systemConfigs.getAgentConfig().get(KEY_HEARTBEAT);
+        values.put(KEY_HEARTBEAT, validHeartbeat(globalHeartbeat) ? globalHeartbeat.trim() : "30");
+        values.put(KEY_LOG_LEVEL, "info");
+        Map<String, Object> override = readOverride(agentId, false);
+        if (override.get("heartbeatInterval") != null) {
+            int value = integerValue(override.get("heartbeatInterval"));
+            if (value >= 1 && value <= 3600) values.put(KEY_HEARTBEAT, String.valueOf(value));
+        }
+        if (override.get("logLevel") != null) {
+            String level = stringValue(override.get("logLevel"));
+            if (LOG_LEVELS.contains(level)) values.put(KEY_LOG_LEVEL, level);
+        }
+        return values;
+    }
+
+    /** Order-independent SHA-256 over length-prefixed canonical key/value pairs. */
+    public static String hash(Map<String, String> values) {
+        StringBuilder canonical = new StringBuilder();
+        new TreeMap<>(values).forEach((key, value) -> canonical.append(key).append('=')
+                .append(value == null ? 0 : value.length()).append(':')
+                .append(value == null ? "" : value).append('\n'));
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException missing) {
+            throw new IllegalStateException("SHA-256 unavailable", missing);
+        }
+    }
+
+    private Map<String, Object> view(Map<String, String> values) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("heartbeatInterval", Integer.parseInt(values.getOrDefault(KEY_HEARTBEAT, "30")));
+        result.put("logLevel", values.getOrDefault(KEY_LOG_LEVEL, "info"));
+        return result;
+    }
+
+    private AgentRuntimeReport runtimeReport(String agentId) {
+        Agent agent = agents.findById(agentId).orElse(null);
+        if (agent == null || agent.getRuntimeJson() == null || agent.getRuntimeJson().isBlank()) return null;
+        try {
+            return json.readValue(agent.getRuntimeJson(), AgentRuntimeReport.class);
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    private Map<String, Object> readOverride(String agentId, boolean lock) {
+        var rows = jdbc.query("SELECT config_json FROM agent_config_override WHERE agent_id=? "
+                        + (lock ? "FOR UPDATE" : ""),
+                (rs, row) -> rs.getString(1), agentId);
+        if (rows.isEmpty() || rows.get(0) == null || rows.get(0).isBlank()) return new LinkedHashMap<>();
+        try {
+            return new LinkedHashMap<>(json.readValue(rows.get(0), new TypeReference<Map<String, Object>>() { }));
+        } catch (Exception invalid) {
+            return new LinkedHashMap<>();
+        }
+    }
+
+    private void requireAgent(String agentId) {
+        if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}") || agents.findById(agentId).isEmpty()) {
+            throw new BusinessException(404, "Agent not found");
+        }
+    }
+
+    private static boolean validHeartbeat(String value) {
+        if (value == null) return false;
+        try {
+            int parsed = Integer.parseInt(value.trim());
+            return parsed >= 1 && parsed <= 3600;
+        } catch (NumberFormatException invalid) {
+            return false;
+        }
+    }
+
+    private static int integerValue(Object value) {
+        if (value instanceof Number number) {
+            long parsed = number.longValue();
+            if (parsed < Integer.MIN_VALUE || parsed > Integer.MAX_VALUE) throw new BusinessException(400, "INVALID_CONFIG_VALUE");
+            return (int) parsed;
+        }
+        if (value instanceof String text) {
+            try {
+                return Integer.parseInt(text.trim());
+            } catch (NumberFormatException invalid) {
+                throw new BusinessException(400, "INVALID_CONFIG_VALUE");
+            }
+        }
+        throw new BusinessException(400, "INVALID_CONFIG_VALUE");
+    }
+
+    private static String stringValue(Object value) {
+        if (value instanceof String text && !text.isBlank()) return text.trim().toLowerCase(java.util.Locale.ROOT);
+        throw new BusinessException(400, "INVALID_CONFIG_VALUE");
+    }
+
+    public record ConfigV2(String hash, Map<String, String> values, String serverUrl, String mode) { }
+
+    public record HostConfig(Map<String, Object> desired, Map<String, Object> applied,
+                             String desiredHash, String appliedHash, boolean pending,
+                             List<String> editable) { }
+
+    public static List<String> editableKeys() {
+        return new ArrayList<>(EDITABLE);
+    }
+}

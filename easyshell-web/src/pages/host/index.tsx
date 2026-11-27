@@ -16,7 +16,7 @@ import {
 import { ProTable } from '@ant-design/pro-components';
 import type { ProColumns, ActionType } from '@ant-design/pro-components';
 import dayjs from 'dayjs';
-import { getAgentTags, getAgentMetrics, getHostList, deleteHost, recoverHostIdentity } from '../../api/host';
+import { getAgentTags, getAgentMetrics, getHostList, recoverHostIdentity } from '../../api/host';
 import type { HostRecoveryResult } from '../../api/host';
 import { getSystemConfigList } from '../../api/system';
 import {
@@ -31,6 +31,9 @@ import { useClusterFilter } from '../../hooks/useClusterFilter';
 import { Sparkline } from '../../components/common/MiniCharts';
 import { buildFleetTrend, currentFleetAverage } from './hostTrend';
 import ConnectionActions from './ConnectionActions';
+import HostLifecycleMenu from './lifecycle/HostLifecycleMenu';
+import ManualInstallModal from './lifecycle/ManualInstallModal';
+import { lifecycleHostFromRecord } from './lifecycle/actionAvailability';
 import { ACTIVE_PROVISION_STATES, CURRENT_PROVISION_STATES, isActiveProvision, canDeployProvision } from './provisionState';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
@@ -206,6 +209,7 @@ const Host: React.FC = () => {
 
   // Provision states
   const [addModalVisible, setAddModalVisible] = useState(false);
+  const [manualInstallVisible, setManualInstallVisible] = useState(false);
   const [historyDrawerVisible, setHistoryDrawerVisible] = useState(false);
   const [provisionRecords, setProvisionRecords] = useState<HostCredentialVO[]>([]);
   const [historyState, setHistoryState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
@@ -223,6 +227,7 @@ const Host: React.FC = () => {
 
   // Watch form fields
   const authType = Form.useWatch('authType', form);
+  const authMode = Form.useWatch('authMode', form);
   const deployNow = Form.useWatch('deployNow', form);
   const mergeRecord = useCallback((record: HostCredentialVO) => {
     if (record.id != null) recordRevisions.current.set(record.id, (recordRevisions.current.get(record.id) || 0) + 1);
@@ -356,6 +361,7 @@ const Host: React.FC = () => {
         authType: values.authType,
         sshPrivateKey: values.authType === 'key' ? values.sshPrivateKey : undefined,
         hostName: values.hostName,
+        authMode: values.authMode === 'bound' ? 'bound' : 'legacy',
         deployNow: values.deployNow === true,
       });
       if (res.code === 200 && res.data) {
@@ -427,20 +433,6 @@ const Host: React.FC = () => {
       message.error(t('common.deleteFailed'));
     }
   }, [t, mergeRecord]);
-
-  const handleDeleteHost = useCallback(async (agentId: string) => {
-    try {
-      const res = await deleteHost(agentId);
-      if (res.code === 200) {
-        message.success(t('host.deleteHostSuccess'));
-        actionRef.current?.reload();
-      } else {
-        message.error(res.message || t('host.deleteHostFailed'));
-      }
-    } catch {
-      message.error(t('host.deleteHostFailed'));
-    }
-  }, [t]);
 
   const openRecovery = useCallback((record: HostCredentialVO) => {
     setRecoveryTarget(record);
@@ -589,17 +581,18 @@ const Host: React.FC = () => {
       render: (_, record) => {
         if (record.agentStatus != null) {
           const s = hostStatusMap[record.agentStatus] || hostStatusMap[0];
+          const mode = <Tag color={record.authMode === 'bound' ? 'green' : 'default'}>{record.authMode === 'bound' ? 'bound' : 'legacy'}</Tag>;
           if (record.agentStatus === 0) {
             return (
               <Space direction="vertical" size={0}>
-                <Tag color={s.color}>{t(s.text)}</Tag>
-                <Tooltip title={t('host.keyExpiredTooltip')}>
+                <Space size={4} wrap><Tag color={s.color}>{t(s.text)}</Tag>{mode}</Space>
+                {record.authMode === 'bound' && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion) && <Tooltip title={t('host.keyExpiredTooltip')}>
                   <Text type="warning" style={{ fontSize: 12 }}>{t('host.keyExpiredReinstall')}</Text>
-                </Tooltip>
+                </Tooltip>}
               </Space>
             );
           }
-          return <Tag color={s.color}>{t(s.text)}</Tag>;
+          return <Space size={4} wrap><Tag color={s.color}>{t(s.text)}</Tag>{mode}</Space>;
         }
         const ps = provisionStatusMap[record.provisionStatus] || provisionStatusMap.PENDING;
         return (
@@ -750,28 +743,19 @@ const Host: React.FC = () => {
       render: (_, record) => {
         // 1. Deployed host (has agent) — always show full actions
         if (record.agentId) {
+          const lifecycleHost = lifecycleHostFromRecord(record);
           return (
             <Space size={4} wrap>
               <Button type="link" size="small" icon={<CodeOutlined />} onClick={() => navigate(`/terminal/${record.agentId}`)} disabled={record.agentStatus !== 1}>{t('host.terminal')}</Button>
               <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button>
-              {record.agentStatus === 0 && (
+              {record.agentStatus === 0 && record.authMode === 'bound' && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion) && (
                 <Button type="link" size="small" icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>
               )}
-              <Dropdown trigger={['click']} menu={{
-                items: [
-                  {
-                    key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('host.deleteHost'),
-                    onClick: () => Modal.confirm({
-                      title: t('host.confirmDeleteHost'),
-                      content: <span>{t('host.deleteDoesNotUninstall')}<br />{t('host.deleteRevokesCredentials')}</span>,
-                      okText: t('common.confirm'), cancelText: t('common.cancel'), okButtonProps: { danger: true },
-                      onOk: () => handleDeleteHost(record.agentId!),
-                    }),
-                  },
-                ],
-              }}>
-                <Button type="text" size="small" aria-label={t('common.actions')} icon={<HistoryOutlined rotate={90} />} />
-              </Dropdown>
+              {lifecycleHost && <HostLifecycleMenu
+                compact
+                host={lifecycleHost}
+                onChanged={() => actionRef.current?.reload()}
+              />}
             </Space>
           );
         }
@@ -825,6 +809,7 @@ const Host: React.FC = () => {
       extra={
         <Space wrap>
           <HelpTip title={t('host.summaryHint')} ariaLabel={t('host.summaryHintAria')} />
+          <Button icon={<KeyOutlined />} onClick={() => setManualInstallVisible(true)}>{t('hostLifecycle.manualInstall.button')}</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddModalVisible(true)}>{t('host.addServer')}</Button>
           <Button icon={<ImportOutlined />} onClick={() => setImportModalVisible(true)}>{t('host.importCSV')}</Button>
           <Dropdown trigger={['click']} menu={{
@@ -979,11 +964,19 @@ const Host: React.FC = () => {
         {dataset === 'provision' && <Space wrap style={{ marginBottom: 16 }}><Button disabled={!selectedCredentials.length} onClick={() => void handleBatchDeploy()}>{t('host.batchDeploy')}</Button></Space>}
         {dataset === 'provision' && historyState === 'error' ? <Alert type="error" message={t('host.loadHistoryFailed')} /> : (() => {
           const records = (dataset === 'provision' ? provisionRecords : dataSource).filter(matchesHost);
-          const actions = (record: HostCredentialVO) => record.agentId ? <Space wrap><Button onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button><Button disabled={record.agentStatus !== 1} onClick={() => navigate(`/terminal/${record.agentId}`)}>{t('host.terminal')}</Button>{record.agentStatus === 0 && <Button icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>}</Space> : <ConnectionActions record={record} onDeploy={handleRetry} onArchive={handleDelete} onUpdated={handleUpdatedRecord} />;
+          const actions = (record: HostCredentialVO) => record.agentId ? (() => {
+            const lifecycleHost = lifecycleHostFromRecord(record);
+            return <Space wrap>
+              <Button onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button>
+              <Button disabled={record.agentStatus !== 1} onClick={() => navigate(`/terminal/${record.agentId}`)}>{t('host.terminal')}</Button>
+              {record.agentStatus === 0 && record.authMode === 'bound' && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion) && <Button icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>}
+              {lifecycleHost && <HostLifecycleMenu host={lifecycleHost} onChanged={() => actionRef.current?.reload()} />}
+            </Space>;
+          })() : <ConnectionActions record={record} onDeploy={handleRetry} onArchive={handleDelete} onUpdated={handleUpdatedRecord} />;
           const status = (record: HostCredentialVO) => record.agentId ? t((hostStatusMap[record.agentStatus ?? 0] || hostStatusMap[0]).text) : record.archived ? t('host.archived') : t(CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus].text : 'host.legacyUnverified');
            return cardView ? <Row gutter={[16, 16]}>{!records.length && <Col span={24}><Empty description={t(dataset === 'agents' && agentState === 'loading' ? 'common.loading' : 'host.noMatchingRecords')} /></Col>}{records.map(record => <Col xs={24} md={12} xl={8} key={getRowKey(record)}><Card className="host-card" styles={{ body: { padding: 20 } }}>
-             <div className="host-card-head"><span className="host-card-icon"><DesktopOutlined /></span><div className="host-card-title"><strong>{record.hostname || record.hostName || record.ip || '—'}</strong>{(record.hostname || record.hostName) && <span>{record.ip || '—'}</span>}</div><Tag color={record.agentStatus === 1 ? 'success' : record.agentId ? 'error' : 'default'}>{status(record)}</Tag></div>
-             {record.agentId && record.agentStatus === 0 && (
+             <div className="host-card-head"><span className="host-card-icon"><DesktopOutlined /></span><div className="host-card-title"><strong>{record.hostname || record.hostName || record.ip || '—'}</strong>{(record.hostname || record.hostName) && <span>{record.ip || '—'}</span>}</div><Space size={4} wrap><Tag color={record.agentStatus === 1 ? 'success' : record.agentId ? 'error' : 'default'}>{status(record)}</Tag>{record.agentId && <Tag color={record.authMode === 'bound' ? 'green' : 'default'}>{record.authMode === 'bound' ? 'bound' : 'legacy'}</Tag>}</Space></div>
+             {record.agentId && record.agentStatus === 0 && record.authMode === 'bound' && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion) && (
                <Alert type="warning" showIcon style={{ marginBottom: 12 }}
                  message={t('host.keyExpiredReinstall')} description={t('host.keyExpiredTooltip')} />
              )}
@@ -1023,7 +1016,7 @@ const Host: React.FC = () => {
           form={form}
           disabled={submitting}
           layout="vertical"
-          initialValues={{ sshPort: 22, sshUsername: 'root', authType: 'password', deployNow: false }}
+          initialValues={{ sshPort: 22, sshUsername: 'root', authType: 'password', authMode: 'legacy', deployNow: false }}
         >
           <Form.Item
             name="ip"
@@ -1082,6 +1075,12 @@ const Host: React.FC = () => {
               <Input.TextArea rows={6} placeholder={t('host.privateKeyPlaceholder')} />
             </Form.Item>
           )}
+          <Form.Item name="authMode" label={t('hostLifecycle.manualInstall.mode')} extra={authMode === 'bound' ? t('hostLifecycle.manualInstall.modeBoundHint') : t('hostLifecycle.manualInstall.modeLegacyHint')}>
+            <Radio.Group>
+              <Radio value="legacy">{t('hostLifecycle.manualInstall.modeLegacy')}</Radio>
+              <Radio value="bound">{t('hostLifecycle.manualInstall.modeBound')}</Radio>
+            </Radio.Group>
+          </Form.Item>
           <Form.Item name="deployNow" valuePropName="checked">
             <Tooltip title={t('host.deployNowTip')}>
               <Checkbox>{t('host.deployNow')}</Checkbox>
@@ -1125,6 +1124,13 @@ const Host: React.FC = () => {
           </Upload>
         </Space>
       </Modal>
+
+      {/* Manual installation command */}
+      <ManualInstallModal
+        open={manualInstallVisible}
+        onClose={() => setManualInstallVisible(false)}
+        onRefreshHosts={() => actionRef.current?.reload()}
+      />
 
       {/* Deploy History Drawer */}
       <Drawer

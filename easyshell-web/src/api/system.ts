@@ -120,3 +120,16 @@ export interface VersionInfo {
 export function getSystemVersion(): Promise<ApiResponse<VersionInfo>> {
   return request.get('/v1/system/version');
 }
+
+export interface ServerInfo {
+  configuredUrl: string | null;
+  effectiveUrl: string | null;
+  source: 'CONFIG' | 'ENV' | 'NONE';
+  effectiveUrlSecure: boolean;
+  localOnly: boolean;
+}
+
+/** Advertised agent callback address; never contains credentials. */
+export function getServerInfo(): Promise<ApiResponse<ServerInfo>> {
+  return request.get('/v1/system/server-info');
+}

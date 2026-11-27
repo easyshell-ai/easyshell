@@ -50,7 +50,8 @@ public class SetupService {
             throw new BusinessException(403, "初始化凭据无效");
         }
         if (state.hasAnyUser()) throw new BusinessException(409, "已有账号，禁止重新初始化，请联系部署者");
-        validateExternalUrl(externalUrl);
+        boolean hasExternalUrl = externalUrl != null && !externalUrl.isBlank();
+        if (hasExternalUrl) validateExternalUrl(externalUrl);
         User user = new User();
         user.setUsername(username);
         user.setPassword(passwords.encode(password));
@@ -61,12 +62,14 @@ public class SetupService {
         generations.initialize(user.getId());
         audit.logSync(user.getId(), user.getUsername(), "SETUP_COMPLETE", "user",
                 user.getId().toString(), null, ip, "success");
-        SystemConfig config = configs.findByConfigKey("server.external-url").orElseGet(SystemConfig::new);
-        config.setConfigKey("server.external-url");
-        config.setConfigValue(externalUrl.trim().replaceAll("/+$", ""));
-        config.setConfigGroup("server");
-        config.setDescription("Public URL used by agents and installation links");
-        configs.save(config);
+        if (hasExternalUrl) {
+            SystemConfig config = configs.findByConfigKey("server.external-url").orElseGet(SystemConfig::new);
+            config.setConfigKey("server.external-url");
+            config.setConfigValue(externalUrl.trim().replaceAll("/+$", ""));
+            config.setConfigGroup("server");
+            config.setDescription("Public URL used by agents and installation links");
+            configs.save(config);
+        }
         state.complete();
     }
 

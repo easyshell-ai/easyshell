@@ -33,6 +33,7 @@ public class AgentServiceImpl implements AgentService {
     private final AgentCredentialGenerationValidator credentialValidator;
     private final com.easyshell.server.service.AgentCredentialGate credentialGate;
     private final com.easyshell.server.service.AuditLogService auditLogService;
+    private final com.easyshell.server.service.AgentRuntimeService runtimeService;
 
     /** Bounded by host count; prevents one metric row per heartbeat on a 30s cadence. */
     private final ConcurrentHashMap<String, LocalDateTime> lastSnapshot = new ConcurrentHashMap<>();
@@ -111,6 +112,7 @@ public class AgentServiceImpl implements AgentService {
         agent.setCpuUsage(request.getCpuUsage());
         agent.setMemUsage(request.getMemUsage());
         agent.setDiskUsage(request.getDiskUsage());
+        runtimeService.record(agent, request.getRuntime());
 
         agentRepository.save(agent);
 

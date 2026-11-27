@@ -74,6 +74,89 @@ export interface SystemConfigRequest {
   configGroup?: string;
 }
 
+export interface AgentRuntimeInfo {
+  agentVersion?: string | null;
+  buildCommit?: string | null;
+  buildTime?: string | null;
+  goVersion?: string | null;
+  protocolVersion?: number | null;
+  authMode?: 'legacy' | 'bound' | null;
+  serverUrl?: string | null;
+  identityServerUrl?: string | null;
+  heartbeatInterval?: number | null;
+  metricsInterval?: number | null;
+  logLevel?: string | null;
+  fileRoot?: string | null;
+  fileReadOnly?: boolean | null;
+  fileMaxSizeMb?: number | null;
+  fileMaxListEntries?: number | null;
+  allowSystemRoot?: boolean | null;
+  configHash?: string | null;
+  configAppliedAt?: string | null;
+  uptimeSeconds?: number | null;
+  capabilities?: string[] | null;
+}
+
+export type AgentAuthMode = 'legacy' | 'bound';
+export type AgentBootstrapOperation = 'INSTALL' | 'REINSTALL' | 'SWITCH_MODE' | 'REBIND' | 'MIGRATE_URL';
+export type AgentBootstrapStatus = 'WAITING' | 'CONSUMED' | 'COMPLETED' | 'EXPIRED' | 'CANCELLED' | 'FAILED';
+export type HostActionType = 'RESTART_AGENT' | 'REBOOT_HOST' | 'SHUTDOWN_HOST';
+export type HostActionStatus = 'QUEUED' | 'SENT' | 'ACCEPTED' | 'COMPLETED' | 'UNKNOWN' | 'FAILED';
+
+/** One-time install/reinstall/switch/rebind/migration session returned by the lifecycle API. */
+export interface HostBootstrapSession {
+  id: string;
+  agentId: string;
+  mode: AgentAuthMode;
+  operation: AgentBootstrapOperation;
+  fromMode?: AgentAuthMode | null;
+  status: AgentBootstrapStatus;
+  command?: string | null;
+  expiresAt: string;
+  serverUrl?: string | null;
+  hostname?: string | null;
+  generation?: number | null;
+  warnings?: string[] | null;
+  createdAt?: string | null;
+  consumedAt?: string | null;
+  completedAt?: string | null;
+  error?: string | null;
+}
+
+/** A host power or Agent restart request; status is authoritative and UNKNOWN is never retried. */
+export interface HostAction {
+  id: string;
+  agentId: string;
+  generation?: number | null;
+  action: HostActionType;
+  status: HostActionStatus;
+  requestedBy?: number | null;
+  reason?: string | null;
+  createdAt: string;
+  sentAt?: string | null;
+  completedAt?: string | null;
+  error?: string | null;
+}
+
+export interface AgentConfigValues {
+  heartbeatInterval?: number | null;
+  logLevel?: string | null;
+  [key: string]: unknown;
+}
+
+/** Desired versus applied Agent configuration; pending means the Agent has not reported the desired hash. */
+export interface AgentConfigState {
+  desired: AgentConfigValues;
+  applied?: AgentConfigValues | null;
+  desiredHash?: string | null;
+  appliedHash?: string | null;
+  pending: boolean;
+  editable: string[];
+  restartRequired?: boolean;
+  appliedAt?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface Agent {
   id: string;
   hostname: string;
@@ -95,6 +178,10 @@ export interface Agent {
   registeredAt: string;
   createdAt: string;
   updatedAt: string;
+  authMode?: 'legacy' | 'bound' | null;
+  generation?: number | null;
+  lifecyclePending?: boolean | null;
+  runtime?: AgentRuntimeInfo | null;
 }
 
 export interface Script {
@@ -296,6 +383,7 @@ export interface HostProvisionRequest {
   authType?: 'password' | 'key';
   sshPrivateKey?: string;
   hostName?: string;
+  authMode?: 'legacy' | 'bound';
   deployNow?: boolean;
 }
 
@@ -334,6 +422,10 @@ export interface HostCredentialVO {
   memUsage: number | null;
   diskUsage: number | null;
   registeredAt: string | null;
+  authMode?: 'legacy' | 'bound' | null;
+  generation?: number | null;
+  lifecyclePending?: boolean | null;
+  runtime?: AgentRuntimeInfo | null;
 }
 
 export type HostInfo = Agent;

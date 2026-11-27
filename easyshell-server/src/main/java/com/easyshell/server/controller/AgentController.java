@@ -56,6 +56,8 @@ public class AgentController {
     private final TaskRepository taskRepository;
     private final TaskTargetSnapshotRepository taskTargetSnapshotRepository;
     private final HostAclService hostAclService;
+    private final com.easyshell.server.service.AgentBootstrapService agentBootstrapService;
+    private final com.easyshell.server.service.AgentConfigService agentConfigService;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.provision.RegistrationDetectionService registrationDetection;
     @org.springframework.beans.factory.annotation.Autowired
@@ -86,8 +88,24 @@ public class AgentController {
         boolean isAgentCredential = principalAgentId != null;
 
         RegistrationAuthority authority;
+        String bootstrapToken = httpRequest.getHeader(com.easyshell.server.service.AgentBootstrapService.REGISTRATION_TOKEN_HEADER);
         if (isAgentCredential) {
+            // A valid persisted bearer is authoritative. If the Agent also presents a
+            // bootstrap file (reinstall/migration), consume the session so it cannot be
+            // replayed later, but never let a stale invalid file block a working bearer.
+            if (bootstrapToken != null && !bootstrapToken.isBlank()) {
+                try {
+                    agentBootstrapService.consumeForLegacyRegistration(bootstrapToken, request.getAgentId());
+                } catch (BusinessException staleBootstrap) {
+                    log.debug("Ignoring stale bootstrap credential for {}", request.getAgentId());
+                }
+            }
             authority = RegistrationAuthority.legacyToken();
+        } else if (bootstrapToken != null && !bootstrapToken.isBlank()) {
+            // Consume the one-time token in the registration transaction: a failed
+            // registration must leave it usable, and a successful one must never be reusable.
+            agentBootstrapService.consumeForLegacyRegistration(bootstrapToken, request.getAgentId());
+            authority = RegistrationAuthority.bootstrap();
         } else if (currentUser != null) {
             authority = RegistrationAuthority.user(currentUser.id(), currentUser.username());
         } else if (hasValidRegisterSecret(httpRequest)) {
@@ -155,6 +173,16 @@ public class AgentController {
         requireAgent(auth);
         var credential = com.easyshell.server.security.AgentCredentialContext.require(auth);
         return R.ok(agentCredentialGate.configSnapshot(credential));
+    }
+
+    /** Versioned configuration: canonical values, stable hash, advertised URL and mode. */
+    @GetMapping("/config/v2")
+    @Transactional
+    public R<com.easyshell.server.service.AgentConfigService.ConfigV2> getAgentConfigV2(Authentication auth) {
+        String agentId = requireAgent(auth);
+        var credential = com.easyshell.server.security.AgentCredentialContext.require(auth);
+        agentCredentialGate.lockCurrent(credential);
+        return R.ok(agentConfigService.configV2(agentId));
     }
 
     // ---------- helpers ----------

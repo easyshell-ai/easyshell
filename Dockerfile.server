@@ -1,16 +1,31 @@
-ARG VERSION=1.2.1-lite-rc.2
+ARG VERSION=1.2.2-lite-rc.1
+ARG GIT_COMMIT=unknown
+ARG BUILD_TIME=unknown
+ARG SOURCE_REVISION=0000000000000000000000000000000000000000
+ARG SOURCE_TREE_SHA256=0000000000000000000000000000000000000000000000000000000000000000
 
 # ---- Stage 1: Build Go Agent binaries (always cross-compile both) ----
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS agent-builder
 
 ARG VERSION
+ARG GIT_COMMIT
+ARG BUILD_TIME
+ARG SOURCE_REVISION
+ARG SOURCE_TREE_SHA256
 
 WORKDIR /build
 COPY easyshell-agent/ .
 RUN go mod download
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${VERSION}" -o easyshell-agent-linux-amd64 ./cmd/agent && \
-    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=${VERSION}" -o easyshell-agent-linux-arm64 ./cmd/agent
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${VERSION} -X main.buildCommit=${GIT_COMMIT} -X main.buildTime=${BUILD_TIME}" -o easyshell-agent-linux-amd64 ./cmd/agent && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=${VERSION} -X main.buildCommit=${GIT_COMMIT} -X main.buildTime=${BUILD_TIME}" -o easyshell-agent-linux-arm64 ./cmd/agent && \
+    GO_VERSION="$(go version | awk '{print $3}')" && \
+    AMD_SIZE="$(stat -c%s easyshell-agent-linux-amd64)" && \
+    ARM_SIZE="$(stat -c%s easyshell-agent-linux-arm64)" && \
+    AMD_SHA="$(sha256sum easyshell-agent-linux-amd64 | awk '{print $1}')" && \
+    ARM_SHA="$(sha256sum easyshell-agent-linux-arm64 | awk '{print $1}')" && \
+    printf '{"schemaVersion":1,"sourceRevision":"%s","sourceTreeSha256":"%s","agentVersion":"%s","goVersion":"%s","artifacts":[{"file":"easyshell-agent-linux-amd64","goos":"linux","goarch":"amd64","cgoEnabled":false,"sizeBytes":%s,"sha256":"%s"},{"file":"easyshell-agent-linux-arm64","goos":"linux","goarch":"arm64","cgoEnabled":false,"sizeBytes":%s,"sha256":"%s"}]}' \
+      "${SOURCE_REVISION}" "${SOURCE_TREE_SHA256}" "${VERSION}" "${GO_VERSION}" "${AMD_SIZE}" "${AMD_SHA}" "${ARM_SIZE}" "${ARM_SHA}" > manifest.json
 
 # ---- Stage 2: CJK font source for the renderer tests ----
 # PDFBox 2.0 embeds TrueType outlines only, so the test fixture must be WenQuanYi rather
@@ -46,17 +61,20 @@ WORKDIR /opt/easyshell
 
 COPY --from=server-builder /build/build/libs/easyshell-server-0.1.0-SNAPSHOT.jar app.jar
 
-RUN mkdir -p agent-binaries scripts /var/lib/easyshell/security-reports
-COPY --from=agent-builder /build/easyshell-agent-linux-amd64 agent-binaries/
-COPY --from=agent-builder /build/easyshell-agent-linux-arm64 agent-binaries/
-COPY easyshell-agent/configs/agent.yaml agent-binaries/agent.yaml
+RUN mkdir -p agent-binaries agent-artifacts scripts /var/lib/easyshell/security-reports
+# Keep release artifacts in the read-only image. The entrypoint refreshes the named
+# agent_binaries volume from this directory on every start, including upgrades.
+COPY --from=agent-builder /build/easyshell-agent-linux-amd64 agent-artifacts/
+COPY --from=agent-builder /build/easyshell-agent-linux-arm64 agent-artifacts/
+COPY --from=agent-builder /build/manifest.json agent-artifacts/manifest.json
+COPY easyshell-agent/configs/agent.yaml agent-artifacts/agent.yaml
 # One-shot secret generation + the entrypoint that consumes them (zero-config deployment)
 COPY scripts/init-secrets.sh scripts/server-entrypoint.sh scripts/
 RUN chmod 700 scripts/init-secrets.sh scripts/server-entrypoint.sh && \
     chown -R 10001:10001 /opt/easyshell /var/lib/easyshell
 
 ARG VERSION
-ENV EASYSHELL_VERSION=${VERSION:-1.2.1-lite-rc.2} \
+ENV EASYSHELL_VERSION=${VERSION:-1.2.2-lite-rc.1} \
     MYSQL_HOST=easyshell-mysql \
     MYSQL_PORT=3306 \
     MYSQL_DATABASE=easyshell \
@@ -64,7 +82,7 @@ ENV EASYSHELL_VERSION=${VERSION:-1.2.1-lite-rc.2} \
     REDIS_HOST=easyshell-redis \
     REDIS_PORT=6379 \
     AGENT_BINARY_DIR=/opt/easyshell/agent-binaries \
-    PROVISION_SERVER_URL=http://127.0.0.1:18880 \
+    PROVISION_SERVER_URL= \
     EASYSHELL_SECURITY_REPORT_FONT=/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc \
     EASYSHELL_SECURITY_REPORT_DIR=/var/lib/easyshell/security-reports \
     JAVA_OPTS=""

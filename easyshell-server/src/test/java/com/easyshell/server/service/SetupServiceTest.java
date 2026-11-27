@@ -74,6 +74,14 @@ class SetupServiceTest {
     }
 
     @Test
+    void blankExternalUrlCompletesSetupWithoutWritingAConfigurationRow() {
+        SetupService service = service(TOKEN);
+        service.complete(TOKEN, "first-user", "synthetic-password", null, "  ", "192.0.2.1");
+        verify(configs, never()).save(any());
+        verify(state).complete();
+    }
+
+    @Test
     void upgradeWithAnyExistingAccountClosesSetupWithoutCreatingDefaultAccount() {
         when(state.hasAnyUser()).thenReturn(true);
         service(TOKEN).initializeIdentityState();

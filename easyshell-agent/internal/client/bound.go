@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -41,15 +42,19 @@ func NewBoundHTTPClient(server, dir, agentID string, generation int64) (*HTTPCli
 
 // NewBoundWithIdentityOrigin separates the private identity connector from the
 // business origin. An empty identity origin defaults to the business origin.
-func NewBoundWithIdentityOrigin(server, identityServer, dir, agentID string, generation int64) (*HTTPClient, error) {
-	server, err := boundServerOrigin(server)
+// allowInsecureHTTP is an optional policy override: when true, bound mode may
+// use a public plaintext HTTP origin. HTTPS and literal loopback HTTP are
+// always allowed; the default remains false.
+func NewBoundWithIdentityOrigin(server, identityServer, dir, agentID string, generation int64, allowInsecureHTTP ...bool) (*HTTPClient, error) {
+	insecure := len(allowInsecureHTTP) > 0 && allowInsecureHTTP[0]
+	server, err := boundServerOrigin(server, insecure)
 	if err != nil {
 		return nil, err
 	}
 	if identityServer == "" {
 		identityServer = server
 	}
-	identityServer, err = boundServerOrigin(identityServer)
+	identityServer, err = boundServerOrigin(identityServer, insecure)
 	if err != nil {
 		return nil, err
 	}
@@ -75,9 +80,11 @@ func NewBoundWithIdentityOrigin(server, identityServer, dir, agentID string, gen
 }
 
 // boundServerOrigin permits HTTPS or literal loopback HTTP for a local relay /
-// authenticated SSH tunnel. No DNS name (including localhost) is accepted for
-// plaintext transport, and there is deliberately no public HTTP override.
-func boundServerOrigin(server string) (string, error) {
+// authenticated SSH tunnel. A public plaintext HTTP origin is accepted only
+// when allowInsecureHTTP is explicitly true; without it no DNS name (including
+// localhost) is accepted for plaintext transport.
+func boundServerOrigin(server string, allowInsecureHTTP ...bool) (string, error) {
+	insecure := len(allowInsecureHTTP) > 0 && allowInsecureHTTP[0]
 	invalid := func() (string, error) {
 		return "", fmt.Errorf("bound identity: server must be an HTTPS origin or literal loopback HTTP origin")
 	}
@@ -92,7 +99,7 @@ func boundServerOrigin(server string) (string, error) {
 	if u.Scheme != "https" && u.Scheme != "http" {
 		return invalid()
 	}
-	if u.Scheme == "http" && host != "127.0.0.1" && host != "::1" {
+	if u.Scheme == "http" && !insecure && host != "127.0.0.1" && host != "::1" {
 		return invalid()
 	}
 	port := u.Port()
@@ -201,7 +208,17 @@ func (c *HTTPClient) StartBound(ctx context.Context, enrollmentFile string, meta
 	if err != nil {
 		return err
 	}
-	return c.prove(ctx, challenge, metadata)
+	if err = c.prove(ctx, challenge, metadata); err != nil {
+		// Keep the one-time enrollment file: a bind may already have succeeded
+		// while the proof failed, and removing it would make the failure final.
+		return err
+	}
+	if enrollmentFile != "" {
+		if err := RemoveTokenFile(enrollmentFile); err != nil {
+			slog.Warn("could not remove consumed enrollment token file", "error", err)
+		}
+	}
+	return nil
 }
 
 func (c *HTTPClient) prove(ctx context.Context, challenge string, metadata *RegisterRequest) error {

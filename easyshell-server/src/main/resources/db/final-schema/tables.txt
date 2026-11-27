@@ -45,6 +45,7 @@ audit_log
 cluster
 cluster_agent
 dispatch_confirmation
+host_action
 host_credential
 host_identity
 host_managed_install
@@ -91,3 +92,5 @@ ai_chat_run_attempt
 monitor_probe
 monitor_probe_run
 monitor_metric_point
+agent_bootstrap_session
+agent_config_override

@@ -9,11 +9,15 @@ import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.UserRepository;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.ConnectionCallback;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class HostLifecycleServiceTest {
@@ -23,7 +27,9 @@ class HostLifecycleServiceTest {
     private final HostIdentityService identities = mock(HostIdentityService.class);
     private final UserRepository users = mock(UserRepository.class);
     private final AuditLogService audit = mock(AuditLogService.class);
-    private final HostLifecycleService service = new HostLifecycleService(agents, tags, metrics, identities, users, audit);
+    private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    private final HostLifecycleService service = new HostLifecycleService(agents, tags, metrics, identities, users,
+            audit, jdbc);
 
     private static User user(int status) {
         User user = new User();
@@ -47,9 +53,17 @@ class HostLifecycleServiceTest {
         tag.setAgentId("a");
         tag.setTagId(3L);
         when(tags.findByAgentId("a")).thenReturn(List.of(tag));
+        when(jdbc.queryForObject(any(String.class), eq(Number.class), eq("a"))).thenReturn(0L);
+        doReturn(true).when(jdbc).execute(any(ConnectionCallback.class));
 
         service.removeHost("a", 1L, "AI");
 
+        verify(jdbc).update("DELETE FROM agent_bound_key WHERE agent_id = ?", "a");
+        verify(jdbc).update("DELETE FROM agent_key_challenge WHERE agent_id = ?", "a");
+        verify(jdbc).update("DELETE FROM agent_enrollment_token WHERE agent_id = ?", "a");
+        verify(jdbc).update("DELETE FROM agent_config_override WHERE agent_id = ?", "a");
+        verify(jdbc).update("DELETE FROM agent_bootstrap_session WHERE agent_id = ?", "a");
+        verify(jdbc).update("UPDATE agent SET runtime_json = NULL, runtime_updated_at = NULL WHERE id = ?", "a");
         verify(tags).delete(tag);
         verify(metrics).deleteByAgentId("a");
         verify(agents).deleteById("a");
@@ -67,6 +81,6 @@ class HostLifecycleServiceTest {
         assertThatThrownBy(() -> service.removeHost("a", 2L, "AI"))
                 .isInstanceOf(BusinessException.class)
                 .extracting("code").isEqualTo(403);
-        verifyNoInteractions(agents, tags, metrics, identities, audit);
+        verifyNoInteractions(agents, tags, metrics, identities, audit, jdbc);
     }
 }

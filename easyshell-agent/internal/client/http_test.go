@@ -14,7 +14,7 @@ import (
 func TestCredentialRequestsRejectRedirects(t *testing.T) {
 	for _, status := range []int{301, 302, 303, 307, 308} {
 		for _, sameOrigin := range []bool{false, true} {
-			for _, operation := range []string{"register", "heartbeat", "pending", "config"} {
+			for _, operation := range []string{"register", "heartbeat", "pending", "config", "config-v2"} {
 				t.Run(fmt.Sprintf("%d/sameOrigin=%t/%s", status, sameOrigin, operation), func(t *testing.T) {
 					var destinationRequests atomic.Int32
 					var forwardedCredentials atomic.Int32
@@ -63,6 +63,8 @@ func TestCredentialRequestsRejectRedirects(t *testing.T) {
 						_, err = c.GetPendingJobs("synthetic-agent")
 					case "config":
 						_, err = c.GetConfig("synthetic-agent")
+					case "config-v2":
+						_, err = c.GetConfigV2()
 					}
 					if err == nil || !strings.Contains(err.Error(), "redirects are disabled") {
 						t.Fatalf("expected redirect rejection, got %v", err)

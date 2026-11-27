@@ -56,6 +56,21 @@ class HostProvisionSavedTest {
         assertThat(result.getAgentId()).isNull(); assertThat(result.getProvisionLog()).isEmpty();
         assertThat(result.getErrorMessage()).isNull();
     }
+
+    @Test void credentialAgentLinkComesFromLatestManagedInstallationNotStaleCredentialFieldOrIp() {
+        var c = new HostCredential(); c.setId(5L); c.setIp("10.0.0.5"); c.setAgentId("stale-agent");
+        c.setProvisionStatus("SUCCESS");
+        when(credentials.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(c));
+        var attempts = (com.easyshell.server.service.provision.HostProvisionAttempts)
+                ReflectionTestUtils.getField(service, "attempts");
+        when(attempts.metadata(5L)).thenReturn(java.util.Map.of());
+        when(attempts.linkedAgentId(5L)).thenReturn("ag_live");
+
+        var result = service.listAll().get(0);
+
+        assertThat(result.getAgentId()).isEqualTo("ag_live");
+        verify(attempts).linkedAgentId(5L);
+    }
     @Test void csvHandlesQuotedFieldsAndReturnsOnlySafeRowErrors() {
         var result = HostCsvImport.read(csv("ip,ssh_port,ssh_username,ssh_password,host_name\n"
                 + "example.com,22,root,\"comma,password\",\"a,b\"\n"

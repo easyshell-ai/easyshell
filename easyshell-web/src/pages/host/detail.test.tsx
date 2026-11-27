@@ -12,6 +12,7 @@ vi.mock('../../api/host', () => ({
   getHostDetail: vi.fn(), getAgentTags: vi.fn(), getAgentJobs: vi.fn(), getAgentMetrics: vi.fn(),
   getHostSoftware: vi.fn(), getDockerContainers: vi.fn(), triggerDetection: vi.fn(), parseDetection: vi.fn(),
 }));
+vi.mock('../../api/agentLifecycle', () => ({ listHostActions: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
 
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', { writable: true, value: (media: string) => ({ matches: false, media, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false }) });
@@ -30,6 +31,13 @@ afterEach(() => cleanup());
 const button = () => screen.getByRole('button', { name: /hostDetail\.webTerminal/ }) as HTMLButtonElement;
 
 describe('global host terminal', () => {
+  it('shows the lifecycle action menu and recent action status on the detail header', async () => {
+    render(<HostDetail />);
+    await waitFor(() => expect(button().disabled).toBe(false));
+    expect(screen.getByRole('button', { name: /hostLifecycle\.menu/ })).toBeTruthy();
+    expect(await screen.findByText('hostLifecycle.hostAction.recentTitle')).toBeTruthy();
+  });
+
   it('enables an online host without ACL setup', async () => {
     render(<HostDetail />);
     await waitFor(() => expect(button().disabled).toBe(false));

@@ -26,6 +26,11 @@ if [ "$(id -u)" = "0" ]; then
   # dropping privileges. Only the application's own directories are touched.
   mkdir -p /var/lib/easyshell/chat-attachments /var/lib/easyshell/security-reports \
     /opt/easyshell/agent-binaries
+  # A named volume is not refreshed by a new image. Copy the release artifacts from
+  # the read-only image path so upgrades actually publish the new Agent binaries/manifest.
+  if [ -d /opt/easyshell/agent-artifacts ]; then
+    cp -a /opt/easyshell/agent-artifacts/. /opt/easyshell/agent-binaries/
+  fi
   chown -R 10001:10001 /var/lib/easyshell /opt/easyshell/agent-binaries
 
   # The Sandbox key is owned by 65532 and mode 400. Copy it to a server-private file so the

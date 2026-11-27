@@ -24,11 +24,22 @@ type ServerConfig struct {
 }
 
 type AgentConfig struct {
-	AuthMode          string     `yaml:"auth-mode"`
-	IdentityDir       string     `yaml:"identity-dir"`
-	IdentityServerURL string     `yaml:"identity-server-url"`
-	Generation        int64      `yaml:"generation"`
-	EnrollmentFile    string     `yaml:"enrollment-token-file"`
+	AuthMode          string `yaml:"auth-mode"`
+	IdentityDir       string `yaml:"identity-dir"`
+	IdentityServerURL string `yaml:"identity-server-url"`
+	Generation        int64  `yaml:"generation"`
+	// EnrollmentFile is the one-time bound enrollment token. It is removed after
+	// a successful bind and proof.
+	EnrollmentFile string `yaml:"enrollment-token-file"`
+	// TokenFile persists the legacy agent JWT so a restart does not need the
+	// one-time bootstrap token again.
+	TokenFile string `yaml:"token-file"`
+	// BootstrapTokenFile is the one-time legacy registration token. It is sent
+	// only in the X-Agent-Bootstrap-Token header and removed after registration.
+	BootstrapTokenFile string `yaml:"bootstrap-token-file"`
+	// AllowInsecureHTTP permits bound mode to use a public plaintext HTTP server
+	// origin. It is false by default; loopback HTTP remains allowed regardless.
+	AllowInsecureHTTP bool       `yaml:"allow-insecure-http"`
 	ID                string     `yaml:"id"`
 	InstallationProof string     `yaml:"installation-proof"`
 	File              FileConfig `yaml:"file"`
@@ -62,6 +73,17 @@ type LogConfig struct {
 // DefaultFileRoot is used when no file section is configured: a dedicated directory
 // instead of the whole filesystem.
 const DefaultFileRoot = "/var/lib/easyshell"
+
+const (
+	// DefaultStateDir holds private agent state on installed hosts.
+	DefaultStateDir = "/opt/easyshell/state"
+	// DefaultTokenFile persists the legacy agent JWT (0600).
+	DefaultTokenFile = DefaultStateDir + "/agent-token"
+	// DefaultBootstrapTokenFile holds the one-time legacy registration token (0600).
+	DefaultBootstrapTokenFile = DefaultStateDir + "/bootstrap-token"
+	// DefaultEnrollmentTokenFile holds the one-time bound enrollment token (0600).
+	DefaultEnrollmentTokenFile = DefaultStateDir + "/enrollment-token"
+)
 
 // systemRoots are directories that need the explicit allow-system-root opt-in.
 var systemRoots = map[string]bool{
@@ -119,6 +141,15 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.Agent.AuthMode != "legacy" && cfg.Agent.AuthMode != "bound" {
 		return nil, fmt.Errorf("agent.auth-mode must be legacy or bound")
+	}
+	if cfg.Agent.TokenFile == "" {
+		cfg.Agent.TokenFile = DefaultTokenFile
+	}
+	if cfg.Agent.BootstrapTokenFile == "" {
+		cfg.Agent.BootstrapTokenFile = DefaultBootstrapTokenFile
+	}
+	if cfg.Agent.EnrollmentFile == "" {
+		cfg.Agent.EnrollmentFile = DefaultEnrollmentTokenFile
 	}
 	if cfg.Agent.AuthMode == "bound" && (cfg.Agent.ID == "" || cfg.Agent.IdentityDir == "" || cfg.Agent.Generation <= 0) {
 		return nil, fmt.Errorf("bound mode requires explicit agent.id, identity-dir and positive generation")

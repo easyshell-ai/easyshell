@@ -5,6 +5,7 @@ import { CheckOutlined, GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCi
 import { useTranslation } from 'react-i18next';
 import { loadLocale, normalizeLanguage, SUPPORTED_LANGUAGES, type SupportedLanguage } from '../i18n/localeResources';
 import TaskCenter from '../components/task-center/TaskCenter';
+import TransportSecurityNotice from './TransportSecurityNotice';
 import '../components/task-center/TaskCenter.css';
 
 interface HeaderActionsProps {
@@ -63,6 +64,7 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
         <Button type="text" className="es-header-control" icon={<GlobalOutlined />} aria-label={switchLabel} />
       </Tooltip>
     </Dropdown>}
+    <TransportSecurityNotice />
     <TaskCenter />
     <Tooltip title={themeLabel} trigger={['hover', 'focus']}>
       <Button type="text" className="es-header-control" icon={isDark ? <SunOutlined /> : <MoonOutlined />} aria-label={themeLabel} onClick={onToggleTheme} data-testid="theme-toggle" />

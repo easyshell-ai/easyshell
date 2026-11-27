@@ -102,7 +102,7 @@ describe('host list', () => {
   });
   it('shows an expired-key reason and issues a reinstall token for an offline host', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{
-      id: 'ag_offline', hostname: 'offline.local', ip: '192.0.2.9', status: 0,
+      id: 'ag_offline', hostname: 'offline.local', ip: '192.0.2.9', status: 0, authMode: 'bound',
       agentVersion: '1.2.1', lastHeartbeat: '2026-11-19T10:00:00', os: 'linux', arch: 'amd64',
       memTotal: 0, cpuUsage: 0, memUsage: 0, diskUsage: 0,
     }] } as never);

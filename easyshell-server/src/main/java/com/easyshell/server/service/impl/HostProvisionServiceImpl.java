@@ -36,11 +36,18 @@ public class HostProvisionServiceImpl implements HostProvisionService {
     private final SystemConfigRepository systemConfigRepository;
     @Autowired private LiteUserAccess users;
     @Autowired private com.easyshell.server.service.provision.HostProvisionAttempts attempts;
+    @Autowired private com.easyshell.server.service.AgentBootstrapService bootstrap;
     @Autowired private com.easyshell.server.service.AuditLogService audit;
+    @Autowired(required = false) private com.easyshell.server.service.AgentRuntimeService runtimeService;
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private void requireUser() {
         users.requireActive(SecurityContextHolder.getContext().getAuthentication());
+    }
+
+    private void ensureBoundDeploySession(Long credentialId) {
+        var actor = users.requireActive(SecurityContextHolder.getContext().getAuthentication());
+        bootstrap.ensureBoundDeploySession(credentialId, actor.getId(), actor.getUsername());
     }
 
     @Override
@@ -53,6 +60,8 @@ public class HostProvisionServiceImpl implements HostProvisionService {
             throw new BusinessException(409, "TARGET_ALREADY_SAVED");
         String auth = request.getAuthType() == null ? "password" : request.getAuthType();
         if (!List.of("password", "key").contains(auth)) throw new BusinessException(400, "INVALID_AUTH_TYPE");
+        String authMode = request.getAuthMode() == null ? "legacy" : request.getAuthMode().trim().toLowerCase(Locale.ROOT);
+        if (!List.of("legacy", "bound").contains(authMode)) throw new BusinessException(400, "INVALID_AGENT_MODE");
         String secret = "key".equals(auth) ? request.getSshPrivateKey() : request.getSshPassword();
         if (secret == null || secret.isBlank()) throw new BusinessException(400, "SSH_SECRET_REQUIRED");
         HostCredential credential = new HostCredential();
@@ -67,6 +76,14 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         credential.setProvisionLog("");
         credential = credentialRepository.save(credential);
         var actor=users.requireActive(SecurityContextHolder.getContext().getAuthentication());
+        if ("bound".equals(authMode)) {
+            // Allocate the pending Agent and one-time enrollment now; the SSH attempt only
+            // consumes this allocation. Legacy keeps creating its Agent at registration time.
+            var session = bootstrap.createInstallSession("bound", request.getHostName(), "INSTALL",
+                    actor.getId(), actor.getUsername());
+            credential.setBootstrapSessionId(session.id());
+            credential = credentialRepository.save(credential);
+        }
         audit.logSync(actor.getId(),actor.getUsername(),"HOST_CREDENTIAL_SAVED","host_credential",credential.getId().toString(),"SAVED",null,"success");
         return toVO(credential);
     }
@@ -100,8 +117,17 @@ public class HostProvisionServiceImpl implements HostProvisionService {
     @Override
     @Transactional
     public void deleteById(Long id) { requireUser(); attempts.archive(id); }
-    @Override public HostCredentialVO retry(Long id) { requireUser(); attempts.queue(id); return getById(id); }
-    @Override public void startProvisionAsync(Long id) { requireUser(); attempts.queue(id); }
+    @Override public HostCredentialVO retry(Long id) {
+        requireUser();
+        ensureBoundDeploySession(id);
+        attempts.queue(id);
+        return getById(id);
+    }
+    @Override public void startProvisionAsync(Long id) {
+        requireUser();
+        ensureBoundDeploySession(id);
+        attempts.queue(id);
+    }
     @Override public void startRetryAsync(Long id) { startProvisionAsync(id); }
     @Override public HostCredentialVO reinstall(String id) {
         requireUser();
@@ -116,7 +142,11 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         if (ids == null || ids.isEmpty() || ids.size() > 100 || ids.stream().anyMatch(java.util.Objects::isNull))
             throw new BusinessException(400, "INVALID_TARGET_BATCH");
         return ids.stream().distinct().map(id->{
-            try { String attempt=attempts.queue(id); return new com.easyshell.server.model.vo.HostDeployResult(id,true,attempt,"QUEUED",getById(id)); }
+            try {
+                ensureBoundDeploySession(id);
+                String attempt=attempts.queue(id);
+                return new com.easyshell.server.model.vo.HostDeployResult(id,true,attempt,"QUEUED",getById(id));
+            }
             catch(BusinessException failure){return new com.easyshell.server.model.vo.HostDeployResult(id,false,null,"TARGET_REJECTED_"+failure.getCode(),null);}
         }).toList();
     }
@@ -125,16 +155,34 @@ public class HostProvisionServiceImpl implements HostProvisionService {
 
     private HostCredentialVO toVO(HostCredential entity) {
         var metadata = entity.getId() == null ? java.util.Map.<String, Object>of() : attempts.metadata(entity.getId());
-        return HostCredentialVO.builder().id(entity.getId()).ip(entity.getIp()).sshPort(entity.getSshPort())
+        String linkedAgentId = entity.getId() == null ? null : attempts.linkedAgentId(entity.getId());
+        var builder = HostCredentialVO.builder().id(entity.getId()).ip(entity.getIp()).sshPort(entity.getSshPort())
                 .sshUsername(entity.getSshUsername()).authType(entity.getAuthType()).hostName(entity.getHostName())
-                .agentId(null).provisionStatus(entity.getProvisionStatus()).provisionLog("").errorMessage(null)
+                .agentId(linkedAgentId).provisionStatus(entity.getProvisionStatus()).provisionLog("").errorMessage(null)
                 .latestAttemptId((String) metadata.get("id")).attemptSummary((String) metadata.get("summary"))
                 .archived(metadata.get("archived_at") != null)
                 .targetRevision(metadata.get("target_revision")==null?null:((Number)metadata.get("target_revision")).longValue())
                 .eligibleRevision(metadata.get("eligible_revision")==null?null:((Number)metadata.get("eligible_revision")).longValue())
                 .inspectedAt(metadata.get("inspected_at")==null?null:metadata.get("inspected_at").toString())
+                .bootstrapSessionId(entity.getBootstrapSessionId())
                 .createdAt(entity.getCreatedAt() == null ? null : entity.getCreatedAt().format(FMT))
-                .updatedAt(entity.getUpdatedAt() == null ? null : entity.getUpdatedAt().format(FMT)).build();
+                .updatedAt(entity.getUpdatedAt() == null ? null : entity.getUpdatedAt().format(FMT));
+        if (linkedAgentId != null) {
+            agentRepository.findById(linkedAgentId).ifPresent(agent -> {
+                if (runtimeService != null) runtimeService.enrich(agent);
+                builder.agentId(agent.getId()).agentStatus(agent.getStatus())
+                        .hostname(agent.getHostname()).hostName(agent.getHostname())
+                        .os(agent.getOs()).arch(agent.getArch()).kernel(agent.getKernel())
+                        .cpuModel(agent.getCpuModel()).cpuCores(agent.getCpuCores()).memTotal(agent.getMemTotal())
+                        .agentVersion(agent.getAgentVersion())
+                        .cpuUsage(agent.getCpuUsage()).memUsage(agent.getMemUsage()).diskUsage(agent.getDiskUsage())
+                        .lastHeartbeat(agent.getLastHeartbeat() == null ? null : agent.getLastHeartbeat().format(FMT))
+                        .registeredAt(agent.getRegisteredAt() == null ? null : agent.getRegisteredAt().format(FMT))
+                        .authMode(agent.getAuthMode()).generation(agent.getGeneration())
+                        .lifecyclePending(agent.getLifecyclePending()).runtime(agent.getRuntime());
+            });
+        }
+        return builder.build();
     }
 
     private void validateTarget(HostProvisionRequest request) {

@@ -32,7 +32,7 @@ public class HostProvisionSettings {
         Snapshot(String url,String bootstrap,String knownHosts,String artifacts,String manifestSha,String sourceRevision,String sourceTree,String version,String goVersion) {
             this(url,bootstrap,knownHosts,artifacts,manifestSha,sourceRevision,sourceTree,version,goVersion,null);
         }
-        Snapshot(String url,String bootstrap,String knownHosts,String artifacts,String manifestSha,String sourceRevision,String sourceTree,String version,String goVersion,byte[] trustBytes) {
+        public Snapshot(String url,String bootstrap,String knownHosts,String artifacts,String manifestSha,String sourceRevision,String sourceTree,String version,String goVersion,byte[] trustBytes) {
             this.url=url; this.bootstrap=bootstrap; this.knownHosts=knownHosts; this.artifacts=artifacts; this.manifestSha=manifestSha;
             this.sourceRevision=sourceRevision; this.sourceTree=sourceTree; this.version=version; this.goVersion=goVersion;
             this.trustBytes=trustBytes==null?null:trustBytes.clone();
@@ -40,11 +40,23 @@ public class HostProvisionSettings {
         public byte[] trustBytes(){if(trustBytes==null)throw new IllegalStateException("SSH_TRUST_NOT_FROZEN");return trustBytes.clone();}
     }
     public Snapshot freeze() {
-        String url=configs.findByConfigKey("server.external-url").map(c->c.getConfigValue()).filter(v->v!=null&&!v.isBlank()).orElse(serverUrl);
-        if(url==null) url="";
         byte[] trust;
         try { trust=ProvisionTrustedPaths.read(Path.of(knownHosts),1024*1024,true); }
         catch(Exception invalid){throw new com.easyshell.server.common.exception.BusinessException(503,"SSH_TRUST_REQUIRED");}
+        return snapshot(trust);
+    }
+
+    /** Artifact-only snapshot for manual bootstrap downloads; SSH trust is not required. */
+    public Snapshot artifactsSnapshot() {
+        return snapshot(null);
+    }
+
+    private Snapshot snapshot(byte[] trust) {
+        // No implicit loopback fallback: an unconfigured advertised URL must stay missing.
+        String url=configs.findByConfigKey("server.external-url")
+                .map(c->c.getConfigValue()).filter(v->v!=null&&!v.isBlank())
+                .orElse(serverUrl);
+        if(url==null) url="";
         return new Snapshot(url.trim().replaceAll("/+$",""),secret,knownHosts,artifacts,manifestSha,sourceRevision,sourceTree,agentVersion,goVersion,trust);
     }
     public void prepareRuntime() throws Exception {
@@ -65,12 +77,18 @@ public class HostProvisionSettings {
         catch(Exception unsafe){throw new IllegalStateException("UNSAFE_RUNTIME_DIRECTORY",unsafe);}
     }
     public static void validate(Snapshot s, boolean installing) throws Exception {
+        validate(s, installing, false);
+    }
+
+    /** Bound installs do not use the shared registration secret. */
+    public static void validate(Snapshot s, boolean installing, boolean bound) throws Exception {
         if(s.trustBytes().length==0)throw new IllegalStateException("SSH_TRUST_REQUIRED");
         if(!installing) return;
+        if(s.url==null || s.url.isBlank()) throw new IllegalStateException("SERVER_URL_NOT_CONFIGURED");
         URI url=URI.create(s.url);
         if(url.getHost()==null || url.getUserInfo()!=null || url.getQuery()!=null || url.getFragment()!=null
                 || (url.getPath()!=null&&!url.getPath().isEmpty()) || !SetHolder.SCHEMES.contains(url.getScheme())) throw new IllegalStateException("INVALID_AGENT_BASE_URL");
-        if(s.bootstrap==null || s.bootstrap.isBlank()) throw new IllegalStateException("BOOTSTRAP_REQUIRED");
+        if(!bound && (s.bootstrap==null || s.bootstrap.isBlank())) throw new IllegalStateException("BOOTSTRAP_REQUIRED");
     }
     public void validateHttp(Snapshot s) {
         if(s.url.startsWith("http://")&&!demoHttp) throw new IllegalStateException("HTTPS_REQUIRED_OR_EXPLICIT_DEMO_ALLOWANCE");

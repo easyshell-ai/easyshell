@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Fixed product image version (e.g. 1.2.1-lite-rc.2)"
+        description: "Fixed product image version (e.g. 1.2.2-lite-rc.1)"
         required: false
-        default: "1.2.1-lite-rc.2"
+        default: "1.2.2-lite-rc.1"
 
 env:
   GHCR_REGISTRY: ghcr.io

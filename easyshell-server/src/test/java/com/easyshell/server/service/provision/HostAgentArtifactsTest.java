@@ -27,6 +27,11 @@ class HostAgentArtifactsTest {
         byte[] exposed=binary.bytes();exposed[0]=0;
         assertThat(binary.bytes()[0]).isEqualTo((byte)'s');
         assertThatThrownBy(()->catalog.load(settings,"amd64")).hasMessage("ARTIFACT_DIGEST_MISMATCH");
+        // A self-hosted build may publish a self-describing manifest without deployment pins;
+        // binary hashes are still verified and the manifest version is surfaced.
+        Files.write(directory.resolve("easyshell-agent-linux-amd64"),("synthetic-amd64").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var unpinned=new HostProvisionSettings.Snapshot("https://example.test","synthetic","unused",directory.toString(),"","","","","");
+        assertThat(catalog.load(unpinned,"amd64").version()).isEqualTo("synthetic");
     }
     @Test void guardRejectsUntrustedMarkerAndRequiresRootPrivateProof() {
         assertThatThrownBy(()->JschHostProvisionTransport.guard("'shell-input")).isInstanceOf(IllegalArgumentException.class);

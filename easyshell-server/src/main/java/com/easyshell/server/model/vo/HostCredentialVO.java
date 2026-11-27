@@ -38,6 +38,7 @@ public class HostCredentialVO {
     private Long targetRevision;
     private Long eligibleRevision;
     private String inspectedAt;
+    private String bootstrapSessionId;
 
     // Agent-merged fields (null when no agent registered yet)
     /** 统一列表字段（agent.hostname）；与 hostName 同时填充，兼容两代前端读取。 */
@@ -69,4 +70,8 @@ public class HostCredentialVO {
     private Double memUsage;
     private Double diskUsage;
     private String registeredAt;
+    private String authMode;
+    private Long generation;
+    private Boolean lifecyclePending;
+    private com.easyshell.server.model.dto.AgentRuntimeReport runtime;
 }

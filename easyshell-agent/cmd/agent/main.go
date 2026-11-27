@@ -8,9 +8,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -20,14 +21,28 @@ import (
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/executor"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/fileserver"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/heartbeat"
+	"github.com/easyshell-org/easyshell/easyshell-agent/internal/hostaction"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/identity"
+	"github.com/easyshell-org/easyshell/easyshell-agent/internal/remoteconfig"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/ws"
 )
 
-// Release builds may override this using -X main.version; direct builds keep the same candidate version.
-var version = "1.2.1-lite-rc.2"
+// Release builds may override these using -X main.version/buildCommit/buildTime.
+var (
+	version     = "1.2.2-lite-rc.1"
+	buildCommit = "unknown"
+	buildTime   = "unknown"
+)
+
+const protocolVersion = 2
+
+var (
+	logLevelVar     = new(slog.LevelVar)
+	appliedLogLevel atomic.Value // string
+)
 
 func main() {
+	startedAt := time.Now()
 	configPath := flag.String("config", "configs/agent.yaml", "path to config file")
 	showVersion := flag.Bool("version", false, "show version")
 	flag.Parse()
@@ -69,6 +84,15 @@ func main() {
 	)
 
 	httpClient := client.NewHTTPClient(cfg.Server.URL, cfg.Server.RegistrationSecret)
+	httpClient.SetTokenFile(cfg.Agent.TokenFile)
+	httpClient.SetBootstrapTokenFile(cfg.Agent.BootstrapTokenFile)
+	if cfg.Agent.AuthMode != "bound" {
+		if err := httpClient.LoadPersistedToken(); err != nil {
+			// Fail closed on an unsafe file, but keep running so a valid
+			// bootstrap token can still register this start.
+			slog.Warn("ignoring unusable persisted agent token", "path", cfg.Agent.TokenFile, "error", err)
+		}
+	}
 
 	sysInfo, err := collector.Collect()
 	if err != nil {
@@ -100,7 +124,7 @@ func main() {
 			err = identity.ValidateDirectorySeparation(cfg.Agent.IdentityDir, cfg.Agent.File.Root)
 		}
 		if err == nil {
-			httpClient, err = client.NewBoundWithIdentityOrigin(cfg.Server.URL, cfg.Agent.IdentityServerURL, cfg.Agent.IdentityDir, agentID, cfg.Agent.Generation)
+			httpClient, err = client.NewBoundWithIdentityOrigin(cfg.Server.URL, cfg.Agent.IdentityServerURL, cfg.Agent.IdentityDir, agentID, cfg.Agent.Generation, cfg.Agent.AllowInsecureHTTP)
 		}
 		if err == nil {
 			err = httpClient.StartBound(ctx, cfg.Agent.EnrollmentFile, regReq)
@@ -114,6 +138,32 @@ func main() {
 	}
 
 	hbService := heartbeat.NewService(httpClient, agentID, cfg.Heartbeat.Interval)
+	remoteCfg := remoteconfig.New(httpClient, agentID, hbService, applyLogLevel, currentLogLevel())
+	hbService.SetRuntimeProvider(func(interval time.Duration) *client.RuntimeInfo {
+		configHash, configAppliedAt := remoteCfg.State()
+		return &client.RuntimeInfo{
+			AgentVersion:       version,
+			BuildCommit:        buildCommit,
+			BuildTime:          buildTime,
+			GoVersion:          runtime.Version(),
+			ProtocolVersion:    protocolVersion,
+			AuthMode:           cfg.Agent.AuthMode,
+			ServerURL:          cfg.Server.URL,
+			IdentityServerURL:  cfg.Agent.IdentityServerURL,
+			HeartbeatInterval:  int(interval / time.Second),
+			MetricsInterval:    cfg.Metrics.Interval,
+			LogLevel:           remoteCfg.LogLevel(),
+			FileRoot:           cfg.Agent.File.Root,
+			FileReadOnly:       cfg.Agent.File.ReadOnly,
+			FileMaxSizeMb:      cfg.Agent.File.MaxSizeMB,
+			FileMaxListEntries: cfg.Agent.File.MaxListEntries,
+			AllowSystemRoot:    cfg.Agent.File.AllowSystemRoot,
+			ConfigHash:         configHash,
+			ConfigAppliedAt:    configAppliedAt,
+			UptimeSeconds:      int64(time.Since(startedAt).Seconds()),
+			Capabilities:       runtimeCapabilities(),
+		}
+	})
 
 	exec := executor.New()
 
@@ -136,6 +186,7 @@ func main() {
 	background.Add(3)
 
 	wsClient := ws.NewClient(cfg.Server.URL, agentID, httpClient, exec, fileHandler)
+	wsClient.SetHostActionHandler(hostaction.New(0))
 	go func() {
 		defer background.Done()
 		wsClient.Start(ctx)
@@ -146,7 +197,7 @@ func main() {
 	}()
 	go func() {
 		defer background.Done()
-		pollConfig(ctx, httpClient, agentID, hbService)
+		remoteCfg.Run(ctx)
 	}()
 
 	slog.Info("easyshell-agent is running", "agent_id", agentID)
@@ -222,44 +273,6 @@ func ensureFileRoot(root string, allowSystemRoot bool) error {
 	return nil
 }
 
-func pollConfig(ctx context.Context, httpClient *client.HTTPClient, agentID string, hbService *heartbeat.Service) {
-	// Poll once immediately on startup
-	applyRemoteConfig(httpClient, agentID, hbService)
-
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			applyRemoteConfig(httpClient, agentID, hbService)
-		}
-	}
-}
-
-func applyRemoteConfig(httpClient *client.HTTPClient, agentID string, hbService *heartbeat.Service) {
-	cfgMap, err := httpClient.GetConfig(agentID)
-	if err != nil {
-		slog.Warn("failed to poll config", "error", err)
-		return
-	}
-
-	if v, ok := cfgMap["agent.heartbeat.interval"]; ok {
-		if seconds, err := strconv.Atoi(v); err == nil && seconds > 0 {
-			hbService.UpdateInterval(time.Duration(seconds) * time.Second)
-			slog.Info("applied remote config", "heartbeat_interval", seconds)
-		}
-	}
-	// NOTE: agent.metrics.interval is deliberately NOT applied to the heartbeat service.
-	// Doing so made the heartbeat oscillate between the two configured intervals; metrics
-	// are collected together with the heartbeat on the agent side.
-	if v, ok := cfgMap["agent.metrics.interval"]; ok {
-		slog.Debug("remote metrics interval ignored (metrics ride on the heartbeat)", "metrics_interval", v)
-	}
-}
-
 // warnIfWorldReadableConfig flags a config file other users on the host can read. Once the
 // agent stores a token next to the config, that file becomes sensitive too.
 func warnIfWorldReadableConfig(path string) {
@@ -279,19 +292,63 @@ func sanitizeHostname(hostname string) string {
 	return hostname
 }
 
-func setupLogger(level string) {
-	var logLevel slog.Level
-	switch level {
-	case "debug":
-		logLevel = slog.LevelDebug
-	case "warn":
-		logLevel = slog.LevelWarn
-	case "error":
-		logLevel = slog.LevelError
-	default:
-		logLevel = slog.LevelInfo
+// runtimeCapabilities only advertises host lifecycle actions when this process can
+// actually perform them (Linux root with systemd). The server gates the actions on
+// this list, so an unsupported Agent must never claim the capability.
+func runtimeCapabilities() []string {
+	capabilities := []string{"terminal", "file", "metrics", "heartbeat", "config_v2"}
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		if info, err := os.Stat("/run/systemd/system"); err == nil && info.IsDir() {
+			capabilities = append(capabilities, "host_power", "restart_agent")
+		}
 	}
+	return capabilities
+}
 
-	handler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel})
+func setupLogger(level string) {
+	normalized, logLevel, ok := parseLogLevel(level)
+	if !ok {
+		normalized, logLevel = "info", slog.LevelInfo
+	}
+	logLevelVar.Set(logLevel)
+	appliedLogLevel.Store(normalized)
+
+	// LevelVar is shared with remote config, so a server override takes effect
+	// immediately without rebuilding the handler.
+	handler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevelVar})
 	slog.SetDefault(slog.New(handler))
+}
+
+// applyLogLevel changes the live logger level and reports whether the value is
+// one of the supported levels.
+func applyLogLevel(level string) bool {
+	normalized, logLevel, ok := parseLogLevel(level)
+	if !ok {
+		return false
+	}
+	logLevelVar.Set(logLevel)
+	appliedLogLevel.Store(normalized)
+	return true
+}
+
+func currentLogLevel() string {
+	if level, ok := appliedLogLevel.Load().(string); ok && level != "" {
+		return level
+	}
+	return "info"
+}
+
+func parseLogLevel(level string) (string, slog.Level, bool) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "debug":
+		return "debug", slog.LevelDebug, true
+	case "info", "":
+		return "info", slog.LevelInfo, true
+	case "warn", "warning":
+		return "warn", slog.LevelWarn, true
+	case "error":
+		return "error", slog.LevelError, true
+	default:
+		return "", 0, false
+	}
 }

@@ -36,9 +36,12 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         context.step("PREFLIGHT");
         boolean inspect=context.operation.equals("INSPECT");
         boolean needsArtifact=!inspect&&!context.operation.equals("UNINSTALL");
-        HostProvisionSettings.validate(context.settings,needsArtifact);
+        boolean bound=context.bootstrap!=null;
+        HostProvisionSettings.validate(context.settings,context.operation.equals("INSTALL"),bound);
         HostAgentArtifacts.Binary binary=null;
-        if(needsArtifact){settings.validateHttp(context.settings);binary=artifacts.load(context.settings,"amd64");}
+        // HTTP is allowed for both legacy and bound with the UI's transport warning;
+        // bound identity still pins the advertised origin. No silent HTTPS-only split.
+        if(needsArtifact){binary=artifacts.load(context.settings,"amd64");}
         try (ProvisionSshConnection session=connections.apply(context)) {
             context.registerCloser(session::close);
             context.step("CONNECTING"); session.connect(context.budget(20000));
@@ -57,18 +60,22 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             if(!arch.equals("amd64"))binary=artifacts.load(context.settings,arch);
             String installId=UUID.randomUUID().toString();
             String nonce=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");
-            String agentId="ag_"+UUID.randomUUID().toString().replace("-","");
-            byte[] config=config(context,agentId,nonce);
+            String agentId=bound?context.bootstrap.agentId():"ag_"+UUID.randomUUID().toString().replace("-","");
+            byte[] enrollmentToken=bound?context.bootstrap.enrollmentToken().getBytes(StandardCharsets.US_ASCII):null;
+            byte[] config=bound?boundConfig(context,agentId):config(context,agentId,nonce);
             byte[] unit=unit().getBytes(StandardCharsets.UTF_8);
             prepareRecord(context,installId,nonce,agentId,arch,hostKey,binary.sha256(),HostAgentArtifacts.sha(config),HostAgentArtifacts.sha(unit));
             // Repeat read-only guard immediately before the exclusive mkdir; no existing path is removed.
             if(existing(session,context))return new Result("BLOCKED_EXISTING_INSTALLATION","EXISTING_INSTALLATION");
             context.beforeMutation();
-            required(session,context,parents(false)+" && umask 077 && mkdir -m 700 -- "+ROOT+" && mkdir -m 700 -- "+ROOT+"/configs && (set -C; printf '%s' '"+nonce+"' > "+ROOT+"/.install-marker)",10000);
+            required(session,context,parents(false)+" && umask 077 && mkdir -m 700 -- "+ROOT+" && mkdir -m 700 -- "+ROOT+"/configs && mkdir -m 700 -- "+ROOT+"/state"
+                    +(bound?" && mkdir -m 700 -- "+ROOT+"/identity":"")
+                    +" && (set -C; printf '%s' '"+nonce+"' > "+ROOT+"/.install-marker)",10000);
             String guard=guard(nonce);
             context.step("UPLOADING");
             upload(session,context,guard,binary.bytes(),ROOT+"/.binary-new", "700");
             upload(session,context,guard,config,ROOT+"/configs/.agent-new", "600");
+            if(bound)upload(session,context,guard,enrollmentToken,ROOT+"/state/enrollment-token","600");
             String unitStage=unitStage(installId);
             required(session,context,guard+" && "+parents(false)+" && mkdir -m 700 -- "+unitStage,10000);
             upload(session,context,guard+" && "+directoryProof(unitStage,"700"),unit,unitStage+"/unit", "600");
@@ -80,6 +87,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             context.step("STARTING");
             required(session,context,guard+fileProof(ROOT+"/easyshell-agent",binary.sha256(),"700")
                     +fileProof(ROOT+"/configs/agent.yaml",HostAgentArtifacts.sha(config),"600")+fileProof(UNIT,HostAgentArtifacts.sha(unit),"600")
+                    +(bound?fileProof(ROOT+"/state/enrollment-token",HostAgentArtifacts.sha(enrollmentToken),"600"):"")
                     +" && "+parents(true)+" && systemctl daemon-reload && systemctl enable easyshell-agent.service && systemctl start easyshell-agent.service",30000);
             verifyService(session,context,nonce,binary.sha256());
             context.managed(new AttemptContext.ManagedChange(installId,1,"PREPARED","INSTALLED",null,null));
@@ -130,6 +138,13 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             required(session,c,guard(nonce)+" && "+parents(true)+fileProof(entry[0],entry[1],entry[2])+" && unlink -- "+entry[0],10000);
         }
         required(session,c,guard(nonce)+" && systemctl daemon-reload && rmdir -- "+ROOT+"/.operation-lock",10000);
+        // Token and bound-private-key state must not survive a managed uninstall. Every
+        // path is fixed and explicitly checked as a real directory, never a symlink.
+        for (String directory : List.of(ROOT + "/state", ROOT + "/identity")) {
+            required(session, c, guard(nonce) + " && if test -e " + directory + " || test -L " + directory
+                    + "; then test -d " + directory + " && test ! -L " + directory
+                    + " && rm -rf -- " + directory + "; fi", 10000);
+        }
         c.managed(new AttemptContext.ManagedChange((String)install.get("id"),revision+1,"OPERATING","UNINSTALLED_RESIDUALS",null,null));
         // Staging, backups, marker and diagnostics retained honestly; no claim of a clean directory.
         return new Result("UNINSTALLED","UNINSTALLED_WITH_RETAINED_RESIDUALS");
@@ -218,6 +233,22 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         // JSON string scalars are valid YAML scalars. Secret bytes travel only through SFTP.
         return ("server:\n  url: "+json.writeValueAsString(c.settings.url)+"\n  registration-secret: "+json.writeValueAsString(c.settings.bootstrap)
                 +"\nagent:\n  id: "+json.writeValueAsString(agent)+"\n  installation-proof: "+json.writeValueAsString(installationProof)+"\n  file:\n    enabled: true\n    root: /\n    allow-system-root: true\n    readonly: false\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private byte[] boundConfig(AttemptContext c,String agent)throws Exception {
+        AttemptContext.BoundBootstrap bound=c.bootstrap;
+        if(bound==null || bound.enrollmentToken()==null)throw new IllegalStateException("BOUND_ENROLLMENT_REQUIRED");
+        // No shared registration secret is written. The private enrollment file is uploaded
+        // separately with mode 0600 and is removed by the Agent after a successful bind.
+        return ("server:\n  url: "+json.writeValueAsString(bound.serverUrl())
+                +"\nagent:\n  id: "+json.writeValueAsString(agent)
+                +"\n  auth-mode: bound\n  identity-dir: "+json.writeValueAsString(ROOT+"/identity")
+                +"\n  identity-server-url: "+json.writeValueAsString(bound.serverUrl())
+                +"\n  generation: "+bound.generation()
+                +"\n  enrollment-token-file: "+json.writeValueAsString(ROOT+"/state/enrollment-token")
+                +"\n  allow-insecure-http: "+(bound.allowInsecureHttp()?"true":"false")
+                +"\n  file:\n    enabled: true\n    root: /\n    allow-system-root: true\n    readonly: false"
+                +"\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
     }
     static String unit(){return "[Unit]\nDescription=EasyShell Agent\nAfter=network.target\n[Service]\nType=simple\nExecStart=/opt/easyshell/easyshell-agent --config /opt/easyshell/configs/agent.yaml\nWorkingDirectory=/opt/easyshell\nRestart=on-failure\nRestartSec=10\n[Install]\nWantedBy=multi-user.target\n";}
 

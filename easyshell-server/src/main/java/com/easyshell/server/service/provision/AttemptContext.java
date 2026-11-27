@@ -12,6 +12,16 @@ public final class AttemptContext {
     public final long credentialId, actor;
     public final Instant deadline;
     public final HostProvisionSettings.Snapshot settings;
+    public final BoundBootstrap bootstrap;
+
+    /** Bound material is held only in memory during an attempt; never logged or persisted. */
+    public record BoundBootstrap(String sessionId, String agentId, long generation,
+                                 String enrollmentToken, String serverUrl, boolean allowInsecureHttp) {
+        @Override public String toString() {
+            return "BoundBootstrap[sessionId=" + sessionId + ", agentId=" + agentId
+                    + ", generation=" + generation + ", allowInsecureHttp=" + allowInsecureHttp + "]";
+        }
+    }
     private final java.util.function.Consumer<String> gate;
     private final java.util.function.Consumer<ManagedChange> managedGate;
     public record ManagedChange(String installId,long expectedRevision,String expectedLifecycle,String nextLifecycle,String binarySha,java.util.Map<String,Object> prepared){}
@@ -30,11 +40,19 @@ public final class AttemptContext {
     public AttemptContext(String id,String claim,String operation,long credentialId,long actor,String address,int port,String username,
                           String authType,String encryptedSecret,String targetRevision,Instant deadline,HostProvisionSettings.Snapshot settings,
                           java.util.function.Consumer<String> gate,java.util.function.Consumer<ManagedChange> managedGate){
+        this(id,claim,operation,credentialId,actor,address,port,username,authType,encryptedSecret,targetRevision,deadline,settings,
+                gate,managedGate,null);
+    }
+    public AttemptContext(String id,String claim,String operation,long credentialId,long actor,String address,int port,String username,
+                          String authType,String encryptedSecret,String targetRevision,Instant deadline,HostProvisionSettings.Snapshot settings,
+                          java.util.function.Consumer<String> gate,java.util.function.Consumer<ManagedChange> managedGate,
+                          BoundBootstrap bootstrap){
         this.id=id; this.claim=claim; this.operation=operation; this.credentialId=credentialId; this.actor=actor;
         this.address=address; this.port=port; this.username=username; this.authType=authType;
         this.encryptedSecret=encryptedSecret; this.targetRevision=targetRevision; this.deadline=deadline;
         this.settings=settings; this.gate=gate;
         this.managedGate=managedGate;
+        this.bootstrap=bootstrap;
     }
     public synchronized void step(String stage) {
         if (cancelled.get() || Thread.currentThread().isInterrupted() || !Instant.now().isBefore(deadline))

@@ -23,10 +23,13 @@ public class AgentIdentityRequestFilter extends OncePerRequestFilter {
     static final int MAX_BODY = 8192;
     private final boolean loopbackEnabled;
     private final int identityPort;
+    private final boolean allowInsecureHttp;
     public AgentIdentityRequestFilter(@Value(AgentIdentityTransportConfig.ENABLED) boolean loopbackEnabled,
-            @Value(AgentIdentityTransportConfig.PORT) int identityPort) {
+            @Value(AgentIdentityTransportConfig.PORT) int identityPort,
+            @Value("${easyshell.agent.bound.allow-insecure-http:true}") boolean allowInsecureHttp) {
         this.loopbackEnabled = loopbackEnabled;
         this.identityPort = identityPort;
+        this.allowInsecureHttp = allowInsecureHttp;
     }
     @Override protected boolean shouldNotFilter(HttpServletRequest request) {
         return !identityPath(request) && !identityConnector(request);
@@ -50,7 +53,11 @@ public class AgentIdentityRequestFilter extends OncePerRequestFilter {
         boolean loopback = "127.0.0.1".equals(peer) || "::1".equals(peer)
                 || "0:0:0:0:0:0:0:1".equals(peer);
         boolean privateListener = identityConnector(request) && loopback && "127.0.0.1".equals(request.getLocalAddr());
-        if (!request.isSecure() && !privateListener) { response.setStatus(403); return; }
+        // Public plain HTTP is allowed for bound identity endpoints only when the operator
+        // keeps the documented HTTP-compatible policy (default true). The dedicated loopback
+        // listener remains available independently of this flag.
+        boolean insecureIdentityAllowed = allowInsecureHttp && identityPath(request);
+        if (!request.isSecure() && !privateListener && !insecureIdentityAllowed) { response.setStatus(403); return; }
         if (request.getContentLengthLong() > MAX_BODY) { response.setStatus(413); return; }
         byte[] body = request.getInputStream().readNBytes(MAX_BODY + 1);
         if (body.length > MAX_BODY) { response.setStatus(413); return; }

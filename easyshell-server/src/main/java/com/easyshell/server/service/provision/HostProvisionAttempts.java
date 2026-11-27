@@ -46,6 +46,7 @@ public class HostProvisionAttempts {
     @org.springframework.beans.factory.annotation.Autowired private HostProvisionOwner ownership;
     @org.springframework.beans.factory.annotation.Autowired private HostProvisionSettings settings;
     @org.springframework.beans.factory.annotation.Autowired private HostAgentArtifacts artifacts;
+    @org.springframework.beans.factory.annotation.Autowired private com.easyshell.server.service.AgentBootstrapService bootstrap;
 
     public HostProvisionAttempts(JdbcTemplate jdbc, PlatformTransactionManager manager, LiteUserAccess users,
                                  UserRepository userRepository, AuditLogService audit, ObjectProvider<HostProvisionTransport> transports) {
@@ -100,6 +101,10 @@ public class HostProvisionAttempts {
         if (!ready) throw new BusinessException(503, "PROVISION_OWNER_NOT_READY");
         Long actor = users.requireActive(SecurityContextHolder.getContext().getAuthentication()).getId();
         var frozen=settings.freeze();
+        if ("INSTALL".equals(operation)
+                && (frozen.url==null || frozen.url.isBlank())) {
+            throw new BusinessException(503, "SERVER_URL_NOT_CONFIGURED: set server.external-url or PROVISION_SERVER_URL");
+        }
         return transaction.execute(status -> {
             // Shared row serializes normalized duplicate saves and attempt/archive changes.
             requireOwner();
@@ -170,11 +175,19 @@ public class HostProvisionAttempts {
                 return jdbc.update("UPDATE host_provision_attempt SET status='PREFLIGHT',claim_token=?,summary='PREFLIGHT',stage_log='QUEUED\nPREFLIGHT',updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND owner_id=? AND status='QUEUED' AND claim_token IS NULL AND finished_at IS NULL", token, id, owner);
             });
             if (claimed != 1) return;
-            var row=jdbc.queryForMap("SELECT a.operation,a.initiated_by,a.deadline_at,a.target_revision,c.ip,c.ssh_port,c.ssh_username,c.auth_type,c.ssh_password_encrypted,c.ssh_private_key_encrypted FROM host_provision_attempt a JOIN host_credential c ON c.id=a.credential_id WHERE a.id=?",id);
+            var row=jdbc.queryForMap("SELECT a.operation,a.initiated_by,a.deadline_at,a.target_revision,c.ip,c.ssh_port,c.ssh_username,c.auth_type,c.ssh_password_encrypted,c.ssh_private_key_encrypted,c.bootstrap_session_id FROM host_provision_attempt a JOIN host_credential c ON c.id=a.credential_id WHERE a.id=?",id);
+            AttemptContext.BoundBootstrap bound=null;
+            if (row.get("bootstrap_session_id")!=null) {
+                String sessionId=(String)row.get("bootstrap_session_id");
+                bound="INSTALL".equals(row.get("operation"))
+                        ? bootstrap.boundDeployMaterial(sessionId)
+                        : bootstrap.boundDeployMarker(sessionId);
+                if (bound==null) throw new IllegalStateException("BOOTSTRAP_SESSION_NOT_BOUND");
+            }
             context=new AttemptContext(id,token,(String)row.get("operation"),credential,((Number)row.get("initiated_by")).longValue(),
                     (String)row.get("ip"),((Number)row.get("ssh_port")).intValue(),(String)row.get("ssh_username"),(String)row.get("auth_type"),
                     (String)row.get("key".equals(row.get("auth_type"))?"ssh_private_key_encrypted":"ssh_password_encrypted"),
-                    row.get("target_revision").toString(),((Timestamp)row.get("deadline_at")).toInstant(),snapshots.remove(id),stage->step(id,token,stage),change->managedChange(id,token,change));
+                    row.get("target_revision").toString(),((Timestamp)row.get("deadline_at")).toInstant(),snapshots.remove(id),stage->step(id,token,stage),change->managedChange(id,token,change),bound);
             contexts.put(id,context);
             var transport = transports.getIfAvailable();
             if (transport == null) {
@@ -312,6 +325,19 @@ public class HostProvisionAttempts {
     public Map<String, Object> metadata(Long credential) {
         var rows = jdbc.queryForList("SELECT c.archived_at,c.target_revision,c.eligible_revision,c.inspected_at,a.id,a.summary FROM host_credential c LEFT JOIN host_provision_attempt a ON a.id=c.latest_attempt_id WHERE c.id=?", credential);
         return rows.isEmpty() ? Map.of() : rows.get(0);
+    }
+
+    /**
+     * Agent linkage comes from the latest PREPARED/INSTALLED managed installation, never
+     * from host_credential.agent_id (historical field) or from an IP match.
+     */
+    public String linkedAgentId(Long credential) {
+        if (credential == null) return null;
+        var rows = jdbc.query("SELECT i.agent_id FROM host_managed_install i "
+                        + "JOIN agent a ON a.id=i.agent_id WHERE i.credential_id=? "
+                        + "AND i.lifecycle IN ('INSTALLED','PREPARED') ORDER BY i.created_at DESC,i.id DESC LIMIT 1",
+                (rs, row) -> rs.getString(1), credential);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     public void archive(Long credential) {

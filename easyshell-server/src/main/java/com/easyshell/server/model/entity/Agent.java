@@ -1,6 +1,7 @@
 package com.easyshell.server.model.entity;
 
 import jakarta.persistence.*;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Getter;
@@ -86,4 +87,35 @@ public class Agent extends BaseEntity {
 
     @Column(name = "registered_at")
     private LocalDateTime registeredAt;
+
+    /** Last bounded diagnostic snapshot from the Agent; never contains credentials. */
+    @JsonIgnore
+    @Column(name = "runtime_json", columnDefinition = "MEDIUMTEXT")
+    private String runtimeJson;
+
+    @Column(name = "runtime_updated_at")
+    private LocalDateTime runtimeUpdatedAt;
+
+    /** Derived from agent_bound_key/host_identity, not from the Agent's self-report. */
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    private String authMode;
+
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    private Long generation;
+
+    /** A waiting install/switch/migration session currently owns this host's lifecycle. */
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    private Boolean lifecyclePending;
+
+    /** Parsed runtime_json for API responses; null for older Agents. */
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    private com.easyshell.server.model.dto.AgentRuntimeReport runtime;
 }

@@ -23,7 +23,8 @@ public class SetupController {
         @NotBlank @Size(min = 3, max = 64) public String username;
         @NotBlank @Size(min = 6, max = 128) public String password;
         @Size(max = 128) public String email;
-        @NotBlank @Size(max = 512) public String externalUrl;
+        /** Optional: blank keeps the environment fallback and lets the UI show a persistent warning. */
+        @Size(max = 512) public String externalUrl;
     }
 
     @GetMapping("/status")

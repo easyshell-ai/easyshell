@@ -127,7 +127,9 @@ class AgentIdentityGoLoopbackIntegrationTest {
             assertEquals(7L, ((Number) claims.get("host_generation")).longValue());
             assertTrue(validator.validate(credential).isPresent());
             assertFalse(validator.permitsLegacy(agentId));
-            if (phase.equals("enroll")) Files.delete(tokenFile); // restart cannot secretly re-enroll
+            // The Agent removes the one-time enrollment file after a successful bind; tolerate
+            // an already-removed file while still ensuring the restart cannot re-enroll.
+            if (phase.equals("enroll")) Files.deleteIfExists(tokenFile);
         }
         Agent updated = agents.findById(agentId).orElseThrow();
         assertEquals("go-loopback-host", updated.getHostname());

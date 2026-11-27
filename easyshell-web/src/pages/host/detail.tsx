@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Segmented, Empty, message, Tabs, Input,
+  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Segmented, Empty, message, Tabs, Input, Alert,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -19,6 +19,9 @@ import {
 import type { Agent, TagVO, Job, MetricSnapshot, HostSoftwareInventory } from '../../types';
 import { jobStatusMap } from '../../utils/status';
 import PageShell from '../../layouts/PageShell';
+import HostLifecycleMenu from './lifecycle/HostLifecycleMenu';
+import HostRecentActions from './lifecycle/HostRecentActions';
+import { lifecycleHostFromAgent } from './lifecycle/actionAvailability';
 
 const statusMap: Record<number, { color: string; text: string }> = {
   0: { color: 'red', text: 'offline' },
@@ -77,6 +80,7 @@ const HostDetail: React.FC = () => {
   const [metricsRange, setMetricsRange] = useState('1h');
   const [metrics, setMetrics] = useState<MetricSnapshot[]>([]);
   const [metricsLoading, setMetricsLoading] = useState(false);
+  const [actionsRefresh, setActionsRefresh] = useState(0);
 
   // Software inventory state
   const [software, setSoftware] = useState<HostSoftwareInventory[]>([]);
@@ -312,6 +316,13 @@ const HostDetail: React.FC = () => {
       </>}
       description={agent.ip ? `${agent.ip}${agent.os ? ` · ${agent.os}` : ''}` : undefined}
       extra={<Space wrap>
+        <HostLifecycleMenu
+          host={lifecycleHostFromAgent(agent)}
+          onChanged={() => {
+            setActionsRefresh(value => value + 1);
+            fetchData(true);
+          }}
+        />
         <Button type="primary" icon={<CodeOutlined />} onClick={() => navigate(`/terminal/${agentId}`)} disabled={!terminalEnabled} title={terminalHint}>
           {t('hostDetail.webTerminal')}
         </Button>
@@ -402,6 +413,48 @@ const HostDetail: React.FC = () => {
         </Descriptions>
       </Card>
 
+      {/* Agent runtime and build details */}
+      <Card
+        size="small"
+        title={<span style={{ color: token.colorText }}><InfoCircleOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('hostDetail.agentInfo')}</span>}
+        extra={<Typography.Text type="secondary">{t('hostDetail.agentInfoHint')}</Typography.Text>}
+        style={{ marginBottom: 16 }}
+      >
+        {!agent.runtime && (
+          <Alert type="info" showIcon title={t('hostDetail.agentInfoUpgrade')} style={{ marginBottom: 16 }} />
+        )}
+        <Descriptions size="middle" column={{ xxl: 3, xl: 3, lg: 2, md: 2, sm: 1, xs: 1 }}>
+          <Descriptions.Item label={t('hostDetail.agentMode')}>
+            <Tag color={agent.authMode === 'bound' ? 'green' : 'default'}>
+              {agent.authMode === 'bound' ? t('hostDetail.modeBound') : t('hostDetail.modeLegacy')}
+            </Tag>
+          </Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.generation')}>{agent.generation ?? '-'}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.protocolVersion')}>{agent.runtime?.protocolVersion ?? t('hostDetail.notReported')}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.buildCommit')}><Typography.Text code>{agent.runtime?.buildCommit || t('hostDetail.notReported')}</Typography.Text></Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.buildTime')}>{agent.runtime?.buildTime || t('hostDetail.notReported')}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.goVersion')}>{agent.runtime?.goVersion || t('hostDetail.notReported')}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.heartbeatInterval')}>{agent.runtime?.heartbeatInterval != null ? `${agent.runtime.heartbeatInterval}s` : t('hostDetail.notReported')}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.metricsInterval')}>{agent.runtime?.metricsInterval != null ? `${agent.runtime.metricsInterval}s` : t('hostDetail.notReported')}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.logLevel')}>{agent.runtime?.logLevel || t('hostDetail.notReported')}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.fileRoot')}><Typography.Text code>{agent.runtime?.fileRoot || t('hostDetail.notReported')}</Typography.Text></Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.fileReadOnly')}>{agent.runtime?.fileReadOnly == null ? t('hostDetail.notReported') : (agent.runtime.fileReadOnly ? t('common.yes') : t('common.no'))}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.fileLimits')}>
+            {agent.runtime?.fileMaxSizeMb != null || agent.runtime?.fileMaxListEntries != null
+              ? `${agent.runtime?.fileMaxSizeMb ?? '-'} MB / ${agent.runtime?.fileMaxListEntries ?? '-'}`
+              : t('hostDetail.notReported')}
+          </Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.allowSystemRoot')}>{agent.runtime?.allowSystemRoot == null ? t('hostDetail.notReported') : (agent.runtime.allowSystemRoot ? t('common.yes') : t('common.no'))}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.uptime')}>{agent.runtime?.uptimeSeconds != null ? `${Math.floor(agent.runtime.uptimeSeconds / 3600)}h` : t('hostDetail.notReported')}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.effectiveServerUrl')}><Typography.Text code>{agent.runtime?.serverUrl || '-'}</Typography.Text></Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.capabilities')}>
+            {(agent.runtime?.capabilities?.length ?? 0) > 0
+              ? <Space size={[0, 4]} wrap>{agent.runtime!.capabilities!.map(capability => <Tag key={capability}>{capability}</Tag>)}</Space>
+              : t('hostDetail.notReported')}
+          </Descriptions.Item>
+        </Descriptions>
+      </Card>
+
       {/* Software Inventory */}
       <Card
         size="small"
@@ -464,6 +517,11 @@ const HostDetail: React.FC = () => {
           />
         </Spin>
       </Card>
+
+      {/* Recent host lifecycle actions */}
+      <div style={{ marginBottom: 16 }}>
+        <HostRecentActions agentId={agent.id} refreshKey={actionsRefresh} />
+      </div>
 
       {/* Operation History */}
       <Card

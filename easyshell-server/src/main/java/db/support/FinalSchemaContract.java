@@ -39,6 +39,9 @@ public final class FinalSchemaContract {
                 Map.entry("ai_chat_compaction",Set.of("id","session_id","status","reason","summary","keep_from_message_id","covered_from_message_id","covered_to_message_id","provider","model","native_payload","tokens_before","tokens_after","error","version","created_at","updated_at")),
                 Map.entry("ai_chat_turn",Set.of("id","session_id","user_id","status","active_run_id","approval_task_id","question_id","authorization_digest","runtime_digest","last_error","created_at","updated_at","finished_at","version")),
                 Map.entry("ai_chat_run_attempt",Set.of("run_id","turn_id","session_id","attempt_no","status","assistant_message_id","last_error","started_at","finished_at")),
+                Map.entry("agent_bootstrap_session",Set.of("id","token_hash","agent_id","mode","operation","from_mode","generation","server_url","hostname","status","initiated_by","secret_encrypted","expires_at","consumed_at","created_at","completed_at","error")),
+                Map.entry("agent_config_override",Set.of("agent_id","config_json","updated_by","updated_at")),
+                Map.entry("host_action",Set.of("id","agent_id","generation","action","status","requested_by","reason","created_at","sent_at","completed_at","error")),
                 Map.entry("monitor_probe",Set.of("id","name","kind","enabled","target","config_json","interval_seconds","timeout_seconds","next_run_at","last_run_at","last_status","target_agent_id","target_generation","script_content","result_contract_json","alert_json","alert_state","created_by","created_at","updated_at","version")),
                 Map.entry("monitor_probe_run",Set.of("id","probe_id","status","started_at","finished_at","duration_ms","error_code","message","result_json","created_at")),
                 Map.entry("monitor_metric_point",Set.of("id","probe_id","run_id","metric_key","value_double","value_text","unit","recorded_at")),
@@ -48,6 +51,12 @@ public final class FinalSchemaContract {
             names.stream().sorted().filter(name->!found.contains(name)).forEach(name->failures.add("MISSING_COLUMN:"+table+"."+name));
             found.stream().sorted().filter(name->!names.contains(name)).forEach(name->failures.add("UNEXPECTED_COLUMN:"+table+"."+name));
         });
+        for (String name : new String[]{"runtime_json", "runtime_updated_at"}) {
+            if (!columns.getOrDefault("agent", Set.of()).contains(name)) failures.add("MISSING_COLUMN:agent." + name);
+        }
+        if (!columns.getOrDefault("host_credential", Set.of()).contains("bootstrap_session_id")) {
+            failures.add("MISSING_COLUMN:host_credential.bootstrap_session_id");
+        }
         Map<String,Set<String>> forbidden=Map.of(
                 "agent_definitions",Set.of("max_iterations"),
                 "ai_chat_session",Set.of("mode","runtime_mode","team_schema_version","team_enabled_at","coordinator_participant_id"),

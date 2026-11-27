@@ -21,6 +21,14 @@ class GlobalExceptionHandlerTest {
         assertThat(explicit.getBody().getErrorCode()).isEqualTo("MONITOR_NAME_INVALID");
     }
 
+    @Test void activeTasksConflictExposesCount() {
+        var response = handler.handleActiveTasks(new ActiveTasksException(3));
+        assertThat(response.getStatusCode().value()).isEqualTo(409);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().getErrorCode()).isEqualTo("ACTIVE_TASKS");
+        assertThat(response.getBody().getData()).containsEntry("count", 3L);
+    }
+
     @Test void missingOrMalformedQueryParametersAreCallerErrors() {
         var missing = handler.handleMissingParameter(
                 new MissingServletRequestParameterException("from", "Instant"));

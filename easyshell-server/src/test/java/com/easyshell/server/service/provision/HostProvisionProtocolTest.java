@@ -19,6 +19,7 @@ class HostProvisionProtocolTest {
         int loadExit;
         String loadState="not-found";
         final Set<String> files=new HashSet<>();
+        final Map<String,byte[]> uploaded=new HashMap<>();
         public void connect(int timeout){if(denyKey)throw new IllegalStateException("HOST_KEY_REJECTED");}
         public String hostKeySha256(){return "a".repeat(64);}
         public Reply command(String cmd,int timeout,AttemptContext context){
@@ -43,7 +44,7 @@ class HostProvisionProtocolTest {
         }
         public void upload(byte[] bytes,String destination,int timeout,AttemptContext context){
             if(destination.contains(".agent-new")&&!privateConfig)throw new AssertionError("Configuration received bytes before private creation");
-            uploads++;files.add(destination);
+            uploads++;files.add(destination);uploaded.put(destination,bytes.clone());
         }
         public void close(){closed=true;}
     }
@@ -53,6 +54,11 @@ class HostProvisionProtocolTest {
     private AttemptContext context(String operation){
         var snapshot=new HostProvisionSettings.Snapshot("https://example.test","synthetic-secret","unused","unused","","","","test","go1.26.0",new byte[]{1});
         return new AttemptContext(UUID.randomUUID().toString(),UUID.randomUUID().toString(),operation,1,7,"example.test",22,"root","password","encrypted","1",Instant.now().plusSeconds(300),snapshot,stage->{},lifecycle::add);
+    }
+    private AttemptContext boundContext(String operation){
+        var snapshot=new HostProvisionSettings.Snapshot("http://example.test","","unused","unused","","","","test","go1.26.0",new byte[]{1});
+        var bound=new AttemptContext.BoundBootstrap("session","ag_bound",3,"e".repeat(43),"http://example.test",true);
+        return new AttemptContext(UUID.randomUUID().toString(),UUID.randomUUID().toString(),operation,1,7,"example.test",22,"root","password","encrypted","1",Instant.now().plusSeconds(300),snapshot,stage->{},lifecycle::add,bound);
     }
     private JschHostProvisionTransport installer(Remote remote){
         try{when(artifacts.load(any(),anyString())).thenReturn(new HostAgentArtifacts.Binary(new byte[]{1,2},"b".repeat(64),"test"));}catch(Exception impossible){throw new AssertionError(impossible);}
@@ -97,6 +103,21 @@ class HostProvisionProtocolTest {
         assertThat(lifecycle.get(1).nextLifecycle()).isEqualTo("INSTALLED");
         assertThat(remote.closed).isTrue();
     }
+    @Test void boundInstallWritesEnrollmentTokenAndInsecureHttpConfig() throws Exception {
+        var remote=new Remote();
+        assertThat(installer(remote).execute(boundContext("INSTALL")).status()).isEqualTo("INSTALLED_UNVERIFIED");
+        assertThat(remote.uploads).isEqualTo(4);
+        assertThat(remote.files).contains("/opt/easyshell/state/enrollment-token");
+        String config=new String(remote.uploaded.get("/opt/easyshell/configs/.agent-new"), java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(config).contains("auth-mode: bound");
+        assertThat(config).contains("generation: 3");
+        assertThat(config).contains("allow-insecure-http: true");
+        assertThat(config).contains("enrollment-token-file: \"/opt/easyshell/state/enrollment-token\"");
+        assertThat(config).doesNotContain("registration-secret");
+        assertThat(new String(remote.uploaded.get("/opt/easyshell/state/enrollment-token"), java.nio.charset.StandardCharsets.UTF_8))
+                .isEqualTo("e".repeat(43));
+    }
+
     @Test void unitCollisionAndChannelInterruptNeverPromoteManagedLifecycle() {
         var collision=new Remote();collision.unitPublished=true;
         assertThatThrownBy(()->installer(collision).execute(context("INSTALL"))).hasMessage("REQUIRED_REMOTE_STEP_FAILED");

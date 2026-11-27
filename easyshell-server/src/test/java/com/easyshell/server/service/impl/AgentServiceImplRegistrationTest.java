@@ -27,7 +27,7 @@ class AgentServiceImplRegistrationTest {
     private final AgentCredentialGenerationValidator validator = mock(AgentCredentialGenerationValidator.class);
     private final AgentCredentialGate gate = mock(AgentCredentialGate.class);
     private final AuditLogService audit = mock(AuditLogService.class);
-    private final AgentServiceImpl service = new AgentServiceImpl(agents, metrics, identities, validator, gate, audit);
+    private final AgentServiceImpl service = new AgentServiceImpl(agents, metrics, identities, validator, gate, audit, mock(com.easyshell.server.service.AgentRuntimeService.class));
 
     private AgentRegisterRequest request() {
         var request = new AgentRegisterRequest();

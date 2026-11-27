@@ -6,6 +6,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
+import com.easyshell.server.service.AgentRuntimeService;
 import com.easyshell.server.service.AgentService;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.HostAclService;
@@ -30,6 +31,7 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class HostControllerAclTest {
     @Mock AgentService agents;
+    @Mock AgentRuntimeService runtimeService;
     @Mock AgentRepository agentRepository;
     @Mock HostAclService acl;
     @Mock TagService tags;

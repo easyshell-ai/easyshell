@@ -11,10 +11,11 @@ import (
 )
 
 type Service struct {
-	client   *client.HTTPClient
-	agentID  string
-	interval time.Duration
-	mu       sync.RWMutex
+	client          *client.HTTPClient
+	agentID         string
+	interval        time.Duration
+	mu              sync.RWMutex
+	runtimeProvider func(time.Duration) *client.RuntimeInfo
 }
 
 func NewService(c *client.HTTPClient, agentID string, intervalSec int) *Service {
@@ -23,6 +24,14 @@ func NewService(c *client.HTTPClient, agentID string, intervalSec int) *Service 
 		agentID:  agentID,
 		interval: time.Duration(intervalSec) * time.Second,
 	}
+}
+
+// SetRuntimeProvider installs the optional runtime snapshot builder. Keeping it a
+// setter preserves the existing constructor contract used by tests and embedders.
+func (s *Service) SetRuntimeProvider(provider func(time.Duration) *client.RuntimeInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runtimeProvider = provider
 }
 
 func (s *Service) UpdateInterval(newInterval time.Duration) {
@@ -64,11 +73,19 @@ func (s *Service) Start(ctx context.Context) {
 func (s *Service) sendHeartbeat() {
 	cpuUsage, memUsage, diskUsage := collector.CollectMetrics()
 
+	s.mu.RLock()
+	provider := s.runtimeProvider
+	interval := s.interval
+	s.mu.RUnlock()
+
 	req := &client.HeartbeatRequest{
 		AgentID:   s.agentID,
 		CPUUsage:  cpuUsage,
 		MemUsage:  memUsage,
 		DiskUsage: diskUsage,
+	}
+	if provider != nil {
+		req.Runtime = provider(interval)
 	}
 
 	if err := s.client.SendHeartbeat(req); err != nil {

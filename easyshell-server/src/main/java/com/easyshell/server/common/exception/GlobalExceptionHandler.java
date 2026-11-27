@@ -92,6 +92,16 @@ public class GlobalExceptionHandler {
         return ResponseEntity.ok(body);
     }
 
+    /** Active jobs block destructive host actions/deletion unless the caller sets force. */
+    @ExceptionHandler(ActiveTasksException.class)
+    public ResponseEntity<R<java.util.Map<String, Object>>> handleActiveTasks(ActiveTasksException e) {
+        log.warn("Host lifecycle operation blocked: {}", e.getMessage());
+        R<java.util.Map<String, Object>> body = R.of(e.getCode(), e.getMessage(),
+                java.util.Map.of("count", e.getCount()));
+        body.setErrorCode(e.getErrorCode());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+    }
+
     private static String deriveErrorCode(String message) {
         if (message == null) return null;
         Matcher matcher = LEADING_ERROR_CODE.matcher(message.trim());

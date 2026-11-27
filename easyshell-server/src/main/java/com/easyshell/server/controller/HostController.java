@@ -10,6 +10,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUser;
+import com.easyshell.server.service.AgentRuntimeService;
 import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.DashboardStatisticsService;
 import com.easyshell.server.service.HostAclService;
@@ -29,6 +30,7 @@ import java.util.List;
 public class HostController {
 
     private final AgentService agentService;
+    private final AgentRuntimeService runtimeService;
     private final AgentRepository agentRepository;
     private final TagService tagService;
     private final MetricSnapshotRepository metricSnapshotRepository;
@@ -50,15 +52,25 @@ public class HostController {
     public R<Agent> detail(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
         requireView(actor.id(), agentId);
         return agentService.findById(agentId)
-                .map(R::ok)
+                .map(agent -> {
+                    runtimeService.enrich(agent);
+                    return R.ok(agent);
+                })
                 .orElse(R.fail(404, "Agent not found"));
     }
 
 
+    /**
+     * Deletes the Agent record. Existing UI calls without {@code force}; when pending/running
+     * jobs exist the endpoint now returns 409 ACTIVE_TASKS, and the caller may retry with
+     * {@code ?force=true} after explicit confirmation.
+     */
     @DeleteMapping("/{agentId}")
     @PreAuthorize("hasRole('USER')")
-    public R<Void> deleteHost(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
-        hostLifecycleService.removeHost(agentId, actor.id(), actor.username());
+    public R<Void> deleteHost(@PathVariable String agentId,
+                              @RequestParam(required = false, defaultValue = "false") boolean force,
+                              @CurrentUser ActiveUser actor) {
+        hostLifecycleService.removeHost(agentId, actor.id(), actor.username(), force);
         // Credentials are deliberately retained: IP is not proof of host identity.
         return R.ok();
     }
@@ -111,8 +123,10 @@ public class HostController {
     private List<Agent> visibleAgents(Long userId) {
         var ids = hostAclService.activeAgentIds(userId);
         if (ids.isEmpty()) return List.of();
-        return agentRepository.findAllById(ids).stream()
+        var agents = agentRepository.findAllById(ids).stream()
                 .filter(agent -> ids.contains(agent.getId()))
                 .toList();
+        runtimeService.enrich(agents);
+        return agents;
     }
 }

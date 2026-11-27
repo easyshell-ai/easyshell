@@ -80,4 +80,8 @@ public class HostCredential extends BaseEntity {
     private Long eligibleRevision;
     @Column(name="inspected_at")
     private java.time.LocalDateTime inspectedAt;
+
+    /** Bound automatic-install allocation; the pending Agent row is created with it. */
+    @Column(name="bootstrap_session_id", length=36)
+    private String bootstrapSessionId;
 }

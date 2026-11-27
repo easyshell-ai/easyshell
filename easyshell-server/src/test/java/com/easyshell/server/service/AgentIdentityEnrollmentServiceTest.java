@@ -106,6 +106,7 @@ class AgentIdentityEnrollmentServiceTest {
     }
     @Test void offlineRecoveryRotatesGenerationInvalidatesOldKeysAndAudits() {
         Agent agent = new Agent(); agent.setId("host"); agent.setStatus(0);
+        agent.setRegisteredAt(LocalDateTime.now().minusDays(1));
         agent.setLastHeartbeat(LocalDateTime.now().minusHours(1));
         when(agents.findById("host")).thenReturn(Optional.of(agent));
         when(identity.rotate(new HostIdentityService.Identity("host", 7, true)))
@@ -137,6 +138,7 @@ class AgentIdentityEnrollmentServiceTest {
         assertThrows(BusinessException.class, () -> service.recover("host", request, auth, "peer"));
 
         Agent offline = new Agent(); offline.setId("host"); offline.setStatus(0);
+        offline.setRegisteredAt(LocalDateTime.now().minusDays(1));
         when(agents.findById("host")).thenReturn(Optional.of(offline));
         when(identity.lock("host")).thenReturn(new HostIdentityService.Identity("host", 0, false));
         assertThrows(BusinessException.class, () -> service.recover("host", request, auth, "peer"));

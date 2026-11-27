@@ -45,6 +45,17 @@ var DefaultBlacklist = []string{
 	`/private[_-]?key`,
 	`\.pem$`,
 	`\.key$`,
+	// EasyShell's own private configuration, state and identity material.
+	// These paths must stay unreadable through the file manager even when the
+	// file root is "/": they contain the agent config, JWTs and bound keys.
+	`^/opt/easyshell/configs(/|$)`,
+	`^/opt/easyshell/state(/|$)`,
+	`^/opt/easyshell/identity(/|$)`,
+	`^/opt/easyshell/backups(/|$)`,
+	`^/opt/easyshell/state/agent-token$`,
+	`^/opt/easyshell/state/bootstrap-token$`,
+	`^/opt/easyshell/state/enrollment-token$`,
+	`^/opt/easyshell/.*(token|enrollment)`,
 	// Pseudo filesystems: /proc/self/environ leaks the agent's environment (including
 	// secrets) and device nodes can hang the reader.
 	`^/proc/`,
