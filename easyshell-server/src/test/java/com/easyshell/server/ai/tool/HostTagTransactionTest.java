@@ -18,7 +18,7 @@ class HostTagTransactionTest {
         when(manager.getTransaction(any())).thenReturn(status);
         var user=new User();user.setRole("admin");user.setStatus(1);
         when(users.findById(1L)).thenReturn(Optional.of(user));
-        when(acl.allowed(1L,"host",HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L,"host")).thenReturn(true);
         var agent=new Agent();agent.setHostname("host");when(agents.findById("host")).thenReturn(Optional.of(agent));
         var tag=new Tag();tag.setId(2L);when(tags.findByName("tag")).thenReturn(Optional.of(tag));
         when(tags.lockById(2L)).thenReturn(Optional.of(tag));

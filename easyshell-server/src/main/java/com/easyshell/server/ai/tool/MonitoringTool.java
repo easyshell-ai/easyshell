@@ -37,7 +37,7 @@ public class MonitoringTool {
     }
 
     private boolean canView(String agentId) {
-        return currentUserId != null && currentUserId > 0 && hostAclService.allowed(currentUserId, agentId, HostAclService.Permission.VIEW);
+        return currentUserId != null && currentUserId > 0 && hostAclService.canAccess(currentUserId, agentId);
     }
 
     @Tool(description = "获取平台总览统计数据，包括主机总数、在线/离线数量、平均 CPU 和内存使用率等")

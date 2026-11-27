@@ -84,7 +84,7 @@ class PersonalConfirmationDispatchTest {
         when(risks.assessScript(anyString())).thenReturn(RiskAssessment.of(RiskLevel.HIGH, List.of()));
         when(filter.filter(anyString())).thenAnswer(i -> i.getArgument(0));
         when(identities.lock("personal-host")).thenReturn(new HostIdentityService.Identity("personal-host", 2L, true));
-        when(hosts.allowedForGeneration(42L, "personal-host", 2L, HostAclService.Permission.EXECUTE)).thenReturn(true);
+        when(hosts.isActiveGeneration(42L, "personal-host", 2L)).thenReturn(true);
         when(agentSocket.dispatchJob(eq("personal-host"), any(), anyString(), anyInt(), eq(2L), eq(false)))
                 .thenReturn(AgentWebSocketHandler.DispatchOutcome.SENT);
         Agent agent = new Agent(); agent.setId("personal-host"); agent.setHostname("personal-host");

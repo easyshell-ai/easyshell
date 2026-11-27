@@ -150,7 +150,7 @@ public class WorkflowDispatchApprovalAccessService {
             if (!validSignature(runId, binding, targets)) return false;
             if (!validDetail(stored.getDetailJson(), runId, binding, targets)) return false;
             for (var target : targets) {
-                if (!acl.allowedForGeneration(actor, target.agentId(), target.generation(), HostAclService.Permission.VIEW))
+                if (!acl.isActiveGeneration(actor, target.agentId(), target.generation()))
                     return false;
             }
             return hasConsistentAssociatedTaskEvidence(actor, run, version, allNodes);
@@ -186,7 +186,7 @@ public class WorkflowDispatchApprovalAccessService {
             for (var target : snapshot.targets()) {
                 if (target.agentId() == null || target.agentId().isBlank() || target.generation() <= 0
                         || !hostIds.add(target.agentId())
-                        || !acl.allowedForGeneration(actor, target.agentId(), target.generation(), HostAclService.Permission.VIEW))
+                        || !acl.isActiveGeneration(actor, target.agentId(), target.generation()))
                     return false;
             }
         }

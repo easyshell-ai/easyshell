@@ -19,7 +19,7 @@ class TargetHostContextTest {
         var engine = (OrchestratorEngine) constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
                 .map(type -> mock(type)).toArray());
         var access = (HostAclService) ReflectionTestUtils.getField(engine, "hostAclService");
-        when(access.allowed(anyLong(), anyString(), eq(HostAclService.Permission.VIEW))).thenReturn(true);
+        when(access.canAccess(anyLong(), anyString())).thenReturn(true);
         return engine;
     }
 

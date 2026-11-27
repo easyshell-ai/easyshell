@@ -22,7 +22,7 @@ public class HostIntelligenceController {
     @PostMapping("/detect")
     public R<String> triggerDetection(@PathVariable String agentId, Authentication auth) {
         Long userId = principal(auth);
-        requireAccess(userId, agentId, HostAclService.Permission.EXECUTE);
+        requireAccess(userId, agentId);
         String taskId = hostIntelligenceService.triggerDetection(agentId, userId);
         return R.ok(taskId);
     }
@@ -32,25 +32,25 @@ public class HostIntelligenceController {
             @PathVariable String agentId,
             @PathVariable String taskId, Authentication auth) {
         Long actor=principal(auth);
-        requireAccess(actor, agentId, HostAclService.Permission.EXECUTE);
+        requireAccess(actor, agentId);
         return R.ok(hostIntelligenceService.parseAndStoreAuthorized(taskId,agentId,actor));
     }
 
     @GetMapping("/software")
     public R<List<HostSoftwareInventory>> getSoftware(@PathVariable String agentId, Authentication auth) {
-        requireAccess(principal(auth), agentId, HostAclService.Permission.VIEW);
+        requireAccess(principal(auth), agentId);
         return R.ok(hostIntelligenceService.getSoftwareList(agentId));
     }
 
     @GetMapping("/docker/containers")
     public R<List<HostSoftwareInventory>> getDockerContainers(@PathVariable String agentId, Authentication auth) {
-        requireAccess(principal(auth), agentId, HostAclService.Permission.VIEW);
+        requireAccess(principal(auth), agentId);
         return R.ok(hostIntelligenceService.getDockerContainers(agentId));
     }
 
     @GetMapping("/inventory")
     public R<List<HostSoftwareInventory>> getInventory(@PathVariable String agentId, Authentication auth) {
-        requireAccess(principal(auth), agentId, HostAclService.Permission.VIEW);
+        requireAccess(principal(auth), agentId);
         return R.ok(hostIntelligenceService.getAllInventory(agentId));
     }
 
@@ -61,8 +61,8 @@ public class HostIntelligenceController {
         return userId;
     }
 
-    private void requireAccess(Long userId, String agentId, HostAclService.Permission permission) {
-        if (!hostAclService.allowed(userId, agentId, permission)) {
+    private void requireAccess(Long userId, String agentId) {
+        if (!hostAclService.canAccess(userId, agentId)) {
             throw new BusinessException(403, "Access denied");
         }
     }

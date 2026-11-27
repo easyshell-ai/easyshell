@@ -57,7 +57,7 @@ public class ClusterManageTool {
 
     private List<Agent> visibleAgents(List<Agent> agents) {
         if (agents == null) throw new IllegalStateException("Missing cluster members");
-        return agents.stream().filter(a -> hostAclService.allowed(currentUserId, a.getId(), HostAclService.Permission.VIEW)).toList();
+        return agents.stream().filter(a -> hostAclService.canAccess(currentUserId, a.getId())).toList();
     }
 
     @Tool(description = "查询所有集群列表，包括集群名称、描述、包含的主机数量")
@@ -125,7 +125,7 @@ public class ClusterManageTool {
             var cluster = clusterService.getDetail(clusterId);
             var existing = cluster.getAgents().stream().map(Agent::getId).collect(java.util.stream.Collectors.toSet());
             var hosts = ids.stream().filter(id -> !existing.contains(id)).map(id -> {
-                if (!hostAclService.allowed(currentUserId, id, HostAclService.Permission.VIEW)) throw new BusinessException(404, "Host unavailable");
+                if (!hostAclService.canAccess(currentUserId, id)) throw new BusinessException(404, "Host unavailable");
                 return id;
             }).toList();
             if (hosts.isEmpty()) return "这些主机已在集群中，无需变更。";
@@ -319,7 +319,7 @@ public class ClusterManageTool {
             var currentIds = current.getAgents().stream().map(Agent::getId).collect(java.util.stream.Collectors.toSet());
             if (!ids.stream().filter(currentIds::contains).toList().equals(intent.get("existingAgentIds")))
                 throw new BusinessException(409, "Cluster membership changed after confirmation");
-            for (String id : ids) if (!hostAclService.allowed(currentUserId, id, HostAclService.Permission.VIEW))
+            for (String id : ids) if (!hostAclService.canAccess(currentUserId, id))
                 throw new BusinessException(404, "Host unavailable");
             clusterService.addAgents(clusterId, ids);
             if (auditLogService != null) auditLogService.logSync(currentUserId, "AI", "AI_PLATFORM_ADD_CLUSTER_MEMBERS", "cluster", String.valueOf(clusterId), String.join(",", ids), null, "success");

@@ -46,9 +46,9 @@ class FileProxyControllerTest {
     @ParameterizedTest
     @ValueSource(strings = {"list", "upload", "mkdir", "delete", "rename"})
     void terminalGrantAllowsOperation(String operation) {
-        when(acl.authorizedGeneration(7L, "host", HostAclService.Permission.TERMINAL)).thenReturn(OptionalLong.of(3));
+        when(acl.activeGeneration(7L, "host")).thenReturn(OptionalLong.of(3));
         invoke(operation);
-        verify(acl).authorizedGeneration(7L, "host", HostAclService.Permission.TERMINAL);
+        verify(acl).activeGeneration(7L, "host");
         verifyNoMoreInteractions(acl);
         assertNotNull(mockingDetails(files).getInvocations().stream().findFirst().orElse(null));
     }
@@ -56,9 +56,9 @@ class FileProxyControllerTest {
     @ParameterizedTest
     @ValueSource(strings = {"list", "download", "upload", "mkdir", "delete", "rename"})
     void deniedAndAclFailureNeverCallFileService(String operation) {
-        when(acl.authorizedGeneration(7L, "host", HostAclService.Permission.TERMINAL)).thenReturn(OptionalLong.empty());
+        when(acl.activeGeneration(7L, "host")).thenReturn(OptionalLong.empty());
         assertEquals(403, assertThrows(BusinessException.class, () -> invoke(operation)).getCode());
-        when(acl.authorizedGeneration(7L, "host", HostAclService.Permission.TERMINAL)).thenThrow(new IllegalStateException("secret"));
+        when(acl.activeGeneration(7L, "host")).thenThrow(new IllegalStateException("secret"));
         var error = assertThrows(BusinessException.class, () -> invoke(operation));
         assertEquals(403, error.getCode());
         assertFalse(error.getMessage().contains("secret"));
@@ -67,19 +67,19 @@ class FileProxyControllerTest {
 
     @Test
     void downloadRechecksGenerationBeforeWriting() throws Exception {
-        when(acl.authorizedGeneration(7L, "host", HostAclService.Permission.TERMINAL)).thenReturn(OptionalLong.of(3));
+        when(acl.activeGeneration(7L, "host")).thenReturn(OptionalLong.of(3));
         StreamingResponseBody body = mock(StreamingResponseBody.class);
         when(files.downloadFile("host", "/secret")).thenReturn(ResponseEntity.ok(body));
         var response = controller.downloadFile("host", "/secret", user, request);
         assertThrows(BusinessException.class, () -> response.getBody().writeTo(new ByteArrayOutputStream()));
-        verify(acl).allowedForGeneration(7L, "host", 3, HostAclService.Permission.TERMINAL);
+        verify(acl).isActiveGeneration(7L, "host", 3);
         verifyNoInteractions(body);
     }
 
     @Test
     void authorizedDownloadWritesBody() throws Exception {
-        when(acl.authorizedGeneration(7L, "host", HostAclService.Permission.TERMINAL)).thenReturn(OptionalLong.of(3));
-        when(acl.allowedForGeneration(7L, "host", 3, HostAclService.Permission.TERMINAL)).thenReturn(true);
+        when(acl.activeGeneration(7L, "host")).thenReturn(OptionalLong.of(3));
+        when(acl.isActiveGeneration(7L, "host", 3)).thenReturn(true);
         StreamingResponseBody body = mock(StreamingResponseBody.class);
         when(files.downloadFile("host", "/secret")).thenReturn(ResponseEntity.ok(body));
         var output = new ByteArrayOutputStream();

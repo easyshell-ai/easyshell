@@ -68,7 +68,7 @@ class HostControllerAclTest {
     @Test
     void allowedDetailReadsHost() {
         Agent host = agent("visible", 0, 0.0);
-        when(acl.allowed(7L, "visible", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(7L, "visible")).thenReturn(true);
         when(agents.findById("visible")).thenReturn(Optional.of(host));
         assertSame(host, controller.detail("visible", user).getData());
     }

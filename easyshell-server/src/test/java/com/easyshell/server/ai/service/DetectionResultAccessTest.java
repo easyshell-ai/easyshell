@@ -21,7 +21,7 @@ class DetectionResultAccessTest {
         when(tasks.findById("task")).thenReturn(Optional.of(task));
         when(snapshots.findComplete("task")).thenReturn(Optional.of(new TaskTargetSnapshot("task",List.of(new TaskTargetSnapshot.Target("host",2)))));
         when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host",2,true));
-        when(acl.allowedForGeneration(eq(1L),eq("host"),eq(2L),any())).thenReturn(true);
+        when(acl.isActiveGeneration(eq(1L),eq("host"),eq(2L))).thenReturn(true);
         var job=new Job();job.setAgentId("host");when(jobs.findByTaskId("task")).thenReturn(List.of(job));
         assertDoesNotThrow(()->access.requireParse(1L,"task","host"));
         task.setCreatedBy(2L);assertDoesNotThrow(()->access.requireParse(1L,"task","host"));

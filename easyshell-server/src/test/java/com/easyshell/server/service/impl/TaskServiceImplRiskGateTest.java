@@ -151,10 +151,10 @@ class TaskServiceImplRiskGateTest {
                 .thenReturn(Collections.emptyList());
         riskEngine = new CommandRiskEngine(configService);
         lenient().when(agentWebSocketHandler.isAgentConnected(anyString())).thenReturn(true);
-        lenient().when(hostAclService.allowed(any(), anyString(), eq(HostAclService.Permission.EXECUTE))).thenReturn(true);
+        lenient().when(hostAclService.canAccess(any(), anyString())).thenReturn(true);
         lenient().when(hostIdentityService.lock(anyString())).thenAnswer(inv ->
                 new com.easyshell.server.service.HostIdentityService.Identity(inv.getArgument(0), 1L, true));
-        lenient().when(hostAclService.allowedForGeneration(any(), anyString(), org.mockito.ArgumentMatchers.anyLong(), eq(HostAclService.Permission.EXECUTE))).thenReturn(true);
+        lenient().when(hostAclService.isActiveGeneration(any(), anyString(), org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
         lenient().when(agentWebSocketHandler.dispatchJob(any(), any(), any(), anyInt(),org.mockito.ArgumentMatchers.anyLong(),eq(false)))
                 .thenReturn(AgentWebSocketHandler.DispatchOutcome.SENT);
     }
@@ -169,7 +169,7 @@ class TaskServiceImplRiskGateTest {
         when(tagService.getAgentIdsByTagIds(any())).thenReturn(List.of("tag-host"));
         onlineAgent("cluster-host");
         onlineAgent("tag-host");
-        lenient().when(hostAclService.allowedForGeneration(42L, "tag-host", 1L, HostAclService.Permission.EXECUTE)).thenReturn(false);
+        lenient().when(hostAclService.isActiveGeneration(42L, "tag-host", 1L)).thenReturn(false);
         assertThatThrownBy(() -> taskService.createAndDispatch(request, 42L)).isInstanceOf(BusinessException.class);
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
@@ -191,9 +191,9 @@ class TaskServiceImplRiskGateTest {
 
         var order = org.mockito.Mockito.inOrder(hostIdentityService, hostAclService, evidenceVerifier);
         order.verify(hostIdentityService).lock("ag-gate");
-        order.verify(hostAclService).allowedForGeneration(42L, "ag-gate", 1L, HostAclService.Permission.EXECUTE);
+        order.verify(hostAclService).isActiveGeneration(42L, "ag-gate", 1L);
         order.verify(hostIdentityService).lock("z-host");
-        order.verify(hostAclService).allowedForGeneration(42L, "z-host", 1L, HostAclService.Permission.EXECUTE);
+        order.verify(hostAclService).isActiveGeneration(42L, "z-host", 1L);
         order.verify(evidenceVerifier).verify("7", "rm /tmp/old.log", 42L);
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
@@ -204,7 +204,7 @@ class TaskServiceImplRiskGateTest {
         onlineAgent("ag-gate");
         TaskCreateRequest request = request("echo hi");
         assertThatThrownBy(() -> taskService.createAndDispatch(request, null)).isInstanceOf(BusinessException.class);
-        when(hostAclService.allowedForGeneration(42L, "ag-gate", 1L, HostAclService.Permission.EXECUTE))
+        when(hostAclService.isActiveGeneration(42L, "ag-gate", 1L))
                 .thenThrow(new IllegalStateException("database unavailable"));
         assertThatThrownBy(() -> taskService.createAndDispatch(request, 42L)).isInstanceOf(IllegalStateException.class);
         assertThat(taskRepository.count()).isZero();

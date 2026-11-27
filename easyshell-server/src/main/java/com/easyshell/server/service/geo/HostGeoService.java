@@ -29,7 +29,7 @@ public class HostGeoService {
         if (agentId == null || agentId.isBlank() || agentId.length() > 64) {
             throw new BusinessException(400, "Invalid host ID");
         }
-        if (!hosts.allowed(user.getId(), agentId, HostAclService.Permission.VIEW)) {
+        if (!hosts.canAccess(user.getId(), agentId)) {
             throw new BusinessException(403, "Host read unavailable");
         }
         Agent agent = agents.findById(agentId)

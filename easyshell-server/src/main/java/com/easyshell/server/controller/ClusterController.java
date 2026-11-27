@@ -139,7 +139,7 @@ public class ClusterController {
     }
 
     private void requireView(Long userId, String agentId) {
-        if (!hostAclService.allowed(userId, agentId, HostAclService.Permission.VIEW)) {
+        if (!hostAclService.canAccess(userId, agentId)) {
             throw new BusinessException(403, "Host access denied");
         }
     }
@@ -160,6 +160,6 @@ public class ClusterController {
         if (memberIds.size() != members.size() || agentIds.size() != agents.size() || !memberIds.equals(agentIds)) {
             throw new BusinessException(503, "Cluster members unavailable");
         }
-        return agents.stream().filter(a -> hostAclService.allowed(userId, a.getId(), HostAclService.Permission.VIEW)).toList();
+        return agents.stream().filter(a -> hostAclService.canAccess(userId, a.getId())).toList();
     }
 }

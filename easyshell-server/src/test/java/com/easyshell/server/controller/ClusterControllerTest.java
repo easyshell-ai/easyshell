@@ -36,7 +36,7 @@ class ClusterControllerTest {
         when(members.findByClusterId(9L)).thenReturn(List.of(member("visible"), member("hidden")));
         when(clusters.getDetail(9L)).thenAnswer(inv -> ClusterDetailVO.builder().id(9L).agents(List.of(visible, hidden)).build());
         when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).agentCount(2).build()));
-        when(acl.allowed(1L, "visible", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L, "visible")).thenReturn(true);
 
         assertEquals(1, controller.list(user).getData().get(0).getAgentCount());
         assertEquals(List.of(visible), controller.detail(9L, user).getData().getAgents());
@@ -57,7 +57,7 @@ class ClusterControllerTest {
         when(members.findByClusterId(9L)).thenReturn(List.of(member("visible"), member("hidden")));
         when(clusters.getDetail(9L)).thenAnswer(inv -> ClusterDetailVO.builder().id(9L).agents(List.of(visible, hidden)).build());
         when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).agentCount(2).build()));
-        when(acl.allowed(1L, "visible", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L, "visible")).thenReturn(true);
 
         ClusterVO result = controller.list(user).getData().get(0);
         assertEquals(1, result.getAgentCount());
@@ -78,7 +78,7 @@ class ClusterControllerTest {
 
     @Test
     void batchChecksEveryTargetBeforeWriting() {
-        when(acl.allowed(1L, "a", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L, "a")).thenReturn(true);
         ClusterAgentRequest request = new ClusterAgentRequest(); request.setAgentIds(List.of("a", "b"));
         assertEquals(403, assertThrows(BusinessException.class, () -> controller.addAgents(9L, request, user, http)).getCode());
         verify(clusters, never()).addAgents(anyLong(), anyList());
@@ -87,13 +87,13 @@ class ClusterControllerTest {
 
     @Test
     void authorizedBatchIsDispatchedAfterAllChecks() {
-        when(acl.allowed(1L, "a", HostAclService.Permission.VIEW)).thenReturn(true);
-        when(acl.allowed(1L, "b", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L, "a")).thenReturn(true);
+        when(acl.canAccess(1L, "b")).thenReturn(true);
         ClusterAgentRequest request = new ClusterAgentRequest(); request.setAgentIds(List.of("a", "b"));
         controller.addAgents(9L, request, user, http);
         var order = inOrder(acl, clusters);
-        order.verify(acl).allowed(1L, "a", HostAclService.Permission.VIEW);
-        order.verify(acl).allowed(1L, "b", HostAclService.Permission.VIEW);
+        order.verify(acl).canAccess(1L, "a");
+        order.verify(acl).canAccess(1L, "b");
         order.verify(clusters).addAgents(9L, List.of("a", "b"));
     }
 

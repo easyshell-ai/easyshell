@@ -13,7 +13,7 @@ class UnifiedHostQueryServiceTest {
         var user=new User();user.setStatus(1);user.setRole("admin");when(users.findById(1L)).thenReturn(Optional.of(user));
         var visible=new Agent();visible.setId("visible");visible.setHostname("visible-host");
         var hidden=new Agent();hidden.setId("hidden");when(agents.findAll()).thenReturn(List.of(visible,hidden));
-        when(acl.allowed(1L,"visible",HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L,"visible")).thenReturn(true);
         var service=new UnifiedHostQueryService(agents,acl,users);var result=service.list(1L);
         assertEquals(1,result.size());assertEquals("visible",result.get(0).getAgentId());
         assertNull(result.get(0).getId());assertNull(result.get(0).getSshUsername());assertNull(result.get(0).getProvisionLog());

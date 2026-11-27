@@ -1031,8 +1031,8 @@ class WorkflowApiContractTest {
         agent.setStatus(1);
         agents.saveAndFlush(agent);
         identities.initializeExisting(List.of(agentId));
-        assertThat(acl.allowedForGeneration(ownerId, agentId, 1L, HostAclService.Permission.VIEW)).isTrue();
-        assertThat(acl.allowedForGeneration(ownerId, agentId, 1L, HostAclService.Permission.EXECUTE)).isTrue();
+        assertThat(acl.isActiveGeneration(ownerId, agentId, 1L)).isTrue();
+        assertThat(acl.isActiveGeneration(ownerId, agentId, 1L)).isTrue();
 
         var dispatched = new LinkedBlockingQueue<Job>();
         WebSocketSession socket = boundSocket(agentId, dispatched);

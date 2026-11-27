@@ -90,7 +90,7 @@ class WorkflowRunProvenanceServiceTest {
         record("HOST", List.of("t"));
         when(snapshots.findComplete("t")).thenReturn(Optional.of(new TaskTargetSnapshot("t", List.of(
                 new TaskTargetSnapshot.Target("a", 1)))));
-        when(acl.allowedForGeneration(1L, "a", 1, HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.isActiveGeneration(1L, "a", 1)).thenReturn(true);
         assertEquals(WorkflowRunProvenanceService.VerifiedIdentity.LEGACY, service.verifiedIdentity("r"));
         assertTrue(service.canView(1L, "r"));
 
@@ -138,11 +138,11 @@ class WorkflowRunProvenanceServiceTest {
         assertFalse(service.canView(1L, "r"));
         when(snapshots.findComplete("t")).thenReturn(Optional.of(new TaskTargetSnapshot("t", List.of(
                 new TaskTargetSnapshot.Target("a", 1), new TaskTargetSnapshot.Target("b", 2)))));
-        when(acl.allowedForGeneration(1L, "a", 1, HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.isActiveGeneration(1L, "a", 1)).thenReturn(true);
         assertFalse(service.canView(1L, "r"));
-        when(acl.allowedForGeneration(1L, "b", 2, HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.isActiveGeneration(1L, "b", 2)).thenReturn(true);
         assertTrue(service.canView(1L, "r"));
-        when(acl.allowedForGeneration(1L, "b", 2, HostAclService.Permission.VIEW)).thenThrow(new IllegalStateException());
+        when(acl.isActiveGeneration(1L, "b", 2)).thenThrow(new IllegalStateException());
         assertFalse(service.canView(1L, "r"));
     }
 

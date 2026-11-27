@@ -4,7 +4,6 @@ import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.UserSessionsRevokedEvent;
-import com.easyshell.server.service.HostAclService.Permission;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -68,7 +67,7 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
 
         OptionalLong generation;
         try {
-            generation = hostAclService.authorizedGeneration(userId, agentId, Permission.TERMINAL);
+            generation = hostAclService.activeGeneration(userId, agentId);
         } catch (Exception e) {
             log.warn("Terminal WebSocket authorization failed for user {}: {}",
                     userId, e.getClass().getSimpleName());
@@ -289,8 +288,8 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         Binding binding = bindings.get(sessionId);
         if (binding == null) return false;
         try {
-            if (userSessions.isCurrent(session.getAttributes()) && hostAclService.allowedForGeneration(binding.userId(), binding.agentId(),
-                    binding.generation(), Permission.TERMINAL)) return true;
+            if (userSessions.isCurrent(session.getAttributes()) && hostAclService.isActiveGeneration(binding.userId(), binding.agentId(),
+                    binding.generation())) return true;
         } catch (Exception e) {
             log.warn("Terminal WebSocket authorization recheck failed: {}", e.getClass().getSimpleName());
         }

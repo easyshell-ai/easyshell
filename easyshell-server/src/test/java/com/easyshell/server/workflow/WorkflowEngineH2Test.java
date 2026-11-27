@@ -2990,7 +2990,7 @@ class WorkflowEngineH2Test {
         jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES (?, ?, ?)", "ag-cancel", 1L, 1);
         TaskTargetSnapshotRepository targetSnapshots = new TaskTargetSnapshotRepository(jdbc);
         HostAclService acl = mock(HostAclService.class);
-        lenient().when(acl.allowedForGeneration(42L, "ag-cancel", 1L, HostAclService.Permission.EXECUTE)).thenReturn(true);
+        lenient().when(acl.isActiveGeneration(42L, "ag-cancel", 1L)).thenReturn(true);
         TaskService taskService = new com.easyshell.server.service.impl.TaskServiceImpl(
                 taskRepository, jobRepository, mock(com.easyshell.server.security.ScriptAccess.class), agentRepository, counterService,
                 logHandler, agentHandler, mock(ClusterService.class), mock(TagService.class), riskEngine,

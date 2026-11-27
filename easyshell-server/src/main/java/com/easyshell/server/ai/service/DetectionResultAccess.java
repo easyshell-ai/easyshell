@@ -37,8 +37,7 @@ public class DetectionResultAccess {
         var target=snapshot.targets().get(0);
         var identity=identities.lock(agentId);
         if (!agentId.equals(target.agentId()) || !identity.active() || identity.generation()!=target.generation()
-                || !acl.allowedForGeneration(actor,agentId,target.generation(),HostAclService.Permission.EXECUTE)
-                || !acl.allowedForGeneration(actor,agentId,target.generation(),HostAclService.Permission.VIEW)) throw denied();
+                || !acl.isActiveGeneration(actor,agentId,target.generation())) throw denied();
         var results=jobs.findByTaskId(taskId);
         if (results.size()!=1 || !agentId.equals(results.get(0).getAgentId())) throw denied();
     }

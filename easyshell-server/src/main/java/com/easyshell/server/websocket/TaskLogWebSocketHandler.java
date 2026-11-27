@@ -11,7 +11,6 @@ import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.UserSessionsRevokedEvent;
-import com.easyshell.server.service.HostAclService.Permission;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;

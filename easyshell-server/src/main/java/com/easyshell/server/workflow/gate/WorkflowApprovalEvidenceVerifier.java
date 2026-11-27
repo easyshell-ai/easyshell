@@ -150,7 +150,7 @@ public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifie
                     || !DispatchIntentHmac.matches(evidence.intentHmac(), hmac.intentHmac(p.reference().runId(),
                      p.nodeRunId(), p.attempt(), p.userId(), scriptHmac, targets, context.timeoutSeconds(), context.scriptType()))) return null;
             for (var target : targets) {
-                if (!acl.allowedForGeneration(p.userId(), target.agentId(), target.generation(), HostAclService.Permission.EXECUTE))
+                if (!acl.isActiveGeneration(p.userId(), target.agentId(), target.generation()))
                     return null;
             }
         } catch (RuntimeException invalid) {

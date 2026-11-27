@@ -364,8 +364,7 @@ public class TaskServiceImpl implements TaskService {
             for (String agentId : resolvedAgentIds.stream().sorted().toList()) {
                 var identity = hostIdentityService.lock(agentId);
                 if (!identity.active() || identity.generation() <= 0 || !agentRepository.existsById(agentId)
-                        || !hostAclService.allowedForGeneration(userId, agentId, identity.generation(),
-                                HostAclService.Permission.EXECUTE)) {
+                        || !hostAclService.isActiveGeneration(userId, agentId, identity.generation())) {
                     throw new BusinessException(403, "Host execute permission required");
                 }
                 targets.add(new TaskTargetSnapshot.Target(agentId, identity.generation()));
@@ -436,8 +435,7 @@ public class TaskServiceImpl implements TaskService {
             postCommitDispatches.add(() -> {
                 boolean authorized;
                 try {
-                    authorized = hostAclService.allowedForGeneration(userId, capturedAgentId, target.generation(),
-                            HostAclService.Permission.EXECUTE);
+                    authorized = hostAclService.isActiveGeneration(userId, capturedAgentId, target.generation());
                 } catch (Exception e) {
                     log.warn("Host ACL check failed before dispatch for job {}", capturedJob.getId(), e);
                     authorized = false;

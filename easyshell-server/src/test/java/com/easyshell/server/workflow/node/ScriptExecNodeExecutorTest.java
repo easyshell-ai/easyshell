@@ -198,7 +198,7 @@ class ScriptExecNodeExecutorTest {
         acl = mock(HostAclService.class);
         provenanceService = org.mockito.Mockito.spy(new WorkflowRunProvenanceService(provenanceRepository,
                 mock(WorkflowRunRepository.class), mock(WorkflowVersionRepository.class), targetSnapshots, acl, objectMapper));
-        lenient().when(acl.allowedForGeneration(42L, "ag-gate", 1L, HostAclService.Permission.EXECUTE)).thenReturn(true);
+        lenient().when(acl.isActiveGeneration(42L, "ag-gate", 1L)).thenReturn(true);
         taskService = new com.easyshell.server.service.impl.TaskServiceImpl(
                 taskRepository, jobRepository, mock(com.easyshell.server.security.ScriptAccess.class), agentRepository,
                 counterService, logHandler, agentHandler, mock(ClusterService.class),
@@ -568,8 +568,7 @@ class ScriptExecNodeExecutorTest {
 
     @Test
     void lowRiskScriptCannotDispatchWithoutHostExecuteGrant() {
-        org.mockito.Mockito.when(acl.allowedForGeneration(42L, "ag-gate", 1L,
-                HostAclService.Permission.EXECUTE)).thenReturn(false);
+        org.mockito.Mockito.when(acl.isActiveGeneration(42L, "ag-gate", 1L)).thenReturn(false);
         WorkflowRun run = newRun();
         assertThatThrownBy(() -> executor.execute(context(run, newNodeRun(run, "wnr-no-grant"),
                 node("df -h", null), new VariableStore())))

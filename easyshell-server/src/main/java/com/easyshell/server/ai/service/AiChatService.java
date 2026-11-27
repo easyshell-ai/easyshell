@@ -743,7 +743,7 @@ public class AiChatService {
         liteUsers.requireActive(userId);
         if (ids == null) return;
         for (String id : ids) {
-            if (!hostAclService.allowed(userId, id, HostAclService.Permission.VIEW))
+            if (!hostAclService.canAccess(userId, id))
                 throw new BusinessException(403, "无权访问目标主机");
         }
     }

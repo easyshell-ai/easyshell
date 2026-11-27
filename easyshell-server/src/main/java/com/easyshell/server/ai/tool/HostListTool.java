@@ -41,7 +41,7 @@ public class HostListTool {
     }
 
     private boolean canView(String agentId) {
-        return currentUserId != null && currentUserId > 0 && hostAclService.allowed(currentUserId, agentId, HostAclService.Permission.VIEW);
+        return currentUserId != null && currentUserId > 0 && hostAclService.canAccess(currentUserId, agentId);
     }
 
     @Tool(description = "获取所有主机列表，包含主机名、IP、操作系统、状态、CPU/内存/磁盘使用率等信息")

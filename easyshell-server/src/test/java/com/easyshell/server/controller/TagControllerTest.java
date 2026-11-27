@@ -37,14 +37,14 @@ class TagControllerTest {
     void readsRequireView() {
         forbidden(() -> controller.getAgentTags("hidden", user));
         verify(tags, never()).getAgentTags(anyString());
-        when(acl.allowed(1L, "visible", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L, "visible")).thenReturn(true);
         controller.getAgentTags("visible", user);
         verify(tags).getAgentTags("visible");
     }
 
     @Test
     void viewDoesNotGrantManagement() {
-        when(acl.allowed(anyLong(), anyString(), eq(HostAclService.Permission.VIEW))).thenReturn(true);
+        when(acl.canAccess(anyLong(), anyString())).thenReturn(true);
         controller.addTagToAgent(2L,"visible",user,request);
         controller.removeTagFromAgent(2L,"visible",user,request);
         verify(tags).addTagToAgent(2L,"visible");
@@ -54,7 +54,7 @@ class TagControllerTest {
     @Test
     void adminMustHaveViewOfEachHostAndGlobalChangesFailClosed() {
         doThrow(new BusinessException(403,"Host view permission required")).when(management).requireManage(1L,2L);
-        when(acl.allowed(1L, "visible", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L, "visible")).thenReturn(true);
         controller.addTagToAgent(2L, "visible", user, request);
         controller.removeTagFromAgent(2L, "visible", user, request);
         forbidden(() -> controller.addTagToAgent(2L, "hidden", user, request));

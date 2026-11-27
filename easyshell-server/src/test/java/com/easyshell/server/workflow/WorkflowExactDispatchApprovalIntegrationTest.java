@@ -234,10 +234,8 @@ class WorkflowExactDispatchApprovalIntegrationTest {
             var original = binding(approvalId);
             new TransactionTemplate(transactions).executeWithoutResult(tx ->
                     identities.retire(identities.lock(fixture.agentId())));
-            assertThat(acl.allowedForGeneration(fixture.ownerId(), fixture.agentId(), 1L,
-                    HostAclService.Permission.EXECUTE)).isFalse();
-            assertThat(acl.allowedForGeneration(fixture.ownerId(), fixture.agentId(), 1L,
-                    HostAclService.Permission.VIEW)).isFalse();
+            assertThat(acl.isActiveGeneration(fixture.ownerId(), fixture.agentId(), 1L)).isFalse();
+            assertThat(acl.isActiveGeneration(fixture.ownerId(), fixture.agentId(), 1L)).isFalse();
             assertThat(pendingApproval(approvalId, fixture.token()).path("detail").isObject()).isTrue();
 
             mvc.perform(post("/api/v1/workflow/approvals/{id}/decision", approvalId)
@@ -535,9 +533,7 @@ class WorkflowExactDispatchApprovalIntegrationTest {
         agent.setStatus(1);
         agents.saveAndFlush(agent);
         identities.initializeExisting(List.of(agentId));
-        for (var permission : List.of(HostAclService.Permission.VIEW, HostAclService.Permission.EXECUTE)) {
-            assertThat(acl.allowedForGeneration(owner.getId(), agentId, 1L, permission)).isTrue();
-        }
+        assertThat(acl.isActiveGeneration(owner.getId(), agentId, 1L)).isTrue();
         var dispatched = new LinkedBlockingQueue<Job>();
         when(agentTransport.dispatchJob(eq(agentId), any(Job.class), eq(SCRIPT), anyInt()))
                 .thenAnswer(call -> { dispatched.add(call.getArgument(1)); return true; });

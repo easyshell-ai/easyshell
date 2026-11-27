@@ -129,10 +129,10 @@ class TaskServiceImplConcurrencyTest {
         // Each method gets a fresh database when the previous context closes its pool.
         lenient().when(riskEngine.assessScript(anyString()))
                 .thenReturn(RiskAssessment.of(RiskLevel.LOW, List.of()));
-        lenient().when(hostAclService.allowed(any(), anyString(), eq(HostAclService.Permission.EXECUTE))).thenReturn(true);
+        lenient().when(hostAclService.canAccess(any(), anyString())).thenReturn(true);
         lenient().when(hostIdentityService.lock(anyString())).thenAnswer(inv ->
                 new com.easyshell.server.service.HostIdentityService.Identity(inv.getArgument(0), 1L, true));
-        lenient().when(hostAclService.allowedForGeneration(any(), anyString(), org.mockito.ArgumentMatchers.anyLong(), eq(HostAclService.Permission.EXECUTE))).thenReturn(true);
+        lenient().when(hostAclService.isActiveGeneration(any(), anyString(), org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
     }
 
     @Test

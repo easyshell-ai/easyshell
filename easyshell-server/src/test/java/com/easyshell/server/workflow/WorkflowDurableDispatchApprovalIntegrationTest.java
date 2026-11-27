@@ -372,9 +372,7 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
         agent.setStatus(1);
         agents.saveAndFlush(agent);
         identities.initializeExisting(List.of(agentId));
-        for (var permission : List.of(HostAclService.Permission.VIEW, HostAclService.Permission.EXECUTE)) {
-            assertThat(acl.allowedForGeneration(owner.getId(), agentId, 1L, permission)).isTrue();
-        }
+        assertThat(acl.isActiveGeneration(owner.getId(), agentId, 1L)).isTrue();
         String script = highRisk ? "chmod --help" : "df -h";
         var dispatched = new LinkedBlockingQueue<Job>();
         when(agentTransport.dispatchJob(eq(agentId), any(Job.class), eq(script), anyInt()))

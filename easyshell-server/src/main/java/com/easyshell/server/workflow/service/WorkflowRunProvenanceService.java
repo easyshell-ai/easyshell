@@ -7,7 +7,6 @@ import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.repository.WorkflowVersionRepository;
 import com.easyshell.server.service.HostAclService;
-import com.easyshell.server.service.HostAclService.Permission;
 import com.easyshell.server.workflow.expression.ExpressionEvaluator;
 import com.easyshell.server.workflow.graph.DagValidator;
 import com.easyshell.server.workflow.graph.ValidationIssue;
@@ -136,7 +135,7 @@ public class WorkflowRunProvenanceService {
                 var snapshot = snapshots.findComplete(taskId).orElse(null);
                 if (snapshot == null || !taskId.equals(snapshot.taskId()) || snapshot.targets().isEmpty()) return false;
                 for (var target : snapshot.targets()) {
-                    if (!acl.allowedForGeneration(userId, target.agentId(), target.generation(), Permission.VIEW)) return false;
+                    if (!acl.isActiveGeneration(userId, target.agentId(), target.generation())) return false;
                 }
             }
             return true;

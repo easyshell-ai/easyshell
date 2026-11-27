@@ -166,7 +166,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         for (String id : ids) {
             var identity = identities.lock(id);
             if (!identity.active() || identity.generation() <= 0
-                    || !hosts.allowedForGeneration(actor, id, identity.generation(), HostAclService.Permission.EXECUTE))
+                    || !hosts.isActiveGeneration(actor, id, identity.generation()))
                 throw new BusinessException(403, "Host identity unavailable");
             targets.add(new TaskTargetSnapshot.Target(id, identity.generation()));
         }

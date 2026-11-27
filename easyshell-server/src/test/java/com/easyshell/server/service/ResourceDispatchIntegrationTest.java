@@ -74,7 +74,7 @@ class ResourceDispatchIntegrationTest {
         when(risks.assessScript(anyString())).thenReturn(RiskAssessment.of(RiskLevel.HIGH, List.of()));
         when(filter.filter(anyString())).thenAnswer(i -> i.getArgument(0));
         when(identities.lock(host)).thenReturn(new HostIdentityService.Identity(host, 7, true));
-        when(hosts.allowedForGeneration(eq(42L), eq(host), eq(7L), any())).thenReturn(true);
+        when(hosts.isActiveGeneration(eq(42L), eq(host), eq(7L))).thenReturn(true);
         when(socket.dispatchJob(eq(host),any(),anyString(),anyInt(),eq(7L),eq(true)))
                 .thenReturn(AgentWebSocketHandler.DispatchOutcome.SENT);
         jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,?,1)",host,host,"192.0.2.10");
@@ -148,7 +148,7 @@ class ResourceDispatchIntegrationTest {
             if (!id.equals(host)) {
                 jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,?,1)", id, id, "192.0.2.11");
                 when(identities.lock(id)).thenReturn(new HostIdentityService.Identity(id, 7, true));
-                when(hosts.allowedForGeneration(eq(42L), eq(id), eq(7L), any())).thenReturn(true);
+                when(hosts.isActiveGeneration(eq(42L), eq(id), eq(7L))).thenReturn(true);
             }
             String resource = UUID.randomUUID().toString();
             jdbc.update("INSERT INTO resource_ai_agent(id,resource_type,resource_id,resource_generation,display_name,template_key,archived,created_at) VALUES(?,'HOST',?,7,'synthetic','resource-host',false,CURRENT_TIMESTAMP)", resource, id);

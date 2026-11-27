@@ -128,8 +128,8 @@ class WorkflowScriptDispatchIntegrationTest {
         agent.setStatus(1);
         agents.saveAndFlush(agent);
         identities.initializeExisting(List.of(AGENT));
-        assertThat(acl.allowedForGeneration(owner.getId(), AGENT, 1L, HostAclService.Permission.EXECUTE)).isTrue();
-        assertThat(acl.allowedForGeneration(owner.getId(), AGENT, 1L, HostAclService.Permission.VIEW)).isTrue();
+        assertThat(acl.isActiveGeneration(owner.getId(), AGENT, 1L)).isTrue();
+        assertThat(acl.isActiveGeneration(owner.getId(), AGENT, 1L)).isTrue();
 
         var dispatched = new LinkedBlockingQueue<Job>();
         WebSocketSession socket = boundSocket(AGENT, dispatched);

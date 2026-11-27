@@ -62,7 +62,7 @@ public class FileProxyController {
             if (body == null) return response;
             return new ResponseEntity<>(output -> {
                 try {
-                    if (!hostAclService.allowedForGeneration(userId, agentId, generation, HostAclService.Permission.TERMINAL)) {
+                    if (!hostAclService.isActiveGeneration(userId, agentId, generation)) {
                         throw new BusinessException(403, "Access denied");
                     }
                 } catch (RuntimeException ex) {
@@ -171,7 +171,7 @@ public class FileProxyController {
 
     private long requireGeneration(Long userId, String agentId) {
         try {
-            return hostAclService.authorizedGeneration(userId, agentId, HostAclService.Permission.TERMINAL)
+            return hostAclService.activeGeneration(userId, agentId)
                     .orElseThrow(() -> new BusinessException(403, "Access denied"));
         } catch (RuntimeException ex) {
             throw new BusinessException(403, "Access denied");

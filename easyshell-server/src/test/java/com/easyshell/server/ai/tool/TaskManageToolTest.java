@@ -69,7 +69,7 @@ class TaskManageToolTest {
     private void allow(String taskId) {
         org.mockito.Mockito.lenient().when(snapshots.findComplete(taskId)).thenReturn(Optional.of(new TaskTargetSnapshot(taskId,
                 List.of(new TaskTargetSnapshot.Target("ag_1", 7L)))));
-        org.mockito.Mockito.lenient().when(acl.allowedForGeneration(42L, "ag_1", 7L, HostAclService.Permission.VIEW)).thenReturn(true);
+        org.mockito.Mockito.lenient().when(acl.isActiveGeneration(42L, "ag_1", 7L)).thenReturn(true);
     }
 
     @Test

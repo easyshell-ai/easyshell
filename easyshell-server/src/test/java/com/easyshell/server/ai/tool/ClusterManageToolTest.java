@@ -24,7 +24,7 @@ class ClusterManageToolTest {
         agent.setIp("1.1.1.1");
         agent.setStatus(1);
         when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).agents(List.of(agent)).build());
-        when(acl.allowed(1L, "a", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L, "a")).thenReturn(true);
 
         try (var context = new AnnotationConfigApplicationContext()) {
             context.registerBean(ClusterService.class, () -> service);
@@ -40,7 +40,7 @@ class ClusterManageToolTest {
             assertThat(second.getClusterDetail(1L)).doesNotContain("visible", "1.1.1.1");
             assertThat(first.getClusterDetail(1L)).contains("visible");
             assertThat(bean.getClusterDetail(1L)).contains("拒绝");
-            verify(acl).allowed(2L, "a", HostAclService.Permission.VIEW);
+            verify(acl).canAccess(2L, "a");
         }
     }
 
@@ -60,11 +60,11 @@ class ClusterManageToolTest {
         hidden.setId("b"); hidden.setHostname("secret"); hidden.setIp("2.2.2.2"); hidden.setStatus(1);
         when(service.findAll()).thenReturn(List.of(ClusterVO.builder().id(1L).name("cluster").agentCount(2).build()));
         when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).name("cluster").agents(List.of(visible, hidden)).build());
-        when(acl.allowed(1L, "a", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L, "a")).thenReturn(true);
         var bound = tool.forUser(1L, "");
         assertThat(bound.listClusters()).contains("主机数: 2");
         assertThat(bound.getClusterDetail(1L)).contains("visible").doesNotContain("secret", "2.2.2.2");
-        verify(acl, atLeastOnce()).allowed(1L, "b", HostAclService.Permission.VIEW);
+        verify(acl, atLeastOnce()).canAccess(1L, "b");
     }
 
     @Test
@@ -75,7 +75,7 @@ class ClusterManageToolTest {
         agent.setId("a");
         when(service.findAll()).thenReturn(List.of(ClusterVO.builder().id(1L).name("cluster").build()));
         when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).agents(List.of(agent)).build());
-        when(acl.allowed(42L, "a", HostAclService.Permission.VIEW)).thenThrow(new IllegalStateException("secret"));
+        when(acl.canAccess(42L, "a")).thenThrow(new IllegalStateException("secret"));
         var root=new ClusterManageTool(service,acl);
         org.springframework.test.util.ReflectionTestUtils.setField(root,"users",mock(com.easyshell.server.security.LiteUserAccess.class));
         var tool = root.forUser(42L, "");

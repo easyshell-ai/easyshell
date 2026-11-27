@@ -103,7 +103,7 @@ public class HostController {
     }
 
     private void requireView(Long userId, String agentId) {
-        if (!hostAclService.allowed(userId, agentId, HostAclService.Permission.VIEW)) {
+        if (!hostAclService.canAccess(userId, agentId)) {
             throw new BusinessException(403, "Access denied");
         }
     }

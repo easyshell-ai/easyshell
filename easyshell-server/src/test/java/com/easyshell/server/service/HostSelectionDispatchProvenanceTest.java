@@ -37,7 +37,7 @@ class HostSelectionDispatchProvenanceTest {
             jdbc.update("INSERT INTO resource_ai_agent VALUES(?,'HOST',?,3,false)", "binding-" + id, id);
         }
         hosts = mock(HostAclService.class);
-        when(hosts.allowedForGeneration(eq(42L), anyString(), eq(3L), eq(HostAclService.Permission.EXECUTE))).thenReturn(true);
+        when(hosts.isActiveGeneration(eq(42L), anyString(), eq(3L))).thenReturn(true);
         service = new DispatchProvenanceService(jdbc, new ClusterMembershipService(jdbc),
                 new HostIdentityService(jdbc, mock(AgentRepository.class)), new ObjectMapper());
     }

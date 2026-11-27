@@ -41,14 +41,14 @@ class HostIntelligenceControllerTest {
     @ValueSource(strings = {"software", "docker", "inventory"})
     void readsRequireViewAndNeverReadOnDenial(String endpoint) {
         assertEquals(403, assertThrows(BusinessException.class, () -> read(endpoint, auth)).getCode());
-        verify(acl).allowed(7L, "host", HostAclService.Permission.VIEW);
+        verify(acl).canAccess(7L, "host");
         verifyNoInteractions(service);
     }
 
     @Test
     void authorizedReadsPreserveResults() {
         var items = List.of(new HostSoftwareInventory());
-        when(acl.allowed(7L, "host", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(7L, "host")).thenReturn(true);
         when(service.getSoftwareList("host")).thenReturn(items);
         when(service.getDockerContainers("host")).thenReturn(items);
         when(service.getAllInventory("host")).thenReturn(items);
@@ -62,7 +62,7 @@ class HostIntelligenceControllerTest {
         assertEquals(403, assertThrows(BusinessException.class,
                 () -> controller.triggerDetection("host", auth)).getCode());
         verifyNoInteractions(service);
-        when(acl.allowed(7L, "host", HostAclService.Permission.EXECUTE)).thenReturn(true);
+        when(acl.canAccess(7L, "host")).thenReturn(true);
         when(service.triggerDetection("host", 7L)).thenReturn("task");
         assertEquals("task", controller.triggerDetection("host", auth).getData());
         verify(service).triggerDetection("host", 7L);
@@ -70,7 +70,7 @@ class HostIntelligenceControllerTest {
 
     @Test
     void parsingRequiresServiceToVerifyExactTaskProvenance() {
-        when(acl.allowed(7L, "host", HostAclService.Permission.EXECUTE)).thenReturn(true);
+        when(acl.canAccess(7L, "host")).thenReturn(true);
         when(service.parseAndStoreAuthorized("forged-task","host",7L)).thenThrow(new BusinessException(403,"provenance"));
         assertEquals(403,assertThrows(BusinessException.class,
                 ()->controller.parseDetection("host","forged-task",auth)).getCode());
@@ -81,7 +81,7 @@ class HostIntelligenceControllerTest {
     void parseWithoutExecuteIsDeniedWithoutSideEffects() {
         assertEquals(403, assertThrows(BusinessException.class,
                 () -> controller.parseDetection("host", "task", auth)).getCode());
-        verify(acl).allowed(7L, "host", HostAclService.Permission.EXECUTE);
+        verify(acl).canAccess(7L, "host");
         verifyNoInteractions(service);
     }
 
@@ -97,7 +97,7 @@ class HostIntelligenceControllerTest {
 
     @Test
     void aclDatabaseFailureNeverReachesService() {
-        when(acl.allowed(7L, "host", HostAclService.Permission.VIEW))
+        when(acl.canAccess(7L, "host"))
                 .thenThrow(new DataAccessResourceFailureException("database unavailable"));
         assertThrows(DataAccessResourceFailureException.class, () -> controller.getInventory("host", auth));
         verifyNoInteractions(service);

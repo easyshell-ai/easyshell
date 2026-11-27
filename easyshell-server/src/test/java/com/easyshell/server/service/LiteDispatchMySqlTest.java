@@ -96,7 +96,7 @@ class LiteDispatchMySqlTest {
         }
         @Bean HostAclService hosts() {
             var h = mock(HostAclService.class);
-            when(h.allowedForGeneration(101L, "mysql-proof-host", 7, HostAclService.Permission.EXECUTE)).thenReturn(true); return h;
+            when(h.isActiveGeneration(101L, "mysql-proof-host", 7)).thenReturn(true); return h;
         }
         @Bean CommandRiskEngine risks() {
             var r = mock(CommandRiskEngine.class);

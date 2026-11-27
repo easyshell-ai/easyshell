@@ -79,12 +79,12 @@ class AiChatServiceOrchestratorEngineBindingTest {
         if (instance instanceof AiChatService) org.springframework.test.util.ReflectionTestUtils.setField(instance,
                 "liteUsers",mock(com.easyshell.server.security.LiteUserAccess.class));
         HostAclService acl = (HostAclService) dependencies.get(HostAclService.class);
-        when(acl.allowed(11L, "allowed", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(11L, "allowed")).thenReturn(true);
         Method check = type.getDeclaredMethod("requireTargetAccess", List.class, Long.class);
         check.setAccessible(true);
         check.invoke(instance, List.of("allowed"), 11L);
         assertThatThrownBy(() -> check.invoke(instance, List.of("allowed", "denied"), 11L))
                 .isInstanceOf(InvocationTargetException.class).hasCauseInstanceOf(BusinessException.class);
-        verify(acl).allowed(11L, "denied", HostAclService.Permission.VIEW);
+        verify(acl).canAccess(11L, "denied");
     }
 }

@@ -3,7 +3,6 @@ package com.easyshell.server.websocket;
 import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostAclService;
-import com.easyshell.server.service.HostAclService.Permission;
 import com.easyshell.server.service.UserSessionsRevokedEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,8 +51,8 @@ class TerminalWebSocketHandlerTest {
     }
 
     private void allowOpen() {
-        when(acl.authorizedGeneration(USER, AGENT, Permission.TERMINAL)).thenReturn(OptionalLong.of(3));
-        when(acl.allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL)).thenReturn(true);
+        when(acl.activeGeneration(USER, AGENT)).thenReturn(OptionalLong.of(3));
+        when(acl.isActiveGeneration(USER, AGENT, 3)).thenReturn(true);
         when(agentHandler.isAgentConnected(AGENT)).thenReturn(true);
         when(agentHandler.sendToAgent(eq(AGENT), anyString())).thenReturn(true);
     }
@@ -75,7 +74,7 @@ class TerminalWebSocketHandlerTest {
         WebSocketSession session = session();
         open(session);
         verify(agentHandler).sendToAgent(eq(AGENT), contains("terminal_open"));
-        verify(acl).allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL);
+        verify(acl).isActiveGeneration(USER, AGENT, 3);
     }
 
     @Test
@@ -93,7 +92,7 @@ class TerminalWebSocketHandlerTest {
     @Test
     void missingHostAuthorizationIsDenied() throws Exception {
         WebSocketSession session = session();
-        when(acl.authorizedGeneration(USER, AGENT, Permission.TERMINAL)).thenReturn(OptionalLong.empty());
+        when(acl.activeGeneration(USER, AGENT)).thenReturn(OptionalLong.empty());
         open(session);
         denied(session);
         verify(agentHandler, never()).sendToAgent(anyString(), anyString());
@@ -102,7 +101,7 @@ class TerminalWebSocketHandlerTest {
     @Test
     void databaseFailureIsDenied() throws Exception {
         WebSocketSession session = session();
-        when(acl.authorizedGeneration(USER, AGENT, Permission.TERMINAL)).thenThrow(new IllegalStateException());
+        when(acl.activeGeneration(USER, AGENT)).thenThrow(new IllegalStateException());
         open(session);
         denied(session);
         verify(agentHandler, never()).sendToAgent(anyString(), anyString());
@@ -113,7 +112,7 @@ class TerminalWebSocketHandlerTest {
         allowOpen();
         WebSocketSession session = session();
         open(session);
-        when(acl.allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL)).thenReturn(false);
+        when(acl.isActiveGeneration(USER, AGENT, 3)).thenReturn(false);
         handler.handleTextMessage(session, new TextMessage("{\"type\":\"input\",\"data\":\"id\"}"));
         handler.afterConnectionClosed(session, CloseStatus.POLICY_VIOLATION);
         denied(session);
@@ -126,7 +125,7 @@ class TerminalWebSocketHandlerTest {
         WebSocketSession session = session();
         String id = open(session);
         when(session.isOpen()).thenReturn(true);
-        when(acl.allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL)).thenReturn(false);
+        when(acl.isActiveGeneration(USER, AGENT, 3)).thenReturn(false);
         handler.handleAgentOutput(id, "secret");
         denied(session);
         verify(session, never()).sendMessage(any());
@@ -138,7 +137,7 @@ class TerminalWebSocketHandlerTest {
         WebSocketSession session = session();
         String id = open(session);
         when(session.isOpen()).thenReturn(true);
-        when(acl.allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL)).thenThrow(new IllegalStateException());
+        when(acl.isActiveGeneration(USER, AGENT, 3)).thenThrow(new IllegalStateException());
         handler.handleAgentReady(id);
         denied(session);
         verify(session, never()).sendMessage(any());
@@ -150,7 +149,7 @@ class TerminalWebSocketHandlerTest {
         WebSocketSession session = session();
         open(session);
         handler.handleTextMessage(session, new TextMessage("{\"type\":\"resize\",\"cols\":80,\"rows\":24}"));
-        verify(acl, times(2)).allowedForGeneration(USER, AGENT, 3, Permission.TERMINAL);
+        verify(acl, times(2)).isActiveGeneration(USER, AGENT, 3);
         verify(agentHandler).sendToAgent(eq(AGENT), contains("terminal_resize"));
     }
 

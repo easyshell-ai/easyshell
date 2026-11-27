@@ -292,7 +292,7 @@ class AiChatServiceResourceBindingTest {
         request.setAttachmentIds(List.of("attachment"));
         request.setTargetAgentIds(empty ? List.of() : List.of("a", "b"));
         when(dependency(com.easyshell.server.service.HostAclService.class)
-                .allowed(eq(2L), anyString(), any())).thenReturn(true);
+                .canAccess(eq(2L), anyString())).thenReturn(true);
 
         service.chat(request, 2L, "ip");
 

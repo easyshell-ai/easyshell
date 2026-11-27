@@ -105,7 +105,7 @@ class WorkflowApprovalContextEvidenceVerifierTest {
             signing.when(DispatchIntentHmac::fromEnvironment).thenReturn(f.hmac);
             PreparedEvidence prepared = verifier.prepare(f.reference, 42L);
             assertThat(prepared).isNotNull();
-            when(f.acl.allowedForGeneration(42L, "agent-1", 1, HostAclService.Permission.EXECUTE)).thenReturn(true);
+            when(f.acl.isActiveGeneration(42L, "agent-1", 1)).thenReturn(true);
             assertThat(verifier.verifyAndConsume(prepared, f.reference,
                     f.context("script", 42L, f.targets, 30))).isEqualTo(f.reference);
             verify(f.bindings).consume(eq(7L), argThat(intent -> intent.runId().equals("run-1")

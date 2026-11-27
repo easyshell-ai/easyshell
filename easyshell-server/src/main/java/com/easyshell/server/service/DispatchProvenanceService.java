@@ -148,7 +148,7 @@ public class DispatchProvenanceService {
             check(identity.active() && identity.generation() > 0);
             // A locking projection is a current read even in an established RR transaction.
             check(jdbc.query("SELECT id FROM agent WHERE id=? FOR UPDATE", (r,n) -> r.getString(1), id).size() == 1);
-            if (!hosts.allowedForGeneration(actor, id, identity.generation(), HostAclService.Permission.EXECUTE))
+            if (!hosts.isActiveGeneration(actor, id, identity.generation()))
                 throw new BusinessException(403, "Host execute permission required");
             live.put(id, identity.generation());
         }

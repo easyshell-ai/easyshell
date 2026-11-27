@@ -54,7 +54,7 @@ public class HostTagTool {
     }
 
     private boolean canView(String agentId) {
-        return currentUserId != null && currentUserId > 0 && hostAclService.allowed(currentUserId, agentId, HostAclService.Permission.VIEW);
+        return currentUserId != null && currentUserId > 0 && hostAclService.canAccess(currentUserId, agentId);
     }
 
     private boolean canManage(String agentId) {

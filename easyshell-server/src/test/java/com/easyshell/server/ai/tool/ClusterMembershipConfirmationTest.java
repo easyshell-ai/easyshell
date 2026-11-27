@@ -76,7 +76,7 @@ class ClusterMembershipConfirmationTest {
 
         when(service.getDetail(3L)).thenReturn(ClusterDetailVO.builder().id(3L).name("prod")
                 .agents(List.of(host("a", "existing"))).build());
-        when(acl.allowed(1L, "b", HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.canAccess(1L, "b")).thenReturn(true);
 
         var events = new LinkedBlockingQueue<AgentEvent>();
         OrchestrationRun run = run(ChatExecutionMode.BUILD, events);

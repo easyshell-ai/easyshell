@@ -107,7 +107,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
         when(jdbc.queryForObject(contains("workflow_node_run WHERE approval_id"), eq(Long.class), eq(7L))).thenReturn(1L);
         when(jdbc.queryForObject(contains("SELECT task_count"), eq(Long.class), eq("run"))).thenReturn(0L);
         when(jdbc.queryForObject(contains("COUNT(*) FROM workflow_run_provenance_task"), eq(Long.class), eq("run"))).thenReturn(0L);
-        when(acl.allowedForGeneration(4L, "host", 3L, HostAclService.Permission.VIEW)).thenReturn(true);
+        when(acl.isActiveGeneration(4L, "host", 3L)).thenReturn(true);
         when(records.findComplete("run")).thenReturn(Optional.of(new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(2L, "a".repeat(64), "HOST", List.of())));
     }
 
@@ -238,7 +238,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
         when(snapshots.findComplete("task")).thenReturn(Optional.of(new com.easyshell.server.model.dto.TaskTargetSnapshot("task", List.of(new com.easyshell.server.model.dto.TaskTargetSnapshot.Target("host", 3)))));
         assertThat(service.canView(4L, approval)).isTrue();
         verify(provenance, never()).canView(anyLong(), anyString());
-        when(acl.allowedForGeneration(4L, "host", 3L, HostAclService.Permission.VIEW)).thenReturn(false);
+        when(acl.isActiveGeneration(4L, "host", 3L)).thenReturn(false);
         assertThat(service.canConfirm(4L, approval)).isFalse();
     }
 
@@ -286,7 +286,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
         binding.setDispatchTimeoutSec(61);
         assertThat(service.canView(4L, approval)).isFalse();
         binding.setDispatchTimeoutSec(60);
-        when(acl.allowedForGeneration(4L, "host", 3L, HostAclService.Permission.VIEW)).thenReturn(false);
+        when(acl.isActiveGeneration(4L, "host", 3L)).thenReturn(false);
         assertThat(service.canView(4L, approval)).isFalse();
     }
 

@@ -70,7 +70,7 @@ class DispatchConfirmationIntegrationTest {
         when(users.requireActive(99L)).thenReturn(other);
         when(risks.assessScript(anyString())).thenReturn(RiskAssessment.of(RiskLevel.HIGH, List.of()));
         when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 7, true));
-        when(hosts.allowedForGeneration(42L, "host", 7, HostAclService.Permission.EXECUTE)).thenReturn(true);
+        when(hosts.isActiveGeneration(42L, "host", 7)).thenReturn(true);
         when(filter.filter(anyString())).thenAnswer(i -> i.getArgument(0));
     }
     Task submit() {
