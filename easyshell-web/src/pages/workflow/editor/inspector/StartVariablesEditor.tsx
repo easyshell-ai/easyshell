@@ -83,7 +83,7 @@ export const StartVariablesEditor: React.FC<StartVariablesEditorProps> = ({ valu
                 onChange={(required) => patch(index, { required })}
                 aria-label={t('workflow.start.required')}
               />
-              <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {t('workflow.start.required')}
               </Typography.Text>
             </Space>

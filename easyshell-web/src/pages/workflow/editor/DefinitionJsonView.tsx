@@ -7,9 +7,9 @@ import type { WorkflowDefinition } from '../types';
 const { Text } = Typography;
 
 /** 定义 JSON 折叠查看（只读）：当前画布状态的权威序列化形态，与 PUT 草稿的 body 同源 */
-const DefinitionJsonView: React.FC<{ definition: WorkflowDefinition }> = ({ definition }) => {
+const DefinitionJsonView: React.FC<{ definition: WorkflowDefinition; defaultOpen?: boolean }> = ({ definition, defaultOpen = false }) => {
   const { t } = useTranslation();
-  const [active, setActive] = useState<string[]>([]);
+  const [active, setActive] = useState<string[]>(defaultOpen ? ['definition'] : []);
   const json = useMemo(() => JSON.stringify(definition, null, 2), [definition]);
 
   return (

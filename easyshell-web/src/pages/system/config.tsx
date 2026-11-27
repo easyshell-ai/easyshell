@@ -138,7 +138,7 @@ const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey, keys, 
     : t('config.title');
 
   return <div>
-    {!compact && <Typography.Title level={4}>{title}<HelpTip text={t('config.sections.intro')} /></Typography.Title>}
+    {!compact && <Typography.Title level={4} className="settings-page-title">{title}<HelpTip text={t('config.sections.intro')} /></Typography.Title>}
     {fetchError && <Alert type="error" title={t('config.catalogFailed')}
       action={<Button disabled={!!savingKey} onClick={fetchConfigs}>{t('common.retry')}</Button>} />}
     <Spin spinning={loading}>

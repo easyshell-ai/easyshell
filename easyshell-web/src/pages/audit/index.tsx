@@ -16,6 +16,7 @@ import type { AuditLog, AuditLogStats } from '../../types';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
 import HelpTip from '../../components/common/HelpTip';
+import './audit.css';
 import '../../styles/ops-table.css';
 
 const { RangePicker } = DatePicker;
@@ -296,7 +297,21 @@ const AuditPage: React.FC = () => {
           </Button>
         </Space>
       }
-      filter={
+    >
+      <PageStats items={[
+        { key: 'total', label: t('audit.stats.total'), value: stats.total, icon: <AuditOutlined />,
+          hint: t('audit.stats.totalHint') },
+        { key: 'success', label: t('audit.stats.success'), value: stats.success, tone: 'success',
+          icon: <CheckCircleOutlined />, hint: t('audit.stats.successHint') },
+        { key: 'failed', label: t('audit.stats.failed'), value: stats.failed, tone: 'error',
+          icon: <CloseCircleOutlined />, hint: t('audit.stats.failedHint') },
+        { key: 'today', label: t('audit.stats.today'), value: stats.today, tone: 'info',
+          icon: <ClockCircleOutlined />, hint: t('audit.stats.todayHint') },
+        { key: 'users', label: t('audit.stats.users'), value: stats.uniqueUsers,
+          icon: <TeamOutlined />, hint: t('audit.stats.usersHint') },
+      ]} />
+
+      <Card size="small" className="es-page-filter" styles={{ body: { padding: 12 } }}>
         <Space wrap size={[8, 8]} className="ops-toolbar-filters">
           <Input.Search allowClear style={{ width: 250 }} placeholder={t('audit.searchPlaceholder')}
             onSearch={value => { setKeyword(value); setPage(0); }} />
@@ -340,39 +355,23 @@ const AuditPage: React.FC = () => {
           }}>
             {t('common.reset')}
           </Button>
+          {stats.topActions.length > 0 && (
+            <div className="audit-quick-inline">
+              <Typography.Text type="secondary"><ThunderboltOutlined /> {t('audit.stats.topActions')}</Typography.Text>
+              {stats.topActions.map(item => (
+                <Tag
+                  key={item.key}
+                  color={filterAction === item.key ? 'blue' : undefined}
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => { setFilterAction(filterAction === item.key ? undefined : item.key); setPage(0); }}
+                >
+                  {actionLabel(item.key)} · {item.count}
+                </Tag>
+              ))}
+            </div>
+          )}
         </Space>
-      }
-    >
-      <PageStats items={[
-        { key: 'total', label: t('audit.stats.total'), value: stats.total, icon: <AuditOutlined />,
-          hint: t('audit.stats.totalHint') },
-        { key: 'success', label: t('audit.stats.success'), value: stats.success, tone: 'success',
-          icon: <CheckCircleOutlined />, hint: t('audit.stats.successHint') },
-        { key: 'failed', label: t('audit.stats.failed'), value: stats.failed, tone: 'error',
-          icon: <CloseCircleOutlined />, hint: t('audit.stats.failedHint') },
-        { key: 'today', label: t('audit.stats.today'), value: stats.today, tone: 'info',
-          icon: <ClockCircleOutlined />, hint: t('audit.stats.todayHint') },
-        { key: 'users', label: t('audit.stats.users'), value: stats.uniqueUsers,
-          icon: <TeamOutlined />, hint: t('audit.stats.usersHint') },
-      ]} />
-
-      {stats.topActions.length > 0 && (
-        <Card size="small" className="audit-quick-filter" styles={{ body: { padding: '10px 14px' } }}>
-          <Space wrap size={[6, 6]} align="center">
-            <Typography.Text type="secondary"><ThunderboltOutlined /> {t('audit.stats.topActions')}</Typography.Text>
-            {stats.topActions.map(item => (
-              <Tag
-                key={item.key}
-                color={filterAction === item.key ? 'blue' : undefined}
-                style={{ cursor: 'pointer' }}
-                onClick={() => { setFilterAction(filterAction === item.key ? undefined : item.key); setPage(0); }}
-              >
-                {actionLabel(item.key)} · {item.count}
-              </Tag>
-            ))}
-          </Space>
-        </Card>
-      )}
+      </Card>
 
       {error && (
         <Alert

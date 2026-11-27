@@ -20,8 +20,10 @@ const palette = {
 
 function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig {
   const p = palette;
-  const surface = isDark ? p.darkSoft : p.canvas;
-  const elevated = isDark ? p.darkElevated : p.canvas;
+  // 三阶表面光学海拔：L0 画布 / L1 容器 / L2 浮层。浅色下容器与浮层比画布亮 2.8 ΔL*，
+  // 让卡片、表格、输入框与弹窗自然浮起，而不是靠 1px 线框刷存在感。
+  const surface = isDark ? p.darkSoft : p.white;
+  const elevated = isDark ? p.darkElevated : p.white;
   const canvas = isDark ? p.dark : p.canvas;
   const fill = isDark ? p.darkElevated : p.soft;
   const fillStrong = isDark ? p.body : p.card;
@@ -33,9 +35,13 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
   const custom = accentColor !== DEFAULT_ACCENT;
   const primary = custom ? readableAccent(accentColor, p.white) : p.coralActive;
   const accent = custom ? readableAccent(accentColor, surface) : isDark ? p.coral : p.coralActive;
-  // 深色 coral 在高透明度叠色后对比不足；选择底与 hover 同样按正文 AA 校验。
-  const selected = custom ? accentAlpha(accentColor, 0.03) : 'rgba(204,120,92,0.03)';
-  const selectedHover = custom ? accentAlpha(accentColor, 0.04) : 'rgba(204,120,92,0.04)';
+  // 深色 coral 叠色会压低对比度：浅色白底可到 7%/10%，深色沿用 AA 安全值。
+  const selected = custom
+    ? accentAlpha(accentColor, isDark ? 0.03 : 0.07)
+    : isDark ? 'rgba(204,120,92,0.03)' : 'rgba(204,120,92,0.07)';
+  const selectedHover = custom
+    ? accentAlpha(accentColor, isDark ? 0.04 : 0.10)
+    : isDark ? 'rgba(204,120,92,0.04)' : 'rgba(204,120,92,0.10)';
   const success = isDark ? p.green : p.successText;
   const warning = isDark ? p.amber : p.warningText;
   const error = isDark ? p.red : p.errorText;
@@ -100,7 +106,8 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
     },
     components: {
       Layout: {
-        headerBg: canvas, bodyBg: canvas, siderBg: canvas, lightSiderBg: canvas,
+        headerBg: canvas, bodyBg: canvas,
+        siderBg: isDark ? p.darkSoft : p.soft, lightSiderBg: isDark ? p.darkSoft : p.soft,
         headerHeight: 52, headerPadding: '0 20px', triggerBg: fill, triggerColor: muted,
         zeroTriggerWidth: 40, zeroTriggerHeight: 52,
       },
@@ -113,7 +120,7 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
         darkItemHoverColor: text, darkItemSelectedColor: accent, darkGroupTitleColor: muted,
         itemHeight: 32, itemMarginInline: 8, itemMarginBlock: 1,
         itemBorderRadius: 8, subMenuItemBorderRadius: 8, itemPaddingInline: 10,
-        iconSize: 14, iconMarginInlineEnd: 8, groupTitleFontSize: 11,
+        iconSize: 14, iconMarginInlineEnd: 8, groupTitleFontSize: 12,
         groupTitleLineHeight: '16px', collapsedWidth: 56, collapsedIconSize: 18,
         activeBarWidth: 2, activeBarHeight: 18, activeBarBorderWidth: 0,
       },
@@ -168,8 +175,8 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
         cardHeight: 36, cardHeightSM: 30, cardHeightLG: 44, cardPadding: '0 12px', cardGutter: 4,
       },
       Segmented: {
-        trackBg: fill, itemColor: muted, itemHoverBg: fillStrong, itemHoverColor: secondary,
-        itemSelectedBg: selected, itemSelectedColor: accent, trackPadding: 2,
+        trackBg: isDark ? p.dark : p.soft, itemColor: muted, itemHoverBg: fillStrong, itemHoverColor: secondary,
+        itemSelectedBg: isDark ? p.strong : p.white, itemSelectedColor: text, trackPadding: 3,
       },
       Form: {
         labelColor: secondary, labelFontSize: 13, labelHeight: 24, itemMarginBottom: 14,

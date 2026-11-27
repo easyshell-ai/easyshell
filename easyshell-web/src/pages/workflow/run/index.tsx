@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Button, Card, Popconfirm, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, Card, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { EyeOutlined, FieldTimeOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { ColumnsType } from 'antd/es/table';
@@ -15,8 +15,9 @@ import '../workflow.css';
 const WorkflowRunListPage: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const workflowId = searchParams.get('workflowId');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
 
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState<PageResponse<WorkflowRunControlSummary>>({
@@ -27,7 +28,7 @@ const WorkflowRunListPage: React.FC = () => {
     async (current = 0) => {
       setLoading(true);
       try {
-        const res = await getWorkflowRuns({ page: current, size: 20, workflowId: workflowId ? Number(workflowId) : undefined });
+        const res = await getWorkflowRuns({ page: current, size: 20, workflowId: workflowId ? Number(workflowId) : undefined, status: statusFilter === 'all' ? undefined : statusFilter });
         if (res.code === 200 && res.data) setPage(res.data);
         else message.error(res.message || t('workflow.run.fetchFailed'));
       } catch {
@@ -36,7 +37,7 @@ const WorkflowRunListPage: React.FC = () => {
         setLoading(false);
       }
     },
-    [workflowId, t]
+    [workflowId, statusFilter, t]
   );
 
   useEffect(() => {
@@ -89,24 +90,29 @@ const WorkflowRunListPage: React.FC = () => {
         key: 'action',
         width: 220,
         fixed: 'right',
-        render: (_, record) => (
-          <Space wrap><Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/workflow/run/${record.id}`)}>
-            {t('workflow.run.monitor')}
-          </Button><Popconfirm title={t('workflow.run.cancelConfirm')} description={t('workflow.run.cancelHint')}
-            disabled={['succeeded', 'failed', 'cancelled', 'timeout', 'interrupted'].includes(record.status) || record.cancelRequested}
-            onConfirm={async () => {
-              try {
-                const res = await cancelWorkflowRun(record.id);
-                if (res.code === 200 && res.data) {
-                  const summary = res.data;
-                  setPage((previous) => ({ ...previous, content: previous.content.map((item) => item.id === record.id ? summary : item) }));
-                  message.success(t('workflow.run.cancelRequested'));
-                } else message.error(res.message || t('workflow.run.cancelFailed'));
-              } catch { message.error(t('workflow.run.cancelFailed')); }
-            }}>
-            <Button danger size="small" disabled={['succeeded', 'failed', 'cancelled', 'timeout', 'interrupted'].includes(record.status) || record.cancelRequested}>{t('workflow.run.cancel')}</Button>
-          </Popconfirm></Space>
-        ),
+        render: (_, record) => {
+          const terminal = ['succeeded', 'failed', 'cancelled', 'timeout', 'interrupted'].includes(record.status);
+          return <Space wrap>
+            <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/workflow/run/${record.id}`)}>
+              {t('workflow.run.monitor')}
+            </Button>
+            {!terminal && <Popconfirm title={t('workflow.run.cancelConfirm')} description={t('workflow.run.cancelHint')}
+              disabled={record.cancelRequested}
+              onConfirm={async () => {
+                try {
+                  const res = await cancelWorkflowRun(record.id);
+                  if (res.code === 200 && res.data) {
+                    const summary = res.data;
+                    setPage((previous) => ({ ...previous, content: previous.content.map((item) => item.id === record.id ? summary : item) }));
+                    message.success(t('workflow.run.cancelRequested'));
+                  } else message.error(res.message || t('workflow.run.cancelFailed'));
+                } catch { message.error(t('workflow.run.cancelFailed')); }
+              }}>
+              <Button danger size="small" disabled={record.cancelRequested}>{t('workflow.run.cancel')}</Button>
+            </Popconfirm>}
+            {record.cancelRequested && <Tag>{t('workflow.run.cancelRequested')}</Tag>}
+          </Space>;
+        },
       },
     ],
     [t, navigate]
@@ -117,16 +123,23 @@ const WorkflowRunListPage: React.FC = () => {
       title={t('workflow.run.title')}
       icon={<FieldTimeOutlined />}
       extra={
-        <Space>
-          {workflowId && <Tag color="blue">{t('workflow.run.filtered', { id: workflowId })}</Tag>}
+        <Space wrap>
+          <Select value={statusFilter} onChange={value => { setStatusFilter(value); setPage(previous => ({ ...previous, number: 0 })); }} style={{ width: 150 }}
+            aria-label={t('common.status')}
+            options={[
+              { value: 'all', label: t('host.filterAll') },
+              ...['pending', 'running', 'waiting', 'succeeded', 'failed', 'cancelled', 'timeout', 'interrupted'].map(status => ({ value: status, label: t(`workflow.nodeStatus.${status}`) })),
+            ]} />
+          {workflowId && <Tag color="blue" closable onClose={() => setSearchParams({}, { replace: true })}>{t('workflow.run.filtered', { id: workflowId })}</Tag>}
           <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchRuns(page.number)}>
             {t('common.refresh')}
           </Button>
         </Space>
       }
     >
-      <Card styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<WorkflowRunControlSummary>
+          className="ops-table"
           columns={columns}
           dataSource={page.content}
           rowKey="id"

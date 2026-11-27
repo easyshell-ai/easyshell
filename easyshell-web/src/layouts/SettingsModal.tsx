@@ -7,6 +7,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { getSettingCatalog } from '../api/system';
 import type { SettingDefinitionVO } from '../types';
+import { OPEN_SETTINGS_EVENT, type SettingsCategory } from '../utils/settingsNavigation';
 import './SettingsModal.css';
 
 const AppearanceSettings = lazy(() => import('../pages/system/AppearanceSettings'));
@@ -97,18 +98,32 @@ export default function SettingsModal({ open, onClose }: {
     if (open) writeCategory(active);
   }, [active, open]);
 
+  useEffect(() => {
+    const selectCategory = (event: Event) => {
+      const category = (event as CustomEvent<{ category?: SettingsCategory }>).detail?.category;
+      if (category && CATEGORY_KEYS.includes(category)) setActive(category);
+      else setActive(readCategory());
+    };
+    window.addEventListener(OPEN_SETTINGS_EVENT, selectCategory);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, selectCategory);
+  }, []);
+
   const selected = categories.some(item => item.key === active) ? active : 'general';
   const selectedLabel = categories.find(item => item.key === selected)?.label;
 
   const results = useMemo(() => {
     const term = query.trim().toLowerCase();
     if (!term) return [];
+    const categoryLabel = (owner?: string) => categories.find(item => item.key === pageForOwner(owner))?.label ?? '';
     return catalog.filter(definition => {
+      const label = definition.labelKey ? t(definition.labelKey) : '';
+      const description = definition.descriptionKey ? t(definition.descriptionKey) : '';
       const haystack = [definition.key, definition.ownerPage, definition.section, definition.labelKey,
-        definition.descriptionKey, ...(definition.aliases || [])].filter(Boolean).join(' ').toLowerCase();
+        definition.descriptionKey, label, description, categoryLabel(definition.ownerPage),
+        ...(definition.aliases || [])].filter(Boolean).join(' ').toLowerCase();
       return haystack.includes(term);
     }).slice(0, 8);
-  }, [catalog, query]);
+  }, [catalog, query, categories, t]);
 
   const chooseDefinition = (definition: SettingDefinitionVO) => {
     setActive(pageForOwner(definition.ownerPage));
@@ -133,7 +148,11 @@ export default function SettingsModal({ open, onClose }: {
 
   return <Modal open={open} onCancel={close} footer={null} centered width="min(1120px, calc(100vw - 24px))"
     title={t('settingsDialog.title')} destroyOnHidden
-    styles={{ body: { padding: 0, height: 'min(800px, calc(100vh - 140px))', overflow: 'hidden' } }}>
+    styles={{
+      container: { padding: 0, overflow: 'hidden', borderRadius: 16 },
+      header: { padding: '16px 20px', marginBottom: 0, borderBottom: '1px solid var(--es-color-border-secondary)' },
+      body: { padding: 0, height: 'min(780px, calc(100vh - 110px))', overflow: 'hidden' },
+    }}>
     <div className="settings-dialog-body">
       <nav className="settings-dialog-nav" aria-label={t('settingsDialog.categories')}>
         <div className="settings-dialog-search">
@@ -144,8 +163,8 @@ export default function SettingsModal({ open, onClose }: {
           {!!results.length && <div className="settings-dialog-results" role="listbox">
             {results.map(definition => <button type="button" role="option" aria-selected={false} key={definition.key}
               className="settings-dialog-result" onClick={() => chooseDefinition(definition)}>
-              <span>{definition.labelKey || definition.key}</span>
-              <small>{definition.key}</small>
+              <span>{definition.labelKey ? t(definition.labelKey) : definition.key}</span>
+              <small>{categories.find(item => item.key === pageForOwner(definition.ownerPage))?.label}</small>
             </button>)}
           </div>}
           {!!query.trim() && !results.length && <Typography.Text type="secondary" className="settings-dialog-noresult">

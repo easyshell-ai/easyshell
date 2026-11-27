@@ -46,7 +46,7 @@ describe('list trigger published version', () => {
       ['workflow.nodeStatus.timeout', 1], ['workflow.list.stats.inProgress', 7],
       ['workflow.list.stats.unknown', 1],
     ] as const) {
-      expect(await screen.findByText(`${i18next.t(key)}: ${count}`)).toBeTruthy();
+      expect(await screen.findByText(`${count} ${i18next.t(key)}`)).toBeTruthy();
     }
   });
 

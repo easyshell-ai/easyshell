@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Alert, Button, Card, Col, Empty, Row, Space, Spin, Table, Tag, Typography, theme } from 'antd';
+import { Alert, Button, Card, Col, DatePicker, Empty, Row, Segmented, Select, Space, Spin, Table, Tag, Typography, theme } from 'antd';
 import { Line } from '@ant-design/charts';
+import dayjs from 'dayjs';
 import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
 import { getActualUsage, type UsageGroupBy, type UsageMetrics, type UsageQuery, type UsageReport } from '../../api/usage';
@@ -15,6 +16,10 @@ function recentRange(days: number): Pick<UsageQuery, 'from' | 'to'> {
   return { from: new Date(to.getTime() - days * DAY_MS).toISOString(), to: to.toISOString() };
 }
 function draftTime(iso: string) { return iso.slice(0, 16); }
+function relativeDays(draft: { from: string; to: string }): number | undefined {
+  const days = (new Date(`${draft.to}Z`).getTime() - new Date(`${draft.from}Z`).getTime()) / DAY_MS;
+  return days === 1 || days === 7 || days === 30 ? days : undefined;
+}
 
 function UsageContent({ epoch }: { epoch: number }) {
   const { t, i18n } = useTranslation();
@@ -45,7 +50,6 @@ function UsageContent({ epoch }: { epoch: number }) {
     const known = key === 'inputTokens' ? usage.knownInputTokens : usage.knownOutputTokens;
     return usage.complete ? number(known) : `≥ ${number(known)}`;
   };
-  const counts = ['recordedCalls', 'calls', 'unknownCalls', 'unknownUsageCalls', 'pendingCalls', 'notSentCalls'] as const;
   const tokenChart = report?.items.flatMap(item => [
     { label: item.key, series: text('inputTokens'), value: item.usage.knownInputTokens },
     { label: item.key, series: text('outputTokens'), value: item.usage.knownOutputTokens },
@@ -68,25 +72,35 @@ function UsageContent({ epoch }: { epoch: number }) {
     setInvalid(false);
     setQuery(previous => ({ ...previous, from: from.toISOString(), to: to.toISOString(), page: 0 }));
   };
-  const controlStyle = { color: token.colorText, background: token.colorBgContainer, border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadiusSM, padding: '4px 8px', font: 'inherit', maxWidth: '100%' };
-
   return <main style={{ maxWidth: 1200, margin: '0 auto', color: token.colorText }}>
-    <Typography.Title level={3} aria-label={text('title')}>{text('title')}<HelpTip text={text('description')} label={text('description')} /></Typography.Title>
-    <Space wrap size="small" style={{ marginBottom: token.marginSM }}>
-      {([1, 7, 30] as const).map(days => <Button key={days} size="small" onClick={() => setRecent(days)}>{text(`last${days}`)}</Button>)}
+    <Typography.Title level={3} className="settings-page-title" aria-label={text('title')}>{text('title')}<HelpTip text={text('description')} label={text('description')} /></Typography.Title>
+    <Space wrap size={8} style={{ marginBottom: token.marginSM }}>
+      <Segmented size="small" value={relativeDays(draft)}
+        options={([1, 7, 30] as const).map(days => ({ value: days, label: text(`last${days}`) }))}
+        onChange={value => setRecent(Number(value))} />
       <Button size="small" onClick={() => setReload(value => value + 1)}>{text('refresh')}</Button>
     </Space>
     <form onSubmit={event => { event.preventDefault(); apply(); }}>
       <Space wrap align="end" style={{ marginBottom: token.marginMD }}>
-        {(['from', 'to'] as const).map(key => <label key={key} style={{ display: 'grid', gap: 4 }}>
-          {text(key)}<input type="datetime-local" required value={draft[key]} style={controlStyle} onChange={event => setDraft(previous => ({ ...previous, [key]: event.target.value }))} />
-        </label>)}
-        <Button htmlType="submit" size="small">{text('apply')}</Button>
-        <label style={{ display: 'grid', gap: 4 }}>{text('groupBy')}
-          <select value={query.groupBy} style={controlStyle} onChange={event => setQuery(previous => ({ ...previous, groupBy: event.target.value as UsageGroupBy, page: 0 }))}>
-            {(['DAY', 'MODEL', 'AGENT', 'SESSION'] as const).map(group => <option key={group} value={group}>{text(group)}</option>)}
-          </select>
+        <label style={{ display: 'grid', gap: 4 }}>{text('from')} – {text('to')}
+          <span data-testid="usage-range">
+            <DatePicker.RangePicker
+              showTime={{ format: 'HH:mm' }}
+              format="YYYY-MM-DD HH:mm"
+              value={[dayjs(draft.from), dayjs(draft.to)]}
+              onChange={dates => {
+                if (!dates?.[0] || !dates[1]) return;
+                setDraft({ from: dates[0].format('YYYY-MM-DDTHH:mm'), to: dates[1].format('YYYY-MM-DDTHH:mm') });
+              }}
+            />
+          </span>
         </label>
+        <label style={{ display: 'grid', gap: 4 }}>{text('groupBy')}
+          <Select aria-label={text('groupBy')} style={{ minWidth: 150 }} value={query.groupBy}
+            options={(['DAY', 'MODEL', 'AGENT', 'SESSION'] as const).map(group => ({ value: group, label: text(group) }))}
+            onChange={value => setQuery(previous => ({ ...previous, groupBy: value as UsageGroupBy, page: 0 }))} />
+        </label>
+        <Button htmlType="submit" size="small" type="primary">{text('apply')}</Button>
       </Space>
     </form>
     {invalid && <Alert type="warning" title={text('invalidRange')} showIcon style={{ marginBottom: token.marginSM }} />}
@@ -114,21 +128,30 @@ function UsageContent({ epoch }: { epoch: number }) {
           </Card>
         </Col>
       </Row>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}><HelpTip text={text('countHelp')} label={text('countHelp')} /></div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: token.marginXS, marginBottom: token.marginSM }}>
-        {(['inputTokens', 'outputTokens', ...counts] as const).map(key => <Card key={key} size="small">
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: token.marginXS, marginBottom: token.marginSM }}>
+        {(['inputTokens', 'outputTokens', 'calls'] as const).map(key => <Card key={key} size="small">
           <Typography.Text type="secondary">{text(key)}</Typography.Text>
-          <div style={{ fontSize: token.fontSizeLG, fontVariantNumeric: 'tabular-nums' }}>{key === 'inputTokens' || key === 'outputTokens' ? totalTokens(report.totals, key) : number(report.totals[key])}</div>
+          <div className="usage-kpi" style={{ fontSize: 22, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{key === 'calls' ? number(report.totals.recordedCalls) : totalTokens(report.totals, key)}</div>
         </Card>)}
+        <Card size="small">
+          <Typography.Text type="secondary">{text('status')}</Typography.Text>
+          <div style={{ marginTop: 4 }}><Tag color={report.totals.complete ? 'success' : 'warning'}>{text(report.totals.complete ? 'complete' : 'incomplete')}</Tag></div>
+        </Card>
       </div>
-      <Table size="small" rowKey="key" dataSource={report.items} scroll={{ x: 1100 }} locale={{ emptyText: text('empty') }}
+      <Table className="ops-table" size="small" rowKey="key" dataSource={report.items} locale={{ emptyText: text('empty') }}
+        expandable={{
+          expandedRowRender: row => <div className="usage-reconcile-grid">
+            {(['recordedCalls', 'unknownCalls', 'unknownUsageCalls', 'pendingCalls', 'notSentCalls'] as const).map(key =>
+              <span key={key}>{text(key)}: <strong className="oc-num">{number(row.usage[key])}</strong></span>)}
+          </div>,
+        }}
         columns={[
-          { title: text(query.groupBy), dataIndex: 'key', width: 180, render: (value: string) => <span style={{ overflowWrap: 'anywhere' }}>{value}</span> },
-          ...(['inputTokens', 'outputTokens', ...counts] as const).map(key => ({
+          { title: text(query.groupBy), dataIndex: 'key', width: 220, render: (value: string) => <span style={{ overflowWrap: 'anywhere' }}>{value}</span> },
+          ...(['inputTokens', 'outputTokens', 'calls'] as const).map(key => ({
             title: text(key), key, align: 'right' as const,
-            render: (_: unknown, row: UsageReport['items'][number]) => key === 'inputTokens' || key === 'outputTokens' ? totalTokens(row.usage, key) : number(row.usage[key]),
+            render: (_: unknown, row: UsageReport['items'][number]) => key === 'inputTokens' || key === 'outputTokens' ? totalTokens(row.usage, key) : number(key === 'calls' ? row.usage.recordedCalls : row.usage[key]),
           })),
-          { title: text('status'), key: 'status', render: (_: unknown, row: UsageReport['items'][number]) => <Tag color={row.usage.complete ? 'success' : 'warning'}>{text(row.usage.complete ? 'complete' : 'incomplete')}</Tag> },
+          { title: text('status'), key: 'status', width: 120, render: (_: unknown, row: UsageReport['items'][number]) => <Tag color={row.usage.complete ? 'success' : 'warning'}>{text(row.usage.complete ? 'complete' : 'incomplete')}</Tag> },
         ]}
         pagination={{ current: query.page + 1, pageSize: query.size, total: report.totalGroups, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100],
           onChange: (page, size) => setQuery(previous => ({ ...previous, page: size === previous.size ? page - 1 : 0, size })) }} />

@@ -21,6 +21,11 @@ vi.mock('@ant-design/pro-components', async () => {
   } };
 });
 
+async function openDeploymentHistory() {
+  fireEvent.click(await screen.findByRole('button', { name: 'common.actions' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: /host.deployHistory/ }));
+}
+
 describe('deployment history', () => {
   it('replaces a timer when an authoritative reload returns a newer attempt', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
@@ -29,7 +34,7 @@ describe('deployment history', () => {
       .mockResolvedValueOnce({ code: 200, data: [{ ...record, latestAttemptId: 'attempt-2' }] } as never);
     vi.mocked(getProvisionById).mockReset().mockResolvedValue({ code: 200, data: { ...record, latestAttemptId: 'attempt-2', provisionStatus: 'INSTALLED_UNVERIFIED' } } as never);
     render(<Host />);
-    fireEvent.click(await screen.findByRole('button', { name: /host.deployHistory/ }));
+    await openDeploymentHistory();
     await screen.findByText('192.0.2.10');
     fireEvent.click(screen.getByRole('button', { name: /common.refresh/ }));
     await screen.findByText(/attempt-2/);
@@ -49,7 +54,7 @@ describe('deployment history', () => {
     vi.mocked(getProvisionList).mockReset().mockResolvedValueOnce({ code: 200, data: [{ id: 1, ip: '192.0.2.1', sshPort: 22, sshUsername: 'root', provisionStatus: 'SUCCESS' }] } as never)
       .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ code: 200, data: [] } as never);
     render(<Host />);
-    fireEvent.click(await screen.findByRole('button', { name: /host.deployHistory/ }));
+    await openDeploymentHistory();
     expect(await screen.findByText('192.0.2.1')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /common.refresh/ }));
     expect(await screen.findByText('host.loadHistoryFailed')).toBeTruthy();
@@ -66,7 +71,7 @@ describe('deployment history', () => {
     vi.mocked(getProvisionList).mockReset().mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
       .mockResolvedValueOnce({ code: 200, data: [] } as never);
     render(<Host />);
-    fireEvent.click(await screen.findByRole('button', { name: /host.deployHistory/ }));
+    await openDeploymentHistory();
     expect(screen.queryByText('host.noDeployRecords')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /common.refresh/ }));
     expect(await screen.findByText('host.noDeployRecords')).toBeTruthy();

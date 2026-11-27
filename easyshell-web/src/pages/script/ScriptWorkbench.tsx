@@ -13,6 +13,7 @@ import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { getScript, createScript, updateScript } from '../../api/script';
 import ScriptAiPanel from './ScriptAiPanel';
 import DraftNavigationGuard from './DraftNavigationGuard';
+import { useTheme } from '../../contexts/themeContext';
 
 const MIN_PANEL_PCT = 20; // minimum panel width %
 const DEFAULT_LEFT_PCT = 55;
@@ -22,6 +23,7 @@ export default function ScriptWorkbench() {
   const navigate = useNavigate();
   const { t } = useTranslation();
   const { token } = theme.useToken();
+  const { isDark } = useTheme();
   const isEdit = !!id;
   const [searchParams] = useSearchParams();
   const templateId = searchParams.get('templateId');
@@ -47,8 +49,6 @@ export default function ScriptWorkbench() {
   const [expandedPanel, setExpandedPanel] = useState<'left' | 'right' | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
-  const [editorHeight, setEditorHeight] = useState<number | null>(null);
-  const editorDraggingRef = useRef(false);
   const editorContainerRef = useRef<HTMLDivElement>(null);
 
   const loadScript = async () => {
@@ -187,37 +187,6 @@ export default function ScriptWorkbench() {
     setExpandedPanel(prev => (prev === panel ? null : panel));
   }, []);
 
-  // --- Vertical resize handler for left editor ---
-  const handleEditorVResizeDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    editorDraggingRef.current = true;
-
-    // If no explicit height yet, read from the DOM
-    const currentH = editorContainerRef.current?.getBoundingClientRect().height || 300;
-    const startY = e.clientY;
-    const startH = currentH;
-
-    const onMouseMove = (ev: MouseEvent) => {
-      if (!editorDraggingRef.current) return;
-      const dy = ev.clientY - startY;
-      const newH = Math.max(120, startH + dy);
-      setEditorHeight(newH);
-    };
-
-    const onMouseUp = () => {
-      editorDraggingRef.current = false;
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
-  }, []);
-
   // Compute actual widths
   const leftWidth = expandedPanel === 'left' ? '100%' : expandedPanel === 'right' ? '0%' : `${leftPct}%`;
   const rightWidth = expandedPanel === 'right' ? '100%' : expandedPanel === 'left' ? '0%' : `${100 - leftPct}%`;
@@ -267,6 +236,7 @@ export default function ScriptWorkbench() {
           <Button disabled={saving} onClick={leaveWorkbench}>
             {t('common.cancel')}
           </Button>
+          <Button disabled={loadError || saving} onClick={() => void handleSave(true)}>{t('script.saveAndRun')}</Button>
           <Button 
             type="primary" 
             icon={<SaveOutlined />} 
@@ -275,7 +245,6 @@ export default function ScriptWorkbench() {
           >
             {saving ? t('script.workbench.saving') : t('common.save')}
           </Button>
-          <Button disabled={loadError || saving} onClick={() => void handleSave(true)}>{t('script.saveAndRun')}</Button>
         </Space>
       </div>
 
@@ -350,7 +319,8 @@ export default function ScriptWorkbench() {
             />
 
             <div ref={editorContainerRef} style={{ 
-              ...(editorHeight ? { height: editorHeight, flexShrink: 0 } : { flex: 1, minHeight: 200 }),
+              flex: 1,
+              minHeight: 200,
               border: `1px solid ${token.colorBorder}`,
               borderRadius: token.borderRadius,
               overflow: 'hidden',
@@ -363,31 +333,11 @@ export default function ScriptWorkbench() {
                 height="100%"
                 extensions={extensions}
                 onChange={setContent}
-                theme={token.colorBgContainer.toLowerCase().includes('000') ? 'dark' : 'light'}
+                theme={isDark ? 'dark' : 'light'}
                 style={{ flex: 1, overflow: 'auto' }}
               />
             </div>
 
-            {/* Vertical resize handle for editor */}
-            <div
-              onMouseDown={handleEditorVResizeDown}
-              style={{
-                height: 6,
-                cursor: 'row-resize',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-                marginTop: 2,
-              }}
-            >
-              <div style={{
-                width: 40,
-                height: 3,
-                borderRadius: 2,
-                backgroundColor: token.colorBorderSecondary,
-              }} />
-          </div>
           </div>
         </div>
 

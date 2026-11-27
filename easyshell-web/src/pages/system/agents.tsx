@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Drawer, Form, Input, Popconfirm, Select, Space, Spin, Tag, Typography, message, theme } from 'antd';
+import { Alert, Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Spin, Tag, Typography, message, theme } from 'antd';
 import { EditOutlined, RobotOutlined, SafetyOutlined, ToolOutlined } from '@ant-design/icons';
 import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
@@ -109,31 +109,33 @@ const AgentConfig: React.FC = () => {
 
   return (
     <div>
-      <Typography.Title level={4}>{text('title')}
+      <Typography.Title level={4} className="settings-page-title">{text('title')}
         <HelpTip text={text('intro')} />
       </Typography.Title>
       {loadError ? <Alert type="error" showIcon title={text('loadError')} action={<Button onClick={() => { setLoading(true); setLoadError(false); void load(); }} disabled={loading}>{text('retry')}</Button>} /> : loading ? <Spin /> : settings && <>
         {!settings.legacyExecutionIntegrated && <Alert style={{ marginBottom: 20 }} type="info" showIcon title={text('pendingIntegration')} />}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 16 }}>
+        <div className="agent-identity-grid">
           {IDENTITIES.map(identity => {
             const slot = settings.slots.find(value => value.key === identity.key)!;
             const isDefault = settings.defaultAgentKey === slot.key;
             return <Card key={slot.key} title={<Space><span style={{ color: token.colorPrimary }}>{identity.icon}</span>{text(`identity.${slot.key}`)}</Space>} extra={isDefault && <Tag color="blue">{text('default')}</Tag>}>
               <Typography.Title level={5} style={{ marginTop: 0, overflowWrap: 'anywhere' }}>{slot.displayName}</Typography.Title>
-              <Typography.Paragraph type="secondary" ellipsis={{ rows: 3 }} style={{ minHeight: 66, whiteSpace: 'pre-wrap' }}>{slot.systemPrompt}</Typography.Paragraph>
-              <Typography.Paragraph style={{ overflowWrap: 'anywhere' }}>{slot.modelProvider && slot.modelName ? `${slot.modelProvider} / ${slot.modelName}` : text('inheritModel')}</Typography.Paragraph>
+              <div className="agent-prompt-preview">{slot.systemPrompt}</div>
+              <Typography.Paragraph style={{ overflowWrap: 'anywhere', marginBottom: 12 }}>{slot.modelProvider && slot.modelName ? `${slot.modelProvider} / ${slot.modelName}` : text('inheritModel')}</Typography.Paragraph>
               <Space wrap>
-                <Button aria-label={`${text('edit')} ${slot.displayName}`} icon={<EditOutlined />} disabled={busy} onClick={() => { form.resetFields(); form.setFieldsValue(slot); setEditing(slot); }}>{text('edit')} {slot.displayName}</Button>
+                <Button aria-label={`${text('edit')} ${slot.displayName}`} icon={<EditOutlined />} disabled={busy} onClick={() => { form.resetFields(); form.setFieldsValue(slot); setEditing(slot); }}>{text('edit')}</Button>
                 <Button disabled={busy || isDefault || !slot.canBePrimary} onClick={() => select(slot.key)}>{text('setDefault')}</Button>
               </Space>
             </Card>;
           })}
         </div>
       </>}
-      <Drawer title={text('editTitle')} open={!!editing} size={560} styles={{ wrapper: { maxWidth: '100vw' } }} closable={!busy} maskClosable={!busy} keyboard={!busy} onClose={() => { if (!lock.current) setEditing(null); }}>
+      <Modal title={text('editTitle')} open={!!editing} width={600} centered destroyOnHidden
+        closable={!busy} maskClosable={!busy} keyboard={!busy}
+        onCancel={() => { if (!lock.current) setEditing(null); }} footer={null}>
         <Form form={form} layout="vertical" onFinish={save} disabled={busy}>
           <Form.Item name="displayName" label={text('displayName')} rules={[{ required: true, whitespace: true, message: text('nameRequired') }, { max: 100 }]}><Input maxLength={100} /></Form.Item>
-          <Form.Item name="systemPrompt" label={text('systemPrompt')} rules={[{ required: true, whitespace: true, message: text('promptRequired') }, { max: 100000 }]}><Input.TextArea rows={10} maxLength={100000} /></Form.Item>
+          <Form.Item name="systemPrompt" label={text('systemPrompt')} rules={[{ required: true, whitespace: true, message: text('promptRequired') }, { max: 100000 }]}><Input.TextArea rows={8} maxLength={100000} /></Form.Item>
           <Typography.Paragraph type="secondary">{text('modelHint')}</Typography.Paragraph>
           <Form.Item name="modelProvider" label={text('provider')} dependencies={['modelName']} rules={[pairRule]}><Select allowClear options={providerOptions} /></Form.Item>
           <Form.Item name="modelName" label={text('model')} dependencies={['modelProvider']} rules={[pairRule, { max: 256 }]}><Input maxLength={256} allowClear /></Form.Item>
@@ -145,7 +147,7 @@ const AgentConfig: React.FC = () => {
             </Popconfirm>
           </Space>
         </Form>
-      </Drawer>
+      </Modal>
     </div>
   );
 };

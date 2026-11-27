@@ -11,8 +11,7 @@ import {
   Select,
   Space,
   Typography,
-  Spin,
-  Popconfirm,
+  Dropdown,
   message,
   theme,
   Segmented,
@@ -25,8 +24,10 @@ import {
   PlayCircleOutlined,
   ReloadOutlined,
   HistoryOutlined,
+  MoreOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { useTheme } from '../../contexts/themeContext';
 import {
   getScheduledTasks,
   createScheduledTask,
@@ -180,7 +181,7 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
           placeholder="0 0 2 * * ?"
           style={{ fontFamily: 'monospace' }}
         />
-        <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
           {t('scheduled.cron.hint')}
         </Text>
       </div>
@@ -215,7 +216,7 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
         allowedPeriods={['year', 'month', 'week', 'day', 'hour', 'minute']}
       />
       {cronError && (
-        <Text type="danger" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
+        <Text type="danger" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
           {cronError.description}
         </Text>
       )}
@@ -227,6 +228,7 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
 
 const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { token } = theme.useToken();
+  const { isDark } = useTheme();
   const { t, i18n } = useTranslation();
   const [loading, setLoading] = useState(false);
   const [tasks, setTasks] = useState<AiScheduledTask[]>([]);
@@ -729,42 +731,27 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     {
       title: t('scheduled.col.actions'),
       key: 'action',
-      width: 220,
+      width: 170,
       render: (_: unknown, record: AiScheduledTask) => (
         <Space size={4}>
+          <Button type="link" size="small" icon={<PlayCircleOutlined />} loading={runningIds.has(record.id)}
+            onClick={() => void handleRun(record.id)}>
+            {t('scheduled.runNow')}
+          </Button>
           <Button type="link" size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)}>
             {t('common.edit')}
           </Button>
-          <Popconfirm title={t('scheduled.confirmRun')} onConfirm={() => handleRun(record.id)} okText={t('common.confirm')} cancelText={t('common.cancel')}>
-            <Button
-              type="link"
-              size="small"
-              icon={<PlayCircleOutlined />}
-              loading={runningIds.has(record.id)}
-            >
-              {t('common.confirm')}
-            </Button>
-          </Popconfirm>
-          <Button type="link" size="small" icon={<HistoryOutlined />} onClick={() => openOccurrences(record)}>
-            {t('scheduled.occurrence.title')}
-          </Button>
-          <Popconfirm title={t('scheduled.confirmDelete')} onConfirm={() => handleDelete(record.id)} okText={t('common.delete')} cancelText={t('common.cancel')}>
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-              {t('common.delete')}
-            </Button>
-          </Popconfirm>
+          <Dropdown trigger={['click']} menu={{ items: [
+            { key: 'history', icon: <HistoryOutlined />, label: t('scheduled.occurrence.title'), onClick: () => openOccurrences(record) },
+            { type: 'divider' as const },
+            { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'), onClick: () => handleDelete(record.id) },
+          ] }}>
+            <Button type="text" size="small" icon={<MoreOutlined />} aria-label={t('common.actions')} />
+          </Dropdown>
         </Space>
       ),
     },
   ];
-
-  if (loading && tasks.length === 0) {
-    return (
-      <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 120 }}>
-        <Spin size="large" />
-      </div>
-    );
-  }
 
   return (
     <div>
@@ -782,12 +769,14 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
         </Space>
       </div>
 
-      <Card styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table
+          className="ops-table"
           dataSource={tasks}
           columns={columns}
           rowKey="id"
-          pagination={false}
+          loading={loading}
+          pagination={{ pageSize: 20, showSizeChanger: true }}
           locale={{ emptyText: t('scheduled.noTasks') }}
         />
       </Card>
@@ -802,6 +791,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
         cancelText={t('common.cancel')}
         width={680}
         destroyOnClose
+        styles={{ body: { maxHeight: '70vh', overflowY: 'auto' } }}
       >
         <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
           <Form.Item name="executionUserId" label={t('scheduled.executionAccount')} extra={t('scheduled.executionAccountHint')} rules={[{ required: true, message: t('scheduled.executionAccountRequired') }]}>
@@ -903,10 +893,10 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
             }}>
               <CodeMirror
                 value={scriptContent || ''}
-                height="300px"
+                height="200px"
                 extensions={shellExtensions}
                 onChange={(val) => form.setFieldsValue({ scriptTemplate: val })}
-                theme={token.colorBgContainer.toLowerCase().includes('000') ? 'dark' : 'light'}
+                theme={isDark ? 'dark' : 'light'}
                 style={{ overflow: 'auto' }}
                 basicSetup={{
                   lineNumbers: true,

@@ -43,9 +43,9 @@ describe('sectioned system settings', () => {
     expect(saveSystemConfig).toHaveBeenCalledTimes(1);
     expect(saveSystemConfig).toHaveBeenCalledWith(expect.objectContaining({ configValue: '***new' }));
     await act(async () => resolve({ code: 200 } as never));
-    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Save Literal setting' })).toBeNull();
     fireEvent.change(input, { target: { value: 'second draft' } });
-    expect((button as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Save Literal setting' }) as HTMLButtonElement).disabled).toBe(false);
     expect(getSystemConfigList).toHaveBeenCalledTimes(1);
   });
 

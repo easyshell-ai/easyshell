@@ -5,7 +5,7 @@ import {
   message, Divider, Descriptions, theme, Modal, Alert, Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlayCircleOutlined, EyeOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import { PlayCircleOutlined, EyeOutlined, ReloadOutlined, SearchOutlined, PartitionOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -429,7 +429,7 @@ const TaskPage: React.FC = () => {
       icon={<PlayCircleOutlined />}
       extra={<Space wrap>
         <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => setComposerOpen(true)}>{t('task.composer.newTask')}</Button>
-        <Button icon={<PlayCircleOutlined />} onClick={() => { setWorkflowPickerOpen(true); void loadWorkflows(0); }}>{t('task.runWorkflow')}</Button>
+        <Button icon={<PartitionOutlined />} onClick={() => { setWorkflowPickerOpen(true); void loadWorkflows(0); }}>{t('task.runWorkflow')}</Button>
       </Space>}
     >
       <PageStats items={[
@@ -450,21 +450,18 @@ const TaskPage: React.FC = () => {
       <Card
         className="ops-table-shell"
         size="small"
-        title={<span>{t('taskCenter.allHistory')}</span>}
-        extra={(
-          <Button
+      >
+        <Tabs
+          activeKey={historyTab}
+          onChange={key => setHistoryTab(key as 'tasks' | 'runs')}
+          tabBarExtraContent={<Button
             size="small"
             icon={<ReloadOutlined />}
             loading={historyTab === 'tasks' ? taskLoading : runLoading}
             onClick={refreshActive}
           >
             {t('common.refreshList')}
-          </Button>
-        )}
-      >
-        <Tabs
-          activeKey={historyTab}
-          onChange={key => setHistoryTab(key as 'tasks' | 'runs')}
+          </Button>}
           items={[
             {
               key: 'tasks',

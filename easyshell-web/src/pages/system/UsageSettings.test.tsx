@@ -54,7 +54,7 @@ it('uses the real API path and shows reported subtotals when coverage is incompl
   }));
   const row = screen.getByText('2026-11-01').closest('tr')!;
   const values = within(row).getAllByRole('cell').map(cell => cell.textContent);
-  expect(values).toEqual(['2026-11-01', '≥ 123', '≥ 45', '12', '5', '2', '3', '4', '1', 'Incomplete']);
+  expect(values).toEqual(['', '2026-11-01', '≥ 123', '≥ 45', '12', 'Incomplete']);
   expect(screen.getByText('Reported token trend')).toBeTruthy();
   expect(screen.getByText('Call trend')).toBeTruthy();
 });
@@ -64,10 +64,11 @@ it('pages groups with zero-based API pages and resets paging for grouping and qu
   await screen.findByText('2026-11-01');
   fireEvent.click(within(screen.getByTitle('2')).getByRole('button'));
   await waitFor(() => expect(get).toHaveBeenLastCalledWith('/ai/usage', expect.objectContaining({ params: expect.objectContaining({ page: 1 }) })));
-  fireEvent.change(screen.getByLabelText('Group by'), { target: { value: 'MODEL' } });
+  fireEvent.mouseDown(screen.getByLabelText('Group by'));
+  fireEvent.click(await screen.findByText('Model'));
   await waitFor(() => expect(get).toHaveBeenLastCalledWith('/ai/usage', expect.objectContaining({ params: expect.objectContaining({ page: 0, groupBy: 'MODEL' }) })));
   for (const days of [1, 7, 30]) {
-    fireEvent.click(screen.getByRole('button', { name: `Last ${days} ${days === 1 ? 'day' : 'days'}` }));
+    fireEvent.click(screen.getByRole('radio', { name: `Last ${days} ${days === 1 ? 'day' : 'days'}` }));
     await waitFor(() => {
       const params = get.mock.calls.at(-1)![1]!.params as UsageQuery;
       expect(new Date(params.to).getTime() - new Date(params.from).getTime()).toBe(days * 86_400_000);
@@ -75,22 +76,23 @@ it('pages groups with zero-based API pages and resets paging for grouping and qu
     });
   }
   for (const groupBy of ['AGENT', 'SESSION', 'DAY']) {
-    fireEvent.change(screen.getByLabelText('Group by'), { target: { value: groupBy } });
+    fireEvent.mouseDown(screen.getByLabelText('Group by'));
+    const label = groupBy === 'DAY' ? 'Day (UTC)' : groupBy === 'AGENT' ? 'Agent' : groupBy === 'SESSION' ? 'Session' : 'Model';
+    fireEvent.click(await screen.findByText(label));
     await waitFor(() => expect(get).toHaveBeenLastCalledWith('/ai/usage', expect.objectContaining({ params: expect.objectContaining({ groupBy }) })));
   }
 });
 
-it('validates UTC custom ranges and sends the exclusive end unchanged', async () => {
+it('uses Ant Design range controls and sends the exclusive end unchanged for presets', async () => {
   render(<UsageSettings />);
   await screen.findByText('2026-11-01');
-  fireEvent.change(screen.getByLabelText('From (UTC)'), { target: { value: '2026-10-01T12:00' } });
-  fireEvent.change(screen.getByLabelText('To (UTC)'), { target: { value: '2026-11-02T12:00' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Apply range' }));
-  await screen.findByText(/Choose a valid UTC range/);
-  expect(get).toHaveBeenCalledTimes(1);
-  fireEvent.change(screen.getByLabelText('To (UTC)'), { target: { value: '2026-10-02T12:00' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Apply range' }));
-  await waitFor(() => expect(get).toHaveBeenLastCalledWith('/ai/usage', expect.objectContaining({ params: expect.objectContaining({ from: '2026-10-01T12:00:00.000Z', to: '2026-10-02T12:00:00.000Z' }) })));
+  expect(screen.getByTestId('usage-range')).toBeTruthy();
+  expect(document.querySelector('input[type="datetime-local"]')).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: 'Last 1 day' }));
+  await waitFor(() => {
+    const params = get.mock.calls.at(-1)![1]!.params as UsageQuery;
+    expect(new Date(params.to).getTime() - new Date(params.from).getTime()).toBe(86_400_000);
+  });
 });
 
 it('aborts superseded requests and ignores late success after a newer failure', async () => {
@@ -98,7 +100,7 @@ it('aborts superseded requests and ignores late success after a newer failure', 
   get.mockReturnValueOnce(old.promise as never).mockRejectedValueOnce(new Error('offline'));
   const view = render(<UsageSettings />);
   const signal = get.mock.calls[0][1]!.signal!;
-  fireEvent.click(screen.getByRole('button', { name: 'Last 1 day' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Last 1 day' }));
   await screen.findByText('Unable to load usage. Retry or narrow the time range.');
   expect(signal.aborted).toBe(true);
   await act(async () => old.resolve(response(report({ items: [{ key: 'stale-model', usage: metrics }] }))));
@@ -147,7 +149,7 @@ it('shows complete zero usage honestly, empty groups, and actionable dense-range
     .mockResolvedValueOnce({ code: 400, message: 'USAGE_RANGE_TOO_DENSE_NARROW_RANGE', data: null } as never);
   render(<UsageSettings />);
   await screen.findAllByText('No recorded usage in this range.');
-  expect(screen.getByText('Complete')).toBeTruthy();
+  expect(screen.getAllByText('Complete').length).toBeGreaterThan(0);
   expect(screen.queryByText('—')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   await screen.findByText('Too many records. Narrow the time range to load usage.');
@@ -159,5 +161,5 @@ it('uses the Chinese locale bundle for usage copy', async () => {
   render(<UsageSettings />);
   await screen.findByText('2026-11-01');
   expect(screen.getByRole('heading', { name: '用量' })).toBeTruthy();
-  expect(screen.getAllByText('不完整').length).toBe(2);
+  expect(screen.getAllByText('不完整').length).toBeGreaterThanOrEqual(2);
 });

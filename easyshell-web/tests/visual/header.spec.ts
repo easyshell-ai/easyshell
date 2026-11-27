@@ -47,6 +47,7 @@ test('header: tooltip portal contrast, keyboard and open-theme transition', asyn
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: '帮助', exact: true })).toBeFocused();
   await page.getByRole('button', { name: 'Switch to English' }).click();
+  await page.getByRole('menuitem', { name: /English · English/ }).click();
   await expect(page.getByRole('button', { name: 'Help', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Collapse sidebar' }).press('Enter');
   await expect(page.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false');
@@ -99,6 +100,7 @@ test('header: English navigation and long account name fit desktop', async ({ pa
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { code: 200, data: { username: 'a-very-long-account-name-that-must-not-expand-the-header' } } }));
   await page.goto('/system/ai');
   await page.getByRole('button', { name: 'Switch to English' }).click();
+  await page.getByRole('menuitem', { name: /English · English/ }).click();
   await waitStable(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1440);
   const account = page.getByTestId('user-menu');

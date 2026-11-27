@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useSyncExternalStore, useRef } from 'react';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
-import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button } from 'antd';
+import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button, Tooltip } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
 import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, ThunderboltFilled, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined, SecurityScanOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
@@ -10,10 +10,11 @@ import { useTranslation } from 'react-i18next';
 import { getMe } from '../api/auth';
 import { useResponsive } from '../hooks/useResponsive';
 import { useVersion } from '../hooks/useVersion';
-import { HEADER_HEIGHT, MOBILE_DRAWER_WIDTH } from './layoutConstants';
+import { HEADER_HEIGHT, MOBILE_DRAWER_WIDTH, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH } from './layoutConstants';
 import { navigationSections, primaryNavigationDestinations, resolveNavigation, getNavigationBreadcrumbs } from './navigation';
 import HeaderActions from './HeaderActions';
 import SettingsModal from './SettingsModal';
+import { OPEN_SETTINGS_EVENT } from '../utils/settingsNavigation';
 import './MainLayout.css';
 
 const { Header, Sider, Content } = Layout;
@@ -39,7 +40,7 @@ const MainLayout: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const isChat = location.pathname === '/ai/chat';
-  const { isDark, toggleTheme, resetTheme } = useTheme();
+  const { isDark, toggleTheme } = useTheme();
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
@@ -53,7 +54,7 @@ const MainLayout: React.FC = () => {
       type: 'group' as const,
       label: <span>{t(section.label)}</span>,
       children: section.destinations
-        .filter(item => !item.hidden || item.path === '/task')
+        .filter(item => !item.hidden)
         .map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
     })),
   ], [t]);
@@ -61,6 +62,12 @@ const MainLayout: React.FC = () => {
     key: `${index}-${crumb.label}`,
     title: crumb.path ? <Link to={crumb.path}>{t(crumb.label)}</Link> : t(crumb.label),
   }));
+
+  useEffect(() => {
+    const openSettings = () => setSettingsOpen(true);
+    window.addEventListener(OPEN_SETTINGS_EVENT, openSettings);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, openSettings);
+  }, []);
 
   // Keep the session verification boundary independent from theme, locale and navigation.
   useEffect(() => {
@@ -79,28 +86,32 @@ const MainLayout: React.FC = () => {
     return () => { cancelled = true; };
   }, [navigate, sessionEpoch]);
 
+  const iconRail = collapsed && !isMobile;
   const sidebarContent = <>
-    <div className="sidebar-header" style={{ justifyContent: collapsed && !isMobile ? 'center' : 'flex-start', padding: collapsed && !isMobile ? 0 : '0 20px', gap: 10, borderBottom: `1px solid ${token.colorSplit}` }}>
-      <div style={{ width: 24, height: 24, borderRadius: 6, background: token.colorPrimary, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+    <div className={`sidebar-header${iconRail ? ' is-icon-rail' : ''}`}>
+      <div className="sidebar-brand-mark">
         <ThunderboltFilled style={{ fontSize: 14, color: token.colorTextLightSolid }} />
       </div>
-      {(isMobile || !collapsed) && <span style={{ fontSize: 15, fontWeight: 600, color: token.colorText }}>EasyShell</span>}
+      {(isMobile || !collapsed) && <span className="sidebar-brand-name">EasyShell</span>}
     </div>
     <nav className="sidebar-menu-wrapper workspace-menu" aria-label={t('header.sidebar_navigation')}>
-      <Menu theme={isDark ? 'dark' : 'light'} mode="inline" selectedKeys={selectedPath ? [selectedPath] : []} items={menuItems}
+      <Menu theme={isDark ? 'dark' : 'light'} mode="inline" inlineCollapsed={iconRail}
+        selectedKeys={selectedPath ? [selectedPath] : []} items={menuItems}
         onClick={({ key }) => { navigate(key); setDrawerVisible(false); }} style={{ background: 'transparent', border: 'none' }} />
     </nav>
-    {(isMobile || !collapsed) && <div className="sidebar-footer workspace-sidebar-footer" style={{ color: token.colorTextTertiary }}>
-      <span>EasyShell {versionInfo ? `v${versionInfo.agentVersion}` : ''}</span>
-      <Button type="text" className="workspace-settings-button" icon={<SettingOutlined />}
-        aria-label={t('nav.system')} onClick={() => { setSettingsOpen(true); setDrawerVisible(false); }} />
-    </div>}
+    <div className={`sidebar-footer workspace-sidebar-footer${iconRail ? ' is-icon-rail' : ''}`} style={{ color: token.colorTextTertiary }}>
+      {!iconRail && <span>EasyShell {versionInfo ? `v${versionInfo.agentVersion}` : ''}</span>}
+      <Tooltip placement="right" title={t('settingsDialog.title')}>
+        <Button type="text" className="workspace-settings-button" icon={<SettingOutlined />}
+          aria-label={t('nav.system')} onClick={() => { setSettingsOpen(true); setDrawerVisible(false); }} />
+      </Tooltip>
+    </div>
   </>;
   if (!verified || verified.epoch !== sessionEpoch || !getToken()) return null;
   const sidebarLabel = t(isMobile ? 'header.open_menu' : collapsed ? 'header.expand_sidebar' : 'header.collapse_sidebar');
   return <Layout className="workspace-layout" style={{ minHeight: '100vh' }} data-testid="main-layout">
     <a href="#main-content" className="es-skip-link">{t('header.skip_to_content')}</a>
-    {!isMobile && <Sider trigger={null} collapsible collapsed={collapsed} collapsedWidth={0} width={240} className="main-layout-sider workspace-sider" style={{ borderRight: `1px solid ${token.colorSplit}` }} aria-label={t('header.sidebar_navigation')}>{!collapsed && sidebarContent}</Sider>}
+    {!isMobile && <Sider trigger={null} collapsible collapsed={collapsed} collapsedWidth={SIDEBAR_COLLAPSED_WIDTH} width={SIDEBAR_WIDTH} className="main-layout-sider workspace-sider" aria-label={t('header.sidebar_navigation')}>{sidebarContent}</Sider>}
     {isMobile && <Drawer placement="left" open={drawerVisible} onClose={() => setDrawerVisible(false)} width={MOBILE_DRAWER_WIDTH}
       afterOpenChange={open => { if (!open) sidebarButtonRef.current?.focus(); }}
       title={t('header.sidebar_navigation')} className="mobile-nav-drawer" styles={{ body: { padding: 0 } }}>
@@ -114,7 +125,7 @@ const MainLayout: React.FC = () => {
             onClick={() => isMobile ? setDrawerVisible(true) : setCollapsed(value => !value)} />
           {!isMobile && !isChat && <><Divider type="vertical" style={{ height: 20, margin: 0 }} /><Breadcrumb items={breadcrumbItems} style={{ margin: 0 }} /></>}
         </Space>
-        <HeaderActions username={verified.username} isMobile={isMobile} isDark={isDark} onToggleTheme={toggleTheme} onResetTheme={resetTheme}
+        <HeaderActions username={verified.username} isMobile={isMobile} isDark={isDark} onToggleTheme={toggleTheme}
           onLogout={() => { clearSession(); navigate('/login'); }} onOpenSettings={() => setSettingsOpen(true)} />
       </Header>
       <Content id="main-content" className={`main-layout-content${isChat ? ' workspace-chat-content' : ''}`} role="main" aria-label={t('header.main_content')}>

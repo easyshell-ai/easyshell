@@ -138,7 +138,7 @@ describe('configured model composer', () => {
     fireEvent.click(toggle);
     expect(onAutoApprove).toHaveBeenCalledWith({ enabled: true, levels: ['LOW', 'MEDIUM'], mode: 'frontend' });
     fireEvent.click(screen.getByRole('button', { name: /workspace\.autoApprove\.openRiskSettings/ }));
-    expect(openSpy).toHaveBeenCalledWith('/system/risk', '_blank', 'noopener,noreferrer');
+    expect(window.location.search).toContain('settings=security');
     openSpy.mockRestore();
   });
 });
@@ -168,9 +168,7 @@ describe('execution mode composer', () => {
     expect((screen.getByRole('radio', { name: 'workspace.executionMode.PLAN' }) as HTMLInputElement).checked).toBe(false);
     expect(screen.getByRole('combobox', { name: 'workspace.agent' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'workspaceModels.label' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'workspace.executionMode.help' }));
-    expect(await screen.findByText(/workspace.executionMode.planDetail/)).toBeTruthy();
-    expect(screen.getByText(/workspace.executionMode.buildDetail/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'workspace.executionMode.help' })).toBeNull();
   });
 
   it('switches only the preference without sending, changing the agent, model or host scope', () => {

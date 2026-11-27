@@ -6,6 +6,7 @@ import {
   Button,
   Space,
   Tag,
+  Collapse,
   Modal,
   Form,
   Input,
@@ -23,11 +24,11 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
 import { getAiReadiness } from '../../api/ai';
 import { getSopList, updateSop, deleteSop, triggerSopExtraction } from '../../api/sop';
 import type { AiSopTemplate, AiSopTemplateRequest } from '../../types';
 import SystemConfig from './config';
+import { requestSettings } from '../../utils/settingsNavigation';
 
 const { Title } = Typography;
 const { TextArea } = Input;
@@ -35,7 +36,6 @@ const { TextArea } = Input;
 const SopManagement: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const [embeddingConfigured, setEmbeddingConfigured] = useState(true);
   const [sopReady, setSopReady] = useState(true);
   const [readinessMissing, setReadinessMissing] = useState<string[]>([]);
@@ -242,7 +242,7 @@ const SopManagement: React.FC = () => {
   return (
     <div>
       <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Title level={4} style={{ margin: 0, color: token.colorText }}>
+        <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>
           {t('sop.title')}
         </Title>
         <Button type="primary" icon={<ThunderboltOutlined />} onClick={handleExtract}>
@@ -250,9 +250,16 @@ const SopManagement: React.FC = () => {
         </Button>
       </div>
 
-      <div style={{ marginBottom: 16 }}>
-        <SystemConfig compact keys={['ai.sop.enabled', 'ai.sop.confidence-threshold', 'ai.sop.min-success-count', 'ai.sop.extraction-cron']} />
-      </div>
+      <Collapse
+        size="small"
+        className="settings-config-collapse"
+        style={{ marginBottom: 16 }}
+        items={[{
+          key: 'sop-params',
+          label: t('sop.parameters'),
+          children: <SystemConfig compact keys={['ai.sop.enabled', 'ai.sop.confidence-threshold', 'ai.sop.min-success-count', 'ai.sop.extraction-cron']} />,
+        }]}
+      />
 
       {(!sopReady || !embeddingConfigured) && (
         <Alert
@@ -264,15 +271,16 @@ const SopManagement: React.FC = () => {
             ? t('sop.readinessMissing', { keys: readinessMissing.join(', ') })
             : undefined}
           action={
-            <Button size="small" type="link" onClick={() => navigate('/system/ai')}>
+            <Button size="small" type="link" onClick={() => requestSettings('ai')}>
               {t('sop.goToSettings')}
             </Button>
           }
         />
       )}
 
-      <Card styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<AiSopTemplate>
+          className="ops-table"
           columns={columns}
           dataSource={data}
           rowKey="id"

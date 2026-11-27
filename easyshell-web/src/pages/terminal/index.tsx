@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Button, Space, Typography, theme, Tooltip } from 'antd';
+import { Button, Space, Tag, Typography, theme, Tooltip } from 'antd';
 import { ArrowLeftOutlined, CodeOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { SearchAddon } from '@xterm/addon-search';
@@ -13,6 +13,7 @@ import SearchBar from './components/SearchBar';
 import type { TerminalTab, ConnectionStatus } from './types';
 import { statusConfig, terminalTheme } from './types';
 import FileManager from './components/FileManager';
+import './terminal.css';
 
 let tabCounter = 1;
 
@@ -155,96 +156,50 @@ const TerminalPage: React.FC = () => {
         background: isFullscreen ? terminalTheme.background : undefined,
       }}
     >
-      {/* Header */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: isMobile ? 4 : 8,
-        flexWrap: isMobile ? 'wrap' : 'nowrap',
-        gap: 8,
-      }}>
-        <Space size={isMobile ? 'small' : 'middle'}>
-          <Button
-            icon={<ArrowLeftOutlined />}
-            onClick={() => navigate(-1)}
-            size={isMobile ? 'small' : 'middle'}
-          >
-            {!isMobile && t('common.back')}
-          </Button>
-          <Typography.Title
-            level={isMobile ? 5 : 4}
-            style={{ margin: 0, color: token.colorText }}
-          >
-            <CodeOutlined style={{ marginRight: 8, color: token.colorPrimary }} />
-            {!isMobile && t('terminal.title')}
-          </Typography.Title>
+      {/* Compact header: host identity + connection state only. */}
+      <div className="terminal-page-head">
+        <Space size={8}>
+          <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate(-1)} aria-label={t('common.back')} />
+          <CodeOutlined style={{ color: token.colorPrimary }} />
+          <Typography.Text strong>{!isMobile && t('terminal.title')}</Typography.Text>
+          <Tag color="default" className="terminal-agent-tag">
+            <Tooltip title={agentId}>
+              <span>{agentId ? agentId.substring(0, 16) : ''}{agentId && agentId.length > 16 ? '…' : ''}</span>
+            </Tooltip>
+          </Tag>
         </Space>
-        <Space>
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: isMobile ? '2px 8px' : '4px 12px',
-            borderRadius: 6,
-            background: token.colorBgContainer,
-            border: `1px solid ${token.colorBorderSecondary}`,
-            fontSize: isMobile ? 12 : 13,
-          }}>
-            <div style={{
-              width: 8,
-              height: 8,
-              borderRadius: '50%',
-              backgroundColor: statusInfo.color,
-              boxShadow: `0 0 6px ${statusInfo.color}`,
-            }} />
-            <span style={{ color: token.colorTextSecondary }}>{t(statusInfo.textKey)}</span>
-            {!isMobile && (
-              <Tooltip title={agentId}>
-                <span style={{ color: token.colorTextTertiary, fontSize: 12 }}>
-                  {agentId ? `${agentId.substring(0, 16)}...` : ''}
-                </span>
-              </Tooltip>
-            )}
-          </div>
-        </Space>
+        <span className="terminal-status" data-status={activeTab?.status || 'disconnected'}>
+          <span className="terminal-status-dot" style={{ background: statusInfo.color }} />
+          {t(statusInfo.textKey)}
+        </span>
       </div>
 
-      {/* Toolbar */}
-      <TerminalToolbar
-        onToggleFiles={handleToggleFiles}
-        onSearch={handleToggleSearch}
-        onAddTab={handleAddTab}
-        onToggleFullscreen={handleToggleFullscreen}
-        onCopy={handleCopy}
-        onPaste={handlePaste}
-        isFullscreen={isFullscreen}
-        isFileManagerOpen={isFileManagerOpen}
-        tabCount={tabs.length}
-      />
+      {/* One integrated tab-toolbar strip: a single add button lives in the tabs. */}
+      <div className="terminal-strip">
+        <div className="terminal-strip-tabs">
+          <TerminalTabs
+            tabs={tabs}
+            activeTabId={activeTabId}
+            onTabChange={setActiveTabId}
+            onTabClose={handleCloseTab}
+            onTabAdd={handleAddTab}
+            onTabRename={handleRenameTab}
+          />
+        </div>
+        <TerminalToolbar
+          onToggleFiles={handleToggleFiles}
+          onSearch={handleToggleSearch}
+          onToggleFullscreen={handleToggleFullscreen}
+          onCopy={handleCopy}
+          onPaste={handlePaste}
+          isFullscreen={isFullscreen}
+          isFileManagerOpen={isFileManagerOpen}
+        />
+      </div>
 
-      {/* Tabs */}
-      <TerminalTabs
-        tabs={tabs}
-        activeTabId={activeTabId}
-        onTabChange={setActiveTabId}
-        onTabClose={handleCloseTab}
-        onTabAdd={handleAddTab}
-        onTabRename={handleRenameTab}
-      />
-
-      {/* Terminal area + File manager */}
-      <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-        <div style={{
-          flex: 1,
-          position: 'relative',
-          borderRadius: isMobile ? 8 : 12,
-          background: terminalTheme.background,
-          border: `1px solid ${token.colorBorderSecondary}`,
-          overflow: 'hidden',
-          boxShadow: '0 4px 24px rgba(0, 0, 0, 0.2)',
-          minHeight: 0,
-        }}>
+      {/* Terminal area + File manager share one rounded workbench. */}
+      <div className="terminal-workbench">
+        <div className="terminal-canvas">
           {tabs.map(tab => (
             <TerminalInstance
               key={tab.id}
@@ -263,12 +218,11 @@ const TerminalPage: React.FC = () => {
           />
         </div>
 
-        {/* Phase 2: FileManager sidebar */}
         {isFileManagerOpen && agentId && (
-          <FileManager 
-            agentId={agentId} 
-            visible={isFileManagerOpen} 
-            onClose={() => setIsFileManagerOpen(false)} 
+          <FileManager
+            agentId={agentId}
+            visible={isFileManagerOpen}
+            onClose={() => setIsFileManagerOpen(false)}
           />
         )}
       </div>

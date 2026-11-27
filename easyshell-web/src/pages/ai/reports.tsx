@@ -9,6 +9,7 @@ import {
   Spin,
   Tooltip,
   Space,
+  Input,
   theme,
   Alert,
 } from 'antd';
@@ -40,6 +41,7 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [detail, setDetail] = useState<AiInspectReport | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
   const [detailError, setDetailError] = useState(false);
+  const [query, setQuery] = useState('');
   const detailRequestRef = useRef(0);
 
   useEffect(() => () => { ++detailRequestRef.current; }, []);
@@ -168,13 +170,11 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
     },
   ];
 
-  if (loading) {
-    return (
-      <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 120 }}>
-        <Spin size="large" />
-      </div>
-    );
-  }
+  const filteredReports = reports.filter(report => {
+    const term = query.trim().toLowerCase();
+    if (!term) return true;
+    return `${report.taskName} ${report.targetSummary} ${report.taskType}`.toLowerCase().includes(term);
+  });
 
   return (
     <div>
@@ -182,16 +182,20 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
         {!embedded && <Title level={4} style={{ margin: 0, color: token.colorText }}>
           {t('reports.title')}
         </Title>}
-        <Button icon={<ReloadOutlined />} onClick={fetchReports}>
-          {t('common.refresh')}
-        </Button>
+        <Space>
+          <Input allowClear placeholder={t('reports.search')} value={query} onChange={event => setQuery(event.target.value)} style={{ width: 220 }} aria-label={t('reports.search')} />
+          <Button icon={<ReloadOutlined />} onClick={fetchReports}>
+            {t('common.refresh')}
+          </Button>
+        </Space>
       </div>
 
-      <Card styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         {listError ? <Alert type="error" showIcon message={listError === 'identity'
           ? t('resourceIdentity.unavailable')
           : t('resourceIdentity.fetchFailed')} /> : <Table
-          dataSource={reports}
+          className="ops-table"
+          dataSource={filteredReports}
           columns={columns}
           rowKey="id"
           loading={loading}

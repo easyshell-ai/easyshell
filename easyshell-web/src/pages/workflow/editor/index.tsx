@@ -146,6 +146,7 @@ const WorkflowEditorPageContent: React.FC = () => {
   const [helpOpen, setHelpOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [validateOpen, setValidateOpen] = useState(false);
+  const [jsonOpen, setJsonOpen] = useState(false);
   const [validateIssues, setValidateIssues] = useState<ValidationIssue[]>([]);
   const [validateLoading, setValidateLoading] = useState(false);
   const detailGeneration = useRef(0);
@@ -929,22 +930,31 @@ const WorkflowEditorPageContent: React.FC = () => {
           <Col>
             <Space size={8} wrap>
               <Tooltip title={t('workflow.editor.undo')}>
-                <Button icon={<UndoOutlined />} disabled={!editor.canUndo} onClick={undo} data-testid="undo" />
+                <Button type="text" icon={<UndoOutlined />} disabled={!editor.canUndo} onClick={undo} data-testid="undo" />
               </Tooltip>
               <Tooltip title={t('workflow.editor.redo')}>
-                <Button icon={<RedoOutlined />} disabled={!editor.canRedo} onClick={redo} data-testid="redo" />
+                <Button type="text" icon={<RedoOutlined />} disabled={!editor.canRedo} onClick={redo} data-testid="redo" />
               </Tooltip>
               <Tooltip title={t('workflow.editor.autoLayout')}>
-                <Button icon={<DeploymentUnitOutlined />} onClick={handleAutoLayout} data-testid="auto-layout" />
+                <Button type="text" icon={<DeploymentUnitOutlined />} onClick={handleAutoLayout} data-testid="auto-layout" />
+              </Tooltip>
+              <Button type="text" icon={<AppstoreOutlined />} onClick={() => setTemplatesOpen(true)} data-testid="workflow-templates">
+                {t('workflow.template.action')}
+              </Button>
+              <Tooltip title={t('workflow.help.action')}>
+                <Button type="text" icon={<QuestionCircleOutlined />} onClick={() => setHelpOpen(true)} aria-label={t('workflow.help.action')} data-testid="workflow-help" />
+              </Tooltip>
+              <Tooltip title={t('workflow.json.title')}>
+                <Button type="text" onClick={() => setJsonOpen(true)} aria-label={t('workflow.json.title')} data-testid="open-definition-json">{'{}'}</Button>
               </Tooltip>
               <Button icon={<CheckCircleOutlined />} onClick={() => void runValidate()} loading={validateLoading} data-testid="validate-workflow">
                 {t('workflow.validate.action')}
               </Button>
-              <Button icon={<QuestionCircleOutlined />} onClick={() => setHelpOpen(true)} data-testid="workflow-help">
-                {t('workflow.help.action')}
+              <Button icon={<FileTextOutlined />} onClick={() => navigate(`/workflow/run?workflowId=${workflowId}`)}>
+                {t('workflow.run.title')}
               </Button>
-              <Button icon={<AppstoreOutlined />} onClick={() => setTemplatesOpen(true)} data-testid="workflow-templates">
-                {t('workflow.template.action')}
+              <Button icon={<PlayCircleOutlined />} onClick={() => void openTrigger()} data-testid="open-trigger">
+                {t('workflow.trigger.action')}
               </Button>
               <Button icon={<SaveOutlined />} loading={editor.saving} onClick={handleSaveDraft} data-testid="save-draft">
                 {t('common.save')}
@@ -952,17 +962,13 @@ const WorkflowEditorPageContent: React.FC = () => {
               <Button type="primary" icon={<CloudUploadOutlined />} onClick={() => void openPublish()} data-testid="open-publish">
                 {t('workflow.publish.action')}
               </Button>
-              <Button icon={<PlayCircleOutlined />} onClick={() => void openTrigger()} data-testid="open-trigger">
-                {t('workflow.trigger.action')}
-              </Button>
-              <Button icon={<FileTextOutlined />} onClick={() => navigate(`/workflow/run?workflowId=${workflowId}`)}>
-                {t('workflow.run.title')}
-              </Button>
             </Space>
           </Col>
         </Row>
-        <DefinitionJsonView definition={definition} />
       </Card>
+      <Modal open={jsonOpen} onCancel={() => setJsonOpen(false)} footer={null} width="min(760px, calc(100vw - 24px))" title={t('workflow.json.title')}>
+        <DefinitionJsonView definition={definition} defaultOpen />
+      </Modal>
 
       {(missingStart || missingEnd) && (
         <Alert

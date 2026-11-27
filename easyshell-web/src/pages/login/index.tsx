@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import { Form, Input, Button, Typography, message, theme } from 'antd';
-import { UserOutlined, LockOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { Form, Input, Button, message, theme } from 'antd';
+import { UserOutlined, LockOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useResponsive } from '../../hooks/useResponsive';
 import { login } from '../../api/auth';
 import { getSessionEpoch, setToken } from '../../api/request';
 import type { LoginRequest } from '../../types';
+import { AuthBrand, AuthPreferences } from '../../components/common/AuthPreferences';
+import './auth.css';
 
 const Login: React.FC = () => {
   const navigate = useNavigate();
@@ -48,51 +50,10 @@ const Login: React.FC = () => {
   };
 
   return (
-    <div style={{
-      minHeight: '100vh',
-      display: 'flex',
-      justifyContent: 'center',
-      alignItems: 'center',
-      background: token.colorBgLayout,
-      padding: isMobile ? 16 : 24,
-    }}>
-      {/* Login card */}
-      <div style={{
-        width: '100%',
-        maxWidth: 400,
-        padding: isMobile ? '28px 22px' : '36px 32px',
-        borderRadius: 12,
-        background: token.colorBgContainer,
-        border: `1px solid ${token.colorBorderSecondary}`,
-      }}>
-        <div style={{ textAlign: 'center', marginBottom: isMobile ? 24 : 28 }}>
-          <div style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 40,
-            height: 40,
-            borderRadius: 8,
-            background: token.colorPrimary,
-            marginBottom: 14,
-          }}>
-            <ThunderboltOutlined style={{ fontSize: 20, color: token.colorTextLightSolid }} />
-          </div>
-          <Typography.Title level={3} style={{
-            margin: 0,
-            fontWeight: 600,
-            letterSpacing: '-0.02em',
-            color: token.colorText,
-          }}>
-            EasyShell
-          </Typography.Title>
-          <Typography.Text style={{
-            color: token.colorTextTertiary,
-            fontSize: isMobile ? 13 : 14,
-          }}>
-            {t('login.subtitle')}
-          </Typography.Text>
-        </div>
+    <div className="auth-screen" style={{ background: token.colorBgLayout }}>
+      <div className="auth-preferences-wrap"><AuthPreferences /></div>
+      <div className="auth-card" style={{ padding: isMobile ? '28px 22px' : '36px 32px' }}>
+        <AuthBrand subtitle={t('login.subtitle')} />
 
         <Form onFinish={onFinish} size="large" autoComplete="off">
           <Form.Item name="username" rules={[{ required: true, message: t('login.usernameRequired') }]}>
@@ -113,26 +74,14 @@ const Login: React.FC = () => {
               htmlType="submit"
               block
               loading={loading}
-              style={{
-                height: 40,
-                borderRadius: 8,
-                fontSize: 14,
-                fontWeight: 500,
-              }}
+              style={{ height: 40, borderRadius: 8, fontSize: 14, fontWeight: 500 }}
             >
               {t('login.submit')}
             </Button>
           </Form.Item>
         </Form>
 
-        <div style={{
-          textAlign: 'center',
-          marginTop: 24,
-          color: token.colorTextQuaternary,
-          fontSize: 12,
-        }}>
-          © 2026 EasyShell. All rights reserved.
-        </div>
+        <div className="auth-copyright">{t('login.copyright')}</div>
       </div>
     </div>
   );

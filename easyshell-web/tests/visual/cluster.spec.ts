@@ -11,7 +11,7 @@ for (const mobile of [false, true]) test(`cluster: cards and searchable members 
   await page.route('**/api/v1/host/list', route => route.fulfill({ json: { code: 200, data: agents } }));
   await page.goto('/cluster');
   await page.getByText('卡片', { exact: true }).click();
-  await expect(page.getByText('2 台主机', { exact: true })).toBeVisible();
+  await expect(page.locator('.cluster-card-footer').getByRole('button', { name: /主机成员/ })).toBeVisible();
   await waitStable(page);
   await expect(page).toHaveScreenshot(`cluster-cards-${mobile ? 'mobile' : 'desktop'}.png`);
   await page.getByRole('button', { name: 'Production', exact: true }).click();

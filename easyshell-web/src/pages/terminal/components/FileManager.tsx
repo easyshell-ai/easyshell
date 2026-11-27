@@ -70,11 +70,9 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose }) 
   if (!visible) return null;
 
   return (
-    <div style={{
+    <div className="terminal-file-manager" style={{
       width: 360,
-      borderLeft: `1px solid ${token.colorBorderSecondary}`,
       background: token.colorBgContainer,
-      borderRadius: '0 12px 12px 0',
       display: 'flex',
       flexDirection: 'column',
       height: '100%',

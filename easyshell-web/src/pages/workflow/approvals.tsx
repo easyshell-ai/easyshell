@@ -11,6 +11,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
   theme,
@@ -169,30 +170,39 @@ const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
       title: t('common.actions'),
       key: 'action',
       width: 200,
-      render: (_, record) => (
-        <Space orientation="vertical" size={6}>
+      render: (_, record) => {
+        const approveReason = record.canApprove !== true ? reason(record, 'approve') : undefined;
+        const rejectReason = record.canReject !== true ? reason(record, 'reject') : undefined;
+        return <Space size={6} wrap={false}>
           <Button type="link" size="small" onClick={() => setDetail(record)}>
             {t('common.detail')}
           </Button>
-            <Button onClick={() => setDetail(record)} title={record.canApprove !== true ? reason(record, 'approve') : undefined} type="primary" size="small" loading={pendingIds.includes(record.id)} disabled={record.canApprove !== true || staleIds.includes(record.id) || record.status !== 'pending'} icon={<CheckCircleOutlined />}>
-              {t('workflow.approval.approve')}
-            </Button>
-          {record.canApprove !== true && <Text type="secondary" style={{ display: 'block', minWidth: 180, whiteSpace: 'normal' }}>{reason(record, 'approve')}</Text>}
-          <Popconfirm
-            disabled={record.canReject !== true || pendingIds.includes(record.id) || staleIds.includes(record.id)}
-            title={t('workflow.approval.confirmReject')}
-            description={t('workflow.approval.confirmRejectDesc')}
-            okText={t('common.confirm')}
-            cancelText={t('common.cancel')}
-            okButtonProps={{ danger: true }}
-            onConfirm={() => void decide(record, 'rejected')}
-          >
-            <Button title={record.canReject !== true ? reason(record, 'reject') : undefined} danger size="small" disabled={record.canReject !== true || pendingIds.includes(record.id) || staleIds.includes(record.id) || record.status !== 'pending'} icon={<CloseCircleOutlined />}>
-              {t('workflow.approval.reject')}
-            </Button>
-          </Popconfirm>
-        </Space>
-      ),
+          <Tooltip title={approveReason}>
+            <span>
+              <Button onClick={() => setDetail(record)} type="primary" size="small" loading={pendingIds.includes(record.id)} disabled={record.canApprove !== true || staleIds.includes(record.id) || record.status !== 'pending'} icon={<CheckCircleOutlined />}>
+                {t('workflow.approval.approve')}
+              </Button>
+            </span>
+          </Tooltip>
+          <Tooltip title={rejectReason}>
+            <span>
+              <Popconfirm
+                disabled={record.canReject !== true || pendingIds.includes(record.id) || staleIds.includes(record.id)}
+                title={t('workflow.approval.confirmReject')}
+                description={t('workflow.approval.confirmRejectDesc')}
+                okText={t('common.confirm')}
+                cancelText={t('common.cancel')}
+                okButtonProps={{ danger: true }}
+                onConfirm={() => void decide(record, 'rejected')}
+              >
+                <Button danger size="small" disabled={record.canReject !== true || pendingIds.includes(record.id) || staleIds.includes(record.id) || record.status !== 'pending'} icon={<CloseCircleOutlined />}>
+                  {t('workflow.approval.reject')}
+                </Button>
+              </Popconfirm>
+            </span>
+          </Tooltip>
+        </Space>;
+      },
     },
   ];
 
@@ -219,10 +229,10 @@ const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
 
   const content = (
     <>
-      <Alert type="info" showIcon style={{ marginBottom: 16 }} message={t('workflow.approval.confirmationKinds')} />
       {unavailable && <Alert type="warning" showIcon message={t('workflow.approval.dataUnavailable')} />}
-      <Card styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<ApprovalItem>
+          className="ops-table"
           columns={columns}
           dataSource={visibleApprovals}
           rowKey="id"

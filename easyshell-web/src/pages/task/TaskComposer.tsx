@@ -143,7 +143,7 @@ export default function TaskComposer({ scriptId, onClose, onCreated }: Props) {
         {source === 'saved' ? <Form.Item name="scriptId" label={t('task.selectScript')}><Select showSearch optionFilterProp="label" options={[...scripts, ...(selectedScript && !scripts.some(item => item.id === selectedScript.id) ? [selectedScript] : [])].map(script => ({ value: script.id, label: `${script.name} (${script.scriptType})` }))} /></Form.Item>
           : <Form.Item label={t('task.scriptContent')} required><Input.TextArea aria-label={t('task.scriptContent')} rows={12} value={content} onChange={event => { invalidate(); setContent(event.target.value); }} style={{ fontFamily: 'monospace' }} /></Form.Item>}
         {source === 'saved' && schemaState === 'error' && <Alert type="error" title={t('task.composer.scriptFailed')} action={<Button onClick={() => setSourceRetry(value => value + 1)}>{t('common.retry')}</Button>} />}
-        {selectedScript && <><Typography.Text type="secondary">{selectedScript.name} · v{selectedScript.version} · {selectedScript.scriptType}</Typography.Text><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 260, overflow: 'auto' }}>{selectedScript.content}</pre></>}
+        {selectedScript && <><Typography.Text type="secondary">{selectedScript.name} · v{selectedScript.version} · {selectedScript.scriptType}</Typography.Text><pre className="task-script-preview">{selectedScript.content}</pre></>}
       </div>
       <div hidden={step !== 1}>
         <Form.Item label={t('task.targetMode')}><Select value={targetMode} onChange={value => { invalidate(); setTargetMode(value); form.setFieldsValue({ agentIds: [], clusterIds: [], tagIds: [] }); }} options={[{ value: 'agent', label: t('task.byHost') }, { value: 'cluster', label: t('task.byCluster') }, { value: 'tag', label: t('task.byTag') }]} /></Form.Item>
@@ -157,7 +157,9 @@ export default function TaskComposer({ scriptId, onClose, onCreated }: Props) {
         <Form.Item name="timeoutSeconds" label={t('task.col.timeout')}><InputNumber min={10} max={86400} style={{ width: '100%' }} /></Form.Item>
         <Typography.Title level={5}>{t('task.parameters')}</Typography.Title>
         {!schema.length && <Typography.Paragraph type="secondary">{t('task.composer.noParameters')}</Typography.Paragraph>}
-        {schema.map(key => <Form.Item key={key} label={key}><Input.Password aria-label={key} value={values[key] || ''} autoComplete="off" onChange={event => { invalidate(); setValues(previous => ({ ...previous, [key]: event.target.value })); }} /></Form.Item>)}
+        {schema.map(key => <Form.Item key={key} label={key}>{/pass|secret|token|key|pwd/i.test(key)
+          ? <Input.Password aria-label={key} value={values[key] || ''} autoComplete="off" onChange={event => { invalidate(); setValues(previous => ({ ...previous, [key]: event.target.value })); }} />
+          : <Input aria-label={key} value={values[key] || ''} autoComplete="off" onChange={event => { invalidate(); setValues(previous => ({ ...previous, [key]: event.target.value })); }} />}</Form.Item>)}
       </div>
     </Form>
     {step === 3 && review && <>
@@ -167,7 +169,7 @@ export default function TaskComposer({ scriptId, onClose, onCreated }: Props) {
       <Typography.Title level={5} style={{ marginTop: 24 }}>{t('task.parameters')}</Typography.Title><Button size="small" disabled={sending} onClick={() => setShowValues(value => !value)}>{t(showValues ? 'task.composer.hideValues' : 'task.composer.showValues')}</Button>
       {Object.entries(review.request.parameters || {}).map(([key, value]) => <p style={{ marginTop: 12 }} key={key}>{key}: {showValues ? value : '••••••'}</p>)}
       <Typography.Title level={5} style={{ marginTop: 24 }}>{t('task.scriptContent')}</Typography.Title>
-      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: 16, border: '1px solid var(--es-color-border)', borderRadius: 6 }}>{review.scriptPreview}</pre>
+      <pre className="task-script-preview">{review.scriptPreview}</pre>
     </>}
     {step === 1 && !(targetMode === 'agent' ? fields.agentIds : targetMode === 'cluster' ? fields.clusterIds : fields.tagIds)?.length && <Typography.Paragraph type="secondary">{t('task.composer.targetsRequired')}</Typography.Paragraph>}
   </Drawer>;

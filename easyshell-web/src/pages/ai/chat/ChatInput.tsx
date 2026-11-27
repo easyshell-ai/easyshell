@@ -1,6 +1,6 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Input, Select, TreeSelect, Button, Tooltip, Dropdown, Popover, Segmented, Switch, Checkbox, Tag, Modal, theme } from 'antd';
-import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, QuestionCircleOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons';
+import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons';
 import type { ReasoningEffort } from '../../../hooks/useAiChat';
 import { CHAT_ATTACHMENT_ACCEPT } from '../../../api/chatAttachments';
 import type { PendingChatAttachment } from '../../../api/chatAttachments';
@@ -11,6 +11,7 @@ import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
 import { useResponsive } from '../../../hooks/useResponsive';
 import WorkspaceModelSelect from './WorkspaceModelSelect';
 import type { TreeNode } from './types';
+import { requestSettings } from '../../../utils/settingsNavigation';
 import {
   ALL_AUTO_APPROVE_LEVELS,
   type AutoApprovePolicy,
@@ -81,7 +82,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
-  const modeHelpId = useId();
   const [targetsOpen, setTargetsOpen] = useState(false);
   const [autoApproveOpen, setAutoApproveOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -199,25 +199,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
         <div className="workspace-composer-toolbar">
           <div className="workspace-composer-options">
             <div className="workspace-mode-switch-wrap" role="group" aria-label={t('workspace.executionMode.label')}>
-              <Segmented
-                className="workspace-mode-switch"
-                size="small"
-                value={executionMode}
-                disabled={!onExecutionModeChange || loading || isStreaming}
-                options={[
-                  { value: 'PLAN', label: t('workspace.executionMode.PLAN') },
-                  { value: 'BUILD', label: t('workspace.executionMode.BUILD') },
-                ]}
-                onChange={value => {
-                  const mode = value as 'PLAN' | 'BUILD';
-                  if (mode !== executionMode) onExecutionModeChange?.(mode);
-                }}
-              />
-              <Popover
-                trigger={['click', 'hover']}
+              <Tooltip
+                trigger={['hover', 'focus']}
                 placement="topLeft"
-                title={t('workspace.executionMode.helpTitle')}
-                content={<div id={modeHelpId} className="workspace-mode-help">
+                title={<div className="workspace-mode-help">
                   <div className="workspace-mode-help-item">
                     <strong>{t('workspace.executionMode.PLAN')} · {t('workspace.executionMode.readOnly')}</strong>
                     <p>{t('workspace.executionMode.planDetail')}</p>
@@ -228,9 +213,21 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   </div>
                 </div>}
               >
-                <Button type="text" size="small" className="workspace-mode-help-button"
-                  icon={<QuestionCircleOutlined />} aria-label={t('workspace.executionMode.help')} />
-              </Popover>
+                <Segmented
+                  className="workspace-mode-switch"
+                  size="small"
+                  value={executionMode}
+                  disabled={!onExecutionModeChange || loading || isStreaming}
+                  options={[
+                    { value: 'PLAN', label: t('workspace.executionMode.PLAN') },
+                    { value: 'BUILD', label: t('workspace.executionMode.BUILD') },
+                  ]}
+                  onChange={value => {
+                    const mode = value as 'PLAN' | 'BUILD';
+                    if (mode !== executionMode) onExecutionModeChange?.(mode);
+                  }}
+                />
+              </Tooltip>
             </div>
             {onAddAttachments && <Tooltip title={t('chat.attachments.help')}>
               <Button type="text" size="small" icon={<PaperClipOutlined />} aria-label={t('chat.attachments.add')}
@@ -364,7 +361,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                           <span className="workspace-auto-approve-row-text">
                             <span className="workspace-auto-approve-row-head">
                               <span>{item.label}</span>
-                              <Tag color={item.tagColor} style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>
+                              <Tag color={item.tagColor} style={{ margin: 0, fontSize: 12, lineHeight: '20px', paddingInline: 6 }}>
                                 {item.level}
                               </Tag>
                             </span>
@@ -382,7 +379,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                         size="small"
                         icon={<SettingOutlined />}
                         className="workspace-auto-approve-settings-btn"
-                        onClick={() => window.open('/system/risk', '_blank', 'noopener,noreferrer')}
+                        onClick={() => requestSettings('security')}
                       >
                         {t('workspace.autoApprove.openRiskSettings')}
                       </Button>

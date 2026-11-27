@@ -1925,7 +1925,8 @@
     "success": "로그인했습니다",
     "failed": "로그인 실패",
     "errorCheck": "입력 내용을 확인하세요",
-    "tooManyAttempts": "시도 횟수가 너무 많습니다. 잠시 후 다시 시도하세요"
+    "tooManyAttempts": "시도 횟수가 너무 많습니다. 잠시 후 다시 시도하세요",
+    "copyright": "© 2026 EasyShell. All rights reserved."
   },
   "users": {
     "title": "사용자 관리",
@@ -2638,7 +2639,8 @@
       "slack": "Slack",
       "wechatWork": "WeCom",
       "inapp": "In-app 알림"
-    }
+    },
+    "runNow": "지금 실행"
   },
   "reports": {
     "executionRejected": "재출발",
@@ -2684,7 +2686,8 @@
       "noOutput": "출력 없음",
       "aiAnalysis": "AI 분석",
       "noAnalysis": "AI 분석 없음"
-    }
+    },
+    "search": "점검 보고서 검색"
   },
   "approval": {
     "frozenIntent": "언 실행 의도 및 대상",
@@ -2993,7 +2996,8 @@
     "confirmDelete": "이 메모리를 삭제?",
     "triggerSummarization": "방아쇠 Summarization",
     "triggerSuccess": "요약 트리거, 곧 새로 고침",
-    "triggerError": "대결을 유발하는 실패"
+    "triggerError": "대결을 유발하는 실패",
+    "parameters": "메모리 검색 매개변수"
   },
   "sop": {
     "title": "SOP 관리",
@@ -3032,7 +3036,8 @@
     },
     "confirmDelete": "이 SOP를 삭제?",
     "embeddingWarning": "설정되지 않는 모델. Semantic SOP 일치는 사용할 수 없습니다. 전체 SOP 기능을 활성화하기 위해 Embedding 모델을 구성하십시오.",
-    "goToSettings": "설정으로 이동"
+    "goToSettings": "설정으로 이동",
+    "parameters": "SOP 추출 매개변수"
   },
   "dag": {
     "title": "DAG 워크 플로우",
@@ -3100,7 +3105,9 @@
       "online": "- 한국어",
       "offline": "관련 상품",
       "ungrouped": "분류되지 않음",
-      "openHost": "관련 기사"
+      "openHost": "관련 기사",
+      "balanced": "부하가 안정적입니다",
+      "noMatches": "일치하는 호스트가 없습니다"
     }
   },
   "host": {
@@ -3370,14 +3377,15 @@
       "modifyPlaceholder": "현재 스크립트를 수정하는 방법 설명 ...",
       "applied": "제품정보"
     },
-    "generationFailed": "발생 실패"
+    "generationFailed": "발생 실패",
+    "search": "이름, 설명 또는 내용 검색"
   },
   "cluster": {
     "unresolvedChanges": "취소된 회원 변경",
     "pendingAdd": "추가",
     "pendingRemove": "제거",
     "noDescription": "설명 없음",
-    "memberCount": "호스트: {{count}}",
+    "memberCount": "호스트 멤버 ({{count}})",
     "selectedCount": "{{count}} 선택 (숨겨진 경기 포함)",
     "search": "검색 클러스터",
     "searchMembers": "호스트 이름, 주소 또는 ID 찾기",
@@ -3522,7 +3530,8 @@
       "bandwidth": "대역폭",
       "duration": "ᄋᄋᄋ",
       "bytes": "팟캐스트"
-    }
+    },
+    "search": "프로브 이름 또는 대상 검색"
   },
   "audit": {
     "fetchFailed": "감사 기록을로드 할 수 없습니다. 현재 데이터를 확인하기 위한 Retry.",
@@ -3999,7 +4008,8 @@
       "statusFilter": {
         "label": "Workflow 상태",
         "active": "...."
-      }
+      },
+      "publishFirst": "트리거하기 전에 게시하세요"
     },
     "status": {
       "draft": "퀵메뉴",
@@ -5140,7 +5150,8 @@
     "bubbleInspectPuzzled": "확인하기",
     "bubbleInspectRestroom": "굉장한 공간",
     "bubbleInspectLounge": "In In",
-    "bubbleInspectStable": "✓ 부드럽게 실행"
+    "bubbleInspectStable": "✓ 부드럽게 실행",
+    "matchedHosts": "{{count}} / {{total}}개 호스트"
   },
   "process": {
     "title": "실행 과정",

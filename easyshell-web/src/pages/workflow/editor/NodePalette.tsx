@@ -93,6 +93,7 @@ const NodePalette: React.FC = () => {
                   key={item.type}
                   className="wf-palette-item"
                   data-testid={`palette-${item.type}`}
+                  data-node-type={item.type}
                   data-fixed={item.fixed ? 'true' : 'false'}
                   draggable={!item.fixed}
                   onDragStart={
@@ -125,9 +126,6 @@ const NodePalette: React.FC = () => {
                       )}
                     </span>
                     <span className="wf-palette-meta">{item.description}</span>
-                    <span className="wf-palette-counts">
-                      {t('workflow.palette.handles', { in: item.inputs, out: item.outputs })}
-                    </span>
                   </span>
                 </div>
               ))}

@@ -6,7 +6,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import {
   DeleteOutlined, EditOutlined, LineChartOutlined, MoreOutlined, PlusOutlined,
-  ReloadOutlined, ThunderboltOutlined,
+  ReloadOutlined, ThunderboltOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { Line } from '@ant-design/charts';
@@ -101,6 +101,9 @@ export default function MonitorPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<MonitorProbe | null>(null);
   const [saving, setSaving] = useState(false);
+  const [query, setQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<MonitorKind | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'healthy' | 'unhealthy' | 'firing'>('all');
   const [form] = Form.useForm();
   const kind = Form.useWatch('kind', form) as MonitorKind | undefined;
   const [detail, setDetail] = useState<MonitorProbe | null>(null);
@@ -341,6 +344,18 @@ export default function MonitorPage() {
     },
   ];
 
+  const filteredProbes = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return probes.filter(probe => {
+      if (kindFilter !== 'all' && probe.kind !== kindFilter) return false;
+      if (statusFilter === 'healthy' && probe.lastStatus !== 'HEALTHY') return false;
+      if (statusFilter === 'unhealthy' && probe.lastStatus !== 'UNHEALTHY' && probe.lastStatus !== 'FAILED') return false;
+      if (statusFilter === 'firing' && probe.alertState !== 'FIRING') return false;
+      if (!term) return true;
+      return `${probe.name} ${probe.target}`.toLowerCase().includes(term);
+    });
+  }, [probes, query, kindFilter, statusFilter]);
+
   return <PageShell
     title={<><LineChartOutlined style={{ marginRight: 8 }} />{t('monitor.title')}</>}
     description={t('monitor.subtitle')}
@@ -357,9 +372,22 @@ export default function MonitorPage() {
       { key: 'failing', label: t('monitor.summary.failing'), value: summary.failing, tone: 'error' },
       { key: 'alerting', label: t('monitor.summary.alerting'), value: summary.alerting, tone: 'warning' },
     ]} />
+    <div className="monitor-filter-bar">
+      <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('monitor.search')} aria-label={t('monitor.search')} style={{ width: 260 }} />
+      <Select value={kindFilter} onChange={value => setKindFilter(value)} style={{ width: 140 }}
+        options={[{ value: 'all', label: t('host.filterAll') }, ...kinds.map(kind => ({ value: kind, label: t(`monitor.kind.${kind}`) }))]} />
+      <Select value={statusFilter} onChange={value => setStatusFilter(value)} style={{ width: 150 }}
+        options={[
+          { value: 'all', label: t('host.filterAll') },
+          { value: 'healthy', label: t('monitor.summary.healthy') },
+          { value: 'unhealthy', label: t('monitor.status.UNHEALTHY') },
+          { value: 'firing', label: t('monitor.summary.alerting') },
+        ]} />
+      <span className="monitor-filter-count">{filteredProbes.length} / {probes.length}</span>
+    </div>
     {error && <Alert type="error" showIcon title={t('monitor.loadFailed')} action={<Button size="small" onClick={() => void load()}>{t('common.retry')}</Button>} />}
     <Card className="ops-table-shell monitor-table-shell" styles={{ body: { padding: 0 } }}>
-      <Table<MonitorProbe> rowKey="id" columns={columns} dataSource={probes} loading={loading}
+      <Table<MonitorProbe> rowKey="id" className="ops-table" columns={columns} dataSource={filteredProbes} loading={loading}
         pagination={{ pageSize: 20, showSizeChanger: true }}
         locale={{ emptyText: <Empty description={t('monitor.empty')} /> }} scroll={{ x: 1100 }} />
     </Card>
@@ -368,18 +396,18 @@ export default function MonitorPage() {
       onCancel={() => setModalOpen(false)} onOk={() => void submit()} confirmLoading={saving} destroyOnHidden width={640}>
       <Form form={form} layout="vertical" initialValues={{ kind: 'PING', enabled: true, intervalSeconds: 60, timeoutSeconds: 10, count: 4, port: 443, attempts: 3, expectedStatus: 200, maxBytesMb: 10 }}>
         <Form.Item name="name" label={t('monitor.name')} rules={[{ required: true }]}><Input maxLength={128} /></Form.Item>
-        <Space size={12} wrap>
+        <div className="monitor-form-grid">
           <Form.Item name="kind" label={t('monitor.kindLabel')} rules={[{ required: true }]}>
-            <Select style={{ width: 160 }} options={kinds.map(value => ({ value, label: t(`monitor.kind.${value}`) }))} />
-          </Form.Item>
-          <Form.Item name="intervalSeconds" label={t('monitor.interval')} rules={[{ required: true }]}>
-            <InputNumber min={5} max={86400} addonAfter="s" />
-          </Form.Item>
-          <Form.Item name="timeoutSeconds" label={t('monitor.timeout')} rules={[{ required: true }]}>
-            <InputNumber min={1} max={120} addonAfter="s" />
+            <Select options={kinds.map(value => ({ value, label: t(`monitor.kind.${value}`) }))} />
           </Form.Item>
           <Form.Item name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>
-        </Space>
+          <Form.Item name="intervalSeconds" label={t('monitor.interval')} rules={[{ required: true }]}>
+            <InputNumber min={5} max={86400} addonAfter="s" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="timeoutSeconds" label={t('monitor.timeout')} rules={[{ required: true }]}>
+            <InputNumber min={1} max={120} addonAfter="s" style={{ width: '100%' }} />
+          </Form.Item>
+        </div>
         {kind === 'SHELL' ? <>
           <Form.Item name="targetAgentId" label={t('monitor.agent')} rules={[{ required: true }]} extra={t('monitor.agentHint')}>
             <Select showSearch optionFilterProp="label" options={hostOptions} placeholder={t('monitor.agentPlaceholder')} />
@@ -401,7 +429,7 @@ export default function MonitorPage() {
               <InputNumber style={{ width: 130 }} />
             </Form.Item>
             <Form.Item name="notifyChannels" label={t('monitor.notifyChannels')} style={{ minWidth: 220 }}>
-              <Select mode="multiple" allowClear options={['dingtalk', 'feishu', 'slack', 'wechat-work'].map(value => ({ value, label: value }))} />
+              <Select mode="multiple" allowClear options={['dingtalk', 'feishu', 'slack', 'wechat-work'].map(value => ({ value, label: t(`aiConfig.channel.${value === 'wechat-work' ? 'wechatWork' : value}`) }))} />
             </Form.Item>
           </Space>
         </> : <>

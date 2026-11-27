@@ -13,6 +13,7 @@ interface Props {
   stats: DashboardStats | null;
   statsError: boolean;
   hosts: Agent[];
+  filteredHosts: Agent[];
   clusters: ClusterVO[];
   details: Map<number, ClusterDetailVO>;
   pendingApprovalsCount: number | null;
@@ -20,6 +21,7 @@ interface Props {
   onOpenHost: (id: string) => void;
   onOpenSecurity: () => void;
   onOpenApprovals: () => void;
+  onClearFilters: () => void;
 }
 
 const taskState = (status: number) => {
@@ -42,8 +44,8 @@ const metricTone = (value: number | null | undefined) => {
 };
 
 export default function DashboardOverview({
-  stats, statsError, hosts, clusters, details, pendingApprovalsCount, securityOverview,
-  onOpenHost, onOpenSecurity, onOpenApprovals,
+  stats, statsError, hosts, filteredHosts, clusters, details, pendingApprovalsCount, securityOverview,
+  onOpenHost, onOpenSecurity, onOpenApprovals, onClearFilters,
 }: Props) {
   const { t } = useTranslation();
   const online = hosts.filter(host => host.status === 1);
@@ -69,9 +71,17 @@ export default function DashboardOverview({
     }
   }
   const hostLoad = (host: Agent) => Math.max(host.cpuUsage || 0, host.memUsage || 0, host.diskUsage || 0);
-  const fleetHosts = [...hosts]
+  const fleetHosts = [...filteredHosts]
     .sort((left, right) => Number(right.status !== 1) - Number(left.status !== 1) || hostLoad(right) - hostLoad(left))
     .slice(0, 6);
+  const highCpu = stats?.highCpuAgents ?? 0;
+  const highMem = stats?.highMemAgents ?? 0;
+  const highDisk = stats?.highDiskAgents ?? 0;
+  const loadAlerts = [
+    { key: 'cpu', count: highCpu, tone: 'error' as const, label: t('dashboard.charts.highCpu', { count: highCpu }) },
+    { key: 'mem', count: highMem, tone: 'warning' as const, label: t('dashboard.charts.highMemory', { count: highMem }) },
+    { key: 'disk', count: highDisk, tone: 'warning' as const, label: t('dashboard.charts.highDisk', { count: highDisk }) },
+  ].filter(item => item.count > 0);
 
   const clusterRows = clusters.map(cluster => {
     const detail = details.get(cluster.id);
@@ -124,7 +134,7 @@ export default function DashboardOverview({
           <header className="dash-panel-head">
             <div>
               <span className="dash-panel-kicker">{t('dashboard.charts.fleet')}</span>
-              <h2><FireOutlined /> {t('dashboard.charts.hostHealth')}</h2>
+              <h2><FireOutlined /> {t('dashboard.charts.hostHealth')}<span className="dash-panel-count">{filteredHosts.length} / {hosts.length}</span></h2>
             </div>
             <Link className="dash-panel-link" to="/host">{t('dashboard.charts.viewHosts')} <ArrowRightOutlined /></Link>
           </header>
@@ -140,13 +150,16 @@ export default function DashboardOverview({
               <small>{t('dashboard.charts.average')}</small>
             </div>)}
             <div className="dash-vital-alerts">
-              <Tag color="error">{t('dashboard.charts.highCpu', { count: stats?.highCpuAgents ?? 0 })}</Tag>
-              <Tag color="warning">{t('dashboard.charts.highMemory', { count: stats?.highMemAgents ?? 0 })}</Tag>
-              <Tag color="gold">{t('dashboard.charts.highDisk', { count: stats?.highDiskAgents ?? 0 })}</Tag>
+              {loadAlerts.length === 0
+                ? hosts.length > 0 && <Tag color="success">{t('dashboard.charts.balanced')}</Tag>
+                : loadAlerts.map(item => <Tag key={item.key} color={item.tone}>{item.label}</Tag>)}
             </div>
           </div>
 
-          {fleetHosts.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('dashboard.charts.noMetrics')} /> : (
+          {fleetHosts.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={hosts.length ? t('dashboard.charts.noMatches') : t('dashboard.charts.noMetrics')}>
+            {hosts.length > 0 && <Button size="small" onClick={onClearFilters}>{t('common.reset')}</Button>}
+          </Empty> : (
             <div className="dash-host-grid">
               {fleetHosts.map(host => {
                 const onlineHost = host.status === 1;

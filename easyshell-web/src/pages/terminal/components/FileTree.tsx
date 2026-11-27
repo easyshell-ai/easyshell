@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { List, Button, Space, Typography, Tooltip, Input, Modal, theme } from 'antd';
+import { List, Button, Tooltip, Input, Modal, theme } from 'antd';
 import {
   FolderOutlined,
   FileOutlined,
@@ -11,8 +11,6 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { FileInfo } from '../hooks/useFileManager';
-
-const { Text } = Typography;
 
 interface FileTreeProps {
   files: FileInfo[];
@@ -98,7 +96,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
         return (
           <List.Item
             key={item.name}
-            style={{ padding: '8px 12px' }}
+            className="terminal-file-row"
+            style={{ padding: '8px 12px', alignItems: 'center' }}
             actions={
               isEditing ? [
                 <Button key="save" type="text" size="small" icon={<CheckOutlined />} onClick={() => submitEdit(item.name)} style={{ color: token.colorSuccess }} />,
@@ -118,10 +117,12 @@ export const FileTree: React.FC<FileTreeProps> = ({
               ].filter(Boolean) as React.ReactNode[]
             }
           >
-            <List.Item.Meta
-              avatar={item.isDir ? <FolderOutlined style={{ color: token.colorPrimary, fontSize: 18 }} /> : <FileOutlined style={{ fontSize: 18, color: token.colorTextTertiary }} />}
-              title={
-                isEditing ? (
+            <div className="terminal-file-main">
+              {item.isDir
+                ? <FolderOutlined className="terminal-file-icon is-dir" />
+                : <FileOutlined className="terminal-file-icon" />}
+              <div className="terminal-file-text">
+                {isEditing ? (
                   <Input
                     size="small"
                     value={editName}
@@ -131,24 +132,22 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     autoFocus
                   />
                 ) : (
-                  <Text
-                    style={{ cursor: item.isDir ? 'pointer' : 'default', color: item.isDir ? token.colorPrimary : token.colorText }}
-                    onClick={() => item.isDir && onNavigate(getFullPath(item.name))}
-                    ellipsis={{ tooltip: item.name }}
-                  >
-                    {item.name}
-                  </Text>
-                )
-              }
-              description={
-                <Space size="small" style={{ fontSize: 12, color: token.colorTextSecondary }}>
-                  <span>{!item.isDir ? formatSize(item.size) : '--'}</span>
-                  <span>{new Date(item.modTime * 1000).toLocaleString()}</span>
-                  <span>{item.mode}</span>
-                </Space>
-              }
-              style={{ margin: 0 }}
-            />
+                  <Tooltip title={item.name} mouseEnterDelay={0.5}>
+                    <button type="button" className="terminal-file-name" data-dir={item.isDir ? 'true' : 'false'}
+                      onClick={() => item.isDir && onNavigate(getFullPath(item.name))}>
+                      {item.name}
+                    </button>
+                  </Tooltip>
+                )}
+                <Tooltip title={`${item.mode || ''} · ${new Date(item.modTime * 1000).toLocaleString()}`}>
+                  <span className="terminal-file-meta">
+                    {!item.isDir && <span className="terminal-file-size">{formatSize(item.size)}</span>}
+                    {!item.isDir && <span aria-hidden="true">·</span>}
+                    <span>{new Date(item.modTime * 1000).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
+                  </span>
+                </Tooltip>
+              </div>
+            </div>
           </List.Item>
         );
       }}

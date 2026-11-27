@@ -29,7 +29,7 @@ const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     onSelect: onSelectGlobal, active: activeWorkspaceClusterId === null },
   ...(targetsStatus === 'ready' ? clusters.map(cluster => {
     const id = cluster.value.slice('cluster_'.length);
-    return { key: cluster.key, title: maskChatSecrets(cluster.title),
+    return { key: cluster.key, title: maskChatSecrets(cluster.title || `#${id}`),
       sessions: visibleSessions.filter(session => String(session.workspaceClusterId) === id),
       onSelect: () => onSelectCluster(id), active: String(activeWorkspaceClusterId) === id,
       onNewChat: onNewChatInProject ? () => onNewChatInProject(id) : undefined,

@@ -62,9 +62,9 @@ for (const width of [360, 1440]) {
     const plan = page.getByRole('radio', { name: 'Plan', exact: true });
     await page.getByRole('radiogroup', { name: 'segmented control' }).getByText('Plan', { exact: true }).click();
     await expect(plan).toBeChecked();
-    await page.getByRole('button', { name: '查看 Plan 与 Build 的区别' }).click();
+    await page.getByText('Plan', { exact: true }).hover();
     await expect(page.getByText(/不能执行 Shell/)).toBeVisible();
-    await page.keyboard.press('Escape');
+    await page.mouse.move(0, 0);
     expect(mock.state.dispatches).toBe(0);
     expect(mutations).toHaveLength(0);
     await page.getByRole('button', { name: 'inherited.log', exact: true }).click();

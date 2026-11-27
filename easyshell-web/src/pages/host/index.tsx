@@ -4,12 +4,12 @@ import { useTranslation } from 'react-i18next';
 import {
   Tag, Progress, Space, Button, message, theme, Alert,
   Modal, Form, Input, InputNumber, Drawer, Badge, Popconfirm, Typography, Empty,
-  Radio, Checkbox, Tooltip, Upload, Spin, Tabs, Table, Card, Segmented, Row, Col, Select,
+  Radio, Checkbox, Tooltip, Upload, Spin, Tabs, Table, Card, Segmented, Row, Col, Select, Dropdown,
 } from 'antd';
 import type { UploadFile } from 'antd';
 import {
   DesktopOutlined, EyeOutlined, CodeOutlined, DownloadOutlined,
-  PlusOutlined, HistoryOutlined, ReloadOutlined, DeleteOutlined, DisconnectOutlined, SettingOutlined,
+  PlusOutlined, HistoryOutlined, ReloadOutlined, DeleteOutlined, SettingOutlined, EllipsisOutlined,
   ImportOutlined, CloudUploadOutlined, WarningOutlined, KeyOutlined, CopyOutlined,
   SearchOutlined, FilterOutlined,
 } from '@ant-design/icons';
@@ -32,6 +32,7 @@ import { ACTIVE_PROVISION_STATES, CURRENT_PROVISION_STATES, isActiveProvision, c
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
 import HelpTip from '../../components/common/HelpTip';
+import { requestSettings } from '../../utils/settingsNavigation';
 import './host.css';
 
 const { Text } = Typography;
@@ -691,7 +692,7 @@ const Host: React.FC = () => {
     {
       title: t('common.actions'),
       key: 'action',
-      width: 410,
+      width: 220,
       fixed: 'right',
       search: false,
       render: (_, record) => {
@@ -699,17 +700,26 @@ const Host: React.FC = () => {
         if (record.agentId) {
           return (
             <Space size={4} wrap>
-              <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button>
               <Button type="link" size="small" icon={<CodeOutlined />} onClick={() => navigate(`/terminal/${record.agentId}`)} disabled={record.agentStatus !== 1}>{t('host.terminal')}</Button>
+              <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button>
               {record.agentStatus === 0 && (
                 <Button type="link" size="small" icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>
               )}
-              <Tooltip title={t('host.remoteUninstallUnavailable')}>
-                <span><Button type="link" size="small" danger disabled icon={<DisconnectOutlined />}>{t('host.uninstall')}</Button></span>
-              </Tooltip>
-              {<Popconfirm title={t('host.confirmDeleteHost')} description={<span>{t('host.deleteDoesNotUninstall')}<br />{t('host.deleteRevokesCredentials')}</span>} onConfirm={() => handleDeleteHost(record.agentId!)} okText={t('common.confirm')} cancelText={t('common.cancel')} okButtonProps={{ danger: true }}>
-                <Button type="link" size="small" danger icon={<DeleteOutlined />}>{t('host.deleteHost')}</Button>
-              </Popconfirm>}
+              <Dropdown trigger={['click']} menu={{
+                items: [
+                  {
+                    key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('host.deleteHost'),
+                    onClick: () => Modal.confirm({
+                      title: t('host.confirmDeleteHost'),
+                      content: <span>{t('host.deleteDoesNotUninstall')}<br />{t('host.deleteRevokesCredentials')}</span>,
+                      okText: t('common.confirm'), cancelText: t('common.cancel'), okButtonProps: { danger: true },
+                      onOk: () => handleDeleteHost(record.agentId!),
+                    }),
+                  },
+                ],
+              }}>
+                <Button type="text" size="small" aria-label={t('common.actions')} icon={<HistoryOutlined rotate={90} />} />
+              </Dropdown>
             </Space>
           );
         }
@@ -765,31 +775,16 @@ const Host: React.FC = () => {
           <HelpTip title={t('host.summaryHint')} ariaLabel={t('host.summaryHintAria')} />
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddModalVisible(true)}>{t('host.addServer')}</Button>
           <Button icon={<ImportOutlined />} onClick={() => setImportModalVisible(true)}>{t('host.importCSV')}</Button>
-          <Button icon={<HistoryOutlined />} onClick={() => { setHistoryDrawerVisible(true); void loadProvisionHistory(); }}>{t('host.deployHistory')}</Button>
-          <Button icon={<DownloadOutlined />} disabled={!dataSource.length} onClick={() => exportCSV(dataSource, agentTags, t)}>{t('host.exportCSV')}</Button>
+          <Dropdown trigger={['click']} menu={{
+            items: [
+              { key: 'history', icon: <HistoryOutlined />, label: t('host.deployHistory'), onClick: () => { setHistoryDrawerVisible(true); void loadProvisionHistory(); } },
+              { key: 'export', icon: <DownloadOutlined />, label: t('host.exportCSV'), disabled: !dataSource.length, onClick: () => exportCSV(dataSource, agentTags, t) },
+            ],
+          }}>
+            <Button aria-label={t('common.actions')} icon={<EllipsisOutlined />} />
+          </Dropdown>
         </Space>
       }
-      filter={<div className="host-page-toolbar">
-        <div className="host-page-toolbar-main">
-          <Input allowClear prefix={<SearchOutlined />} value={hostSearch} onChange={event => setHostSearch(event.target.value)} placeholder={t('host.searchRecords')} style={{ width: 260 }} />
-          <Select
-            value={hostFilter}
-            onChange={setHostFilter}
-            style={{ width: 150 }}
-            prefix={<FilterOutlined />}
-            options={[
-              { value: 'all', label: t('host.filterAll') },
-              { value: 'online', label: t('host.filterOnline') },
-              { value: 'offline', label: t('host.filterOffline') },
-              { value: 'attention', label: t('host.filterAttention') },
-            ]}
-          />
-          <Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')} options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} />
-        </div>
-        <div className="host-page-toolbar-side">
-          <Button icon={<ReloadOutlined />} onClick={() => { actionRef.current?.reload(); if (dataset === 'provision') void loadProvisionHistory(); }}>{t('host.refreshHosts')}</Button>
-        </div>
-      </div>}
     >
       <PageStats items={[
         { key: 'total', label: t('host.summaryTotal'), value: hostSummary.total, hint: t('host.summaryTotalHint') },
@@ -797,6 +792,29 @@ const Host: React.FC = () => {
         { key: 'offline', label: t('host.summaryOffline'), value: hostSummary.offline, tone: 'error', hint: t('host.summaryOfflineHint') },
         { key: 'attention', label: t('host.summaryAttention'), value: hostSummary.attention, tone: 'warning', hint: t('host.summaryAttentionHint') },
       ]} />
+      <Card size="small" className="host-filter-card" styles={{ body: { padding: 12 } }}>
+        <div className="host-page-toolbar">
+          <div className="host-page-toolbar-main">
+            <Input allowClear prefix={<SearchOutlined />} value={hostSearch} onChange={event => setHostSearch(event.target.value)} placeholder={t('host.searchRecords')} style={{ width: 260 }} />
+            <Select
+              value={hostFilter}
+              onChange={setHostFilter}
+              style={{ width: 150 }}
+              prefix={<FilterOutlined />}
+              options={[
+                { value: 'all', label: t('host.filterAll') },
+                { value: 'online', label: t('host.filterOnline') },
+                { value: 'offline', label: t('host.filterOffline') },
+                { value: 'attention', label: t('host.filterAttention') },
+              ]}
+            />
+            <Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')} options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} />
+          </div>
+          <div className="host-page-toolbar-side">
+            <Button icon={<ReloadOutlined />} onClick={() => { actionRef.current?.reload(); if (dataset === 'provision') void loadProvisionHistory(); }}>{t('host.refreshHosts')}</Button>
+          </div>
+        </div>
+      </Card>
       <Tabs activeKey={dataset} onChange={key => { setDataset(key); if (key === 'provision') void loadProvisionHistory(); }} items={[{ key: 'agents', label: t('host.registeredAgents') }, { key: 'provision', label: t('host.connectionRecords') }]} />
       {dataset === 'agents' && agentState === 'error' && <Alert type="error" title={t('host.agentsLoadFailed')} action={<Button onClick={() => { void fetchHostData({ current: 1, pageSize: 20 }); }}>{t('common.refresh')}</Button>} />}
       {writeUncertain && <Alert type="warning" title={t('host.writeUncertain')} action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />}
@@ -809,7 +827,7 @@ const Host: React.FC = () => {
           showIcon
           banner
           action={
-            <Button size="small" type="primary" icon={<SettingOutlined />} onClick={() => navigate('/system/config')}>
+            <Button size="small" type="primary" icon={<SettingOutlined />} onClick={() => requestSettings('system')}>
               {t('nav.system_config')}
             </Button>
           }
@@ -822,7 +840,7 @@ const Host: React.FC = () => {
       request={fetchHostData}
       rowKey={getRowKey}
       search={false}
-      scroll={{ x: 1800 }}
+      scroll={{ x: 1100 }}
       rowSelection={{
         selectedRowKeys,
         onChange: (keys) => setSelectedRowKeys(keys),

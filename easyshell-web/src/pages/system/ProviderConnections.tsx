@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, Button, Card, Empty, Form, Input, Modal, Popconfirm, Select, Space,
+  Alert, Button, Empty, Form, Input, Modal, Popconfirm, Select, Space,
   Spin, Switch, Table, Tag, Typography, message,
 } from 'antd';
 import {
@@ -192,34 +192,82 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
   const defaultChat = useMemo(() => parseRef(defaults.chat), [defaults.chat]);
   const defaultEmbedding = useMemo(() => parseRef(defaults.embedding), [defaults.embedding]);
 
-  return <Card
-    style={{ borderRadius: 8, marginBottom: 16 }}
-    title={<Space><ApiOutlined />{t('aiConfig.connections.title')}
-      <HelpTip text={t('aiConfig.connections.hint')} />
-    </Space>}
-    extra={<Space>
-      <Button onClick={async () => {
-        try {
-          const response = await importLegacyConnections();
-          if (response.code !== 200) message.error(response.message || t('aiConfig.connections.importFailed'));
-          else { message.success(t('aiConfig.connections.imported')); await load(); }
-        } catch {
-          message.error(t('aiConfig.connections.importFailed'));
-        }
-      }}>{t('aiConfig.connections.importLegacy')}</Button>
-      <Button icon={<PlusOutlined />} onClick={openAdd}>{t('aiConfig.connections.add')}</Button>
-    </Space>}
-  >
+  const [setDefaultBusy, setSetDefaultBusy] = useState(false);
+  const modelOptions = useMemo(() => activeConnections.flatMap(connection =>
+    (models[connection.id] || []).filter(model => model.enabled).map(model => ({
+      value: `${connection.id}|${model.modelId}`,
+      label: `${model.modelId} · ${connection.displayName}`,
+    }))), [activeConnections, models]);
+
+  const saveDefaultRef = async (value: string | undefined, kind: 'chat' | 'embedding') => {
+    const ref = parseRef(value);
+    const connection = ref && activeConnections.find(item => item.id === ref.connectionId);
+    const model = ref && (models[ref.connectionId] || []).find(item => item.modelId === ref.modelId);
+    if (!connection || !model) {
+      const response = await saveModelDefaults(kind === 'chat' ? { chat: '' } : { embedding: '' });
+      if (response.code === 200) setDefaults(response.data || { ...defaults, [kind]: '' });
+      return;
+    }
+    setSetDefaultBusy(true);
+    try { await setDefault(connection, model, kind); } finally { setSetDefaultBusy(false); }
+  };
+
+  return <section className="provider-connections" aria-label={t('aiConfig.connections.title')}>
+    <header className="provider-connections-head">
+      <div>
+        <h3 className="settings-section-title"><ApiOutlined /> {t('aiConfig.connections.title')}<HelpTip text={t('aiConfig.connections.hint')} /></h3>
+        <div className="provider-defaults">
+          <label>
+            <span>{t('aiConfig.connections.chatDefault')}</span>
+            <Select
+              size="small"
+              allowClear
+              loading={setDefaultBusy}
+              value={defaults.chat || undefined}
+              placeholder={t('aiConfig.connections.noModels')}
+              options={modelOptions}
+              style={{ minWidth: 220 }}
+              onChange={value => void saveDefaultRef(value, 'chat')}
+            />
+          </label>
+          <label>
+            <span>{t('aiConfig.connections.embeddingDefault')}</span>
+            <Select
+              size="small"
+              allowClear
+              loading={setDefaultBusy}
+              value={defaults.embedding || undefined}
+              placeholder={t('aiConfig.connections.noModels')}
+              options={modelOptions}
+              style={{ minWidth: 220 }}
+              onChange={value => void saveDefaultRef(value, 'embedding')}
+            />
+          </label>
+        </div>
+      </div>
+      <Space wrap>
+        <Button onClick={async () => {
+          try {
+            const response = await importLegacyConnections();
+            if (response.code !== 200) message.error(response.message || t('aiConfig.connections.importFailed'));
+            else { message.success(t('aiConfig.connections.imported')); await load(); }
+          } catch {
+            message.error(t('aiConfig.connections.importFailed'));
+          }
+        }}>{t('aiConfig.connections.importLegacy')}</Button>
+        <Button type="primary" icon={<PlusOutlined />} onClick={openAdd}>{t('aiConfig.connections.add')}</Button>
+      </Space>
+    </header>
     {loading ? <Spin /> : error ? <Alert type="error" showIcon
       title={t('aiConfig.connections.loadFailed')}
       action={<Button onClick={load}>{t('common.retry')}</Button>} /> : <>
       {!activeConnections.length && <Empty description={t('aiConfig.connections.empty')} />}
-      <div style={{ display: 'grid', gap: 12 }}>
+      <div className="provider-connection-list">
         {activeConnections.map(connection => {
           const modelList = models[connection.id] || [];
-          return <Card key={connection.id} size="small" data-connection-id={connection.id}>
-            <Space direction="vertical" size={10} style={{ width: '100%' }}>
-              <Space wrap>
+          return <article key={connection.id} className="provider-connection-card" data-connection-id={connection.id}>
+            <header className="provider-connection-head">
+              <div className="provider-connection-identity">
                 <Typography.Text strong>{connection.displayName}</Typography.Text>
                 <Tag>{protocolLabel(connection.protocol, t)}</Tag>
                 <Tag color={connection.enabled ? 'success' : 'default'}>
@@ -227,62 +275,65 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
                 </Tag>
                 {connection.credentialPresent && <Tag color="blue">{t('aiConfig.connections.credential')}</Tag>}
                 {connection.discoveryStatus === 'FAILED' && <Tag color="error">{t('aiConfig.connections.discoveryFailed')}</Tag>}
-                <Typography.Text type="secondary">{connection.baseUrl || ''}</Typography.Text>
-              </Space>
-              {connection.discoveryError && <Alert type="warning" showIcon title={connection.discoveryError} />}
-              <Space wrap>
-                <Button size="small" icon={<SettingOutlined />} onClick={() => {
+                {connection.baseUrl && <Typography.Text type="secondary" className="provider-base-url">{connection.baseUrl}</Typography.Text>}
+              </div>
+              <Space wrap size={4}>
+                <Button size="small" type="text" icon={<SettingOutlined />} onClick={() => {
                   setEditing(connection);
                   editForm.setFieldsValue({ displayName: connection.displayName, baseUrl: connection.baseUrl, enabled: connection.enabled, apiKey: '' });
                 }}>{t('aiConfig.connections.manage')}</Button>
-                <Button size="small" icon={<ReloadOutlined />} loading={busy === `sync-${connection.id}`} onClick={() => sync(connection)}>
+                <Button size="small" type="text" icon={<ReloadOutlined />} loading={busy === `sync-${connection.id}`} onClick={() => sync(connection)}>
                   {t('aiConfig.connections.sync')}
                 </Button>
-                <Button size="small" icon={<ApiOutlined />} loading={busy === `test-${connection.id}`} onClick={() => test(connection)}>
+                <Button size="small" type="text" icon={<ApiOutlined />} loading={busy === `test-${connection.id}`} onClick={() => test(connection)}>
                   {t('aiConfig.connections.test')}
                 </Button>
                 <Popconfirm title={t('aiConfig.connections.archiveConfirm')}
                   onConfirm={() => archive(connection)} okText={t('common.confirm')}
                   cancelText={t('common.cancel')}>
-                  <Button size="small" danger>{t('aiConfig.connections.archive')}</Button>
+                  <Button size="small" type="text" danger>{t('aiConfig.connections.archive')}</Button>
                 </Popconfirm>
               </Space>
-              <Table
-                size="small" rowKey="id" pagination={false}
-                dataSource={modelList}
-                locale={{ emptyText: t('aiConfig.connections.noModels') }}
-                columns={[
-                  { title: t('aiConfig.connections.modelId'), dataIndex: 'modelId',
-                    render: (value: string, row: AiProviderModel) => <Space>
-                      <Typography.Text code>{value}</Typography.Text>
-                      {row.missing && <Tag color="warning">missing</Tag>}
-                      {row.source === 'MANUAL' && <Tag>manual</Tag>}
-                    </Space> },
-                  { title: t('aiConfig.connections.enabledColumn'), width: 90,
-                    render: (_: unknown, row: AiProviderModel) =>
-                      <Switch size="small" checked={row.enabled} onChange={checked => toggleModel(connection, row, checked)} /> },
-                  { title: t('aiConfig.connections.defaults'), width: 260,
-                    render: (_: unknown, row: AiProviderModel) => <Space wrap>
-                      <Button size="small" type={defaultChat?.connectionId === connection.id && defaultChat.modelId === row.modelId ? 'primary' : 'default'}
-                        icon={<StarOutlined />} onClick={() => setDefault(connection, row, 'chat')}>
-                        {t('aiConfig.connections.chatDefault')}
-                      </Button>
-                      <Button size="small" type={defaultEmbedding?.connectionId === connection.id && defaultEmbedding.modelId === row.modelId ? 'primary' : 'default'}
-                        onClick={() => setDefault(connection, row, 'embedding')}>
-                        {t('aiConfig.connections.embeddingDefault')}
-                      </Button>
-                    </Space> },
-                  { title: '', width: 50, render: (_: unknown, row: AiProviderModel) =>
-                    <Popconfirm title={t('aiConfig.connections.modelDeleteConfirm')}
-                      onConfirm={() => removeModel(connection, row)} okText={t('common.confirm')}
-                      cancelText={t('common.cancel')}>
-                      <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-                    </Popconfirm> },
-                ]}
-                scroll={{ x: 720 }}
-              />
-            </Space>
-          </Card>;
+            </header>
+            {connection.discoveryError && <Alert type="warning" showIcon title={connection.discoveryError} />}
+            <Table
+              className="provider-models-table"
+              size="small" rowKey="id" pagination={false}
+              dataSource={modelList}
+              rowClassName="provider-model-row"
+              locale={{ emptyText: t('aiConfig.connections.noModels') }}
+              columns={[
+                { title: t('aiConfig.connections.modelId'), dataIndex: 'modelId',
+                  render: (value: string, row: AiProviderModel) => <Space>
+                    <Typography.Text code>{value}</Typography.Text>
+                    {row.missing && <Tag color="warning">missing</Tag>}
+                    {row.source === 'MANUAL' && <Tag>manual</Tag>}
+                  </Space> },
+                { title: t('aiConfig.connections.enabledColumn'), width: 76,
+                  render: (_: unknown, row: AiProviderModel) =>
+                    <Switch size="small" checked={row.enabled} onChange={checked => toggleModel(connection, row, checked)} /> },
+                { title: t('aiConfig.connections.defaults'), width: 220,
+                  render: (_: unknown, row: AiProviderModel) => {
+                    const isChat = defaultChat?.connectionId === connection.id && defaultChat.modelId === row.modelId;
+                    const isEmbedding = defaultEmbedding?.connectionId === connection.id && defaultEmbedding.modelId === row.modelId;
+                    return <div className="provider-model-defaults">
+                      {isChat && <Tag color="processing"><StarOutlined /> {t('aiConfig.connections.chatDefault')}</Tag>}
+                      {isEmbedding && <Tag color="processing"><StarOutlined /> {t('aiConfig.connections.embeddingDefault')}</Tag>}
+                      <Space size={2} className="provider-model-actions">
+                        {!isChat && <Button size="small" type="text" onClick={() => setDefault(connection, row, 'chat')}>{t('aiConfig.connections.chatDefault')}</Button>}
+                        {!isEmbedding && <Button size="small" type="text" onClick={() => setDefault(connection, row, 'embedding')}>{t('aiConfig.connections.embeddingDefault')}</Button>}
+                      </Space>
+                    </div>;
+                  } },
+                { title: '', width: 42, render: (_: unknown, row: AiProviderModel) =>
+                  <Popconfirm title={t('aiConfig.connections.modelDeleteConfirm')}
+                    onConfirm={() => removeModel(connection, row)} okText={t('common.confirm')}
+                    cancelText={t('common.cancel')}>
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                  </Popconfirm> },
+              ]}
+            />
+          </article>;
         })}
       </div>
       {!!archivedConnections.length && <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
@@ -340,7 +391,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
         </Typography.Text>
       </Form>
     </Modal>
-  </Card>;
+  </section>;
 }
 
 function parseRef(value: string | undefined): { connectionId: string; modelId: string } | null {

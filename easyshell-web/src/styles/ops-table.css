@@ -59,7 +59,7 @@
   border-radius: 999px;
   background: var(--es-color-fill-tertiary);
   color: var(--es-color-text-tertiary);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   line-height: 18px;
 }
@@ -80,7 +80,7 @@
   background: var(--es-color-fill-quaternary);
   color: var(--es-color-text-tertiary);
   border-bottom: 1px solid var(--es-color-border-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.01em;
   white-space: nowrap;
@@ -142,7 +142,7 @@
   padding-inline: 8px;
   border-color: transparent;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   line-height: 20px;
 }
@@ -166,7 +166,7 @@
   overflow: hidden;
   color: var(--es-color-text-tertiary);
   font-family: var(--es-font-family-code, monospace);
-  font-size: 12px;
+  font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -190,7 +190,7 @@
 
 .ops-progress-total {
   color: var(--es-color-text-tertiary);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .ops-inline-loading {

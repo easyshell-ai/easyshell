@@ -1,7 +1,6 @@
 import { Button, Space, Tooltip } from 'antd';
 import {
   SearchOutlined,
-  PlusOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
   CopyOutlined,
@@ -9,36 +8,31 @@ import {
   FolderOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { MAX_TABS } from '../types';
 
 interface TerminalToolbarProps {
   onToggleFiles: () => void;
   onSearch: () => void;
-  onAddTab: () => void;
   onToggleFullscreen: () => void;
   onCopy: () => void;
   onPaste: () => void;
   isFullscreen: boolean;
   isFileManagerOpen: boolean;
-  tabCount: number;
 }
 
 const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
   onToggleFiles,
   onSearch,
-  onAddTab,
   onToggleFullscreen,
   onCopy,
   onPaste,
   isFullscreen,
   isFileManagerOpen,
-  tabCount,
 }) => {
   const { t } = useTranslation();
 
   return (
-    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4, gap: 4 }}>
-      <Space size={4}>
+    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+      <Space size={2}>
         <Tooltip title={t('terminal.toolbar.files')}>
           <Button
             type={isFileManagerOpen ? 'default' : 'text'}
@@ -70,21 +64,6 @@ const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             size="small"
             icon={<SnippetsOutlined />}
             onClick={onPaste}
-          />
-        </Tooltip>
-        <Tooltip
-          title={
-            tabCount >= MAX_TABS
-              ? t('terminal.tabs.maxReached', { max: MAX_TABS })
-              : t('terminal.toolbar.newTab')
-          }
-        >
-          <Button
-            type="text"
-            size="small"
-            icon={<PlusOutlined />}
-            onClick={onAddTab}
-            disabled={tabCount >= MAX_TABS}
           />
         </Tooltip>
         <Tooltip

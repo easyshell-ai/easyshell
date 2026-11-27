@@ -107,7 +107,8 @@ describe('WorkflowEditorPage smoke', () => {
     expect(screen.getByTestId('canvas-empty-state')).toBeTruthy();
     fireEvent.click(within(screen.getByTestId('canvas-empty-state')).getByRole('button', { name: 'Close' }));
     expect(screen.queryByTestId('canvas-empty-state')).toBeNull();
-    expect(screen.getByText('Definition JSON (read-only)')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('open-definition-json'));
+    expect((await screen.findAllByText('Definition JSON (read-only)')).length).toBeGreaterThan(0);
   });
 
   it('uses the published version instead of the draft and pins it on submit', async () => {

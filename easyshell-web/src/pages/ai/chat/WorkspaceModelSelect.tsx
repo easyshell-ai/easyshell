@@ -1,6 +1,6 @@
 import React from 'react';
-import { Button, Select } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { Alert, Button, Select, Tooltip } from 'antd';
+import { ExclamationCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { WorkspaceModelsState } from '../../../hooks/useWorkspaceModels';
 import type { ReasoningEffort } from '../../../hooks/useAiChat';
@@ -104,6 +104,7 @@ export default function WorkspaceModelSelect({
       )}
       popupRender={menu => (
         <div className="workspace-model-popover">
+          {hint && <Alert banner type="warning" showIcon title={hint} className="workspace-model-popover-alert" />}
           {menu}
           {onReasoningEffortChange && (
             <div
@@ -145,7 +146,12 @@ export default function WorkspaceModelSelect({
       size="small"
       variant="borderless"
     />
-    {hint && <span role="status" className="workspace-model-hint" style={{ fontSize: '0.85em' }}>{hint}</span>}
+    {hint && <Tooltip title={hint}>
+      <span role="status" className="workspace-model-warning" tabIndex={0}>
+        <ExclamationCircleOutlined />
+        <span className="es-sr-only">{hint}</span>
+      </span>
+    </Tooltip>}
     {(status === 'error' || status === 'partial' || configurationUnavailable) && reload &&
       <Button type="text" size="small" className="workspace-model-retry" icon={<ReloadOutlined />} aria-label={t('workspaceModels.retry')}
         title={t('workspaceModels.retry')} onClick={reload} disabled={disabled} />}

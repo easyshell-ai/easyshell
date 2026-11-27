@@ -68,7 +68,7 @@ const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processDa
               }}>
                 {data.thinkingLog.map((msg, i) => (
                   <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '3px 0', fontSize: 13 }}>
-                    <InfoCircleOutlined style={{ color: token.colorTextTertiary, fontSize: 11, flexShrink: 0, marginTop: 3 }} />
+                    <InfoCircleOutlined style={{ color: token.colorTextTertiary, fontSize: 12, flexShrink: 0, marginTop: 3 }} />
                     <span style={{ color: token.colorTextSecondary }}>{maskChatSecrets(msg)}</span>
                   </div>
                 ))}

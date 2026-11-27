@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Button, Card, Empty, Input, InputNumber, Select, Switch, Typography } from 'antd';
+import { Button, Empty, Input, InputNumber, Select, Switch, Typography } from 'antd';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { SettingDefinitionVO, SystemConfigVO } from '../../types';
@@ -73,23 +73,23 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
     const controlProps = { 'aria-label': label, disabled };
     const timing = definition?.applicationTiming;
     const usingDefault = config.id === 0 && !Object.hasOwn(drafts, key);
+    const dirty = Object.hasOwn(drafts, key) && value !== config.configValue;
     return <div className={`settings-row${diagnostic ? ' settings-row-diagnostic' : ''}`} key={key} data-setting-key={key}>
       <div className="settings-row-description">
         <Typography.Text strong>{label}</Typography.Text>
-        {(secret || !editable || usingDefault || (timing && timing !== 'NOT_APPLIED')) && <HelpTip
+        <HelpTip
           text={<>
             {secret && <div>{text('secret')}</div>}
             {!secret && !editable && <div>{text('readOnly')}</div>}
             {usingDefault && <div>{text('defaultValue')}</div>}
             {timing && timing !== 'NOT_APPLIED' && <div>{text('timing')}: {timing === 'SERVER_RESTART' ? text('restart') : timing === 'AGENT_POLL_10_SECONDS' ? text('heartbeat') : text('next')}</div>}
-          </>} />}
-        <details className="settings-technical"><summary>{text('technical')}</summary>
-          <Typography.Text code>{key}</Typography.Text>
-          {definition && <div>{definition.supportStatus} · {definition.consumer} · {timing}
-            {definition.minimum != null && ` · min ${definition.minimum}`}{definition.maximum != null && ` · max ${definition.maximum}`}
-            {definition.applicability && <div>{definition.applicability.modelKey} · {definition.applicability.whenExcluded}</div>}
-          </div>}
-        </details>
+            <div style={{ marginTop: 6 }}><Typography.Text code>{key}</Typography.Text></div>
+            {definition && <div>{definition.supportStatus} · {definition.consumer} · {timing}
+              {definition.minimum != null && ` · min ${definition.minimum}`}{definition.maximum != null && ` · max ${definition.maximum}`}
+              {definition.applicability && <div>{definition.applicability.modelKey} · {definition.applicability.whenExcluded}</div>}
+            </div>}
+          </>}
+        />
       </div>
       <div className="settings-row-control">
         {!definition ? <Typography.Text type="secondary">—</Typography.Text> : secret ? <Link to={key.startsWith('ai.channel.') ? '/system/bot' : key.startsWith('ai.memory.embedding-') ? '/system/config' : '/system/ai'}>{text('dedicated')}</Link>
@@ -98,8 +98,11 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
               : definition?.type === 'enum' ? <Select {...controlProps} value={value} options={(definition.allowedValues ?? []).map(item => ({ label: item, value: item }))} onChange={next => onChange(key, next)} />
                 : ['integer', 'number'].includes(definition?.type ?? '') ? <InputNumber {...controlProps} value={value === '' ? null : Number(value)} min={definition?.minimum ?? undefined} max={definition?.maximum ?? undefined} step={definition?.type === 'integer' ? 1 : 0.1} onChange={next => onChange(key, next == null ? '' : String(next))} />
                   : <Input {...controlProps} value={value} onChange={event => onChange(key, event.target.value)} />}
-            <Button loading={savingKey === key} disabled={disabled || diagnostic || !Object.hasOwn(drafts, key) || value === config.configValue}
-              onClick={() => onSave(config)} aria-label={`${text('save')} ${label}`}>{text('save')}</Button>
+            {dirty && <div className="settings-row-actions">
+              <Button size="small" onClick={() => onChange(key, config.configValue)}>{t('common.reset')}</Button>
+              <Button type="primary" size="small" loading={savingKey === key} disabled={disabled || diagnostic}
+                onClick={() => onSave(config)} aria-label={`${text('save')} ${label}`}>{text('save')}</Button>
+            </div>}
           </>}
       </div>
     </div>;
@@ -110,14 +113,16 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
     {sections.map(section => {
       const rows = active.filter(config => (catalog.find(item => item.key === config.configKey)?.section || 'misc') === section);
       if (!rows.length) return null;
-      return <Card key={section} title={SETTINGS_GROUP_KEYS[section as keyof typeof SETTINGS_GROUP_KEYS] ? t(SETTINGS_GROUP_KEYS[section as keyof typeof SETTINGS_GROUP_KEYS]) : section} size="small">
+      return <section className="settings-section-block" key={section}>
+        <h3 className="settings-section-title">{SETTINGS_GROUP_KEYS[section as keyof typeof SETTINGS_GROUP_KEYS] ? t(SETTINGS_GROUP_KEYS[section as keyof typeof SETTINGS_GROUP_KEYS]) : section}</h3>
         {rows.map(config => renderRow(config))}
-      </Card>;
+      </section>;
     })}
     {!active.length && !diagnostics.length && <Empty description={text('empty')} />}
-    {!!diagnostics.length && <Card key="diagnostics" title={text('diagnostics')} size="small">
+    {!!diagnostics.length && <section className="settings-section-block" key="diagnostics">
+      <h3 className="settings-section-title">{text('diagnostics')}</h3>
       <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>{text('diagnosticsHint')}</Typography.Paragraph>
       {diagnostics.map(config => renderRow(config, true))}
-    </Card>}
+    </section>}
   </div>;
 }

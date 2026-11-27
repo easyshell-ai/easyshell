@@ -1925,7 +1925,8 @@
     "success": "ログインしました",
     "failed": "ログイン失敗",
     "errorCheck": "入力内容を確認してください",
-    "tooManyAttempts": "試行回数が多すぎます。しばらくしてから再試行してください"
+    "tooManyAttempts": "試行回数が多すぎます。しばらくしてから再試行してください",
+    "copyright": "© 2026 EasyShell. All rights reserved."
   },
   "users": {
     "title": "ユーザー管理",
@@ -2638,7 +2639,8 @@
       "slack": "Slack",
       "wechatWork": "WeCom",
       "inapp": "アプリ内通知"
-    }
+    },
+    "runNow": "今すぐ実行"
   },
   "reports": {
     "executionRejected": "実行拒否",
@@ -2684,7 +2686,8 @@
       "noOutput": "出力なし",
       "aiAnalysis": "AI解析",
       "noAnalysis": "AI解析はまだありません"
-    }
+    },
+    "search": "検査レポートを検索"
   },
   "approval": {
     "frozenIntent": "冷凍の実行意図とターゲット",
@@ -2993,7 +2996,8 @@
     "confirmDelete": "このメモリを削除しますか?",
     "triggerSummarization": "トリガー サマライゼーション",
     "triggerSuccess": "サマライゼーションがトリガーされ、すぐにリフレッシュしてください",
-    "triggerError": "要約をトリガーできなかった"
+    "triggerError": "要約をトリガーできなかった",
+    "parameters": "メモリ検索パラメータ"
   },
   "sop": {
     "title": "SOP管理",
@@ -3032,7 +3036,8 @@
     },
     "confirmDelete": "このSOPを削除しますか?",
     "embeddingWarning": "設定されていないモデルを埋め込む。 SOPマッチングはご利用いただけません。 完全なSOP機能を有効にするには、Embedモデルを設定してください。",
-    "goToSettings": "設定に移動"
+    "goToSettings": "設定に移動",
+    "parameters": "SOP 抽出パラメータ"
   },
   "dag": {
     "title": "DAGワークフロー",
@@ -3100,7 +3105,9 @@
       "online": "オンライン",
       "offline": "オフライン",
       "ungrouped": "グループ化",
-      "openHost": "ホストを開く"
+      "openHost": "ホストを開く",
+      "balanced": "負荷は正常です",
+      "noMatches": "一致するホストがありません"
     }
   },
   "host": {
@@ -3370,14 +3377,15 @@
       "modifyPlaceholder": "現在のスクリプトを変更する方法について説明します...",
       "applied": "応用分野"
     },
-    "generationFailed": "生成失敗"
+    "generationFailed": "生成失敗",
+    "search": "名前、説明、内容を検索"
   },
   "cluster": {
     "unresolvedChanges": "未解決会員の変更",
     "pendingAdd": "追加",
     "pendingRemove": "削除",
     "noDescription": "説明なし",
-    "memberCount": "ホスト: {{count}}",
+    "memberCount": "ホストメンバー ({{count}})",
     "selectedCount": "{{count}} 選択 (隠しマッチを含む)",
     "search": "クラスターを探す",
     "searchMembers": "ホスト名、アドレス、IDを検索",
@@ -3522,7 +3530,8 @@
       "bandwidth": "帯域幅",
       "duration": "開催期間",
       "bytes": "バイト"
-    }
+    },
+    "search": "プローブ名またはターゲットを検索"
   },
   "audit": {
     "fetchFailed": "監査記録をロードできません。 現在のデータを検証する。",
@@ -3999,7 +4008,8 @@
       "statusFilter": {
         "label": "ワークフローステータス",
         "active": "アクティブ"
-      }
+      },
+      "publishFirst": "トリガーする前に公開してください"
     },
     "status": {
       "draft": "ドラフト",
@@ -5140,7 +5150,8 @@
     "bubbleInspectPuzzled": "ハートビートを確かめる",
     "bubbleInspectRestroom": "机から離れる",
     "bubbleInspectLounge": "ラウンジで",
-    "bubbleInspectStable": "✓ スムーズな走行"
+    "bubbleInspectStable": "✓ スムーズな走行",
+    "matchedHosts": "{{count}} / {{total}} 台のホスト"
   },
   "process": {
     "title": "実行プロセス",

@@ -890,7 +890,17 @@ export function useAiChat(options?: {
           const details = await Promise.all(detailPromises);
           if (!current()) return;
           if (details.some(d => d.code !== 200 || !d.data)) throw new Error('Cluster details unavailable');
-          const clusterDetails = details.map(d => d.data as ClusterDetailVO);
+          const clusterDetails = details.map((d, index) => {
+            const listed = clusterRes.data![index];
+            const detail = (d.data || {}) as ClusterDetailVO;
+            return {
+              ...listed,
+              ...detail,
+              id: detail.id ?? listed.id,
+              name: detail.name || listed.name,
+              agents: detail.agents || [],
+            } as ClusterDetailVO;
+          });
           setClusters(clusterDetails);
         }
         setHosts(allHosts);
@@ -913,7 +923,7 @@ export function useAiChat(options?: {
       {
         (cluster.agents || []).forEach(a => clusteredAgentIds.add(a.id));
         treeNodes.push({
-          title: `${cluster.name} (${cluster.agents?.length || 0})`,
+          title: `${cluster.name || `#${cluster.id}`} (${cluster.agents?.length || 0})`,
           value: `cluster_${cluster.id}`,
           key: `cluster_${cluster.id}`,
           selectable: false,

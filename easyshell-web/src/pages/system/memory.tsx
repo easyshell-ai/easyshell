@@ -5,6 +5,7 @@ import {
   Button,
   Space,
   Tag,
+  Collapse,
   message,
   Popconfirm,
   Typography,
@@ -152,7 +153,7 @@ const MemoryManagement: React.FC = () => {
   return (
     <div>
       <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Title level={4} style={{ margin: 0, color: token.colorText }}>
+        <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>
           {t('memory.title')}
         </Title>
         <Space>
@@ -173,12 +174,20 @@ const MemoryManagement: React.FC = () => {
       </div>
 
 
-      <div style={{ marginBottom: 16 }}>
-        <SystemConfig compact keys={['ai.memory.enabled', 'ai.memory.retrieval-top-k', 'ai.memory.similarity-threshold', 'ai.memory.token-budget-ratio']} />
-      </div>
+      <Collapse
+        size="small"
+        className="settings-config-collapse"
+        style={{ marginBottom: 16 }}
+        items={[{
+          key: 'memory-params',
+          label: t('memory.parameters'),
+          children: <SystemConfig compact keys={['ai.memory.enabled', 'ai.memory.retrieval-top-k', 'ai.memory.similarity-threshold', 'ai.memory.token-budget-ratio']} />,
+        }]}
+      />
 
-      <Card styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<AiSessionSummary>
+          className="ops-table"
           size="small"
           tableLayout="fixed"
           columns={columns}
@@ -196,7 +205,7 @@ const MemoryManagement: React.FC = () => {
               </Typography.Paragraph>
               {record.tags && <Space size={2} wrap>
                 {record.tags.split(',').filter(Boolean).map(tag => (
-                  <Tag key={tag} style={{ fontSize: 10, margin: 0 }}>{tag.trim()}</Tag>
+                  <Tag key={tag} style={{ fontSize: 12, margin: 0 }}>{tag.trim()}</Tag>
                 ))}
               </Space>}
             </Space>,
@@ -207,7 +216,7 @@ const MemoryManagement: React.FC = () => {
             total,
             showSizeChanger: true,
             pageSizeOptions: [10, 20, 50],
-            position: ['topRight', 'bottomRight'],
+            position: ['bottomRight'],
             showTotal: (total) => t('memory.total', { count: total }),
             onChange: (p, s) => {
               setPage(p - 1);

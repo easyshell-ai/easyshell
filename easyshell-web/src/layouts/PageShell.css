@@ -27,7 +27,7 @@
 .es-page-title-icon {
   display: inline-flex;
   align-items: center;
-  font-size: 16px;
+  font-size: 0.75rem;
   color: var(--es-color-primary);
 }
 

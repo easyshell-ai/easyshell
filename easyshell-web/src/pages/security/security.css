@@ -24,7 +24,7 @@
 
 .security-console .ant-tabs-tab {
   padding: 10px 6px;
-  font-size: 14px;
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0.01em;
 }
@@ -43,7 +43,7 @@
   gap: 6px;
   color: var(--security-muted, var(--es-color-text-tertiary));
   font-family: inherit;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0.02em;
   line-height: 1.4;
@@ -55,7 +55,7 @@
   padding: 14px 16px 0;
   border: 1px solid var(--security-line);
   border-top: 2px solid var(--security-active);
-  border-radius: 4px;
+  border-radius: 12px;
   background:
     linear-gradient(var(--security-soft), transparent 120px),
     var(--security-panel);
@@ -63,18 +63,6 @@
   background-repeat: no-repeat;
 }
 
-.security-threat-board::after {
-  position: absolute;
-  z-index: 0;
-  inset: 0;
-  background-image: repeating-linear-gradient(
-    0deg,
-    transparent 0 3px,
-    color-mix(in srgb, var(--es-color-text) 2.5%, transparent) 3px 4px
-  );
-  pointer-events: none;
-  content: '';
-}
 
 .security-threat-board > * {
   position: relative;
@@ -102,7 +90,7 @@
 .security-threat-total {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.04em;
 }
@@ -159,7 +147,7 @@
 .security-metric > span {
   overflow: hidden;
   color: var(--security-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -220,7 +208,7 @@
   flex-wrap: wrap;
   padding: 10px 12px;
   border: 1px solid var(--security-line);
-  border-radius: 4px;
+  border-radius: 8px;
   background: var(--security-panel);
 }
 
@@ -228,7 +216,7 @@
   margin-inline-end: 4px;
   color: var(--security-muted);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 0.75rem;
   letter-spacing: 0.01em;
 }
 
@@ -246,14 +234,14 @@
   border-inline-start: 3px solid var(--security-active);
   background: var(--es-color-primary-bg);
   color: var(--es-color-text);
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .security-panel {
   overflow: hidden;
   border: 1px solid var(--security-line);
   border-top: 2px solid var(--security-line-strong);
-  border-radius: 4px;
+  border-radius: 8px;
   background: var(--security-panel);
 }
 
@@ -270,14 +258,14 @@
 .security-section-title {
   margin: 1px 0 0;
   color: var(--es-color-text);
-  font-size: 16px;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.4;
 }
 
 .security-panel-count {
   color: var(--security-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -343,7 +331,7 @@
 
 .security-risk-title {
   overflow-wrap: anywhere;
-  font-size: 14px;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.4;
 }
@@ -378,7 +366,7 @@
 .security-risk-meta em {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 9px;
+  font-size: 0.75rem;
   font-style: normal;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -388,7 +376,7 @@
 .security-risk-meta time {
   overflow: hidden;
   color: var(--es-color-text);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   text-overflow: ellipsis;
@@ -398,7 +386,7 @@
 .security-risk-meta small {
   overflow: hidden;
   color: var(--security-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -566,7 +554,7 @@
   background: none;
   color: var(--es-color-text);
   font-family: var(--es-font-family-code);
-  font-size: 13px;
+  font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -577,7 +565,7 @@
 
 .security-run-head time {
   color: var(--security-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -603,13 +591,13 @@
 .security-run-stats span {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 9px;
+  font-size: 0.75rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .security-run-stats strong {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
@@ -635,7 +623,7 @@
   gap: 8px;
   padding: 32px 16px;
   border: 1px dashed var(--security-line-strong);
-  border-radius: 4px;
+  border-radius: 8px;
   text-align: center;
 }
 
@@ -676,7 +664,7 @@
 
 .security-plan-name strong {
   overflow: hidden;
-  font-size: 13px;
+  font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -702,7 +690,7 @@
 .security-plan-cell > span:first-child {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 9px;
+  font-size: 0.75rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -712,14 +700,14 @@
   padding: 1px 4px;
   border-radius: 2px;
   background: var(--security-soft);
-  font-size: 12px;
+  font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .security-plan-cell small {
   color: var(--security-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 /* Reports ledger */
@@ -775,20 +763,20 @@
   align-items: center;
   gap: 5px;
   font-family: var(--es-font-family-code);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-report-head time {
   margin-inline-start: auto;
   color: var(--security-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 
 .security-report-error {
   display: block;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-report-body {
@@ -812,13 +800,13 @@
   align-items: baseline;
   gap: 6px;
   color: var(--security-muted);
-  font-size: 9px;
+  font-size: 0.75rem;
   text-transform: uppercase;
 }
 
 .security-report-hashes .ant-typography {
   overflow: hidden;
-  font-size: 12px;
+  font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -837,17 +825,17 @@
 
 .security-report-size span {
   color: var(--security-muted);
-  font-size: 9px;
+  font-size: 0.75rem;
   text-transform: uppercase;
 }
 
 .security-report-size strong {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 
 .security-reports-hint {
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 /* Verification flow */
@@ -869,7 +857,7 @@
 }
 
 .security-script-truth .ant-typography {
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-verify-steps {
@@ -912,20 +900,20 @@
 }
 
 .security-verify-steps strong {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
 .security-verify-steps span:last-child {
   color: var(--security-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.35;
 }
 
 .security-step-index {
   color: var(--security-active);
   font-family: var(--es-font-family-code);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
@@ -937,7 +925,7 @@
   flex-wrap: wrap;
   padding: 12px;
   border: 1px dashed var(--security-line-strong);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-script-card {
@@ -965,14 +953,14 @@
 
 .security-script-purpose {
   margin: 0;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-script-hash {
   display: block;
   overflow-wrap: anywhere;
   font-family: var(--es-font-family-code);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-script-actions {
@@ -985,12 +973,12 @@
   grid-column: 1 / -1;
   color: var(--es-color-primary);
   font-family: var(--es-font-family-code);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-script-previewed {
   display: block;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-execution {
@@ -1028,13 +1016,13 @@
 .security-result-grid span:first-child {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 9px;
+  font-size: 0.75rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
 .security-result-grid strong {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
@@ -1050,7 +1038,7 @@
 
 .security-attempts-hint {
   margin: 0;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-attempt-list {
@@ -1097,14 +1085,14 @@
 
 .security-attempt-summary {
   margin: 3px 0;
-  font-size: 12px;
+  font-size: 0.75rem;
   white-space: pre-wrap;
 }
 
 .security-attempt-meta {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 /* Shared code block inside verification dialogs */
@@ -1116,7 +1104,7 @@
   border-radius: 6px;
   background: var(--es-color-bg-layout);
   font-family: var(--es-font-family-code);
-  font-size: 12px;
+  font-size: 0.75rem;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1145,13 +1133,13 @@
 .security-preview-hash > span:first-child {
   color: var(--security-muted);
   font-family: var(--es-font-family-code);
-  font-size: 12px;
+  font-size: 0.75rem;
   letter-spacing: 0.08em;
 }
 
 .security-preview-hash .ant-typography {
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-field {
@@ -1163,7 +1151,7 @@
 
 .security-field > span,
 .security-field > label {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
@@ -1196,7 +1184,7 @@
 }
 
 .security-launch-field > label {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
@@ -1238,7 +1226,7 @@
 .security-auto-approve-summary {
   flex: 1 1 220px;
   min-width: 0;
-  font-size: 13px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--es-color-text);
 }
@@ -1246,7 +1234,7 @@
 .security-auto-approve-hint,
 .security-auto-approve-warning {
   display: block;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.55;
 }
 
@@ -1288,13 +1276,13 @@
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
 .security-auto-approve-row-desc {
   color: var(--security-muted);
-  font-size: 11.5px;
+  font-size: 0.75rem;
   line-height: 1.45;
 }
 
@@ -1431,7 +1419,7 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .security-host-primary {
@@ -1449,14 +1437,14 @@
 .security-host-ip {
   color: var(--es-color-text-secondary);
   font-family: var(--es-font-family-code);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .security-host-online {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--es-color-text-secondary);
 }
 
@@ -1478,7 +1466,7 @@
   padding: 12px 14px;
   border: 1px solid var(--security-line);
   border-inline-start: 3px solid var(--security-active);
-  border-radius: 4px;
+  border-radius: 8px;
   background: var(--security-panel);
 }
 
@@ -1539,7 +1527,7 @@
 }
 
 .security-summary-strip strong {
-  font-size: 18px;
+  font-size: 0.75rem;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
@@ -1547,7 +1535,8 @@
 .security-summary-strip [data-tone='error'] strong { color: var(--es-color-error); }
 .security-summary-strip [data-tone='warning'] strong { color: var(--es-color-warning); }
 .security-summary-strip [data-tone='info'] strong { color: var(--es-color-info); }
-.security-summary-strip span { color: var(--es-color-text-secondary); font-size: 12px; }
+.security-summary-strip [data-tone='success'] strong { color: var(--es-color-success); }
+.security-summary-strip span { color: var(--es-color-text-secondary); font-size: 0.75rem; }
 .security-summary-strip .es-help-tip { align-self: center; margin: 0 10px; }
 
 .security-launch-footer {
@@ -1589,7 +1578,7 @@
 .security-console .security-panel-title,
 .security-console .security-section-title {
   margin: 2px 0 0;
-  font-size: 17px;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.35;
@@ -1597,14 +1586,14 @@
 
 .security-console .security-kicker {
   color: var(--security-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0.06em;
 }
 
 .security-console .security-panel-count {
   color: var(--security-muted);
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .security-panel-body {
@@ -1643,7 +1632,7 @@
 }
 
 .security-summary-strip strong {
-  font-size: 26px;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.05;
@@ -1652,12 +1641,12 @@
 
 .security-summary-strip > button strong .anticon {
   display: inline-flex;
-  font-size: 22px;
+  font-size: 0.75rem;
 }
 
 .security-summary-strip span {
   color: var(--es-color-text-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
   line-height: 1.35;
 }
 
@@ -1674,7 +1663,7 @@
   border-radius: 50%;
   background: var(--security-panel);
   color: var(--security-muted);
-  font-size: 15px;
+  font-size: 0.75rem;
   cursor: help;
 }
 
@@ -1689,7 +1678,7 @@
 
 .security-console .ant-tabs-tab {
   padding: 12px 2px 14px;
-  font-size: 15px;
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0;
 }
@@ -1706,7 +1695,7 @@
 }
 
 .security-command-label {
-  font-size: 13px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
@@ -1742,19 +1731,19 @@
 }
 
 .security-risk-title {
-  font-size: 15px;
+  font-size: 0.75rem;
   line-height: 1.45;
 }
 
 .security-risk-meta em {
-  font-size: 11px;
+  font-size: 0.75rem;
   letter-spacing: 0.05em;
 }
 
 .security-risk-meta strong,
 .security-risk-meta time,
 .security-risk-meta small {
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .security-active-strip {
@@ -1819,7 +1808,7 @@
   gap: 8px;
   flex-wrap: wrap;
   color: var(--es-color-text-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .security-scan-hero-eyebrow .ant-tag {
@@ -1833,9 +1822,9 @@
 .security-scan-hero-title {
   margin: 12px 0 0;
   color: var(--es-color-text);
-  font-family: Georgia, 'Times New Roman', 'Noto Serif CJK SC', 'Songti SC', serif;
-  font-size: clamp(23px, 2.2vw, 30px);
-  font-weight: 500;
+  font-family: var(--es-font-family);
+  font-size: clamp(22px, 2vw, 24px);
+  font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.3;
   overflow-wrap: anywhere;
@@ -1845,7 +1834,7 @@
   max-width: 68ch;
   margin: 10px 0 0;
   color: var(--es-color-text-secondary);
-  font-size: 14px;
+  font-size: 0.75rem;
   line-height: 1.65;
 }
 
@@ -1856,7 +1845,7 @@
   flex-wrap: wrap;
   margin-top: 16px;
   color: var(--security-muted);
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .security-scan-hero-meta > span {
@@ -1908,13 +1897,13 @@
 
 .security-scan-metric > span {
   color: var(--security-muted);
-  font-size: 13px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
 .security-scan-metric > strong {
   color: var(--es-color-text);
-  font-size: 21px;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.35;
@@ -1927,7 +1916,7 @@
 .security-scan-metric-text {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 16px !important;
+  font-size: 0.75rem !important;
   font-weight: 500 !important;
   line-height: 1.55 !important;
   -webkit-box-orient: vertical;
@@ -1936,7 +1925,7 @@
 
 .security-scan-metric > small {
   color: var(--security-muted);
-  font-size: 12.5px;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -1967,14 +1956,14 @@
 
 .security-scan-facts dt {
   color: var(--security-muted);
-  font-size: 12.5px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
 .security-scan-facts dd {
   margin: 5px 0 0;
   color: var(--es-color-text);
-  font-size: 14px;
+  font-size: 0.75rem;
   line-height: 1.6;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -2006,7 +1995,7 @@
 }
 
 .security-scan-target-host {
-  font-size: 14px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
@@ -2016,7 +2005,7 @@
   gap: 6px 10px;
   flex-wrap: wrap;
   color: var(--security-muted);
-  font-size: 12.5px;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -2032,7 +2021,7 @@
 .security-scan-tech .ant-collapse-header {
   padding-inline: 0 !important;
   color: var(--security-muted) !important;
-  font-size: 12.5px;
+  font-size: 0.75rem;
 }
 
 .security-scan-tech .ant-collapse-content-box {
@@ -2043,7 +2032,7 @@
   margin: 0;
   padding-inline-start: 18px;
   color: var(--security-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.7;
 }
 
@@ -2106,14 +2095,14 @@
 }
 
 .security-launch-form .ant-form-item-label > label {
-  font-size: 14px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
 .security-launch-form .ant-form-item-extra {
   margin-top: 6px;
   color: var(--security-muted);
-  font-size: 12.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
 }
 
@@ -2191,7 +2180,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--es-color-text);
-  font-size: 13px;
+  font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2199,7 +2188,7 @@
 .security-approval-card .tool-call-status {
   margin-inline-start: auto;
   color: var(--security-muted);
-  font-size: 11px;
+  font-size: 0.75rem;
   white-space: nowrap;
 }
 
@@ -2209,7 +2198,7 @@
 
 .security-approval-card .workspace-disclosure-caret {
   color: var(--es-color-text-tertiary);
-  font-size: 10px;
+  font-size: 0.75rem;
   flex-shrink: 0;
 }
 
@@ -2241,11 +2230,11 @@
   padding: 6px 8px;
   max-height: 200px;
   overflow: auto;
-  border-radius: 4px;
+  border-radius: 8px;
   background: var(--es-color-fill-tertiary);
   color: var(--es-color-text);
   font-family: var(--es-font-mono, monospace);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

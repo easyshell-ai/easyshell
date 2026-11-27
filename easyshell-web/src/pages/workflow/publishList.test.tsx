@@ -36,7 +36,16 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const publishButton = (name: string) => within(screen.getByText(name).closest('tr')!).getByRole('button', { name: (label) => label.endsWith(i18next.t('workflow.publish.action')) });
+const publishButton = async (name: string) => {
+  const row = screen.getByText(name).closest('tr')!;
+  fireEvent.click(within(row).getByRole('button', { name: i18next.t('common.actions') }));
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const menus = Array.from(document.querySelectorAll('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu'));
+  const item = Array.from((menus.at(-1) || document).querySelectorAll('.ant-dropdown-menu-item'))
+    .find(el => el.textContent === i18next.t('workflow.publish.action'));
+  if (!item) throw new Error('publish menu item missing');
+  return item as HTMLElement;
+};
 
 describe('list publish request isolation', () => {
   it('keeps B and its validation token when cancelled A completes late', async () => {
@@ -44,9 +53,9 @@ describe('list publish request isolation', () => {
     vi.mocked(getWorkflowDetail).mockReturnValueOnce(a.promise).mockResolvedValueOnce(detail(2) as never);
     render(<MemoryRouter><WorkflowListPage /></MemoryRouter>);
     await screen.findByText('Workflow 1');
-    fireEvent.click(publishButton('Workflow 1'));
+    fireEvent.click(await publishButton('Workflow 1'));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: i18next.t('common.cancel') }));
-    fireEvent.click(publishButton('Workflow 2'));
+    fireEvent.click(await publishButton('Workflow 2'));
     await waitFor(() => expect(validateWorkflow).toHaveBeenCalledWith(2, expect.anything()));
     await act(async () => { a.resolve(detail(1) as never); await a.promise; });
     const dialog = screen.getByRole('dialog');
@@ -62,7 +71,7 @@ describe('list publish request isolation', () => {
     vi.mocked(validateWorkflow).mockReturnValue(validation.promise);
     render(<MemoryRouter><WorkflowListPage /></MemoryRouter>);
     await screen.findByText('Workflow 1');
-    fireEvent.click(publishButton('Workflow 1'));
+    fireEvent.click(await publishButton('Workflow 1'));
     await waitFor(() => expect(validateWorkflow).toHaveBeenCalledTimes(1));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: i18next.t('common.cancel') }));
     await act(async () => { validation.resolve({ code: 200, data: { valid: true, issues: [] } } as never); await validation.promise; });

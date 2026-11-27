@@ -240,6 +240,10 @@ const RiskConfig: React.FC = () => {
 
   return (
     <div>
+      {dirty && <div className="risk-dirty-banner" role="status">
+        <span>{t('risk.behavior.dirty')}</span>
+        <Button type="primary" size="small" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>{t('risk.saveRules')}</Button>
+      </div>}
       <div style={{ 
         marginBottom: 16, 
         display: 'flex', 
@@ -248,7 +252,7 @@ const RiskConfig: React.FC = () => {
         flexWrap: isMobile ? 'wrap' : 'nowrap',
         gap: 8,
       }}>
-        <Title level={isMobile ? 5 : 4} style={{ margin: 0, color: token.colorText }}>
+        <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>
           {t('risk.title')}
         </Title>
         <Button
@@ -262,28 +266,26 @@ const RiskConfig: React.FC = () => {
         </Button>
       </div>
 
-      <Card style={{ marginBottom: 16 }}>
-        <Title level={5} style={{ marginTop: 0 }}>{t('risk.behavior.title')}<HelpTip text={t('risk.behavior.coverage')} /></Title>
+      <div className="risk-behavior-strip">
+        <Text strong>{t('risk.behavior.title')}<HelpTip text={t('risk.behavior.coverage')} /></Text>
         <Steps size="small" responsive={false} items={[
           { title: t('risk.behavior.low'), status: 'finish' },
           { title: t('risk.behavior.confirm'), status: 'process' },
           { title: t('risk.behavior.banned'), status: 'error' },
         ]} />
-        {dirty && <Alert style={{ marginTop: 12 }} type="warning" showIcon
-          title={t('risk.behavior.dirty')} />}
         {!!conflicts.length && <Alert style={{ marginTop: 12 }} type="error" showIcon
           title={t('risk.behavior.conflict', { rules: conflicts.join(', ') })} />}
-      </Card>
+      </div>
 
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={24} md={12}>
           {renderCommandCard(
             t('risk.bannedCommands'),
             t('risk.bannedDescription'),
-            <StopOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorError }} />,
-            'magenta',
-            token.colorError,
-            token.colorErrorBg,
+            <StopOutlined style={{ fontSize: isMobile ? 16 : 18, color: 'var(--es-sem-risk-banned-text)' }} />,
+            'purple',
+            'var(--es-sem-risk-banned-text)',
+            'var(--es-sem-risk-banned-bg)',
             bannedCommands,
             setBannedCommands,
             newBanned,
@@ -295,10 +297,10 @@ const RiskConfig: React.FC = () => {
           {renderCommandCard(
             t('risk.highCommands'),
             t('risk.highDescription'),
-            <WarningOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorWarning }} />,
+            <WarningOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorError }} />,
             'red',
-            token.colorWarning,
-            token.colorWarningBg,
+            token.colorError,
+            token.colorErrorBg,
             highCommands,
             setHighCommands,
             newHigh,
@@ -326,7 +328,7 @@ const RiskConfig: React.FC = () => {
             t('risk.lowCompoundCommands'),
             t('risk.lowCompoundDescription'),
             <SafetyCertificateOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorSuccess }} />,
-            'cyan',
+            'green',
             token.colorSuccess,
             token.colorSuccessBg,
             lowCompoundCommands,
@@ -347,10 +349,10 @@ const RiskConfig: React.FC = () => {
             : t('risk.builtin.code')}</Tag></Space>,
         children: <Row gutter={[16, 16]}>
           {([
-            [t('risk.bannedCommands'), defaultBanned, 'magenta'],
+            [t('risk.bannedCommands'), defaultBanned, 'purple'],
             [t('risk.highCommands'), defaultHigh, 'red'],
             [t('risk.lowCommands'), defaultLow, 'green'],
-            [t('risk.lowCompoundCommands'), defaultLowCompound, 'cyan'],
+            [t('risk.lowCompoundCommands'), defaultLowCompound, 'green'],
           ] as const).map(([label, items, color]) => <Col xs={24} md={12} key={label}>
             <Text strong>{label}</Text>
             <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>

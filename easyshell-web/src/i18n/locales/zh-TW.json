@@ -1925,7 +1925,8 @@
     "success": "登入成功",
     "failed": "登入失敗",
     "errorCheck": "請檢查輸入",
-    "tooManyAttempts": "嘗試次數過多，請稍後再試"
+    "tooManyAttempts": "嘗試次數過多，請稍後再試",
+    "copyright": "© 2026 EasyShell。保留所有權利。"
   },
   "users": {
     "title": "使用者管理",
@@ -2638,7 +2639,8 @@
       "slack": "Slack",
       "wechatWork": "WeCom",
       "inapp": "適用通知"
-    }
+    },
+    "runNow": "立即執行"
   },
   "reports": {
     "executionRejected": "拒絕執行",
@@ -2684,7 +2686,8 @@
       "noOutput": "無輸出",
       "aiAnalysis": "AI 分析",
       "noAnalysis": "還沒有AI分析"
-    }
+    },
+    "search": "搜尋巡檢報告"
   },
   "approval": {
     "frozenIntent": "凍結的處決意圖和目標",
@@ -2993,7 +2996,8 @@
     "confirmDelete": "刪除此記憶體 ?",
     "triggerSummarization": "觸發總結",
     "triggerSuccess": "啟動彙總, 請稍候重新整理",
-    "triggerError": "觸發總和失敗"
+    "triggerError": "觸發總和失敗",
+    "parameters": "記憶檢索參數設定"
   },
   "sop": {
     "title": "SOP 管理",
@@ -3032,7 +3036,8 @@
     },
     "confirmDelete": "刪除此 SOP 嗎 ?",
     "embeddingWarning": "未配置嵌入模型 。 語義 SOP 匹配無法使用 。 請配置嵌入模型以啟用 SOP 的全部功能 。",
-    "goToSettings": "轉到設定"
+    "goToSettings": "轉到設定",
+    "parameters": "SOP 擷取參數設定"
   },
   "dag": {
     "title": "DAG 工作流程",
@@ -3100,7 +3105,9 @@
       "online": "線上",
       "offline": "離線",
       "ungrouped": "未組合",
-      "openHost": "開啟主機"
+      "openHost": "開啟主機",
+      "balanced": "負載均衡正常",
+      "noMatches": "沒有符合的主機"
     }
   },
   "host": {
@@ -3370,14 +3377,15 @@
       "modifyPlaceholder": "描述如何修改當前指令碼...",
       "applied": "應用"
     },
-    "generationFailed": "生成失敗"
+    "generationFailed": "生成失敗",
+    "search": "搜尋腳本名稱、描述或內容"
   },
   "cluster": {
     "unresolvedChanges": "未解決的成員變化",
     "pendingAdd": "新增",
     "pendingRemove": "移除",
     "noDescription": "無說明",
-    "memberCount": "主機: {{count}}",
+    "memberCount": "主機成員 ({{count}})",
     "selectedCount": "選中的 {{count}}( 包括隱藏匹配)",
     "search": "搜尋叢集",
     "searchMembers": "搜尋主機名、地址或ID",
@@ -3522,7 +3530,8 @@
       "bandwidth": "頻寬",
       "duration": "會期",
       "bytes": "位元組"
-    }
+    },
+    "search": "搜尋探針名稱或目標"
   },
   "audit": {
     "fetchFailed": "無法裝入審計記錄 。 重試以驗證當前資料 。",
@@ -3999,7 +4008,8 @@
       "statusFilter": {
         "label": "工作流程狀況",
         "active": "活動"
-      }
+      },
+      "publishFirst": "請先發佈後再觸發"
     },
     "status": {
       "draft": "草案",
@@ -5140,7 +5150,8 @@
     "bubbleInspectPuzzled": "心跳以驗證",
     "bubbleInspectRestroom": "離開辦公桌",
     "bubbleInspectLounge": "在休息室裡,我說",
-    "bubbleInspectStable": "執行順利"
+    "bubbleInspectStable": "執行順利",
+    "matchedHosts": "{{count}} / {{total}} 台主機"
   },
   "process": {
     "title": "執行過程",

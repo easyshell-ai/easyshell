@@ -7,18 +7,20 @@ import {
   Form,
   Input,
   Modal,
-  Popconfirm,
   Select,
   Space,
   Table,
   Tag,
   Typography,
+  Tooltip,
+  Dropdown,
   message,
 } from 'antd';
 import {
   CloudUploadOutlined,
   DeleteOutlined,
   EditOutlined,
+  MoreOutlined,
   PartitionOutlined,
   PlusOutlined,
   PlayCircleOutlined,
@@ -330,15 +332,15 @@ const WorkflowListPage: React.FC = () => {
         key: 'runs',
         width: 260,
         render: (_, record) => (
-          <Space size={4} wrap>
-            <Tag>{t('workflow.list.stats.total')}: {record.runCount}</Tag>
-            <Tag color="green">{t('workflow.nodeStatus.succeeded')}: {record.successCount}</Tag>
-            <Tag color="red">{t('workflow.nodeStatus.failed')}: {record.failedCount ?? 0}</Tag>
-            <Tag>{t('workflow.nodeStatus.cancelled')}: {record.cancelledCount ?? 0}</Tag>
-            <Tag color="orange">{t('workflow.nodeStatus.timeout')}: {record.timeoutCount ?? 0}</Tag>
-            <Tag color="blue">{t('workflow.list.stats.inProgress')}: {record.runningCount ?? 0}</Tag>
-            {!!record.unknownCount && <Tag color="warning">{t('workflow.list.stats.unknown')}: {record.unknownCount}</Tag>}
-          </Space>
+          <span className="wf-run-stats">
+            <span className="wf-run-total">{record.runCount} {t('workflow.list.stats.total')}</span>
+            {record.successCount > 0 && <span data-tone="success">{record.successCount} {t('workflow.nodeStatus.succeeded')}</span>}
+            {(record.failedCount ?? 0) > 0 && <span data-tone="danger">{record.failedCount} {t('workflow.nodeStatus.failed')}</span>}
+            {(record.runningCount ?? 0) > 0 && <span data-tone="info">{record.runningCount} {t('workflow.list.stats.inProgress')}</span>}
+            {(record.timeoutCount ?? 0) > 0 && <span data-tone="warning">{record.timeoutCount} {t('workflow.nodeStatus.timeout')}</span>}
+            {(record.cancelledCount ?? 0) > 0 && <span>{record.cancelledCount} {t('workflow.nodeStatus.cancelled')}</span>}
+            {!!record.unknownCount && <span data-tone="warning">{record.unknownCount} {t('workflow.list.stats.unknown')}</span>}
+          </span>
         ),
       },
       {
@@ -358,41 +360,45 @@ const WorkflowListPage: React.FC = () => {
       {
         title: t('common.actions'),
         key: 'action',
-        width: 260,
+        width: 190,
         fixed: 'right',
-        render: (_, record) => (
-          <Space size={4} wrap>
+        render: (_, record) => {
+          const published = record.status === 'published';
+          return <Space size={2} wrap={false}>
             <Button type="link" size="small" icon={<EditOutlined />} onClick={() => navigate(`/workflow/editor/${record.id}`)}>
               {t('workflow.list.edit')}
             </Button>
-            <Button type="link" size="small" icon={<PlayCircleOutlined />} onClick={() => void openTrigger(record)}>
-              {t('workflow.trigger.action')}
-            </Button>
-            <Button type="link" size="small" icon={<CloudUploadOutlined />} onClick={() => void openPublish(record)}>
-              {t('workflow.publish.action')}
-            </Button>
-            <Button type="link" size="small" onClick={() => navigate(`/workflow/run?workflowId=${record.id}`)}>
-              {t('workflow.run.title')}
-            </Button>
-            <Popconfirm
-              title={t('workflow.list.archiveConfirm')}
-              onConfirm={async () => {
-                const res = await archiveWorkflow(record.id);
-                if (res.code === 200) {
-                  message.success(t('workflow.list.archived'));
-                  void fetchPage(page.number, keyword);
-                } else {
-                  message.error(res.message || t('workflow.list.archiveFailed'));
-                }
-              }}
-              okText={t('common.confirm')}
-              cancelText={t('common.cancel')}
-              okButtonProps={{ danger: true }}
-            >
-              <Button type="link" size="small" danger icon={<DeleteOutlined />} />
-            </Popconfirm>
-          </Space>
-        ),
+            <Tooltip title={published ? undefined : t('workflow.list.publishFirst')}>
+              <span>
+                <Button type="link" size="small" icon={<PlayCircleOutlined />} disabled={!published} onClick={() => void openTrigger(record)}>
+                  {t('workflow.trigger.action')}
+                </Button>
+              </span>
+            </Tooltip>
+            <Dropdown trigger={['click']} menu={{ items: [
+              { key: 'publish', icon: <CloudUploadOutlined />, label: t('workflow.publish.action') },
+              { key: 'runs', label: t('workflow.run.title') },
+              { type: 'divider' as const },
+              { key: 'archive', danger: true, icon: <DeleteOutlined />, label: t('workflow.list.archiveConfirm') },
+            ], onClick: ({ key }) => {
+              if (key === 'publish') void openPublish(record);
+              if (key === 'runs') navigate(`/workflow/run?workflowId=${record.id}`);
+              if (key === 'archive') {
+                Modal.confirm({
+                  title: t('workflow.list.archiveConfirm'),
+                  okText: t('common.confirm'), cancelText: t('common.cancel'), okButtonProps: { danger: true },
+                  onOk: async () => {
+                    const res = await archiveWorkflow(record.id);
+                    if (res.code === 200) { message.success(t('workflow.list.archived')); void fetchPage(page.number, keyword); }
+                    else message.error(res.message || t('workflow.list.archiveFailed'));
+                  },
+                });
+              }
+            } }}>
+              <Button type="text" size="small" icon={<MoreOutlined />} aria-label={t('common.actions')} />
+            </Dropdown>
+          </Space>;
+        },
       },
     ],
     [t, token.colorText, navigate, openTrigger, openPublish, fetchPage, page.number, keyword]
@@ -437,8 +443,9 @@ const WorkflowListPage: React.FC = () => {
         </Space>
       }
     >
-      <Card styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<WorkflowSummary>
+          className="ops-table"
           columns={columns}
           dataSource={page.content}
           rowKey="id"

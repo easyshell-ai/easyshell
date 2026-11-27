@@ -75,12 +75,14 @@ export function GameHud({
 
   if (view === 'charts') {
     return (
-      <header className="dash-page-head">
+      <header className="dash-page-head is-compact">
         <div className="dash-page-head-top">
           <div className="dash-page-title">
-            <span className="dash-eyebrow"><span className="office-live-dot" />{text('overviewEyebrow')}</span>
             <h1>{text('overviewTitle')}</h1>
-            <p>{text('overviewSubtitle')}</p>
+            <span className="dash-sync">
+              <span className="office-live-dot" />
+              {updatedAt ? text('updated', { time: new Date(updatedAt).toLocaleTimeString() }) : text('syncing')}
+            </span>
           </div>
           <div className="dash-page-actions">
             <Input.Search
@@ -94,6 +96,14 @@ export function GameHud({
             <Button icon={<MessageOutlined />} onClick={onOpenGlobalAi} title={text('globalAi')}>
               <span className="dash-hide-sm">{text('globalAi')}</span>
             </Button>
+            <div className="dash-view-switch" role="group" aria-label={text('viewMode')}>
+              <button type="button" aria-pressed onClick={() => onViewChange('charts')}>
+                <DashboardOutlined /><span>{text('overviewView')}</span>
+              </button>
+              <button type="button" onClick={() => onViewChange('scene')}>
+                <AppstoreOutlined /><span>{text('sceneView')}</span>
+              </button>
+            </div>
             <Button type="primary" icon={<ReloadOutlined />} loading={pending} onClick={onRefresh}>
               {text('refresh')}
             </Button>
@@ -115,19 +125,7 @@ export function GameHud({
               </button>
             ))}
           </div>
-          <div className="dash-toolbar-right">
-            <span className="dash-sync">
-              {updatedAt ? text('updated', { time: new Date(updatedAt).toLocaleTimeString() }) : text('syncing')}
-            </span>
-            <div className="dash-view-switch" role="group" aria-label={text('viewMode')}>
-              <button type="button" aria-pressed onClick={() => onViewChange('charts')}>
-                <DashboardOutlined /><span>{text('overviewView')}</span>
-              </button>
-              <button type="button" onClick={() => onViewChange('scene')}>
-                <AppstoreOutlined /><span>{text('sceneView')}</span>
-              </button>
-            </div>
-          </div>
+          <span className="dash-toolbar-count">{text('matchedHosts', { count: matchedCount, total: totalHosts })}</span>
         </div>
       </header>
     );

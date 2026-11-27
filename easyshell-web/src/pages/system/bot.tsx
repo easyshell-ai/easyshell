@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  Card,
   Button,
   Space,
   Switch,
@@ -20,7 +19,6 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import HelpTip from '../../components/HelpTip';
-import { useResponsive } from '../../hooks/useResponsive';
 import { getAiConfig, saveAiConfig } from '../../api/ai';
 import { getSettingCatalog } from '../../api/system';
 import type { SettingDefinitionVO } from '../../types';
@@ -87,7 +85,6 @@ const CHANNEL_SETTINGS_META: Record<string, ChannelFieldMeta[]> = {
 const BotConfig: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const { isMobile } = useResponsive();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const savePending = useRef(false);
@@ -295,36 +292,28 @@ const BotConfig: React.FC = () => {
   return (
     <div onChangeCapture={() => { dirty.current = true; }} onPointerDownCapture={event => {
       if ((event.target as HTMLElement).closest('.ant-select, .ant-switch')) dirty.current = true;
-    }} style={{ padding: isMobile ? 16 : 24 }}>
+    }}>
       {fetchError && <Alert type="error" title={t('aiConfig.fetchError')} action={<Button onClick={() => { fetchConfig(); setCatalogAttempt(value => value + 1); }}>{t('common.retry')}</Button>} />}
       {catalogError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={() => setCatalogAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
       <Spin spinning={loading}>
-        <Space direction="vertical" size="large" style={{ width: '100%' }}>
-          <Card
-            title={
-              <Space>
-                <ApiOutlined style={{ fontSize: 20, color: token.colorPrimary }} />
-                <Title level={4} style={{ margin: 0, color: token.colorText }}>{t('aiConfig.channel.title')}
-                  <HelpTip text={t('aiConfig.channel.description')} />
-                </Title>
-              </Space>
-            }
-            extra={
-              <Button disabled={saving || !configReady || catalogError || catalogLoading || !catalog.length} type="primary" icon={<SaveOutlined />} onClick={handleSave} loading={saving}>
-                {t('common.save')}
-              </Button>
-            }
-            style={{ borderRadius: 8 }}
-          >
-            <Tabs
-              items={Object.keys(CHANNEL_KEYS).map((key) => ({
-                key,
-                label: t(`aiConfig.channel.${key === 'wechat-work' ? 'wechatWork' : key}`),
-                children: renderChannelTab(key),
-              }))}
-            />
-          </Card>
-        </Space>
+        <div className="settings-inline-head">
+          <Space>
+            <ApiOutlined style={{ fontSize: 18, color: token.colorPrimary }} />
+            <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>{t('aiConfig.channel.title')}
+              <HelpTip text={t('aiConfig.channel.description')} />
+            </Title>
+          </Space>
+          <Button disabled={saving || !configReady || catalogError || catalogLoading || !catalog.length} type="primary" icon={<SaveOutlined />} onClick={handleSave} loading={saving}>
+            {t('common.save')}
+          </Button>
+        </div>
+        <Tabs
+          items={Object.keys(CHANNEL_KEYS).map((key) => ({
+            key,
+            label: <span className="es-channel-tab"><span className={channelForms[key]?.enabled ? 'es-dot-online' : 'es-dot-muted'} aria-hidden="true" />{t(`aiConfig.channel.${key === 'wechat-work' ? 'wechatWork' : key}`)}</span>,
+            children: renderChannelTab(key),
+          }))}
+        />
       </Spin>
     </div>
   );

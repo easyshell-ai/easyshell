@@ -238,10 +238,7 @@ test('mocked base supports pagination, search, status filtering and roster view'
   await page.locator('.hud-chip[data-key="notOnline"]').click();
   await expect(page.locator('.studio-employee-desk')).toHaveCount(1);
   await expect(page.getByTestId('office-host-node-49')).toHaveAttribute('data-state', 'offline');
-  await page.getByRole('button', { name: '花名册' }).click();
-  await expect(page.locator('.office')).toHaveAttribute('data-view', 'list');
-  await expect(page.locator('.floor-viewport')).toHaveCount(0);
-  await expect(page.locator('.office-host-state')).toContainText('离线');
+  await expect(page.locator('.office')).toHaveAttribute('data-view', 'scene');
 });
 
 test('interactive office props open in-place popups and card board renders big-screen metrics', async ({ page }, info) => {
@@ -277,9 +274,6 @@ test('interactive office props open in-place popups and card board renders big-s
   await expect(page.getByTestId('prop-popover-coffee-machine')).toContainText('worker-02');
   await page.keyboard.press('Escape');
 
-  // Switch to Card Board big-screen dashboard and capture preview screenshot!
-  await page.getByRole('button', { name: '卡片看板' }).click();
-  await expect(page.getByTestId('card-board-view')).toBeVisible();
-  await expect(page.getByTestId('card-board-view')).toContainText('gateway-01');
-  await page.screenshot({ path: 'test-results/card-board-dark-1440.png' });
+  // The current overview keeps the pixel office as a read-only animated scene.
+  await expect(page.getByTestId('card-board-view')).toHaveCount(0);
 });

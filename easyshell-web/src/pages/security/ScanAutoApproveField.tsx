@@ -127,7 +127,7 @@ export default function ScanAutoApproveField({
                   <span>{item.label}</span>
                   <Tag
                     color={item.tagColor}
-                    style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}
+                    style={{ margin: 0, fontSize: 12, lineHeight: '16px', paddingInline: 5 }}
                   >
                     {item.level}
                   </Tag>

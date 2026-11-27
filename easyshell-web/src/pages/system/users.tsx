@@ -295,10 +295,10 @@ const Users: React.FC = () => {
   if (!tokenVerified) {
     return (
       <div>
-        <Title level={isMobile ? 5 : 4} style={{ margin: 0, color: token.colorText, marginBottom: 16 }}>
+        <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText, marginBottom: 16 }}>
           {t('users.title')}
         </Title>
-        <Card>
+        <Card className="users-gate-panel">
           <Title level={5} style={{ marginTop: 0, color: token.colorText }}>
             {t('users.setupToken.title')}
           </Title>
@@ -344,7 +344,7 @@ const Users: React.FC = () => {
         flexWrap: isMobile ? 'wrap' : 'nowrap',
         gap: 8,
       }}>
-        <Title level={isMobile ? 5 : 4} style={{ margin: 0, color: token.colorText }}>
+        <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>
           {t('users.title')}
         </Title>
         <Button
@@ -360,8 +360,9 @@ const Users: React.FC = () => {
         </Button>
       </div>
 
-      <Card styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<UserVO>
+          className="ops-table"
           columns={columns}
           dataSource={users}
           rowKey="id"

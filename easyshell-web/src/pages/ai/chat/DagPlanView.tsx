@@ -87,7 +87,7 @@ const DagPlanView: React.FC<DagPlanViewProps> = ({
                 {step.description}
               </div>
               {step.condition && (
-                <div style={{ fontSize: 11, color: token.colorTextSecondary }}>
+                <div style={{ fontSize: 12, color: token.colorTextSecondary }}>
                   {t('dag.step.condition')}: {step.condition}
                 </div>
               )}
@@ -135,7 +135,7 @@ const DagPlanView: React.FC<DagPlanViewProps> = ({
               strokeDasharray: step.condition ? '5 5' : undefined,
             },
             label: step.condition ? step.condition : undefined,
-            labelStyle: { fontSize: 10 },
+            labelStyle: { fontSize: 12 },
           });
         });
       }

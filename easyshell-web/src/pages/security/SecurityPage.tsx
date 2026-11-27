@@ -438,6 +438,7 @@ export default function SecurityPage({
       icon={<SafetyCertificateOutlined />}
       extra={
         <Space wrap>
+          <HelpTip title={t('security.console.summaryHint')} />
           {hosts.length > 0 && (
             <Tag>
               {t('security.invest.scopeBar.summary', {
@@ -470,11 +471,10 @@ export default function SecurityPage({
             <strong>{overview?.activeScans ?? '—'}</strong>
             <span>{t('security.console.activeScans')}</span>
           </button>
-          <button type="button" onClick={() => setActiveTab('vulnerabilities')}>
-            <strong><SafetyCertificateOutlined /></strong>
-            <span>{t('security.tabs.vulnerabilities')}</span>
+          <button type="button" data-tone="success" onClick={() => { setActiveTab('findings'); resetFilters(); setSeverity('LOW'); }}>
+            <strong>{overview?.bySeverity?.LOW ?? '—'}</strong>
+            <span>{t('security.severity.LOW')}</span>
           </button>
-          <HelpTip title={t('security.console.summaryHint')} />
         </div>
         <Tabs
           className="security-console-tabs"

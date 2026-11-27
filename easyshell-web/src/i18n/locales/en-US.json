@@ -1925,7 +1925,8 @@
     "success": "Login successful",
     "failed": "Login failed",
     "errorCheck": "Sign-in failed. Check your username and password.",
-    "tooManyAttempts": "Too many login attempts, please try again later"
+    "tooManyAttempts": "Too many login attempts, please try again later",
+    "copyright": "© 2026 EasyShell. All rights reserved."
   },
   "users": {
     "title": "User Management",
@@ -2638,7 +2639,8 @@
       "slack": "Slack",
       "wechatWork": "WeCom",
       "inapp": "In-app notification"
-    }
+    },
+    "runNow": "Run now"
   },
   "reports": {
     "executionRejected": "Execution rejected",
@@ -2684,7 +2686,8 @@
       "noOutput": "No output",
       "aiAnalysis": "AI Analysis",
       "noAnalysis": "No AI analysis yet"
-    }
+    },
+    "search": "Search inspection reports"
   },
   "approval": {
     "frozenIntent": "Frozen execution intent and targets",
@@ -2993,7 +2996,8 @@
     "confirmDelete": "Delete this memory?",
     "triggerSummarization": "Trigger Summarization",
     "triggerSuccess": "Summarization triggered, please refresh shortly",
-    "triggerError": "Failed to trigger summarization"
+    "triggerError": "Failed to trigger summarization",
+    "parameters": "Memory retrieval parameters"
   },
   "sop": {
     "title": "SOP Management",
@@ -3032,7 +3036,8 @@
     },
     "confirmDelete": "Delete this SOP?",
     "embeddingWarning": "Embedding model not configured. Semantic SOP matching is unavailable. Please configure an Embedding model to enable full SOP functionality.",
-    "goToSettings": "Go to Settings"
+    "goToSettings": "Go to Settings",
+    "parameters": "SOP extraction parameters"
   },
   "dag": {
     "title": "DAG Workflow",
@@ -3100,7 +3105,9 @@
       "online": "Online",
       "offline": "Offline",
       "ungrouped": "Ungrouped",
-      "openHost": "Open host"
+      "openHost": "Open host",
+      "balanced": "Load is balanced",
+      "noMatches": "No matching hosts"
     }
   },
   "host": {
@@ -3370,14 +3377,15 @@
       "modifyPlaceholder": "Describe how to modify the current script...",
       "applied": "Applied"
     },
-    "generationFailed": "Generation failed"
+    "generationFailed": "Generation failed",
+    "search": "Search name, description or content"
   },
   "cluster": {
     "unresolvedChanges": "Unresolved membership changes",
     "pendingAdd": "Add",
     "pendingRemove": "Remove",
     "noDescription": "No description",
-    "memberCount": "Hosts: {{count}}",
+    "memberCount": "Host members ({{count}})",
     "selectedCount": "{{count}} selected (including hidden matches)",
     "search": "Search clusters",
     "searchMembers": "Search hostname, address or ID",
@@ -3522,7 +3530,8 @@
       "bandwidth": "Bandwidth",
       "duration": "Duration",
       "bytes": "Bytes"
-    }
+    },
+    "search": "Search probe name or target"
   },
   "audit": {
     "fetchFailed": "Unable to load audit records. Retry to verify current data.",
@@ -3999,7 +4008,8 @@
       "statusFilter": {
         "label": "Workflow status",
         "active": "Active"
-      }
+      },
+      "publishFirst": "Publish this workflow before triggering it"
     },
     "status": {
       "draft": "Draft",
@@ -5140,7 +5150,8 @@
     "bubbleInspectPuzzled": "❓ Heartbeat to verify",
     "bubbleInspectRestroom": "🐟 Away from desk",
     "bubbleInspectLounge": "☕ In the lounge",
-    "bubbleInspectStable": "✓ Running smoothly"
+    "bubbleInspectStable": "✓ Running smoothly",
+    "matchedHosts": "{{count}} / {{total}} hosts"
   },
   "process": {
     "title": "Execution process",

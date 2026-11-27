@@ -2,13 +2,15 @@ import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
-  Card, Table, Button, Modal, Dropdown, Tag, Space, message, Tabs, Tooltip, Typography, theme,
+  Card, Table, Button, Modal, Dropdown, Tag, Space, message, Tabs, Tooltip, theme, Input, Select,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, BookOutlined, EyeOutlined, MoreOutlined, PlayCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, BookOutlined, EyeOutlined, MoreOutlined, PlayCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { getScriptList, getScriptTemplates, getUserScripts, getScript, deleteScript } from '../../api/script';
+import PageShell from '../../layouts/PageShell';
 import type { Script } from '../../types';
+import './script.css';
 
 const scriptTypeColors: Record<string, string> = {
   bash: 'green',
@@ -23,7 +25,15 @@ const ScriptPage: React.FC = () => {
   const [templates, setTemplates] = useState<Script[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('user');
+  const [query, setQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState('all');
   const [viewScript, setViewScript] = useState<Script | null>(null);
+  const filterScripts = (items: Script[]) => items.filter(script => {
+    if (typeFilter !== 'all' && script.scriptType !== typeFilter) return false;
+    const term = query.trim().toLowerCase();
+    if (!term) return true;
+    return `${script.name} ${script.description || ''} ${script.content || ''}`.toLowerCase().includes(term);
+  });
 
   const openView = (record: Script) => {
     setViewScript(record);
@@ -141,17 +151,22 @@ const ScriptPage: React.FC = () => {
   ];
 
   return (
-    <>
-      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Typography.Title level={4} style={{ margin: 0, color: token.colorText }}>
-          <FileTextOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('script.management')}
-        </Typography.Title>
-        {activeTab === 'user' && (
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('script.create')}</Button>
-        )}
-      </div>
-
-      <Card styles={{ body: { padding: 0 } }}>
+    <PageShell
+      title={<><FileTextOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('script.management')}</>}
+      extra={activeTab === 'user'
+        ? <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('script.create')}</Button>
+        : undefined}
+      filter={<div className="script-filter-bar">
+        <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('script.search')} aria-label={t('script.search')} style={{ width: 260 }} />
+        <Select value={typeFilter} onChange={setTypeFilter} style={{ width: 140 }}
+          options={[
+            { value: 'all', label: t('host.filterAll') },
+            { value: 'bash', label: 'bash' },
+            { value: 'shell', label: 'shell' },
+          ]} />
+      </div>}
+    >
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Tabs
           activeKey={activeTab}
           onChange={setActiveTab}
@@ -162,9 +177,9 @@ const ScriptPage: React.FC = () => {
               children: (
                 <div className="script-table-wrap">
                 <Table<Script>
-                  className="script-table"
+                  className="script-table ops-table"
                   columns={getColumns(false)}
-                  dataSource={userScripts}
+                  dataSource={filterScripts(userScripts)}
                   rowKey="id"
                   loading={loading}
                   tableLayout="fixed"
@@ -179,9 +194,9 @@ const ScriptPage: React.FC = () => {
               children: (
                 <div className="script-table-wrap">
                 <Table<Script>
-                  className="script-table"
+                  className="script-table ops-table"
                   columns={getColumns(true)}
-                  dataSource={templates}
+                  dataSource={filterScripts(templates)}
                   rowKey="id"
                   loading={loading}
                   tableLayout="fixed"
@@ -227,7 +242,7 @@ const ScriptPage: React.FC = () => {
           </>
         )}
       </Modal>
-    </>
+    </PageShell>
   );
 };
 

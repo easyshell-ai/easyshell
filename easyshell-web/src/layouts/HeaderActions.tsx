@@ -1,7 +1,7 @@
 import { Avatar, Button, Dropdown, Space, Tooltip } from 'antd';
 import { useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckOutlined, GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCircleOutlined, ReloadOutlined, SettingOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
+import { CheckOutlined, GlobalOutlined, LogoutOutlined, MoonOutlined, QuestionCircleOutlined, SettingOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { loadLocale, normalizeLanguage, SUPPORTED_LANGUAGES, type SupportedLanguage } from '../i18n/localeResources';
 import TaskCenter from '../components/task-center/TaskCenter';
@@ -12,11 +12,10 @@ interface HeaderActionsProps {
   isMobile: boolean;
   isDark: boolean;
   onToggleTheme: () => void;
-  onResetTheme: () => void;
   onLogout: () => void;
   onOpenSettings?: () => void;
 }
-export default function HeaderActions({ username, isMobile, isDark, onToggleTheme, onResetTheme, onLogout, onOpenSettings }: HeaderActionsProps) {
+export default function HeaderActions({ username, isMobile, isDark, onToggleTheme, onLogout, onOpenSettings }: HeaderActionsProps) {
   const accountButtonRef = useRef<HTMLButtonElement>(null);
   const helpButtonRef = useRef<HTMLButtonElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
@@ -29,6 +28,7 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
   const currentLanguage = normalizeLanguage(i18n.language);
   const currentOption = SUPPORTED_LANGUAGES.find(item => item.code === currentLanguage);
   const languageLabel = `${t('header.language')}: ${currentOption?.native ?? currentLanguage}`;
+  const switchLabel = t(currentLanguage === 'en-US' ? 'header.switch_to_zh' : 'header.switch_to_en');
   const switchLanguage = (language: SupportedLanguage) => {
     if (language === currentLanguage) return;
     localStorage.setItem('locale', language);
@@ -52,24 +52,34 @@ export default function HeaderActions({ username, isMobile, isDark, onToggleThem
     { key: 'website', label: <a href="https://easyshell.ai" target="_blank" rel="noopener noreferrer">{t('header.website')} · {t('header.external_link')}</a> },
     { key: 'community', label: <a href="https://discord.gg/akQqRgNB6t" target="_blank" rel="noopener noreferrer">{t('header.discord')} · {t('header.external_link')}</a> },
   ];
-  return <Space size={isMobile ? 4 : 8} className="es-header-actions">
+  return <Space size={isMobile ? 2 : 4} className="es-header-actions">
     <Dropdown autoFocus popupRender={menu => <div ref={helpMenuRef}>{menu}</div>} onOpenChange={open => focusMenu(open, helpMenuRef, helpButtonRef)} menu={{ items: helpItems }} trigger={['click']} placement="bottomRight">
-      <Button ref={helpButtonRef} className="es-header-control" icon={<QuestionCircleOutlined />} aria-label={t('header.help')}>{!isMobile && t('header.help')}</Button>
+      <Tooltip title={t('header.help')}>
+        <Button ref={helpButtonRef} type="text" className="es-header-control" icon={<QuestionCircleOutlined />} aria-label={t('header.help')} />
+      </Tooltip>
     </Dropdown>
     {!isMobile && <Dropdown menu={{ items: languageItems, selectedKeys: [currentLanguage] }} trigger={['click']} placement="bottomRight" autoFocus>
-      <Button className="es-header-control" icon={<GlobalOutlined />} aria-label={languageLabel} title={languageLabel} />
+      <Tooltip title={languageLabel}>
+        <Button type="text" className="es-header-control" icon={<GlobalOutlined />} aria-label={switchLabel} />
+      </Tooltip>
     </Dropdown>}
     <TaskCenter />
     <Tooltip title={themeLabel} trigger={['hover', 'focus']}>
-      <Button className="es-header-control" icon={isDark ? <SunOutlined /> : <MoonOutlined />} aria-label={themeLabel} onClick={onToggleTheme} data-testid="theme-toggle" />
+      <Button type="text" className="es-header-control" icon={isDark ? <SunOutlined /> : <MoonOutlined />} aria-label={themeLabel} onClick={onToggleTheme} data-testid="theme-toggle" />
     </Tooltip>
     <Dropdown autoFocus trigger={['click']} placement="bottomRight" popupRender={menu => <div ref={accountMenuRef}>{menu}</div>} onOpenChange={open => focusMenu(open, accountMenuRef, accountButtonRef)} menu={{ items: [
+      ...(isMobile ? [{
+        key: 'switch-language-quick',
+        label: switchLabel,
+        icon: <GlobalOutlined />,
+        onClick: () => switchLanguage(currentLanguage === 'en-US' ? 'zh-CN' : 'en-US'),
+      }] : []),
       ...(isMobile ? [{ key: 'language', label: t('header.language'), icon: <GlobalOutlined />, children: languageItems }] : []),
       ...(onOpenSettings ? [{ key: 'settings', label: t('settingsDialog.title'), icon: <SettingOutlined />, onClick: onOpenSettings }] : []),
-      { key: 'reset-theme', label: t('header.reset_theme_default'), icon: <ReloadOutlined />, onClick: onResetTheme },
+      { type: 'divider' as const },
       { key: 'logout', label: t('header.logout'), icon: <LogoutOutlined />, onClick: onLogout },
     ] }}>
-      <Button ref={accountButtonRef} className="es-header-control es-header-account" aria-label={t('header.account_menu', { username })} data-testid="user-menu">
+      <Button ref={accountButtonRef} type="text" className="es-header-control es-header-account" aria-label={t('header.account_menu', { username })} data-testid="user-menu">
         <Avatar size={24} icon={<UserOutlined />} />{!isMobile && <span className="es-header-username">{username}</span>}
       </Button>
     </Dropdown>

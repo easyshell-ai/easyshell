@@ -1925,7 +1925,8 @@
     "success": "Angemeldet",
     "failed": "Anmeldung fehlgeschlagen",
     "errorCheck": "Eingaben prüfen",
-    "tooManyAttempts": "Zu viele Versuche. Bitte später erneut versuchen."
+    "tooManyAttempts": "Zu viele Versuche. Bitte später erneut versuchen.",
+    "copyright": "© 2026 EasyShell. Alle Rechte vorbehalten."
   },
   "users": {
     "title": "Benutzerverwaltung",
@@ -2638,7 +2639,8 @@
       "slack": "Slack",
       "wechatWork": "WeCom",
       "inapp": "In-App-Meldung"
-    }
+    },
+    "runNow": "Jetzt ausführen"
   },
   "reports": {
     "executionRejected": "Hinrichtung abgelehnt",
@@ -2684,7 +2686,8 @@
       "noOutput": "Kein Output",
       "aiAnalysis": "AI-Analyse",
       "noAnalysis": "Noch keine KI-Analyse"
-    }
+    },
+    "search": "Prüfberichte suchen"
   },
   "approval": {
     "frozenIntent": "Eingefrorene Ausführungsabsicht und Ziele",
@@ -2993,7 +2996,8 @@
     "confirmDelete": "Löschen Sie diese Erinnerung?",
     "triggerSummarization": "Trigger-Zusammenfassung",
     "triggerSuccess": "Zusammenfassung ausgelöst, bitte kurz aktualisieren",
-    "triggerError": "Fehlgeschlagen, um die Zusammenfassung auszulösen"
+    "triggerError": "Fehlgeschlagen, um die Zusammenfassung auszulösen",
+    "parameters": "Parameter der Speicherabrufung"
   },
   "sop": {
     "title": "SOP-Management",
@@ -3032,7 +3036,8 @@
     },
     "confirmDelete": "Löschen Sie diese SOP?",
     "embeddingWarning": "Einbettungsmodell nicht konfiguriert. Semantisches SOP-Matching ist nicht verfügbar. Bitte konfigurieren Sie ein Embedding-Modell, um die volle SOP-Funktionalität zu ermöglichen.",
-    "goToSettings": "Gehen Sie zu Einstellungen"
+    "goToSettings": "Gehen Sie zu Einstellungen",
+    "parameters": "Parameter der SOP-Extraktion"
   },
   "dag": {
     "title": "DAG Workflow",
@@ -3100,7 +3105,9 @@
       "online": "Online",
       "offline": "Offline",
       "ungrouped": "Gruppenlos",
-      "openHost": "Offener Host"
+      "openHost": "Offener Host",
+      "balanced": "Auslastung ist ausgeglichen",
+      "noMatches": "Keine passenden Hosts"
     }
   },
   "host": {
@@ -3370,14 +3377,15 @@
       "modifyPlaceholder": "Beschreiben Sie, wie Sie das aktuelle Skript ändern ...",
       "applied": "Angewendet"
     },
-    "generationFailed": "Generation ist gescheitert"
+    "generationFailed": "Generation ist gescheitert",
+    "search": "Name, Beschreibung oder Inhalt suchen"
   },
   "cluster": {
     "unresolvedChanges": "Ungelöste Mitgliedschaftsänderungen",
     "pendingAdd": "Hinzufügen",
     "pendingRemove": "Entfernen",
     "noDescription": "Keine Beschreibung",
-    "memberCount": "Hosts: {{count}}",
+    "memberCount": "Host-Mitglieder ({{count}})",
     "selectedCount": "{{count}} ausgewählt (einschließlich versteckter Übereinstimmungen)",
     "search": "Suchcluster",
     "searchMembers": "Such-Hostname, Adresse oder ID",
@@ -3522,7 +3530,8 @@
       "bandwidth": "Bandbreite",
       "duration": "Dauer",
       "bytes": "Byte"
-    }
+    },
+    "search": "Sonde oder Ziel suchen"
   },
   "audit": {
     "fetchFailed": "Prüfprotokolle können nicht geladen werden. Versuchen Sie erneut, aktuelle Daten zu überprüfen.",
@@ -3999,7 +4008,8 @@
       "statusFilter": {
         "label": "Workflow-Status",
         "active": "Aktiv"
-      }
+      },
+      "publishFirst": "Vor dem Auslösen veröffentlichen"
     },
     "status": {
       "draft": "Entwurf",
@@ -5140,7 +5150,8 @@
     "bubbleInspectPuzzled": "Heartbeat zur Überprüfung",
     "bubbleInspectRestroom": "🐟 Weg vom Schreibtisch",
     "bubbleInspectLounge": "☕ In der Lounge",
-    "bubbleInspectStable": "✓ Laufen reibungslos"
+    "bubbleInspectStable": "✓ Laufen reibungslos",
+    "matchedHosts": "{{count}} / {{total}} Hosts"
   },
   "process": {
     "title": "Ausführungsprozess",

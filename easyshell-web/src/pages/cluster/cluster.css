@@ -1,0 +1,20 @@
+.cluster-card { transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease; }
+.cluster-card:hover { border-color: var(--es-color-border); box-shadow: 0 4px 14px rgba(20,20,19,.05); }
+.cluster-card:focus-visible { outline: 2px solid var(--es-color-primary); outline-offset: 2px; }
+.cluster-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.cluster-card-identity { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
+.cluster-card-icon {
+  width: 32px; height: 32px; border-radius: 8px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--es-color-primary-bg); color: var(--es-color-primary-text); font-size: 16px;
+}
+.cluster-card-text { min-width: 0; }
+.cluster-card-name.ant-btn {
+  height: auto; padding: 0; justify-content: flex-start; white-space: normal; text-align: start;
+  font-size: 15px; font-weight: 600; color: var(--es-color-text); overflow-wrap: anywhere;
+}
+.cluster-card-name.ant-btn:hover { color: var(--es-color-primary-text) !important; background: transparent !important; }
+.cluster-card-desc { margin: 4px 0 0; font-size: 13px; line-height: 1.5; min-height: 0; }
+.cluster-card-footer { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 2px; }
+.cluster-card-hint { color: var(--es-color-text-tertiary); font-size: 12px; }
+.cluster-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

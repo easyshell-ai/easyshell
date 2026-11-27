@@ -39,7 +39,7 @@
 }
 
 .code-block-lang {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--es-color-text-tertiary);
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   text-transform: lowercase;
@@ -67,7 +67,7 @@
   margin: 0;
   padding: 12px;
   overflow-x: auto;
-  font-size: 13px;
+  font-size: 0.75rem;
   line-height: 1.5;
   background: transparent;
 }
@@ -77,7 +77,7 @@ code.inline-code {
   border: 1px solid var(--es-color-border-secondary);
   padding: 2px 6px;
   border-radius: 4px;
-  font-size: 13px;
+  font-size: 0.75rem;
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   color: var(--es-color-text);
 }
@@ -90,7 +90,7 @@ code.inline-code {
 .markdown-table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .markdown-table th {

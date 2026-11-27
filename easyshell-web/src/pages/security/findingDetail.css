@@ -9,7 +9,7 @@
   gap: 16px;
   min-width: 0;
   color: var(--es-color-text);
-  font-size: 14px;
+  font-size: 0.75rem;
   line-height: 1.6;
 }
 
@@ -47,13 +47,13 @@
 
 .finding-ux-server-label {
   color: var(--es-color-text-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
 .finding-ux-server-name {
   color: var(--es-color-text);
-  font-size: 15px;
+  font-size: 0.75rem;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -64,7 +64,7 @@
   border-radius: 4px;
   background: var(--es-color-bg-container);
   font-family: var(--es-font-family-code);
-  font-size: 13px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -76,7 +76,7 @@
   border-radius: 999px;
   border: 1px solid var(--es-color-border);
   background: var(--es-color-bg-container);
-  font-size: 13px;
+  font-size: 0.75rem;
   font-weight: 500;
   line-height: 1.5;
 }
@@ -112,7 +112,7 @@
   gap: 12px 18px;
   flex-wrap: wrap;
   color: var(--es-color-text-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .finding-ux-server-meta strong {
@@ -125,7 +125,7 @@
   align-items: center;
   gap: 5px;
   color: var(--es-color-primary);
-  font-size: 13px;
+  font-size: 0.75rem;
   font-weight: 500;
   text-decoration: none;
 }
@@ -163,7 +163,7 @@
 .finding-ux-section-title {
   margin: 0;
   color: var(--es-color-text);
-  font-size: 15px;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.45;
 }
@@ -171,7 +171,7 @@
 .finding-ux-subtitle {
   margin: 2px 0 0;
   color: var(--es-color-text-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -186,7 +186,7 @@
 .finding-ux-rating-badges .ant-tag {
   margin: 0;
   padding: 3px 10px;
-  font-size: 13px;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -197,7 +197,7 @@
 .finding-ux-disclaimer {
   margin: 0;
   color: var(--es-color-text-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -220,7 +220,7 @@
 
 .finding-ux-status-cell-label {
   color: var(--es-color-text-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .finding-ux-status-cell-value {
@@ -228,7 +228,7 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  font-size: 14px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
@@ -248,14 +248,14 @@
 
 .finding-ux-field-title {
   color: var(--es-color-text);
-  font-size: 14px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
 .finding-ux-prose {
   margin: 0;
   color: var(--es-color-text);
-  font-size: 14px;
+  font-size: 0.75rem;
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -278,7 +278,7 @@
 
 .finding-ux-hint {
   color: var(--es-color-text-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -328,13 +328,13 @@
 
 .finding-ux-script-meta-item > span:first-child {
   color: var(--es-color-text-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
 .finding-ux-script-meta-item > div {
   color: var(--es-color-text);
-  font-size: 14px;
+  font-size: 0.75rem;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -350,7 +350,7 @@
   border: 1px solid var(--es-color-border-secondary);
   border-radius: 6px;
   background: var(--es-color-bg-layout);
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .finding-ux-preview-box {
@@ -381,7 +381,7 @@
   background: var(--es-color-bg-layout);
   color: var(--es-color-text);
   font-family: var(--es-font-family-code);
-  font-size: 13px;
+  font-size: 0.75rem;
   line-height: 1.55;
   white-space: pre;
   tab-size: 2;
@@ -435,12 +435,12 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .finding-ux-list-head .ant-tag {
   margin: 0;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 /* Technical Details & Manual Form */
@@ -458,7 +458,7 @@
   flex-wrap: wrap;
   padding: 6px 0;
   border-bottom: 1px dashed var(--es-color-border-secondary);
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .finding-ux-tech-row:last-child {
@@ -474,7 +474,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
   font-family: var(--es-font-family-code);
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .finding-ux-manual-form {
@@ -494,7 +494,7 @@
 .finding-ux-form-field > label,
 .finding-ux-form-field > span {
   color: var(--es-color-text);
-  font-size: 13px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 

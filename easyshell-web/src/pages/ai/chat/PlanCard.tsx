@@ -145,13 +145,13 @@ const PlanCard: React.FC<PlanCardProps> = ({
               <span style={{ color: token.colorTextTertiary, fontSize: 12, minWidth: 16 }}>#{step.index + 1}</span>
               <span style={{ flex: 1, minWidth: 0 }}>{step.description}</span>
               {step.parallelGroup != null && (
-                <Tag color="blue" style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', margin: 0 }}>
+                <Tag color="blue" style={{ fontSize: 12, lineHeight: '16px', padding: '0 4px', margin: 0 }}>
                   <ThunderboltOutlined /> {t('plan.parallelGroup', { group: step.parallelGroup })}
                 </Tag>
               )}
               {step.agent && (
                 <span style={{
-                  fontSize: 11,
+                  fontSize: 12,
                   padding: '1px 6px',
                   borderRadius: 4,
                   background: token.colorPrimaryBg,
@@ -161,15 +161,15 @@ const PlanCard: React.FC<PlanCardProps> = ({
                 </span>
               )}
               {step.hosts && step.hosts.length > 0 && step.hosts.map(host => (
-                <Tag key={host} style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', margin: 0 }} icon={<DesktopOutlined />}>
+                <Tag key={host} style={{ fontSize: 12, lineHeight: '16px', padding: '0 4px', margin: 0 }} icon={<DesktopOutlined />}>
                   {host}
                 </Tag>
               ))}
               {step.error && (
-                <span style={{ fontSize: 11, color: token.colorError }}>{step.error}</span>
+                <span style={{ fontSize: 12, color: token.colorError }}>{step.error}</span>
               )}
               {step.result && !step.error && (
-                <span style={{ fontSize: 11, color: token.colorTextSecondary, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span style={{ fontSize: 12, color: token.colorTextSecondary, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {step.result}
                 </span>
               )}

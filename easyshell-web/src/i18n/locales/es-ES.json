@@ -1925,7 +1925,8 @@
     "success": "Sesión iniciada",
     "failed": "Error de inicio de sesión",
     "errorCheck": "Revisa los datos",
-    "tooManyAttempts": "Demasiados intentos. Inténtalo más tarde."
+    "tooManyAttempts": "Demasiados intentos. Inténtalo más tarde.",
+    "copyright": "© 2026 EasyShell. Todos los derechos reservados."
   },
   "users": {
     "title": "Gestión de usuarios",
@@ -2638,7 +2639,8 @@
       "slack": "Slack",
       "wechatWork": "WeCom",
       "inapp": "Notificación de aplicación"
-    }
+    },
+    "runNow": "Ejecutar ahora"
   },
   "reports": {
     "executionRejected": "Ejecución rechazada",
@@ -2684,7 +2686,8 @@
       "noOutput": "No hay salida",
       "aiAnalysis": "Análisis de AI",
       "noAnalysis": "No hay análisis de IA todavía"
-    }
+    },
+    "search": "Buscar informes"
   },
   "approval": {
     "frozenIntent": "Intención de ejecución y objetivos congelados",
@@ -2993,7 +2996,8 @@
     "confirmDelete": "¿Supir esta memoria?",
     "triggerSummarization": "Summarización del desencadenante",
     "triggerSuccess": "Summarization triggered, por favor refresque en breve",
-    "triggerError": "Fallado para desencadenar la sumamarización"
+    "triggerError": "Fallado para desencadenar la sumamarización",
+    "parameters": "Parámetros de recuperación de memoria"
   },
   "sop": {
     "title": "Gestión de SOP",
@@ -3032,7 +3036,8 @@
     },
     "confirmDelete": "¿Supir este SOP?",
     "embeddingWarning": "Modelo de integración no configurado. La coincidencia de SOP semántica no está disponible. Por favor configura un modelo Embedding para habilitar la funcionalidad SOP completa.",
-    "goToSettings": "Ir a Ajustes"
+    "goToSettings": "Ir a Ajustes",
+    "parameters": "Parámetros de extracción de SOP"
   },
   "dag": {
     "title": "Flujo de trabajo DAG",
@@ -3100,7 +3105,9 @@
       "online": "Online",
       "offline": "Sin conexión",
       "ungrouped": "Sin grupo",
-      "openHost": "Abra el anfitrión"
+      "openHost": "Abra el anfitrión",
+      "balanced": "Carga equilibrada",
+      "noMatches": "No hay hosts coincidentes"
     }
   },
   "host": {
@@ -3370,14 +3377,15 @@
       "modifyPlaceholder": "Describir cómo modificar el script actual...",
       "applied": "Aplicadas"
     },
-    "generationFailed": "La generación falló"
+    "generationFailed": "La generación falló",
+    "search": "Buscar nombre, descripción o contenido"
   },
   "cluster": {
     "unresolvedChanges": "Cambios en la composición no resueltos",
     "pendingAdd": "Añadir",
     "pendingRemove": "Quitar",
     "noDescription": "No hay descripción",
-    "memberCount": "Hosts: {{count}}",
+    "memberCount": "Hosts miembros ({{count}})",
     "selectedCount": "{{count}} seleccionado (incluyendo los partidos ocultos)",
     "search": "Grupos de búsqueda",
     "searchMembers": "Buscar nombre de host, dirección o ID",
@@ -3522,7 +3530,8 @@
       "bandwidth": "Ancho de banda",
       "duration": "Duración",
       "bytes": "Bytes"
-    }
+    },
+    "search": "Buscar sonda o destino"
   },
   "audit": {
     "fetchFailed": "Incapaz de cargar registros de auditoría. Retroceder para verificar los datos actuales.",
@@ -3999,7 +4008,8 @@
       "statusFilter": {
         "label": "Estado de la corriente de trabajo",
         "active": "Activo"
-      }
+      },
+      "publishFirst": "Publica antes de activar"
     },
     "status": {
       "draft": "Proyecto",
@@ -5140,7 +5150,8 @@
     "bubbleInspectPuzzled": "❓ Latido de corazón para verificar",
     "bubbleInspectRestroom": "🐟 Ausente del puesto",
     "bubbleInspectLounge": "☕ En el salón",
-    "bubbleInspectStable": "✓ Correr suavemente"
+    "bubbleInspectStable": "✓ Correr suavemente",
+    "matchedHosts": "{{count}} / {{total}} hosts"
   },
   "process": {
     "title": "Proceso de ejecución",

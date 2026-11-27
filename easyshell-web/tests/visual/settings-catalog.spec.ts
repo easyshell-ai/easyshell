@@ -8,15 +8,15 @@ test('settings catalog: only known generic keys are editable', async ({ page }, 
   ] } }));
   await page.goto('/system/config');
   await waitStable(page);
-  const row = page.locator('.settings-row').filter({ hasText: 'server.external-url' });
+  const row = page.locator('.settings-row').filter({ has: page.getByRole('textbox', { name: '服务器公开访问地址', exact: true }) });
   const input = row.getByRole('textbox', { name: '服务器公开访问地址', exact: true });
   await expect(input).toBeEnabled();
-  await expect(row.getByRole('button', { name: '保存 服务器公开访问地址', exact: true })).toBeDisabled();
+  await expect(row.getByRole('button', { name: '保存 服务器公开访问地址', exact: true })).toHaveCount(0);
   await input.fill('https://fixture.example.test');
   await expect(row.getByRole('button', { name: '保存 服务器公开访问地址', exact: true })).toBeEnabled();
   // Catalog ownership is authoritative: keys without a definition are not rendered as editable rows.
   await expect(page.locator('.settings-row').filter({ hasText: 'task.log-retention-days' })).toHaveCount(0);
-  await row.getByText('技术详情', { exact: true }).click();
-  await expect(row.getByText('server.external-url', { exact: true })).toBeVisible();
+  await row.getByRole('img', { name: 'Help' }).hover();
+  await expect(page.getByText('server.external-url', { exact: true })).toBeVisible();
   await expect(page).toHaveScreenshot('settings-catalog.png');
 });

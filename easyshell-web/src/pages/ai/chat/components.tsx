@@ -105,10 +105,10 @@ export const ApprovalScriptDetails: React.FC<{ taskId: string }> = ({ taskId }) 
               {(targets.length > 0 || timeoutSeconds != null) && (
                 <div className="workspace-approval-details-meta">
                   {targets.length > 0 && targets.map(host => (
-                    <Tag key={host} icon={<DesktopOutlined />} style={{ margin: 0, fontSize: 11 }}>{host}</Tag>
+                    <Tag key={host} icon={<DesktopOutlined />} style={{ margin: 0, fontSize: 12 }}>{host}</Tag>
                   ))}
                   {timeoutSeconds != null && (
-                    <span style={{ fontSize: 11, color: token.colorTextTertiary }}>
+                    <span style={{ fontSize: 12, color: token.colorTextTertiary }}>
                       {t('approval.timeout')}: {timeoutSeconds}s
                     </span>
                   )}
@@ -163,13 +163,13 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
             <span style={{ color: token.colorTextTertiary, fontSize: 12, minWidth: 16 }}>#{step.index + 1}</span>
             <span style={{ flex: 1, minWidth: 0 }}>{maskChatSecrets(step.description)}</span>
             {step.parallelGroup != null && (
-              <Tag color="blue" style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', margin: 0 }}>
+              <Tag color="blue" style={{ fontSize: 12, lineHeight: '16px', padding: '0 4px', margin: 0 }}>
                 <ThunderboltOutlined /> P{step.parallelGroup}
               </Tag>
             )}
             {step.agent && (
               <span style={{
-                fontSize: 11,
+                fontSize: 12,
                 padding: '1px 6px',
                 borderRadius: 4,
                 background: token.colorPrimaryBg,
@@ -179,17 +179,17 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
               </span>
             )}
             {step.hosts && step.hosts.length > 0 && step.hosts.map(host => (
-              <Tag key={host} style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', margin: 0 }} icon={<DesktopOutlined />}>
+              <Tag key={host} style={{ fontSize: 12, lineHeight: '16px', padding: '0 4px', margin: 0 }} icon={<DesktopOutlined />}>
                 {host}
               </Tag>
             ))}
             {step.error && (
-              <span style={{ fontSize: 11, color: token.colorError, maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: 12, color: token.colorError, maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {step.error}
               </span>
             )}
             {step.result && !step.error && (
-              <span style={{ fontSize: 11, color: token.colorTextTertiary, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: 12, color: token.colorTextTertiary, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {step.result}
               </span>
             )}
@@ -235,7 +235,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
       >
         <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
         <StatusIcon style={{ color: iconColor, flexShrink: 0 }} />
-        <Tag color={tone} style={{ margin: 0, fontSize: 11 }}>{label}</Tag>
+        <Tag color={tone} style={{ margin: 0, fontSize: 12 }}>{label}</Tag>
         {approval.riskLevel && (
           <Tag color={riskLevelMap[approval.riskLevel]?.color || 'warning'} style={{ margin: 0, fontSize: 12 }}>
             {t(riskLevelMap[approval.riskLevel]?.text || approval.riskLevel)}
@@ -266,7 +266,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
               <Tag
                 color={approval.taskState === 'SUCCESS' || approval.taskState === 'COMPLETED' ? 'green'
                   : approval.taskState === 'FAILED' ? 'red' : 'default'}
-                style={{ margin: 0, fontSize: 11 }}
+                style={{ margin: 0, fontSize: 12 }}
                 data-approval-task-state={approval.taskState}
               >
                 {approval.taskState}
@@ -354,70 +354,70 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
     // Stable markers are locale-independent and take precedence over legacy prose.
     if (msg.startsWith(THINKING_MARKERS.reflection)) {
       return {
-        icon: <ExclamationCircleOutlined style={{ color: token.colorWarning, fontSize: 10, flexShrink: 0 }} />,
+        icon: <ExclamationCircleOutlined style={{ color: token.colorWarning, fontSize: 12, flexShrink: 0 }} />,
         color: token.colorWarning,
       };
     }
     if (msg.startsWith(THINKING_MARKERS.subtaskCompleted)) {
       return {
-        icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 10, flexShrink: 0 }} />,
+        icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 12, flexShrink: 0 }} />,
         color: token.colorSuccess,
       };
     }
     if (msg.startsWith(THINKING_MARKERS.subtaskProgress)) {
       return {
-        icon: <SyncOutlined spin={isLatest} style={{ color: token.colorTextTertiary, fontSize: 10, flexShrink: 0 }} />,
+        icon: <SyncOutlined spin={isLatest} style={{ color: token.colorTextTertiary, fontSize: 12, flexShrink: 0 }} />,
         color: token.colorTextTertiary,
       };
     }
     if (msg.startsWith(THINKING_MARKERS.subtaskStarted)) {
       return {
-        icon: <RobotOutlined style={{ color: token.colorPrimary, fontSize: 10, flexShrink: 0 }} />,
+        icon: <RobotOutlined style={{ color: token.colorPrimary, fontSize: 12, flexShrink: 0 }} />,
         color: token.colorPrimary,
       };
     }
     if (msg.startsWith(THINKING_MARKERS.planConfirmed) || msg.startsWith(THINKING_MARKERS.reviewStart)) {
       return {
-        icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 10, flexShrink: 0 }} />,
+        icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 12, flexShrink: 0 }} />,
         color: token.colorSuccess,
       };
     }
     if (msg.startsWith(THINKING_MARKERS.planRejected)) {
       return {
-        icon: <StopOutlined style={{ color: token.colorError, fontSize: 10, flexShrink: 0 }} />,
+        icon: <StopOutlined style={{ color: token.colorError, fontSize: 12, flexShrink: 0 }} />,
         color: token.colorError,
       };
     }
     if (msg.startsWith(THINKING_MARKERS.stepRetry)) {
       return {
-        icon: <ReloadOutlined style={{ color: token.colorWarning, fontSize: 10, flexShrink: 0 }} />,
+        icon: <ReloadOutlined style={{ color: token.colorWarning, fontSize: 12, flexShrink: 0 }} />,
         color: token.colorWarning,
       };
     }
     if (msg.startsWith(THINKING_MARKERS.reviewComplete)) {
       const pass = msg.includes('PASS');
       return {
-        icon: <AuditOutlined style={{ color: pass ? token.colorSuccess : token.colorError, fontSize: 10, flexShrink: 0 }} />,
+        icon: <AuditOutlined style={{ color: pass ? token.colorSuccess : token.colorError, fontSize: 12, flexShrink: 0 }} />,
         color: pass ? token.colorSuccess : token.colorError,
       };
     }
     if (msg.startsWith(THINKING_MARKERS.parallelStart)) {
       return {
-        icon: <ThunderboltOutlined style={{ color: token.colorPrimary, fontSize: 10, flexShrink: 0 }} />,
+        icon: <ThunderboltOutlined style={{ color: token.colorPrimary, fontSize: 12, flexShrink: 0 }} />,
         color: token.colorPrimary,
       };
     }
     if (msg.startsWith(THINKING_MARKERS.parallelComplete)) {
       return {
-        icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 10, flexShrink: 0 }} />,
+        icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 12, flexShrink: 0 }} />,
         color: token.colorSuccess,
       };
     }
     // Default
     return {
       icon: isLatest
-        ? <SyncOutlined spin style={{ color: token.colorPrimary, fontSize: 10, flexShrink: 0 }} />
-        : <CheckCircleOutlined style={{ color: token.colorTextQuaternary, fontSize: 10, flexShrink: 0 }} />,
+        ? <SyncOutlined spin style={{ color: token.colorPrimary, fontSize: 12, flexShrink: 0 }} />
+        : <CheckCircleOutlined style={{ color: token.colorTextQuaternary, fontSize: 12, flexShrink: 0 }} />,
       color: isLatest ? token.colorTextSecondary : token.colorTextTertiary,
     };
   };
@@ -496,7 +496,7 @@ export const AgentStatusHeader: React.FC<{ agent: string; stepDescription: strin
           <span style={{ fontSize: 12, color: token.colorTextSecondary }}>{stepDescription}</span>
         </>
       )}
-      <SyncOutlined spin style={{ color: token.colorTextTertiary, fontSize: 11, marginLeft: 'auto' }} />
+      <SyncOutlined spin style={{ color: token.colorTextTertiary, fontSize: 12, marginLeft: 'auto' }} />
     </div>
   );
 };
@@ -529,7 +529,7 @@ export const ApprovalCard: React.FC<{
         <ExclamationCircleOutlined style={{ color: token.colorWarning, fontSize: 18 }} />
         <span style={{ fontWeight: 600, fontSize: 14, color: token.colorText }}>{t('components.approval.needConfirm')}</span>
         {riskMeta && (
-          <Tag color={riskMeta.color} style={{ margin: 0, marginInlineStart: 'auto', fontSize: 11 }}>
+          <Tag color={riskMeta.color} style={{ margin: 0, marginInlineStart: 'auto', fontSize: 12 }}>
             {t(riskMeta.text)}
           </Tag>
         )}

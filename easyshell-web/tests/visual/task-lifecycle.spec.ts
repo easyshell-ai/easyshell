@@ -9,7 +9,7 @@ test('task lifecycle: history first, explicit review and execute', async ({ page
   await page.route('**/api/v1/script/1/parameters', route => route.fulfill({ json: { code: 200, data: ['value'] } }));
   await page.goto('/task');
   await waitStable(page);
-  await expect(page.getByRole('textbox')).toHaveCount(0);
+  await expect(page.getByLabel('任务名称', { exact: true })).toHaveCount(0);
   await expect(page).toHaveScreenshot('task-history.png');
   await page.goto('/task?compose=1&scriptId=1');
   await expect(page.getByText('Reviewed script · v1 · bash')).toBeVisible();

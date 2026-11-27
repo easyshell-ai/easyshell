@@ -25,10 +25,18 @@ const walk = (p) => {
   for (const e of fs.readdirSync(p, { withFileTypes: true })) {
     const full = path.join(p, e.name);
     if (e.isDirectory()) walk(full);
-    else if (/\.(ts|tsx|css)$/.test(e.name)) files.push(full);
+    else if (/\.(ts|tsx|css)$/.test(e.name) && !/\.test\.(ts|tsx)$/.test(e.name)) files.push(full);
   }
 };
 for (const g of ['src/theme']) if (fs.existsSync(g)) walk(g);
+
+// Accent presets are user-selectable brand colors, not arbitrary theme literals.
+// They are declared once in appearance.ts and validated for contrast at runtime.
+if (fs.existsSync('src/theme/appearance.ts')) {
+  for (const m of fs.readFileSync('src/theme/appearance.ts', 'utf8').matchAll(/#[0-9a-fA-F]{6}\b/g)) {
+    DERIVED.add(m[0].toLowerCase());
+  }
+}
 
 const ALLOWED = new Set([...designHexes, ...DERIVED]);
 const bad = [];

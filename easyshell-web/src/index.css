@@ -109,9 +109,22 @@ body {
 /* ─── Card hover effect ─── */
 .ant-card {
   transition: border-color 0.15s ease;
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.03);
+}
+[data-theme='dark'] .ant-card {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 .ant-card:hover {
   border-color: var(--es-color-border);
+}
+
+/* ─── Segmented：实体滑块而不是 3% 透明层 ─── */
+.ant-segmented-item-selected {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10);
+  font-weight: 500;
+}
+[data-theme='dark'] .ant-segmented-item-selected {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
 }
 
 /* ─── Table refinement ─── */
@@ -123,19 +136,19 @@ body {
 /* ─── Better tag styling ─── */
 .ant-tag {
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 20px;
   padding: 0 8px;
 }
 
 /* Readability floor for the dense operational surfaces. */
 .ant-table-tbody > tr > td {
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 .ant-form-item-extra,
 .ant-form-item-explain,
 .ant-table-thead > tr > th {
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 
@@ -175,7 +188,7 @@ body {
 /* ─── Breadcrumb（§4.6）─── 12px；Breadcrumb 自己继承全局 fontSize=14，这里降一档。
    separatorMargin / separatorColor / iconFontSize 已由 Breadcrumb token 提供。 */
 .ant-layout-header .ant-breadcrumb {
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 /* ─── Selection highlight ─── */
@@ -248,7 +261,7 @@ body {
   border-radius: 6px;
   background: var(--es-color-primary);
   color: var(--es-color-text-light-solid);
-  font-size: 13px;
+  font-size: 0.75rem;
   text-decoration: none;
 }
 .es-skip-link:focus {
@@ -379,7 +392,7 @@ body {
 
 @keyframes breathe {
   0% { transform: scale(1); opacity: 0.8; }
-  50% { transform: scale(1.05); opacity: 1; filter: drop-shadow(0 0 12px rgba(94, 106, 210, 0.4)); }
+  50% { transform: scale(1.05); opacity: 1; filter: drop-shadow(0 0 12px color-mix(in srgb, var(--es-color-primary) 35%, transparent)); }
   100% { transform: scale(1); opacity: 0.8; }
 }
 
@@ -547,4 +560,30 @@ body {
   :root {
     --es-chat-sidebar-width: 320px;
   }
+}
+
+/* ─── Shared status dots (channels, health, navigation) ─── */
+.es-dot-online,
+.es-dot-muted {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.es-dot-online { background: var(--es-color-success); }
+.es-dot-muted { background: var(--es-color-text-quaternary); }
+.es-channel-tab { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Visually hidden but available to assistive technology. */
+.es-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

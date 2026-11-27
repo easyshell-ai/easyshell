@@ -2,12 +2,12 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Radio, Empty, message, Tabs, Input,
+  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Segmented, Empty, message, Tabs, Input,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   ArrowLeftOutlined, DesktopOutlined, InfoCircleOutlined,
-  HddOutlined, HistoryOutlined, CodeOutlined, ReloadOutlined,
+  HistoryOutlined, CodeOutlined, ReloadOutlined,
   LineChartOutlined, SearchOutlined, CloudServerOutlined,
 } from '@ant-design/icons';
 import { Line } from '@ant-design/charts';
@@ -18,6 +18,7 @@ import {
 } from '../../api/host';
 import type { Agent, TagVO, Job, MetricSnapshot, HostSoftwareInventory } from '../../types';
 import { jobStatusMap } from '../../utils/status';
+import PageShell from '../../layouts/PageShell';
 
 const statusMap: Record<number, { color: string; text: string }> = {
   0: { color: 'red', text: 'offline' },
@@ -49,7 +50,7 @@ const MetricCard: React.FC<{ title: string; value: number; color: string; histor
     <Typography.Text type="secondary" style={{ fontSize: 12 }}>{title}</Typography.Text>
     <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, margin: '6px 0 10px' }}><Typography.Title level={3} style={{ margin: 0 }}>{current.toFixed(1)}</Typography.Title><Typography.Text type="secondary">%</Typography.Text></div>
     <Progress percent={Number(current.toFixed(1))} showInfo={false} strokeColor={current > 80 ? token.colorError : current > 60 ? token.colorWarning : color} />
-    <Typography.Text type="secondary" style={{ fontSize: 11 }}>{t('hostDetail.peak')}: {peak.toFixed(1)}%</Typography.Text>
+    <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('hostDetail.peak')}: {peak.toFixed(1)}%</Typography.Text>
   </Card>;
 };
 
@@ -302,45 +303,38 @@ const HostDetail: React.FC = () => {
   ];
 
   return (
-    <div>
-      <Space wrap style={{ marginBottom: 24 }}>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/host')}>{t('common.back')}</Button>
+    <PageShell
+      title={<>
+        <Button type="text" size="small" icon={<ArrowLeftOutlined />} aria-label={t('common.back')} onClick={() => navigate('/host')} style={{ marginInlineEnd: 6 }} />
+        <DesktopOutlined style={{ marginRight: 8, color: token.colorPrimary }} />
+        {agent.hostname}
+        <Tag color={s.color} style={{ marginLeft: 10 }}>{t(`host.${s.text}`)}</Tag>
+      </>}
+      description={agent.ip ? `${agent.ip}${agent.os ? ` · ${agent.os}` : ''}` : undefined}
+      extra={<Space wrap>
         <Button type="primary" icon={<CodeOutlined />} onClick={() => navigate(`/terminal/${agentId}`)} disabled={!terminalEnabled} title={terminalHint}>
           {t('hostDetail.webTerminal')}
         </Button>
+        <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => fetchData(true)} aria-label={t('common.refresh')} />
         {terminalHint && <Typography.Text type="secondary">{terminalHint}</Typography.Text>}
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          <DesktopOutlined style={{ marginRight: 8 }} />
-          {agent.hostname}
-          <Tag color={s.color} style={{ marginLeft: 12 }}>{t(`host.${s.text}`)}</Tag>
-        </Typography.Title>
-      </Space>
-
-      {/* Resource Usage */}
-      <Card
-        size="small"
-        title={<span style={{ color: token.colorText }}><HddOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('hostDetail.resourceUsage')}</span>}
-        extra={<Button type="text" icon={<ReloadOutlined />} loading={refreshing} onClick={() => fetchData(true)} aria-label={t('common.refresh')} />}
-        style={{ marginBottom: 16 }}
-      >
-        <Row gutter={[16, 16]}>
-          <Col xs={24} md={8}><MetricCard title={t('hostDetail.cpuUsage')} value={agent.cpuUsage} color={token.colorPrimary} history={metrics.map(m => m.cpuUsage ?? 0)} /></Col>
-          <Col xs={24} md={8}><MetricCard title={t('hostDetail.memoryUsage')} value={agent.memUsage} color={token.colorSuccess} history={metrics.map(m => m.memUsage ?? 0)} /></Col>
-          <Col xs={24} md={8}><MetricCard title={t('hostDetail.diskUsage')} value={agent.diskUsage} color={token.colorWarning} history={metrics.map(m => m.diskUsage ?? 0)} /></Col>
-        </Row>
-      </Card>
+      </Space>}
+    >
+      {/* Resource Usage: three first-level cards, no nested bordered panel. */}
+      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+        <Col xs={24} md={8}><MetricCard title={t('hostDetail.cpuUsage')} value={agent.cpuUsage} color={token.colorPrimary} history={metrics.map(m => m.cpuUsage ?? 0)} /></Col>
+        <Col xs={24} md={8}><MetricCard title={t('hostDetail.memoryUsage')} value={agent.memUsage} color={token.colorSuccess} history={metrics.map(m => m.memUsage ?? 0)} /></Col>
+        <Col xs={24} md={8}><MetricCard title={t('hostDetail.diskUsage')} value={agent.diskUsage} color={token.colorWarning} history={metrics.map(m => m.diskUsage ?? 0)} /></Col>
+      </Row>
 
       {/* Resource History Charts */}
       <Card
         size="small"
         title={<span style={{ color: token.colorText }}><LineChartOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('hostDetail.resourceHistory')}</span>}
         extra={
-          <Radio.Group
+          <Segmented
             value={metricsRange}
-            onChange={(e) => setMetricsRange(e.target.value)}
+            onChange={(value) => setMetricsRange(String(value))}
             size="small"
-            optionType="button"
-            buttonStyle="solid"
             options={timeRangeOptions}
           />
         }
@@ -487,7 +481,7 @@ const HostDetail: React.FC = () => {
           expandable={{ rowExpandable: job => !!job.output, expandedRowRender: job => <pre style={{ margin: 0, padding: 16, maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: token.colorFillTertiary, borderRadius: 8 }}>{job.output}</pre> }}
         />
       </Card>
-    </div>
+    </PageShell>
   );
 };
 

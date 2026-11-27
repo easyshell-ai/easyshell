@@ -44,12 +44,11 @@ test('编辑器冒烟：画布按 definition 渲染，调色板与 JSON 视图�
   await expect(page.locator('.react-flow__node[data-id="n2"] [data-handleid="true"]')).toBeVisible();
   await expect(page.locator('.react-flow__node[data-id="n2"] [data-handleid="false"]')).toBeVisible();
 
-  // 定义 JSON 与画布同源（展开折叠面板）
-  await page.getByText('定义 JSON（只读）').first().click();
+  // 定义 JSON 与画布同源（点击 {} 打开只读弹窗）
+  await page.getByTestId('open-definition-json').click();
   await expect(page.getByTestId('definition-json')).toContainText('"nodes"');
   await expect(page.getByTestId('definition-json')).toContainText('n1');
-  // 收起 JSON，避免展开面板挤压画布（截图基线要展示编辑器本体）
-  await page.getByText('定义 JSON（只读）').first().click();
+  await page.keyboard.press('Escape');
 
   expect(pageErrors).toEqual([]);
 

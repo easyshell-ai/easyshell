@@ -11,7 +11,7 @@
 
 .monitor-inline-trend small {
   color: var(--es-color-text-tertiary);
-  font-size: 11px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -24,7 +24,7 @@
 
 .monitor-spark-empty {
   color: var(--es-color-text-quaternary);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 /* Metric names and inline actions wrap rather than widening the monitor table. */
@@ -32,3 +32,8 @@
 .monitor-table-shell .ant-table-cell .ant-space { flex-wrap: wrap; row-gap: 4px; }
 .monitor-table-shell .ant-table-cell .ant-btn { white-space: normal; height: auto; min-height: 24px; }
 .monitor-inline-trend small { white-space: normal; }
+.monitor-filter-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+.monitor-filter-count { color: var(--es-color-text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.monitor-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.monitor-form-grid .ant-form-item { margin-bottom: 14px; }
+@media (max-width: 640px) { .monitor-form-grid { grid-template-columns: 1fr; } }

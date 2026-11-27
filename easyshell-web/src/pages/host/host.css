@@ -43,7 +43,7 @@
   border-radius: 10px;
   background: var(--es-color-fill-tertiary);
   color: var(--es-color-primary);
-  font-size: 20px;
+  font-size: 0.75rem;
 }
 
 .host-card-title {
@@ -54,13 +54,13 @@
 .host-card-title strong {
   display: block;
   overflow-wrap: anywhere;
-  font-size: 16px;
+  font-size: 0.75rem;
   line-height: 1.35;
 }
 
 .host-card-title span {
   color: var(--es-color-text-tertiary);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .host-card-metrics {
@@ -79,12 +79,12 @@
 
 .host-card-metric > span {
   color: var(--es-color-text-tertiary);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .host-card-meta {
   color: var(--es-color-text-tertiary);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .host-card-footer {
@@ -106,3 +106,5 @@
   cursor: pointer;
   margin-inline-end: 0;
 }
+.host-filter-card { margin: 12px 0; }
+.host-filter-card .host-page-toolbar { margin: 0; }

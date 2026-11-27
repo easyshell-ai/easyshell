@@ -10,6 +10,7 @@ import {
   Position,
   ViewportPortal,
   useReactFlow,
+  useNodeConnections,
   SelectionMode,
   type Connection,
   type EdgeMouseHandler,
@@ -119,6 +120,15 @@ interface WorkflowNodeCardProps {
   selected: boolean;
 }
 
+const SourceHandle = ({ handleId, topRatio, label }: { handleId: string; topRatio: number; label: string }) => {
+  const connections = useNodeConnections({ handleType: 'source', handleId });
+  return (
+    <Handle type="source" position={Position.Right} id={handleId} style={{ top: `${topRatio * 100}%` }}>
+      {handleId !== HANDLE_OUT && connections.length === 0 && <span className="wf-handle-label">{label}</span>}
+    </Handle>
+  );
+};
+
 const WorkflowNodeCard = React.memo(function WorkflowNodeCard({ data, selected }: WorkflowNodeCardProps) {
   const { t } = useTranslation();
   const statusColor = data.status ? STATUS_VAR[data.status] : undefined;
@@ -130,6 +140,7 @@ const WorkflowNodeCard = React.memo(function WorkflowNodeCard({ data, selected }
     <div
       className="wf-node"
       data-status={data.status || 'idle'}
+      data-node-type={data.nodeType}
       data-selected={selected ? 'true' : 'false'}
       aria-label={`${data.name} ${t(`workflow.node.type.${data.nodeType}`)}`}
       style={{
@@ -142,7 +153,7 @@ const WorkflowNodeCard = React.memo(function WorkflowNodeCard({ data, selected }
         <Handle type="target" position={Position.Left} id={HANDLE_IN} style={{ top: '50%' }} />
       )}
       <div className="wf-node-head">
-        <span className="wf-node-icon" style={{ color: statusColor || 'var(--es-color-primary)' }}>
+        <span className="wf-node-icon" style={statusColor ? { color: statusColor } : undefined}>
           {NODE_TYPE_ICON[data.nodeType]}
         </span>
         <span className="wf-node-name">{data.name}</span>
@@ -170,17 +181,12 @@ const WorkflowNodeCard = React.memo(function WorkflowNodeCard({ data, selected }
         <span className="wf-node-type">{t(`workflow.node.type.${data.nodeType}`)}</span>
       </div>
       {handles.map((handleId, index) => (
-        <Handle
+        <SourceHandle
           key={handleId}
-          type="source"
-          position={Position.Right}
-          id={handleId}
-          style={{ top: `${handleTopRatio(data.nodeType, handleId, index, handles.length) * 100}%` }}
-        >
-          {handleId !== HANDLE_OUT && (
-            <span className="wf-handle-label">{handleLabelOf(handleId)}</span>
-          )}
-        </Handle>
+          handleId={handleId}
+          topRatio={handleTopRatio(data.nodeType, handleId, index, handles.length)}
+          label={handleLabelOf(handleId)}
+        />
       ))}
     </div>
   );
@@ -571,6 +577,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
           zoomable
           nodeStrokeWidth={3}
           nodeColor={miniMapNodeColor}
+          style={{ width: 140, height: 96, borderRadius: 8 }}
         />
         <ViewportPortal>
           <svg className="wf-alignment-layer" aria-hidden="true">

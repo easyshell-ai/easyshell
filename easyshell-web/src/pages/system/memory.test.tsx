@@ -58,19 +58,19 @@ afterEach(() => {
 });
 
 describe('memory management table', () => {
-  it('renders a compact page and exposes pagination at the top and bottom', async () => {
+  it('renders a compact page with a single bottom pagination bar', async () => {
     render(<MemoryManagement />);
     await screen.findByText('summary 1');
     expect(getMemoryList).toHaveBeenCalledWith(0, 10);
-    expect(screen.getAllByText('total:25')).toHaveLength(2);
-    expect(screen.getAllByTitle('2')).toHaveLength(2);
-    expect(screen.getAllByTitle('3')).toHaveLength(2);
+    expect(screen.getAllByText('total:25')).toHaveLength(1);
+    expect(screen.getAllByTitle('2')).toHaveLength(1);
+    expect(screen.getAllByTitle('3')).toHaveLength(1);
   });
 
   it('requests the next page instead of loading every memory at once', async () => {
     render(<MemoryManagement />);
     await screen.findByText('summary 1');
-    fireEvent.click(screen.getAllByText('2')[0]);
+    fireEvent.click(screen.getByText('2'));
     await waitFor(() => expect(getMemoryList).toHaveBeenLastCalledWith(1, 10));
   });
 });

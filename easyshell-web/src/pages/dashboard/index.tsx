@@ -516,6 +516,7 @@ export default function Dashboard() {
           stats={snapshot?.stats ?? null}
           statsError={Boolean(snapshot?.statsError)}
           hosts={office.hosts}
+          filteredHosts={matches}
           clusters={snapshot?.clusters ?? []}
           details={snapshot?.details ?? new Map()}
           pendingApprovalsCount={pendingApprovalsCount}
@@ -523,6 +524,7 @@ export default function Dashboard() {
           onOpenHost={id => navigate(`/host/${encodeURIComponent(id)}`)}
           onOpenSecurity={() => navigate('/security')}
           onOpenApprovals={() => navigate('/approvals')}
+          onClearFilters={() => { setQuery(''); setFilter('all'); }}
         />
       ) : null}
 

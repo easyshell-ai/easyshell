@@ -1925,7 +1925,8 @@
     "success": "Connecté",
     "failed": "Échec de connexion",
     "errorCheck": "Vérifiez la saisie",
-    "tooManyAttempts": "Trop de tentatives. Réessayez plus tard."
+    "tooManyAttempts": "Trop de tentatives. Réessayez plus tard.",
+    "copyright": "© 2026 EasyShell. Tous droits réservés."
   },
   "users": {
     "title": "Gestion des utilisateurs",
@@ -2638,7 +2639,8 @@
       "slack": "Slack",
       "wechatWork": "WeCom",
       "inapp": "Notification dans l'application"
-    }
+    },
+    "runNow": "Exécuter maintenant"
   },
   "reports": {
     "executionRejected": "Exécution rejetée",
@@ -2684,7 +2686,8 @@
       "noOutput": "Pas de sortie",
       "aiAnalysis": "Analyse de l'IA",
       "noAnalysis": "Pas encore d'analyse de l'IA"
-    }
+    },
+    "search": "Rechercher des rapports"
   },
   "approval": {
     "frozenIntent": "Objet et cibles de l'exécution surgelée",
@@ -2993,7 +2996,8 @@
     "confirmDelete": "Supprimer cette mémoire ?",
     "triggerSummarization": "Résumation de déclenchement",
     "triggerSuccess": "Résumation déclenchée, s'il vous plaît rafraîchir bientôt",
-    "triggerError": "Échec du déclenchement de la somme"
+    "triggerError": "Échec du déclenchement de la somme",
+    "parameters": "Paramètres de récupération de la mémoire"
   },
   "sop": {
     "title": "Gestion des PON",
@@ -3032,7 +3036,8 @@
     },
     "confirmDelete": "Supprimer cette PON?",
     "embeddingWarning": "Intégrer le modèle non configuré. La correspondance SOP sémantique n'est pas disponible. Veuillez configurer un modèle d'intégration pour activer la fonctionnalité SOP complète.",
-    "goToSettings": "Aller dans les paramètres"
+    "goToSettings": "Aller dans les paramètres",
+    "parameters": "Paramètres d'extraction SOP"
   },
   "dag": {
     "title": "DAG Flux de travail",
@@ -3100,7 +3105,9 @@
       "online": "En ligne",
       "offline": "Hors ligne",
       "ungrouped": "Non groupé",
-      "openHost": "Ouvrir l'hôte"
+      "openHost": "Ouvrir l'hôte",
+      "balanced": "Charge équilibrée",
+      "noMatches": "Aucun hôte correspondant"
     }
   },
   "host": {
@@ -3370,14 +3377,15 @@
       "modifyPlaceholder": "Décrivez comment modifier le script actuel...",
       "applied": "Montant appliqué"
     },
-    "generationFailed": "La génération a échoué"
+    "generationFailed": "La génération a échoué",
+    "search": "Rechercher nom, description ou contenu"
   },
   "cluster": {
     "unresolvedChanges": "Changements d'adhésion non résolus",
     "pendingAdd": "Ajouter",
     "pendingRemove": "Retirer",
     "noDescription": "Pas de description",
-    "memberCount": "Hôtes : {{count}}",
+    "memberCount": "Membres hôtes ({{count}})",
     "selectedCount": "{{count}} sélectionné (y compris les correspondances cachées)",
     "search": "Groupes de recherche",
     "searchMembers": "Rechercher le nom d'hôte, l'adresse ou l'ID",
@@ -3522,7 +3530,8 @@
       "bandwidth": "Bande passante",
       "duration": "Durée",
       "bytes": "Les octets"
-    }
+    },
+    "search": "Rechercher une sonde ou une cible"
   },
   "audit": {
     "fetchFailed": "Impossible de charger les dossiers d'audit. Recommencer à vérifier les données actuelles.",
@@ -3999,7 +4008,8 @@
       "statusFilter": {
         "label": "État des flux de travail",
         "active": "En activité"
-      }
+      },
+      "publishFirst": "Publiez avant de déclencher"
     },
     "status": {
       "draft": "Projet",
@@ -5140,7 +5150,8 @@
     "bubbleInspectPuzzled": "C'est le rythme cardiaque à vérifier",
     "bubbleInspectRestroom": "Hors du bureau",
     "bubbleInspectLounge": "Dans le salon",
-    "bubbleInspectStable": "✓ Courir en douceur"
+    "bubbleInspectStable": "✓ Courir en douceur",
+    "matchedHosts": "{{count}} / {{total}} hôtes"
   },
   "process": {
     "title": "Processus d'exécution",

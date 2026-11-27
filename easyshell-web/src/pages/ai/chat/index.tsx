@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Alert, Drawer, Button, Input, Modal, Tag, Tooltip, message } from 'antd';
-import { AppstoreOutlined, ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
@@ -102,7 +102,7 @@ const AiChat: React.FC = () => {
   useEffect(() => { setTraceProcess(null); }, [chat.currentSessionId]);
   const [traceLoading, setTraceLoading] = useState(false);
   const [leftWidth, setLeftWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-left-width')) || 280, 220, 420));
-  const [rightWidth, setRightWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-right-width')) || 340, 300, 560));
+  const [rightWidth, setRightWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-right-width')) || 300, 280, 560));
   useEffect(() => {
     localStorage.setItem('easyshell-left-width', String(leftWidth));
   }, [leftWidth]);
@@ -115,7 +115,7 @@ const AiChat: React.FC = () => {
     const move = (moveEvent: PointerEvent) => {
       const delta = side === 'left' ? moveEvent.clientX - startX : startX - moveEvent.clientX;
       if (side === 'left') setLeftWidth(clamp(startWidth + delta, 220, 420));
-      else setRightWidth(clamp(startWidth + delta, 300, 560));
+      else setRightWidth(clamp(startWidth + delta, 280, 560));
     };
     const stop = () => {
       document.body.style.cursor = '';
@@ -309,6 +309,26 @@ const AiChat: React.FC = () => {
   const queueConfirmPending = useRef(false);
 
   const [rightMode, setRightMode] = useState<'info' | 'shell' | 'knowledge'>('info');
+  const [rightCollapsed, setRightCollapsed] = useState(() => {
+    try {
+      const stored = localStorage.getItem('easyshell-right-collapsed');
+      if (stored === 'true') return true;
+      if (stored === 'false') return false;
+    } catch { /* preference remains optional */ }
+    return !routeSessionId;
+  });
+  useEffect(() => {
+    try { localStorage.setItem('easyshell-right-collapsed', String(rightCollapsed)); } catch { /* preference remains optional */ }
+  }, [rightCollapsed]);
+  useEffect(() => {
+    if (!chat.currentSessionId) setRightCollapsed(true);
+  }, [chat.currentSessionId]);
+  const toggleRightPanel = (mode: 'info' | 'shell' | 'knowledge') => {
+    if (rightMode === mode && !rightCollapsed) { setRightCollapsed(true); return; }
+    setRightMode(mode);
+    setRightCollapsed(false);
+    setMobilePanelOpen(true);
+  };
   const [clusterDetailState, setClusterDetailState] = useState<{ clusterId: number; detail: ClusterDetailVO | null } | null>(null);
   useEffect(() => {
     const clusterId = chat.activeWorkspaceClusterId;
@@ -1233,13 +1253,28 @@ const AiChat: React.FC = () => {
               </Button>
             )}
             <div className="workspace-conversation-titles">
-              <div className="workspace-context-title" style={{ color: chat.token.colorTextSecondary }}>{workspaceTitle}</div>
+              <span className="workspace-context-title" style={{ color: chat.token.colorTextSecondary }}>{workspaceTitle}</span>
+              <span className="workspace-conversation-separator" aria-hidden="true">/</span>
               <h1 className="workspace-conversation-title">{sessionTitle}</h1>
             </div>
 
-            <Button className="workspace-panel-toggle" type="text" icon={<AppstoreOutlined />}
-              aria-label={t('workspace.togglePanel')}
-              onClick={() => setMobilePanelOpen(true)} />
+            <div className="workspace-header-panel-tools" role="group" aria-label={t('workspace.panelTools')}>
+              <Tooltip title={t('workspace.sessionInfo')}>
+                <Button type="text" icon={<InfoCircleOutlined />} aria-pressed={rightMode === 'info' && !rightCollapsed}
+                  aria-label={t('workspace.sessionInfo')}
+                  onClick={() => toggleRightPanel('info')} />
+              </Tooltip>
+              <Tooltip title={t('workspace.shellExecution')}>
+                <Button type="text" icon={<CodeOutlined />} aria-pressed={rightMode === 'shell' && !rightCollapsed}
+                  aria-label={t('workspace.shellExecution')}
+                  disabled={!chat.currentSessionId} onClick={() => toggleRightPanel('shell')} />
+              </Tooltip>
+              <Tooltip title={t('workspace.knowledge.title')}>
+                <Button type="text" icon={<BookOutlined />} aria-pressed={rightMode === 'knowledge' && !rightCollapsed}
+                  aria-label={t('workspace.knowledge.title')}
+                  disabled={!chat.currentSessionId} onClick={() => toggleRightPanel('knowledge')} />
+              </Tooltip>
+            </div>
           </header>
         {chat.activeWorkspaceClusterId != null && !currentSession?.parentSessionId && (
           <div className="workspace-cluster-summary" aria-label={workspaceCluster?.title || activeClusterDetail?.name || t('workspace.projects')}>
@@ -1248,7 +1283,7 @@ const AiChat: React.FC = () => {
               <span className="workspace-cluster-summary-name">
                 {maskChatSecrets(activeClusterDetail?.name || workspaceCluster?.title || `#${chat.activeWorkspaceClusterId}`)}
               </span>
-              <Tag style={{ margin: 0, fontSize: 11 }}>
+              <Tag style={{ margin: 0, fontSize: 12 }}>
                 {clusterHosts.filter(host => host.status === 1).length}/{clusterHosts.length}
               </Tag>
               {activeClusterDetail?.description && (
@@ -1485,10 +1520,10 @@ const AiChat: React.FC = () => {
         />
         </>}
       </div>
-      <div className="workspace-resize-handle is-right" role="separator" aria-orientation="vertical"
+      <div className={`workspace-resize-handle is-right${rightCollapsed ? ' is-hidden' : ''}`} role="separator" aria-orientation="vertical"
         aria-label={t('workspace.resizeInfo')}
         onPointerDown={startResize('right', rightWidth)} />
-      <div className={`workspace-right-dock${mobilePanelOpen ? ' is-mobile-open' : ''}`}>
+      <div className={`workspace-right-dock${mobilePanelOpen ? ' is-mobile-open' : ''}${rightCollapsed ? ' is-collapsed' : ''}`}>
         <div className="workspace-right-content">
           {rightMode === 'info' && <SessionInfoPanel
             session={currentSession}
@@ -1512,7 +1547,7 @@ const AiChat: React.FC = () => {
           aria-label={t('workspace.panelTools')}>
           <Button className="workspace-rail-close" type="text" icon={<CloseOutlined />}
             aria-label={t('common.close')}
-            onClick={() => setMobilePanelOpen(false)} />
+            onClick={() => { setMobilePanelOpen(false); setRightCollapsed(true); }} />
           <Tooltip title={t('workspace.sessionInfo')} placement="left">
             <Button type="text" icon={<InfoCircleOutlined />} aria-pressed={rightMode === 'info'}
               aria-label={t('workspace.sessionInfo')}

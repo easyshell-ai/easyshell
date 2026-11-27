@@ -7,7 +7,7 @@ import ProviderConnections from './ProviderConnections';
 export default function AiProviderSettings({ highlightKey }: { highlightKey?: string }) {
   const { t } = useTranslation();
   return <div>
-    <Typography.Title level={4}>{t('aiConfig.title')}<HelpTip text={t('aiConfig.pageHint')} /></Typography.Title>
+    <Typography.Title level={4} className="settings-page-title">{t('aiConfig.title')}<HelpTip text={t('aiConfig.pageHint')} /></Typography.Title>
     <ProviderConnections highlightKey={highlightKey} />
   </div>;
 }

@@ -6,7 +6,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, ClusterOutlined,
-  TeamOutlined, DesktopOutlined,
+  TeamOutlined, DesktopOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
@@ -16,7 +16,9 @@ import {
 } from '../../api/cluster';
 import ClusterCard from './ClusterCard';
 import ClusterMemberEditor from './ClusterMemberEditor';
+import PageShell from '../../layouts/PageShell';
 import type { ClusterVO, ClusterDetailVO, ClusterRequest, Agent } from '../../types';
+import './cluster.css';
 
 const { TextArea } = Input;
 
@@ -191,23 +193,20 @@ const ClusterPage: React.FC = () => {
   ];
 
   return (
-    <>
-      <div style={{ marginBottom: 24, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-        <Typography.Title level={4} style={{ margin: 0, color: token.colorText }}>
-          <ClusterOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('cluster.title')}
-        </Typography.Title>
-        <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('cluster.create')}</Button>
-      </div>
-
-      <Space wrap style={{ marginBottom: 16 }}>
-        <Input placeholder={t('cluster.search')} aria-label={t('cluster.search')} value={search} onChange={event => setSearch(event.target.value)} allowClear />
+    <PageShell
+      title={<><ClusterOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('cluster.title')}</>}
+      extra={<Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('cluster.create')}</Button>}
+      filter={<div className="cluster-filter-bar">
+        <Input prefix={<SearchOutlined />} placeholder={t('cluster.search')} aria-label={t('cluster.search')} value={search} onChange={event => setSearch(event.target.value)} allowClear style={{ width: 260 }} />
         <Segmented value={view} onChange={value => setView(value as 'table' | 'cards')} options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} />
-      </Space>
+      </div>}
+    >
       {listError ? <Alert type="error" showIcon message={t('cluster.listLoadFailed')} action={<Button onClick={fetchClusters}>{t('common.refresh')}</Button>} /> : view === 'cards' && loading ? <Typography.Paragraph>{t('common.loading')}</Typography.Paragraph> : view === 'cards' ? <Row gutter={[16, 16]}>
         {!loading && !clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase())).length && <Col span={24}><Empty /></Col>}
         {clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase())).map(cluster => <Col xs={24} md={12} xl={8} key={cluster.id}><ClusterCard cluster={cluster} onOpen={() => handleViewDetail(cluster.id)} onEdit={() => handleEdit(cluster)} onDelete={() => handleDelete(cluster.id)} /></Col>)}
-      </Row> : <Card styles={{ body: { padding: 0 } }}>
+      </Row> : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<ClusterVO>
+          className="ops-table"
           columns={columns}
           dataSource={clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase()))}
           rowKey="id"
@@ -256,7 +255,7 @@ const ClusterPage: React.FC = () => {
       >
         {detailError ? <Alert type="error" showIcon message={t('cluster.detailLoadFailed')} action={<Button onClick={() => { if (activeId.current !== null) handleViewDetail(activeId.current); }}>{t('common.refresh')}</Button>} /> : clusterDetail ? (
           <>
-            <Descriptions bordered size="small" column={2}>
+            <Descriptions size="small" column={2}>
               <Descriptions.Item label={t('cluster.field.name')}>{clusterDetail.name}</Descriptions.Item>
               <Descriptions.Item label={t('cluster.col.agentCount')}>{clusterDetail.agents?.length || 0}</Descriptions.Item>
               <Descriptions.Item label={t('cluster.field.description')} span={2}>{clusterDetail.description || '-'}</Descriptions.Item>
@@ -283,7 +282,7 @@ const ClusterPage: React.FC = () => {
 
       {/* Agent Assignment Modal */}
       {assignModalOpen && clusterDetail && <ClusterMemberEditor key={clusterDetail.id} clusterId={clusterDetail.id} onClose={() => setAssignModalOpen(false)} onReconciled={reconciled} />}
-    </>
+    </PageShell>
   );
 };
 

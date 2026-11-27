@@ -1,9 +1,11 @@
 import { useRef, useState, useEffect } from 'react';
-import { Alert, Button, Card, Form, Input, Typography, theme } from 'antd';
+import { Alert, Button, Form, Input, theme } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { completeSetup, type SetupRequest } from '../../api/setup';
 import { getSessionEpoch, sanitizeErrorMessage } from '../../api/request';
+import { AuthBrand, AuthPreferences } from '../../components/common/AuthPreferences';
+import '../login/auth.css';
 
 export default function Setup() {
   const { t } = useTranslation();
@@ -35,10 +37,12 @@ export default function Setup() {
       if (active.current) setLoading(false);
     }
   };
-  return <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 24, background: token.colorBgLayout }}>
-    <Card style={{ width: '100%', maxWidth: 460 }}>
-      <Typography.Title level={3}>{t('setup.title')}</Typography.Title>
-      <Typography.Paragraph type="secondary">{t('setup.description')}</Typography.Paragraph>
+  return <div className="auth-screen" style={{ background: token.colorBgLayout }}>
+    <div className="auth-preferences-wrap"><AuthPreferences /></div>
+    <div className="auth-card auth-setup-card" style={{ padding: '32px 28px' }}>
+      <AuthBrand />
+      <h2>{t('setup.title')}</h2>
+      <p className="auth-setup-desc">{t('setup.description')}</p>
       {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 16 }} />}
       <Form layout="vertical" onFinish={submit} autoComplete="off" disabled={loading}>
         <Form.Item name="setupToken" label={t('setup.token')} rules={[{ required: true, message: t('setup.tokenRequired') }, { max: 4096, message: t('setup.tokenLength') }]} extra={t('setup.tokenHint')}><Input.Password maxLength={4096} autoComplete="off" /></Form.Item>
@@ -50,6 +54,6 @@ export default function Setup() {
         </Form.Item>
         <Button type="primary" htmlType="submit" block loading={loading}>{t('setup.submit')}</Button>
       </Form>
-    </Card>
+    </div>
   </div>;
 }

@@ -75,7 +75,7 @@ export const VariablePicker: React.FC<VariablePickerProps> = ({
               <span className="wf-variable-empty">
                 {t('workflow.variable.empty')}
                 <br />
-                <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   {t('workflow.variable.emptyHint')}
                 </Typography.Text>
               </span>

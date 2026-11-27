@@ -1925,7 +1925,8 @@
     "success": "登录成功",
     "failed": "登录失败",
     "errorCheck": "登录失败，请检查用户名和密码",
-    "tooManyAttempts": "登录尝试过于频繁，请稍后再试"
+    "tooManyAttempts": "登录尝试过于频繁，请稍后再试",
+    "copyright": "© 2026 EasyShell。保留所有权利。"
   },
   "users": {
     "title": "用户管理",
@@ -2638,7 +2639,8 @@
       "slack": "Slack",
       "wechatWork": "企业微信",
       "inapp": "应用内通知"
-    }
+    },
+    "runNow": "立即运行"
   },
   "reports": {
     "executionRejected": "执行已拒绝",
@@ -2684,7 +2686,8 @@
       "noOutput": "无输出",
       "aiAnalysis": "AI 分析",
       "noAnalysis": "暂无 AI 分析"
-    }
+    },
+    "search": "搜索巡检报告"
   },
   "approval": {
     "frozenIntent": "冻结的执行意图与目标",
@@ -2993,7 +2996,8 @@
     "confirmDelete": "确认删除此记忆？",
     "triggerSummarization": "触发摘要生成",
     "triggerSuccess": "已触发摘要生成，请稍等片刻后刷新",
-    "triggerError": "触发摘要生成失败"
+    "triggerError": "触发摘要生成失败",
+    "parameters": "记忆检索参数配置"
   },
   "sop": {
     "title": "SOP 管理",
@@ -3032,7 +3036,8 @@
     },
     "confirmDelete": "确认删除此 SOP？",
     "embeddingWarning": "向量化模型未配置，SOP 语义匹配功能不可用。请设置 Embedding 模型以启用完整的 SOP 功能。",
-    "goToSettings": "前往设置"
+    "goToSettings": "前往设置",
+    "parameters": "SOP 提取参数配置"
   },
   "dag": {
     "title": "DAG 工作流",
@@ -3100,7 +3105,9 @@
       "online": "在线",
       "offline": "离线",
       "ungrouped": "未分组",
-      "openHost": "打开主机"
+      "openHost": "打开主机",
+      "balanced": "负载均衡正常",
+      "noMatches": "没有匹配的主机"
     }
   },
   "host": {
@@ -3370,14 +3377,15 @@
       "modifyPlaceholder": "描述如何修改当前脚本...",
       "applied": "已应用"
     },
-    "generationFailed": "生成失败"
+    "generationFailed": "生成失败",
+    "search": "搜索脚本名称、描述或内容"
   },
   "cluster": {
     "unresolvedChanges": "未完成的成员变更",
     "pendingAdd": "添加",
     "pendingRemove": "移除",
     "noDescription": "暂无描述",
-    "memberCount": "主机：{{count}}",
+    "memberCount": "主机成员 ({{count}})",
     "selectedCount": "已选择 {{count}} 台（含筛选隐藏项）",
     "search": "搜索集群",
     "searchMembers": "搜索主机名、地址或 ID",
@@ -3522,7 +3530,8 @@
       "bandwidth": "带宽",
       "duration": "耗时",
       "bytes": "字节"
-    }
+    },
+    "search": "搜索探针名称或目标"
   },
   "audit": {
     "fetchFailed": "审计记录加载失败，请重试核对当前数据。",
@@ -3999,7 +4008,8 @@
       "statusFilter": {
         "label": "工作流状态",
         "active": "使用中"
-      }
+      },
+      "publishFirst": "请先发布后再触发"
     },
     "status": {
       "draft": "草稿",
@@ -5140,7 +5150,8 @@
     "bubbleInspectPuzzled": "❓ 心跳待核",
     "bubbleInspectRestroom": "🐟 人去WC了",
     "bubbleInspectLounge": "☕ 在休息区",
-    "bubbleInspectStable": "✓ 状态平稳"
+    "bubbleInspectStable": "✓ 状态平稳",
+    "matchedHosts": "{{count}} / {{total}} 台主机"
   },
   "process": {
     "title": "执行过程",

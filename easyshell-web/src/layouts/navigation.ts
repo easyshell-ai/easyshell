@@ -16,7 +16,7 @@ export const primaryNavigationDestinations: NavigationDestination[] = [
   destination('/ai/chat', 'nav.ai_chat'), destination('/overview', 'nav.dashboard'),
 ];
 export const navigationSections: NavigationSection[] = [
-  { key: 'infrastructure', label: 'nav.group.infrastructure', destinations: [destination('/host', 'nav.host'), destination('/cluster', 'nav.cluster')] },
+  { key: 'infrastructure', label: 'nav.group.infrastructure', destinations: [destination('/host', 'nav.host'), destination('/cluster', 'nav.cluster'), destination('/monitor', 'nav.monitor')] },
   { key: 'intelligence', label: 'nav.group.ai_workspace', showGroupCrumb: true, destinations: [
     destination('/script', 'nav.script_library'),
     destination('/workflow', 'nav.workflow'),
@@ -28,11 +28,8 @@ export const navigationSections: NavigationSection[] = [
     { ...destination('/system/memory', 'nav.system_memory'), hidden: true },
     { ...destination('/system/sop', 'nav.system_sop'), hidden: true },
   ] },
-  { key: 'tools', label: 'nav.group.common_tools', destinations: [
-    destination('/monitor', 'nav.monitor'),
-  ] },
   { key: 'operations', label: 'nav.group.operations', destinations: [
-    { ...destination('/task', 'nav.task_center'), hidden: true }, destination('/approvals', 'nav.approval_center'),
+    destination('/task', 'nav.task_center'), destination('/approvals', 'nav.approval_center'),
     { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true }, { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true }, destination('/audit', 'nav.audit'),
   ] },
   { key: 'settings', label: 'nav.system', showGroupCrumb: true, destinations: [
