@@ -225,6 +225,12 @@ export interface ClusterVO {
   name: string;
   description: string;
   agentCount: number;
+  /** Visible members currently online; omitted by older servers. */
+  onlineAgentCount?: number | null;
+  /** Averages over visible members with a reported value; omitted by older servers. */
+  avgCpuUsage?: number | null;
+  avgMemUsage?: number | null;
+  avgDiskUsage?: number | null;
   createdBy: number;
   createdAt: string;
 }

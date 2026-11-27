@@ -1,0 +1,101 @@
+.es-mini-spark {
+  display: block;
+  flex: none;
+  overflow: visible;
+  color: var(--es-mini-chart-color, var(--es-color-primary));
+}
+
+.es-mini-spark-empty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  color: var(--es-color-text-quaternary);
+  font-size: 0.75rem;
+}
+
+.es-mini-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.es-mini-bars.is-compact {
+  gap: 4px;
+}
+
+.es-mini-bar {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.es-mini-bar-label {
+  overflow: hidden;
+  color: var(--es-color-text-tertiary);
+  font-size: 11px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.es-mini-bar-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--es-color-fill-tertiary);
+}
+
+.es-mini-bar-fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  transition: width 0.25s ease;
+}
+
+.es-mini-bar-value {
+  color: var(--es-color-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-align: end;
+}
+
+.es-mini-donut {
+  position: relative;
+  flex: none;
+}
+
+.es-mini-donut svg {
+  display: block;
+  transform: rotate(-90deg);
+}
+
+.es-mini-donut-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  line-height: 1.1;
+  text-align: center;
+}
+
+.es-mini-donut-text strong {
+  color: var(--es-color-text);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.es-mini-donut-text small {
+  color: var(--es-color-text-tertiary);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}

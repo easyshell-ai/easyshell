@@ -16,10 +16,12 @@ const { Text } = Typography;
 interface FileManagerProps {
   agentId: string;
   visible: boolean;
-  onClose: () => void;
+  onClose?: () => void;
+  /** The in-terminal panel keeps its compact width; the standalone page fills the content area. */
+  variant?: 'panel' | 'page';
 }
 
-const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose }) => {
+const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose, variant = 'panel' }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [pathInput, setPathInput] = useState('/');
@@ -69,15 +71,25 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose }) 
 
   if (!visible) return null;
 
+  const page = variant === 'page';
   return (
-    <div className="terminal-file-manager" style={{
-      width: 360,
-      background: token.colorBgContainer,
-      display: 'flex',
-      flexDirection: 'column',
-      height: '100%',
-      overflow: 'hidden'
-    }}>
+    <div
+      className={`terminal-file-manager${page ? ' is-page' : ''}`}
+      data-variant={variant}
+      style={page ? {
+        background: token.colorBgContainer,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+      } : {
+        width: 360,
+        background: token.colorBgContainer,
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        overflow: 'hidden',
+      }}
+    >
       {/* Header */}
       <div style={{
         padding: '12px 16px',
@@ -87,7 +99,7 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose }) 
         alignItems: 'center'
       }}>
         <Text strong>{t('terminal.files.title')}</Text>
-        <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} />
+        {!page && <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} />}
       </div>
 
       {/* Toolbar & Path */}

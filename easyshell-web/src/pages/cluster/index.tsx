@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Card, Table, Button, Modal, Form, Input, Popconfirm, Tag, Space, message,
   Drawer, Descriptions, Empty, Typography, theme, Alert, Segmented, Row, Col,
@@ -17,6 +17,7 @@ import {
 import ClusterCard from './ClusterCard';
 import ClusterMemberEditor from './ClusterMemberEditor';
 import PageShell from '../../layouts/PageShell';
+import { MiniBars, MiniDonut } from '../../components/common/MiniCharts';
 import type { ClusterVO, ClusterDetailVO, ClusterRequest, Agent } from '../../types';
 import './cluster.css';
 
@@ -144,6 +145,24 @@ const ClusterPage: React.FC = () => {
     fetchClusters();
   }, [fetchClusters]);
 
+  const detailMetrics = useMemo(() => {
+    const agents = clusterDetail?.agents ?? [];
+    const onlineAgents = agents.filter(agent => agent.status === 1);
+    const online = onlineAgents.length;
+    const average = (key: 'cpuUsage' | 'memUsage' | 'diskUsage') => {
+      const values = onlineAgents.map(agent => agent[key]).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      if (!values.length) return null;
+      return Math.round(values.reduce((sum, value) => sum + value, 0) / values.length * 10) / 10;
+    };
+    return {
+      total: agents.length,
+      online,
+      cpu: average('cpuUsage'),
+      mem: average('memUsage'),
+      disk: average('diskUsage'),
+    };
+  }, [clusterDetail]);
+
   const columns: ColumnsType<ClusterVO> = [
     {
       title: t('cluster.col.name'), dataIndex: 'name', key: 'name', width: 200,
@@ -158,6 +177,23 @@ const ClusterPage: React.FC = () => {
       title: t('cluster.col.agentCount'), dataIndex: 'agentCount', key: 'agentCount', width: 100,
       render: (count: number) => (
         <Tag icon={<TeamOutlined />} color="blue">{count}</Tag>
+      ),
+    },
+    {
+      title: t('cluster.agent.online'), dataIndex: 'onlineAgentCount', key: 'onlineAgentCount', width: 90,
+      render: (count: number | null | undefined) => count == null ? '—' : <Tag color="green">{count}</Tag>,
+    },
+    {
+      title: t('hostDetail.resourceUsage'), key: 'resources', width: 210,
+      render: (_, record) => record.onlineAgentCount == null ? '—' : (
+        <MiniBars
+          compact
+          items={[
+            { key: 'cpu', label: 'CPU', value: record.avgCpuUsage, color: 'var(--es-color-primary)' },
+            { key: 'mem', label: t('host.memory'), value: record.avgMemUsage, color: 'var(--es-color-success)' },
+            { key: 'disk', label: t('host.disk'), value: record.avgDiskUsage, color: 'var(--es-color-warning)' },
+          ]}
+        />
       ),
     },
     {
@@ -211,7 +247,7 @@ const ClusterPage: React.FC = () => {
           dataSource={clusters.filter(cluster => `${cluster.name} ${cluster.description}`.toLowerCase().includes(search.toLowerCase()))}
           rowKey="id"
           loading={loading}
-          scroll={{ x: 900 }}
+          scroll={{ x: 1220 }}
           pagination={{ pageSize: 20 }}
         />
       </Card>}
@@ -260,6 +296,23 @@ const ClusterPage: React.FC = () => {
               <Descriptions.Item label={t('cluster.col.agentCount')}>{clusterDetail.agents?.length || 0}</Descriptions.Item>
               <Descriptions.Item label={t('cluster.field.description')} span={2}>{clusterDetail.description || '-'}</Descriptions.Item>
             </Descriptions>
+            {detailMetrics.total > 0 && (
+              <div className="cluster-detail-metrics" aria-label={t('hostDetail.resourceUsage')}>
+                <MiniDonut
+                  percent={detailMetrics.total ? (detailMetrics.online / detailMetrics.total) * 100 : 0}
+                  label={`${detailMetrics.online}/${detailMetrics.total}`}
+                  sublabel={t('cluster.agent.online')}
+                  size={66}
+                />
+                <MiniBars
+                  items={[
+                    { key: 'cpu', label: 'CPU', value: detailMetrics.cpu, color: 'var(--es-color-primary)' },
+                    { key: 'mem', label: t('host.memory'), value: detailMetrics.mem, color: 'var(--es-color-success)' },
+                    { key: 'disk', label: t('host.disk'), value: detailMetrics.disk, color: 'var(--es-color-warning)' },
+                  ]}
+                />
+              </div>
+            )}
             <div style={{ marginTop: 16 }}>
               <Typography.Title level={5}><DesktopOutlined style={{ marginRight: 8 }} />{t('cluster.clusterAgents')}</Typography.Title>
               {clusterDetail.agents?.length ? (

@@ -1832,7 +1832,8 @@
     "workflow_editor": "Workflow editor",
     "workflow_run": "Workflow runs",
     "workflow_approvals": "Workflow approvals",
-    "ai_inspection": "AI inspection"
+    "ai_inspection": "AI inspection",
+    "files": "Files"
   },
   "header": {
     "language": "Language",
@@ -5362,5 +5363,15 @@
     "VERSION_CONFLICT": "The resource was changed by another session. Reload and try again.",
     "WORKFLOW_VALIDATION_FAILED": "The workflow did not pass validation.",
     "WORKFLOW_RISK_BLOCKED": "The workflow was blocked by the risk gate."
+  },
+  "commonTools": {
+    "session": "Session",
+    "terminalDescription": "Choose an online host to open a browser terminal.",
+    "filesDescription": "Choose an online host to browse, upload and manage files.",
+    "searchHost": "Search hosts",
+    "noHosts": "No hosts available",
+    "onlineOnly": "Only online hosts can be opened",
+    "filesOffline": "The host is offline; file management is unavailable.",
+    "backToHosts": "Back to hosts"
   }
 }

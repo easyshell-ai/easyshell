@@ -98,6 +98,20 @@
   border-left: 1px solid var(--es-color-border-secondary);
 }
 
+/* Standalone file manager page (Common tools → Files). */
+.terminal-file-manager.is-page {
+  width: 100%;
+  height: min(72vh, 760px);
+  min-height: 440px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.03);
+}
+
+.terminal-file-manager.is-page .terminal-file-row .ant-list-item-action {
+  opacity: 1;
+}
+
 @media (max-width: 767px) {
   .terminal-strip {
     flex-wrap: wrap;

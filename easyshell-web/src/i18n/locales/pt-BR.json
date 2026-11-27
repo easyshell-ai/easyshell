@@ -1832,7 +1832,8 @@
     "workflow_editor": "Editor de fluxo de trabalho",
     "workflow_run": "Fluxo de trabalho",
     "workflow_approvals": "Homologação do fluxo de trabalho",
-    "ai_inspection": "Inspecção de IA"
+    "ai_inspection": "Inspecção de IA",
+    "files": "Arquivos"
   },
   "header": {
     "language": "Língua",
@@ -5362,5 +5363,15 @@
     "VERSION_CONFLICT": "O recurso foi alterado por outra sessão. Recarregue e tente novamente.",
     "WORKFLOW_VALIDATION_FAILED": "O fluxo de trabalho não passou na validação.",
     "WORKFLOW_RISK_BLOCKED": "O fluxo de trabalho foi bloqueado pelo controle de riscos."
+  },
+  "commonTools": {
+    "session": "Sessão",
+    "terminalDescription": "Escolha um host online para abrir um terminal no navegador.",
+    "filesDescription": "Escolha um host online para navegar, enviar e gerenciar arquivos.",
+    "searchHost": "Pesquisar hosts",
+    "noHosts": "Nenhum host disponível",
+    "onlineOnly": "Apenas hosts online podem ser abertos",
+    "filesOffline": "O host está offline; o gerenciamento de arquivos não está disponível.",
+    "backToHosts": "Voltar aos hosts"
   }
 }

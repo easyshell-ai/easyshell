@@ -15,6 +15,9 @@ import {
   Cluster,
   Audit,
   TerminalPage,
+  TerminalLanding,
+  FilesLanding,
+  FileManagerPage,
   Users,
   SystemConfig,
   AppearanceSettings,
@@ -74,8 +77,20 @@ const router = createBrowserRouter([
             element: <LazyLoad><HostDetail /></LazyLoad>,
           },
           {
+            path: 'terminal',
+            element: <LazyLoad><TerminalLanding /></LazyLoad>,
+          },
+          {
             path: 'terminal/:agentId',
             element: <LazyLoad><TerminalPage /></LazyLoad>,
+          },
+          {
+            path: 'files',
+            element: <LazyLoad><FilesLanding /></LazyLoad>,
+          },
+          {
+            path: 'files/:agentId',
+            element: <LazyLoad><FileManagerPage /></LazyLoad>,
           },
           {
             path: 'script',

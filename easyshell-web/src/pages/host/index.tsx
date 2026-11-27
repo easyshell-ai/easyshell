@@ -11,12 +11,12 @@ import {
   DesktopOutlined, EyeOutlined, CodeOutlined, DownloadOutlined,
   PlusOutlined, HistoryOutlined, ReloadOutlined, DeleteOutlined, SettingOutlined, EllipsisOutlined,
   ImportOutlined, CloudUploadOutlined, WarningOutlined, KeyOutlined, CopyOutlined,
-  SearchOutlined, FilterOutlined,
+  SearchOutlined, FilterOutlined, LineChartOutlined,
 } from '@ant-design/icons';
 import { ProTable } from '@ant-design/pro-components';
 import type { ProColumns, ActionType } from '@ant-design/pro-components';
 import dayjs from 'dayjs';
-import { getAgentTags, getHostList, deleteHost, recoverHostIdentity } from '../../api/host';
+import { getAgentTags, getAgentMetrics, getHostList, deleteHost, recoverHostIdentity } from '../../api/host';
 import type { HostRecoveryResult } from '../../api/host';
 import { getSystemConfigList } from '../../api/system';
 import {
@@ -25,8 +25,10 @@ import {
 } from '../../api/provision';
 import { hostStatusMap, provisionStatusMap, getResourceColor } from '../../utils/status';
 import { formatBytes } from '../../utils/format';
-import type { TagVO, HostCredentialVO } from '../../types';
+import type { TagVO, HostCredentialVO, MetricSnapshot } from '../../types';
 import { useVersion } from '../../hooks/useVersion';
+import { Sparkline } from '../../components/common/MiniCharts';
+import { buildFleetTrend, currentFleetAverage } from './hostTrend';
 import ConnectionActions from './ConnectionActions';
 import { ACTIVE_PROVISION_STATES, CURRENT_PROVISION_STATES, isActiveProvision, canDeployProvision } from './provisionState';
 import PageShell from '../../layouts/PageShell';
@@ -104,6 +106,7 @@ const Host: React.FC = () => {
   const latestAgentVersion = versionInfo?.agentVersion;
   const [agentTags, setAgentTags] = useState<Record<string, TagVO[]>>({});
   const [dataSource, setDataSource] = useState<HostCredentialVO[]>([]);
+  const [metricsByHost, setMetricsByHost] = useState<Record<string, MetricSnapshot[]>>({});
   const [dataset, setDataset] = useState('agents');
   const [cardView, setCardView] = useState(true);
   const [hostSearch, setHostSearch] = useState('');
@@ -137,6 +140,43 @@ const Host: React.FC = () => {
     )).length;
     return { total, online, offline, attention };
   }, [dataSource]);
+
+  const onlineMetricsHostKey = useMemo(() => [...new Set(dataSource
+    .filter(record => Boolean(record.agentId) && record.agentStatus === 1)
+    .map(record => record.agentId as string))]
+    .sort()
+    .slice(0, 24)
+    .join(','), [dataSource]);
+  const onlineHosts = useMemo(() => dataSource.filter(record => record.agentStatus === 1), [dataSource]);
+  const fleetTrend = useMemo(() => buildFleetTrend(metricsByHost), [metricsByHost]);
+  const fleetCurrent = useMemo(() => currentFleetAverage(onlineHosts), [onlineHosts]);
+
+  useEffect(() => {
+    const ids = onlineMetricsHostKey ? onlineMetricsHostKey.split(',') : [];
+    if (ids.length === 0) {
+      setMetricsByHost({});
+      return undefined;
+    }
+    let cancelled = false;
+    const load = () => {
+      void Promise.allSettled(ids.map(async agentId => {
+        const response = await getAgentMetrics(agentId, '1h');
+        return { agentId, points: response.code === 200 ? (response.data ?? []) : [] };
+      })).then(results => {
+        if (cancelled) return;
+        const next: Record<string, MetricSnapshot[]> = {};
+        for (const result of results) {
+          if (result.status === 'fulfilled' && result.value.points.length > 0) {
+            next[result.value.agentId] = result.value.points;
+          }
+        }
+        setMetricsByHost(next);
+      });
+    };
+    load();
+    const timer = window.setInterval(load, 60000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [onlineMetricsHostKey]);
 
   const matchesHost = useCallback((record: HostCredentialVO) => {
     const search = hostSearch.trim().toLowerCase();
@@ -815,6 +855,32 @@ const Host: React.FC = () => {
           </div>
         </div>
       </Card>
+      <Card
+        size="small"
+        className="host-trend-card"
+        title={<span className="host-trend-title"><LineChartOutlined />{t('hostDetail.resourceHistory')}</span>}
+        extra={<Tag>{t('host.summaryOnline')}: {hostSummary.online}</Tag>}
+      >
+        <Row gutter={[16, 12]}>
+          {([
+            ['cpuUsage', t('hostDetail.cpuUsage'), 'primary'],
+            ['memUsage', t('hostDetail.memoryUsage'), 'success'],
+            ['diskUsage', t('hostDetail.diskUsage'), 'warning'],
+          ] as const).map(([key, label, tone]) => {
+            const history = fleetTrend.map(point => point[key]);
+            const current = fleetTrend.at(-1)?.[key] ?? fleetCurrent[key];
+            return <Col xs={24} md={8} key={key}>
+              <div className="host-trend-metric">
+                <div className="host-trend-metric-head">
+                  <span>{label}</span>
+                  <strong>{current == null ? '—' : `${current.toFixed(1)}%`}</strong>
+                </div>
+                <Sparkline values={history} width={200} height={34} tone={tone} ariaLabel={label} />
+              </div>
+            </Col>;
+          })}
+        </Row>
+      </Card>
       <Tabs activeKey={dataset} onChange={key => { setDataset(key); if (key === 'provision') void loadProvisionHistory(); }} items={[{ key: 'agents', label: t('host.registeredAgents') }, { key: 'provision', label: t('host.connectionRecords') }]} />
       {dataset === 'agents' && agentState === 'error' && <Alert type="error" title={t('host.agentsLoadFailed')} action={<Button onClick={() => { void fetchHostData({ current: 1, pageSize: 20 }); }}>{t('common.refresh')}</Button>} />}
       {writeUncertain && <Alert type="warning" title={t('host.writeUncertain')} action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />}
@@ -882,7 +948,7 @@ const Host: React.FC = () => {
              )}
              {record.agentId ? <>
                <Text type="secondary">{[record.os, record.arch, record.memTotal ? formatBytes(record.memTotal) : null].filter(Boolean).join(' · ') || '—'}</Text>
-               <div className="host-card-metrics">{[['CPU', record.cpuUsage], [t('host.memory'), record.memUsage], [t('host.disk'), record.diskUsage]].map(([label, value]) => <div className="host-card-metric" key={String(label)}><span>{label}</span>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}</div>)}</div>
+               <div className="host-card-metrics">{[['cpuUsage', 'CPU', record.cpuUsage, 'primary'], ['memUsage', t('host.memory'), record.memUsage, 'success'], ['diskUsage', t('host.disk'), record.diskUsage, 'warning']].map(([key, label, value, tone]) => <div className="host-card-metric" key={String(key)}><span>{label}</span>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}<Sparkline values={(metricsByHost[record.agentId!] || []).map(point => point[key as 'cpuUsage' | 'memUsage' | 'diskUsage'])} width={54} height={18} tone={tone as 'primary' | 'success' | 'warning'} ariaLabel={`${label} ${t('hostDetail.resourceHistory')}`} /></div>)}</div>
                <Space size={[0, 4]} wrap>{(agentTags[record.agentId] || []).map(tag => <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>)}</Space>
                <div className="host-card-meta">{t('host.lastHeartbeat')}: {record.lastHeartbeat ? dayjs(record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}</div>
              </> : <><div style={{ marginBottom: 12 }}><Checkbox disabled={!canDeployProvision(record)} checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div><p style={{ overflowWrap: 'anywhere' }}>{t('host.attempt')}: {record.latestAttemptId || '—'}</p><p>{record.attemptSummary || '—'}</p></>}

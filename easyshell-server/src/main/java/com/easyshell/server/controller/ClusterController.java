@@ -47,9 +47,9 @@ public class ClusterController {
     public R<ClusterVO> update(@PathVariable Long id, @Valid @RequestBody ClusterRequest request,
                                @CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {
         Long userId = actor.id();
-        int visibleCount = visibleAgents(id, userId).size();
+        List<Agent> visible = visibleAgents(id, userId);
         ClusterVO cluster = clusterService.update(id, request);
-        cluster.setAgentCount(visibleCount);
+        applyResourceSummary(cluster, visible);
         auditLogService.log(userId, actor.username(), "UPDATE_CLUSTER", "cluster",
                 String.valueOf(id), request.getName(), httpRequest.getRemoteAddr(), "success");
         return R.ok(cluster);
@@ -70,9 +70,37 @@ public class ClusterController {
         Long userId = actor.id();
         List<ClusterVO> clusters = clusterService.findAll();
         for (ClusterVO cluster : clusters) {
-            cluster.setAgentCount(visibleAgents(cluster.getId(), userId).size());
+            applyResourceSummary(cluster, visibleAgents(cluster.getId(), userId));
         }
         return R.ok(clusters);
+    }
+
+    /** Derive list-card metrics from the same ACL-filtered member set as the count. */
+    private void applyResourceSummary(ClusterVO cluster, List<Agent> agents) {
+        cluster.setAgentCount(agents.size());
+        int online = 0;
+        int cpuCount = 0;
+        int memCount = 0;
+        int diskCount = 0;
+        double cpu = 0;
+        double mem = 0;
+        double disk = 0;
+        for (Agent agent : agents) {
+            if (agent.getStatus() == null || agent.getStatus() != 1) continue;
+            online++;
+            if (agent.getCpuUsage() != null) { cpu += agent.getCpuUsage(); cpuCount++; }
+            if (agent.getMemUsage() != null) { mem += agent.getMemUsage(); memCount++; }
+            if (agent.getDiskUsage() != null) { disk += agent.getDiskUsage(); diskCount++; }
+        }
+        cluster.setOnlineAgentCount(online);
+        cluster.setAvgCpuUsage(average(cpu, cpuCount));
+        cluster.setAvgMemUsage(average(mem, memCount));
+        cluster.setAvgDiskUsage(average(disk, diskCount));
+    }
+
+    private Double average(double sum, int count) {
+        if (count == 0) return null;
+        return Math.round((sum / count) * 10d) / 10d;
     }
 
     @GetMapping("/{id}")

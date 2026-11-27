@@ -1832,7 +1832,8 @@
     "workflow_editor": "Workflow Editor",
     "workflow_run": "Workflowläufe",
     "workflow_approvals": "Arbeitsablaufgenehmigungen",
-    "ai_inspection": "AI-Inspektion"
+    "ai_inspection": "AI-Inspektion",
+    "files": "Dateien"
   },
   "header": {
     "language": "Sprache",
@@ -5362,5 +5363,15 @@
     "VERSION_CONFLICT": "Die Ressource wurde von einer anderen Sitzung geändert. Laden Sie neu und versuchen Sie es erneut.",
     "WORKFLOW_VALIDATION_FAILED": "Der Workflow hat die Validierung nicht bestanden.",
     "WORKFLOW_RISK_BLOCKED": "Der Workflow wurde vom Risiko-Gate blockiert."
+  },
+  "commonTools": {
+    "session": "Sitzung",
+    "terminalDescription": "Wählen Sie einen Online-Host, um ein Browser-Terminal zu öffnen.",
+    "filesDescription": "Wählen Sie einen Online-Host, um Dateien zu durchsuchen, hochzuladen und zu verwalten.",
+    "searchHost": "Hosts suchen",
+    "noHosts": "Keine Hosts verfügbar",
+    "onlineOnly": "Nur Online-Hosts können geöffnet werden",
+    "filesOffline": "Der Host ist offline; die Dateiverwaltung ist nicht verfügbar.",
+    "backToHosts": "Zurück zu den Hosts"
   }
 }

@@ -17,6 +17,12 @@ public class ClusterVO {
     private String name;
     private String description;
     private int agentCount;
+    /** Visible members that are currently online; null when unknown. */
+    private Integer onlineAgentCount;
+    /** Averages over visible members with a reported value; null when no member has one. */
+    private Double avgCpuUsage;
+    private Double avgMemUsage;
+    private Double avgDiskUsage;
     private Long createdBy;
     private LocalDateTime createdAt;
 }

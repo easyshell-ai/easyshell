@@ -43,6 +43,31 @@ class ClusterControllerTest {
     }
 
     @Test
+    void listDerivesResourceSummaryFromVisibleMembers() {
+        Agent visible = agent("visible");
+        visible.setStatus(1);
+        visible.setCpuUsage(20.0);
+        visible.setMemUsage(40.0);
+        visible.setDiskUsage(60.0);
+        Agent hidden = agent("hidden");
+        hidden.setStatus(1);
+        hidden.setCpuUsage(90.0);
+        hidden.setMemUsage(90.0);
+        hidden.setDiskUsage(90.0);
+        when(members.findByClusterId(9L)).thenReturn(List.of(member("visible"), member("hidden")));
+        when(clusters.getDetail(9L)).thenAnswer(inv -> ClusterDetailVO.builder().id(9L).agents(List.of(visible, hidden)).build());
+        when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).agentCount(2).build()));
+        when(acl.allowed(1L, "visible", HostAclService.Permission.VIEW)).thenReturn(true);
+
+        ClusterVO result = controller.list(user).getData().get(0);
+        assertEquals(1, result.getAgentCount());
+        assertEquals(1, result.getOnlineAgentCount());
+        assertEquals(20.0, result.getAvgCpuUsage());
+        assertEquals(40.0, result.getAvgMemUsage());
+        assertEquals(60.0, result.getAvgDiskUsage());
+    }
+
+    @Test
     void incompleteMembershipFailsClosed() {
         when(members.findByClusterId(9L)).thenReturn(List.of(member("missing")));
         when(clusters.getDetail(9L)).thenReturn(ClusterDetailVO.builder().id(9L).agents(List.of()).build());

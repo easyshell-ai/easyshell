@@ -1832,7 +1832,8 @@
     "workflow_editor": "Workflow 편집기",
     "workflow_run": "Workflow 실행",
     "workflow_approvals": "Workflow 승인",
-    "ai_inspection": "AI 검사"
+    "ai_inspection": "AI 검사",
+    "files": "파일"
   },
   "header": {
     "language": "* 이름 *",
@@ -5362,5 +5363,15 @@
     "VERSION_CONFLICT": "다른 세션에서 리소스를 변경했습니다. 새로 고친 후 다시 시도하세요.",
     "WORKFLOW_VALIDATION_FAILED": "워크플로가 유효성 검사를 통과하지 못했습니다.",
     "WORKFLOW_RISK_BLOCKED": "워크플로가 위험 게이트에 의해 차단되었습니다."
+  },
+  "commonTools": {
+    "session": "세션",
+    "terminalDescription": "온라인 호스트를 선택해 브라우저 터미널을 엽니다.",
+    "filesDescription": "온라인 호스트를 선택해 파일을 탐색, 업로드, 관리합니다.",
+    "searchHost": "호스트 검색",
+    "noHosts": "사용 가능한 호스트가 없습니다",
+    "onlineOnly": "온라인 호스트만 열 수 있습니다",
+    "filesOffline": "호스트가 오프라인이므로 파일 관리를 사용할 수 없습니다.",
+    "backToHosts": "호스트 목록으로 돌아가기"
   }
 }

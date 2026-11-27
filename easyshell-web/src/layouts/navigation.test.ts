@@ -30,7 +30,7 @@ describe('authenticated navigation metadata', () => {
     expect(resolveNavigation(path).selected?.path).toBe(selected);
   });
   it.each([
-    ['/host/agent-1', '/host'], ['/terminal/agent-1', '/host'], ['/script/new', '/script'],
+    ['/host/agent-1', '/host'], ['/terminal/agent-1', '/terminal'], ['/files/agent-1', '/files'], ['/script/new', '/script'],
     ['/script/edit/12', '/script'], ['/workflow/editor/12', '/workflow'], ['/workflow/run/run-1', '/workflow/run'],
     ['/workflow/view/12/versions/34?expectBaseVersion=2', '/workflow'],
     ['/task?taskId=t1', '/task'], ['/workflow/approvals', '/workflow/approvals'], ['/ai/approval', '/ai/approval'],
@@ -45,7 +45,7 @@ describe('authenticated navigation metadata', () => {
     expect(resolveNavigation('/ai/approval').section?.showGroupCrumb).not.toBe(true);
   });
   it('uses only real destinations as breadcrumb links and hides resource IDs', () => {
-    for (const path of [...navigationDestinations.map(item => item.path), '/workflow/run/secret-id', '/workflow/view/secret-id/versions/secret-id', '/terminal/secret-id', '/script/edit/secret-id']) {
+    for (const path of [...navigationDestinations.map(item => item.path), '/workflow/run/secret-id', '/workflow/view/secret-id/versions/secret-id', '/terminal/secret-id', '/files/secret-id', '/script/edit/secret-id']) {
       for (const crumb of getNavigationBreadcrumbs(path)) {
         if (crumb.path) expect(navigationDestinations.some(item => item.path === crumb.path)).toBe(true);
         expect(crumb.label).not.toContain('secret-id');

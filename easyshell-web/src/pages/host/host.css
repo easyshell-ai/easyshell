@@ -72,9 +72,9 @@
 
 .host-card-metric {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-columns: 46px minmax(0, 1fr) 56px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .host-card-metric > span {
@@ -108,3 +108,43 @@
 }
 .host-filter-card { margin: 12px 0; }
 .host-filter-card .host-page-toolbar { margin: 0; }
+
+/* Fleet resource history strip: small enough for list pages, still real trends. */
+.host-trend-card.ant-card {
+  border-radius: var(--es-border-radius-lg, 12px);
+  border-color: var(--es-color-border-secondary);
+  background: var(--es-color-bg-container);
+}
+.host-trend-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--es-color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.host-trend-title .anticon { color: var(--es-color-primary); }
+.host-trend-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 10px;
+  background: var(--es-color-fill-quaternary);
+}
+.host-trend-metric-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--es-color-text-tertiary);
+  font-size: 12px;
+}
+.host-trend-metric-head strong {
+  color: var(--es-color-text);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.host-trend-metric .es-mini-spark { width: 100%; }

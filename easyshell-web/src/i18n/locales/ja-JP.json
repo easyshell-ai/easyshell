@@ -1832,7 +1832,8 @@
     "workflow_editor": "ワークフローエディタ",
     "workflow_run": "ワークフローの実行",
     "workflow_approvals": "ワークフローの承認",
-    "ai_inspection": "AI検査"
+    "ai_inspection": "AI検査",
+    "files": "ファイル"
   },
   "header": {
     "language": "中国語(簡体)",
@@ -5362,5 +5363,15 @@
     "VERSION_CONFLICT": "別のセッションでリソースが変更されました。再読み込みして再試行してください。",
     "WORKFLOW_VALIDATION_FAILED": "ワークフローは検証に合格しませんでした。",
     "WORKFLOW_RISK_BLOCKED": "ワークフローはリスクゲートによってブロックされました。"
+  },
+  "commonTools": {
+    "session": "セッション",
+    "terminalDescription": "オンラインのホストを選択してブラウザー端末を開きます。",
+    "filesDescription": "オンラインのホストを選択してファイルを閲覧・アップロード・管理します。",
+    "searchHost": "ホストを検索",
+    "noHosts": "利用可能なホストがありません",
+    "onlineOnly": "オンラインのホストのみ開けます",
+    "filesOffline": "ホストがオフラインのため、ファイル管理を利用できません。",
+    "backToHosts": "ホスト一覧に戻る"
   }
 }

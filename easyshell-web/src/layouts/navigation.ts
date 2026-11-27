@@ -28,6 +28,9 @@ export const navigationSections: NavigationSection[] = [
     { ...destination('/system/memory', 'nav.system_memory'), hidden: true },
     { ...destination('/system/sop', 'nav.system_sop'), hidden: true },
   ] },
+  { key: 'common_tools', label: 'nav.group.common_tools', showGroupCrumb: true, destinations: [
+    destination('/terminal', 'nav.terminal'), destination('/files', 'nav.files'),
+  ] },
   { key: 'operations', label: 'nav.group.operations', destinations: [
     destination('/task', 'nav.task_center'), destination('/approvals', 'nav.approval_center'),
     { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true }, { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true }, destination('/audit', 'nav.audit'),
@@ -43,7 +46,8 @@ export const navigationDestinations = [...primaryNavigationDestinations, ...navi
 interface DetailRoute { pattern: string; destination: string; label: string }
 const detailRoutes: DetailRoute[] = [
   { pattern: '/host/:agentId', destination: '/host', label: 'nav.host_detail' },
-  { pattern: '/terminal/:agentId', destination: '/host', label: 'nav.terminal' },
+  { pattern: '/terminal/:agentId', destination: '/terminal', label: 'commonTools.session' },
+  { pattern: '/files/:agentId', destination: '/files', label: 'terminal.files.title' },
   { pattern: '/script/new', destination: '/script', label: 'script.createScript' },
   { pattern: '/script/edit/:id', destination: '/script', label: 'script.editScript' },
   { pattern: '/workflow/editor/:id', destination: '/workflow', label: 'nav.workflow_editor' },

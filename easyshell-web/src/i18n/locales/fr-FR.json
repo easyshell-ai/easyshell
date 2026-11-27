@@ -1832,7 +1832,8 @@
     "workflow_editor": "Éditeur de flux de travail",
     "workflow_run": "Exécutions de flux de travail",
     "workflow_approvals": "Approbations de flux de travail",
-    "ai_inspection": "Contrôle AI"
+    "ai_inspection": "Contrôle AI",
+    "files": "Fichiers"
   },
   "header": {
     "language": "Langue",
@@ -5362,5 +5363,15 @@
     "VERSION_CONFLICT": "La ressource a été modifiée par une autre session. Rechargez et réessayez.",
     "WORKFLOW_VALIDATION_FAILED": "Le workflow n'a pas passé la validation.",
     "WORKFLOW_RISK_BLOCKED": "Le workflow a été bloqué par le contrôle des risques."
+  },
+  "commonTools": {
+    "session": "Session",
+    "terminalDescription": "Choisissez un hôte en ligne pour ouvrir un terminal dans le navigateur.",
+    "filesDescription": "Choisissez un hôte en ligne pour parcourir, importer et gérer les fichiers.",
+    "searchHost": "Rechercher des hôtes",
+    "noHosts": "Aucun hôte disponible",
+    "onlineOnly": "Seuls les hôtes en ligne peuvent être ouverts",
+    "filesOffline": "L’hôte est hors ligne ; la gestion des fichiers est indisponible.",
+    "backToHosts": "Retour aux hôtes"
   }
 }

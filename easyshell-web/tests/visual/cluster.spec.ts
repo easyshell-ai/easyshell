@@ -6,7 +6,7 @@ for (const mobile of [false, true]) test(`cluster: cards and searchable members 
   if (mobile) await page.setViewportSize({ width: 360, height: 780 });
   await bootstrap(page, 'dark');
   const agents = [{ id: 'a', hostname: 'Alpha', ip: '10.0.0.1', status: 1 }, { id: 'b', hostname: 'Beta', ip: '10.0.0.2', status: 0 }];
-  await page.route('**/api/v1/cluster/list', route => route.fulfill({ json: { code: 200, data: [{ id: 1, name: 'Production', description: 'Logical host membership', agentCount: 2, createdAt: '2026-01-01T00:00:00' }] } }));
+  await page.route('**/api/v1/cluster/list', route => route.fulfill({ json: { code: 200, data: [{ id: 1, name: 'Production', description: 'Logical host membership', agentCount: 2, onlineAgentCount: 1, avgCpuUsage: 20, avgMemUsage: 30, avgDiskUsage: 40, createdAt: '2026-01-01T00:00:00' }] } }));
   await page.route('**/api/v1/cluster/1', route => route.fulfill({ json: { code: 200, data: { id: 1, name: 'Production', description: 'Logical host membership', agents: [agents[0]] } } }));
   await page.route('**/api/v1/host/list', route => route.fulfill({ json: { code: 200, data: agents } }));
   await page.goto('/cluster');

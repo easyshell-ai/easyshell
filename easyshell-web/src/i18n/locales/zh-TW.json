@@ -1832,7 +1832,8 @@
     "workflow_editor": "工作流程編輯器",
     "workflow_run": "工作流程執行",
     "workflow_approvals": "工作流程核准",
-    "ai_inspection": "AI檢查"
+    "ai_inspection": "AI檢查",
+    "files": "檔案"
   },
   "header": {
     "language": "語言",
@@ -5362,5 +5363,15 @@
     "VERSION_CONFLICT": "資源已被其他工作階段修改，請重新整理後再試。",
     "WORKFLOW_VALIDATION_FAILED": "工作流程未通過驗證。",
     "WORKFLOW_RISK_BLOCKED": "工作流程已被風險閘門攔截。"
+  },
+  "commonTools": {
+    "session": "工作階段",
+    "terminalDescription": "選擇一台線上主機，開啟瀏覽器終端。",
+    "filesDescription": "選擇一台線上主機，瀏覽、上傳與管理檔案。",
+    "searchHost": "搜尋主機",
+    "noHosts": "暫無可用主機",
+    "onlineOnly": "僅線上主機可開啟",
+    "filesOffline": "主機離線，無法管理檔案。",
+    "backToHosts": "返回主機列表"
   }
 }

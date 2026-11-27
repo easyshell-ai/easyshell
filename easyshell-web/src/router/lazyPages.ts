@@ -10,6 +10,9 @@ const Task = lazy(() => import('../pages/task'));
 const Cluster = lazy(() => import('../pages/cluster'));
 const Audit = lazy(() => import('../pages/audit'));
 const TerminalPage = lazy(() => import('../pages/terminal'));
+const TerminalLanding = lazy(() => import('../pages/tools/TerminalLanding'));
+const FilesLanding = lazy(() => import('../pages/tools/FilesLanding'));
+const FileManagerPage = lazy(() => import('../pages/files'));
 const Users = lazy(() => import('../pages/system/users'));
 const SystemConfig = lazy(() => import('../pages/system/config'));
 const AppearanceSettings = lazy(() => import('../pages/system/AppearanceSettings'));
@@ -48,6 +51,9 @@ export {
   Cluster,
   Audit,
   TerminalPage,
+  TerminalLanding,
+  FilesLanding,
+  FileManagerPage,
   Users,
   SystemConfig,
   AppearanceSettings,

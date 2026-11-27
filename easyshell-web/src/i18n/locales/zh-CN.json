@@ -1832,7 +1832,8 @@
     "workflow_editor": "工作流编辑",
     "workflow_run": "工作流运行",
     "workflow_approvals": "工作流审批",
-    "ai_inspection": "AI 巡检"
+    "ai_inspection": "AI 巡检",
+    "files": "文件"
   },
   "header": {
     "language": "语言",
@@ -5362,5 +5363,15 @@
     "VERSION_CONFLICT": "资源已被其他会话修改，请刷新后重试。",
     "WORKFLOW_VALIDATION_FAILED": "工作流未通过校验。",
     "WORKFLOW_RISK_BLOCKED": "工作流已被风险门禁拦截。"
+  },
+  "commonTools": {
+    "session": "会话",
+    "terminalDescription": "选择一台在线主机，打开浏览器终端。",
+    "filesDescription": "选择一台在线主机，浏览、上传和管理文件。",
+    "searchHost": "搜索主机",
+    "noHosts": "暂无可用的主机",
+    "onlineOnly": "仅在线主机可以打开",
+    "filesOffline": "主机离线，无法管理文件。",
+    "backToHosts": "返回主机列表"
   }
 }

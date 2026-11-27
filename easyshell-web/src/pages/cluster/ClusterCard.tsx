@@ -1,6 +1,7 @@
 import { Button, Card, Dropdown, Modal, Typography } from 'antd';
 import { ClusterOutlined, MoreOutlined, TeamOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { MiniBars, MiniDonut } from '../../components/common/MiniCharts';
 import type { ClusterVO } from '../../types';
 
 export default function ClusterCard({ cluster, onOpen, onEdit, onDelete }: { cluster: ClusterVO; onOpen: () => void; onEdit: () => void; onDelete: () => void }) {
@@ -46,6 +47,26 @@ export default function ClusterCard({ cluster, onOpen, onEdit, onDelete }: { clu
         <Button type="text" size="small" icon={<MoreOutlined />} aria-label={t('common.actions')} onClick={event => event.stopPropagation()} />
       </Dropdown>
     </div>
+    {cluster.agentCount > 0 && cluster.onlineAgentCount != null && (
+      <div className="cluster-card-chart">
+        <div className="cluster-card-ring">
+          <MiniDonut
+            percent={cluster.agentCount ? (cluster.onlineAgentCount / cluster.agentCount) * 100 : 0}
+            label={`${cluster.onlineAgentCount}/${cluster.agentCount}`}
+            size={54}
+          />
+          <span>{t('cluster.agent.online')}</span>
+        </div>
+        <MiniBars
+          compact
+          items={[
+            { key: 'cpu', label: 'CPU', value: cluster.avgCpuUsage, color: 'var(--es-color-primary)' },
+            { key: 'mem', label: t('host.memory'), value: cluster.avgMemUsage, color: 'var(--es-color-success)' },
+            { key: 'disk', label: t('host.disk'), value: cluster.avgDiskUsage, color: 'var(--es-color-warning)' },
+          ]}
+        />
+      </div>
+    )}
     <div className="cluster-card-footer">
       <Button type="primary" icon={<TeamOutlined />} onClick={event => { event.stopPropagation(); onOpen(); }}>
         {t('cluster.memberCount', { count: cluster.agentCount })}
