@@ -219,7 +219,7 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
         title={t('reports.detailTitle')}
         open={drawerVisible}
         onClose={handleCloseDetail}
-        width={700}
+        width="min(700px, calc(100vw - 24px))"
       >
         {detailLoading ? (
           <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 80 }}>

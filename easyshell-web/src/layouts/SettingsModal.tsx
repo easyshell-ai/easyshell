@@ -146,15 +146,15 @@ export default function SettingsModal({ open, onClose }: {
                 : selected === 'memory' ? <KnowledgeSettings />
                   : <UsageSettings />;
 
-  return <Modal open={open} onCancel={close} footer={null} centered width="min(1120px, calc(100vw - 24px))"
+  return <Modal open={open} onCancel={close} footer={null} centered width="min(1120px, calc(100vw - 16px))"
     title={t('settingsDialog.title')} destroyOnHidden
     styles={{
       container: { padding: 0, overflow: 'hidden', borderRadius: 16 },
       header: { padding: '16px 20px', marginBottom: 0, borderBottom: '1px solid var(--es-color-border-secondary)' },
-      body: { padding: 0, height: 'min(780px, calc(100vh - 110px))', overflow: 'hidden' },
+      body: { padding: 0, height: 'min(780px, calc(100dvh - 48px))', overflow: 'hidden' },
     }}>
     <div className="settings-dialog-body">
-      <nav className="settings-dialog-nav" aria-label={t('settingsDialog.categories')}>
+      <div className="settings-dialog-side">
         <div className="settings-dialog-search">
           <Input allowClear size="small" prefix={<SearchOutlined />} value={query}
             placeholder={t('settingsDialog.search')}
@@ -171,13 +171,15 @@ export default function SettingsModal({ open, onClose }: {
             {t('settingsDialog.noResults')}
           </Typography.Text>}
         </div>
-        {categories.map(item => <button type="button" key={item.key} className="settings-dialog-nav-item"
-          aria-current={selected === item.key ? 'page' : undefined}
-          onClick={() => { setActive(item.key as CategoryKey); setFocusKey(undefined); }}>
-          <span className="settings-dialog-nav-icon">{item.icon}</span>
-          <span>{item.label}</span>
-        </button>)}
-      </nav>
+        <nav className="settings-dialog-nav" aria-label={t('settingsDialog.categories')}>
+          {categories.map(item => <button type="button" key={item.key} className="settings-dialog-nav-item"
+            aria-current={selected === item.key ? 'page' : undefined}
+            onClick={() => { setActive(item.key as CategoryKey); setFocusKey(undefined); }}>
+            <span className="settings-dialog-nav-icon">{item.icon}</span>
+            <span>{item.label}</span>
+          </button>)}
+        </nav>
+      </div>
       <section key={selected} className="settings-dialog-content" aria-label={selectedLabel}>
         <Suspense fallback={<div className="settings-dialog-loading"><Spin /></div>}>
           {content}

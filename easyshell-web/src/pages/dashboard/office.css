@@ -1313,3 +1313,36 @@ button.cb-mini-kpi[aria-pressed='true'] { border-color: var(--mt); background: c
   /* Keep zoom reachable above the compact bulletin dock. */
   .floor-zoom-controls { display: inline-flex; right: 6px; bottom: 58px; }
 }
+
+/* Overview uses document flow so alerts never cover the search/filter toolbar. */
+.floor-alerts.is-flow {
+  position: static;
+  top: auto;
+  left: auto;
+  transform: none;
+  width: auto;
+  margin: 0 24px 12px;
+}
+@media (max-width: 767px) {
+  .floor-alerts.is-flow { margin: 0 12px 10px; }
+}
+
+/* Phase 7: compact office header, plaques and bottom controls never collide. */
+@media (max-width: 680px) {
+  .hud-controls { flex-wrap: wrap; justify-content: flex-end; }
+  .hud-search { order: -1; flex: 1 1 100%; width: 100%; }
+  .hud-view-switch { margin-inline-start: auto; }
+  .floor-viewport[data-compact='true'] { padding-bottom: 76px; }
+  .floor-dept-header { left: 6px; right: 6px; gap: 4px; }
+  .floor-dept-title { max-width: calc(100% - 8px); }
+  .floor-dept-actions { flex: 0 1 46%; max-width: 46%; }
+  .floor-sup-btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .floor-room-sign { max-width: calc(100% - 16px); }
+  .floor-sign-meta { display: none; }
+  .floor-zoom-controls { display: none !important; }
+  .floor-bulletin-dock { max-width: calc(100% - 16px); }
+}
+@media (max-width: 680px) {
+  .floor-patrol-pill .floor-sup-btn > span { display: none; }
+  .floor-patrol-pill .floor-sup-btn { padding: 3px 7px; }
+}

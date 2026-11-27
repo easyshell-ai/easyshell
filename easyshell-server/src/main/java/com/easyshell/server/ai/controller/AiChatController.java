@@ -54,6 +54,9 @@ public class AiChatController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.easyshell.server.ai.service.AiChatRuns chatRuns;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.ai.context.ChatContextCompactionService contextCompaction;
+
     @org.springframework.beans.factory.annotation.Autowired
     public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService,
                             PlanConfirmationManager planConfirmationManager,
@@ -137,8 +140,10 @@ public class AiChatController {
     }
 
     @GetMapping("/sessions/{sessionId}/recovery")
-    public R<AiChatService.RecoverySnapshot> recoverySnapshot(@PathVariable String sessionId, Authentication auth) {
-        return R.ok(aiChatService.recoverySnapshot(sessionId, (Long) auth.getPrincipal()));
+    public R<AiChatService.RecoverySnapshot> recoverySnapshot(@PathVariable String sessionId,
+                                                               @RequestParam(defaultValue = "100") int messageLimit,
+                                                               Authentication auth) {
+        return R.ok(aiChatService.recoverySnapshot(sessionId, (Long) auth.getPrincipal(), messageLimit));
     }
 
     @GetMapping(value = "/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -210,6 +215,27 @@ public class AiChatController {
                                                          Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
         return R.ok(aiChatService.getSessionMessages(sessionId, userId));
+    }
+
+    /** Older-page cursor pagination for the UI; the legacy full-list endpoint stays intact. */
+    @GetMapping("/sessions/{sessionId}/messages/page")
+    public R<com.easyshell.server.ai.model.vo.AiChatMessagePageVO> getSessionMessagesPage(
+            @PathVariable String sessionId,
+            @RequestParam(required = false) Long beforeId,
+            @RequestParam(defaultValue = "50") int limit,
+            Authentication auth) {
+        Long userId = (Long) auth.getPrincipal();
+        return R.ok(aiChatService.getSessionMessagesPage(sessionId, beforeId, limit, userId));
+    }
+
+    /** Latest context checkpoint for a session; null when no compaction has run. */
+    @GetMapping("/sessions/{sessionId}/compaction")
+    public R<com.easyshell.server.ai.model.vo.AiChatCompactionVO> getCompaction(
+            @PathVariable String sessionId, Authentication auth) {
+        if (contextCompaction == null) {
+            throw new BusinessException(503, "Context compaction is unavailable");
+        }
+        return R.ok(contextCompaction.latest(sessionId, (Long) auth.getPrincipal()));
     }
 
     @PatchMapping("/sessions/{sessionId}")

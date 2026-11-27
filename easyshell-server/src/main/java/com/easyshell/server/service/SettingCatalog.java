@@ -85,6 +85,26 @@ public final class SettingCatalog {
         integers("ai.context.", Map.of("tool-result-max-length", 3000));
         live("ai.context.chars-per-token", "number", 0.1, 100., List.of(), "TokenEstimator", "NEXT_READ", "GENERIC");
         live("ai.context.response-reserve-ratio", "number", 0.01, 0.9, List.of(), "Chat context budgeting", "NEXT_READ", "GENERIC");
+        live("ai.compaction.enabled", "boolean", null, null, List.of(),
+                "ChatContextCompactionService master switch", "NEXT_READ", "GENERIC");
+        live("ai.compaction.auto", "boolean", null, null, List.of(),
+                "ChatContextCompactionService automatic trigger", "NEXT_READ", "GENERIC");
+        live("ai.compaction.keep-tokens", "integer", 1_000., 10_000_000., List.of(),
+                "ChatContextCompactionService retained raw context", "NEXT_READ", "GENERIC");
+        live("ai.compaction.stale-minutes", "integer", 1., 1_440., List.of(),
+                "ChatContextCompactionService stale RUNNING checkpoint timeout", "NEXT_READ", "GENERIC");
+        live("ai.compaction.failure-cooldown-minutes", "integer", 0., 1_440., List.of(),
+                "ChatContextCompactionService automatic retry cooldown after failure", "NEXT_READ", "GENERIC");
+        live("ai.compaction.buffer", "string", null, null, List.of(),
+                "ChatContextCompactionService context ceiling (percent or tokens)", "NEXT_READ", "GENERIC");
+        live("ai.compaction.provider", "string", null, null, List.of(),
+                "ChatContextCompactionService optional summary provider", "NEXT_MODEL_RESOLUTION", "GENERIC");
+        live("ai.compaction.model", "string", null, null, List.of(),
+                "ChatContextCompactionService optional summary model", "NEXT_MODEL_RESOLUTION", "GENERIC");
+        live("ai.compaction.summary-input-max-chars", "integer", 4_000., 1_000_000., List.of(),
+                "ChatContextCompactionService summary transcript budget", "NEXT_READ", "GENERIC");
+        live("ai.compaction.summary-message-max-chars", "integer", 500., 100_000., List.of(),
+                "ChatContextCompactionService per-message summary cap", "NEXT_READ", "GENERIC");
         integers("ai.tool.", Map.of("output-max-lines", 50));
         integers("ai.planning.", Map.of("min-message-length", 20));
         integers("ai.plan.", Map.of("max-step-retries", 2, "confirmation-timeout", 300));

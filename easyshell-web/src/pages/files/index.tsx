@@ -44,11 +44,13 @@ export default function FileManagerPage() {
   }, [agentId, hostVersion]);
 
   const online = host?.status === 1;
+  const hostTitle = host?.hostname || host?.id || agentId;
+  const hostLabel = [hostTitle, host?.ip, host?.os].filter(Boolean).join(' · ') || undefined;
   return (
     <PageShell
       title={t('terminal.files.title')}
       icon={<FolderOpenOutlined />}
-      description={host ? `${host.hostname || host.id}${host.ip ? ` · ${host.ip}` : ''}${host.os ? ` · ${host.os}` : ''}` : undefined}
+      description={hostLabel}
       extra={<Space wrap>
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/files')}>{t('commonTools.backToHosts')}</Button>
         <Button icon={<CodeOutlined />} disabled={!online} onClick={() => navigate(`/terminal/${encodeURIComponent(agentId || '')}`)}>{t('host.terminal')}</Button>
@@ -78,7 +80,7 @@ export default function FileManagerPage() {
             agentId={agentId}
             visible
             variant="page"
-            hostLabel={`${host.hostname || host.id}${host.ip ? ` · ${host.ip}` : ''}`}
+            hostLabel={[hostTitle, host?.ip].filter(Boolean).join(' · ') || agentId}
           />
         </div>
       ) : null}

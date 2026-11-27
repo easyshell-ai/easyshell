@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import Transcript from './ChatMessages';
-import type { StreamSegment } from './types';
+import type { AiChatCompaction, StreamSegment } from './types';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('./components', async importOriginal => ({
@@ -602,4 +602,74 @@ it('keeps another session approvals out of the parent transcript and dock', () =
   view.rerender(<ChatMessages {...callbacks} currentSessionId="child-session" />);
   expect(screen.getByTestId('approval-task_child_pending')).toBeTruthy();
   expect(screen.getByTestId('approval-task_child_pending').textContent).toContain('pending');
+});
+
+function compactionFixture(overrides: Partial<AiChatCompaction> = {}): AiChatCompaction {
+  return {
+    id: 5, sessionId: 'source', status: 'FAILED', reason: 'MANUAL',
+    summary: null, keepFromMessageId: null, coveredToMessageId: null,
+    provider: null, model: null, tokensBefore: null, tokensAfter: null,
+    error: 'provider timeout', createdAt: '2026-11-27T10:00:00', updatedAt: '2026-11-27T10:00:01',
+    ...overrides,
+  };
+}
+
+it('loads older messages from the top control and preserves the reading anchor', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 3, sessionId: 'source', role: 'user', content: 'third', createdAt: '2026-11-18T10:02:00Z' },
+    { id: 4, sessionId: 'source', role: 'assistant', content: 'fourth', createdAt: '2026-11-18T10:03:00Z' },
+  ];
+  callbacks.hasOlderMessages = true;
+  const onLoadOlderMessages = vi.fn();
+  const view = render(<ChatMessages {...callbacks} onLoadOlderMessages={onLoadOlderMessages} />);
+  const viewport = view.container.querySelector<HTMLDivElement>('.ai-chat-messages')!;
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 400 });
+  viewport.scrollTop = 120;
+
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.history.loadEarlier' }));
+  expect(onLoadOlderMessages).toHaveBeenCalledOnce();
+
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'first', createdAt: '2026-11-18T10:00:00Z' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'second', createdAt: '2026-11-18T10:01:00Z' },
+    ...callbacks.messages,
+  ];
+  callbacks.hasOlderMessages = false;
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 600 });
+  view.rerender(<ChatMessages {...callbacks} onLoadOlderMessages={onLoadOlderMessages} />);
+
+  expect(viewport.scrollTop).toBe(320);
+  expect(screen.getByText('first')).toBeTruthy();
+});
+
+it('auto-loads older messages when the viewport reaches the top', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 3, sessionId: 'source', role: 'user', content: 'third', createdAt: '2026-11-18T10:02:00Z' },
+    { id: 4, sessionId: 'source', role: 'assistant', content: 'fourth', createdAt: '2026-11-18T10:03:00Z' },
+  ];
+  callbacks.hasOlderMessages = true;
+  const onLoadOlderMessages = vi.fn();
+  const view = render(<ChatMessages {...callbacks} onLoadOlderMessages={onLoadOlderMessages} />);
+  const viewport = view.container.querySelector<HTMLDivElement>('.ai-chat-messages')!;
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 400 });
+  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 200 });
+  viewport.scrollTop = 0;
+
+  fireEvent.scroll(viewport);
+  expect(onLoadOlderMessages).toHaveBeenCalledOnce();
+});
+
+it('renders a failed compaction as read-only notice without hiding transcript rows', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'earlier question', createdAt: '2026-11-18T10:00:00Z' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'earlier answer', createdAt: '2026-11-18T10:01:00Z' },
+  ];
+  const view = render(<ChatMessages {...callbacks} compaction={compactionFixture()} />);
+  expect(view.getByText('workspace.compaction.failed')).toBeTruthy();
+  expect(screen.getByText('earlier question')).toBeTruthy();
+  expect(screen.getByText('earlier answer')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull();
 });

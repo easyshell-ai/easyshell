@@ -3,6 +3,7 @@ import { Button, Spin } from 'antd';
 import { ArrowRightOutlined, DownOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import type { DashboardStats, Task } from '../../../types';
 import type { OfficeKey } from '../officeKeys';
+import { formatTime } from '../../../utils/format';
 
 const TASK_STATES: Record<number, OfficeKey> = {
   0: 'taskPending',
@@ -67,7 +68,7 @@ export function OpsBulletin({
           : elapsed < 86_400_000
             ? text('hoursAgo', { count: Math.floor(elapsed / 3_600_000) })
             : text('daysAgo', { count: Math.floor(elapsed / 86_400_000) });
-    return { relative, absolute: new Date(parsed).toLocaleString() };
+    return { relative, absolute: formatTime(new Date(parsed).toISOString()) };
   };
 
   const filteredTasks = (recentTasks ?? [])

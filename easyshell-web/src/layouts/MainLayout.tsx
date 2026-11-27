@@ -3,7 +3,7 @@ import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
 import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button, Tooltip } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
-import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, ThunderboltFilled, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined, SecurityScanOutlined, FolderOpenOutlined } from '@ant-design/icons';
+import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined, SecurityScanOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { useTheme } from '../contexts/themeContext';
 import { useTranslation } from 'react-i18next';
@@ -90,7 +90,7 @@ const MainLayout: React.FC = () => {
   const sidebarContent = <>
     <div className={`sidebar-header${iconRail ? ' is-icon-rail' : ''}`}>
       <div className="sidebar-brand-mark">
-        <ThunderboltFilled style={{ fontSize: 14, color: token.colorTextLightSolid }} />
+        <img className="sidebar-brand-logo" src="/logo.png" alt="EasyShell" width={28} height={28} />
       </div>
       {(isMobile || !collapsed) && <span className="sidebar-brand-name">EasyShell</span>}
     </div>

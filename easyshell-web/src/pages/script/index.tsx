@@ -158,7 +158,7 @@ const ScriptPage: React.FC = () => {
         : undefined}
       filter={<div className="script-filter-bar">
         <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('script.search')} aria-label={t('script.search')} style={{ width: 260 }} />
-        <Select value={typeFilter} onChange={setTypeFilter} style={{ width: 140 }}
+        <Select value={typeFilter} onChange={setTypeFilter} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
           options={[
             { value: 'all', label: t('host.filterAll') },
             { value: 'bash', label: 'bash' },
@@ -182,7 +182,7 @@ const ScriptPage: React.FC = () => {
                   dataSource={filterScripts(userScripts)}
                   rowKey="id"
                   loading={loading}
-                  tableLayout="fixed"
+                  scroll={{ x: 960 }}
                   pagination={{ pageSize: 20 }}
                 />
                 </div>
@@ -199,7 +199,7 @@ const ScriptPage: React.FC = () => {
                   dataSource={filterScripts(templates)}
                   rowKey="id"
                   loading={loading}
-                  tableLayout="fixed"
+                  scroll={{ x: 960 }}
                   pagination={{ pageSize: 20 }}
                 />
                 </div>
@@ -214,7 +214,7 @@ const ScriptPage: React.FC = () => {
         open={!!viewScript}
         onCancel={() => setViewScript(null)}
         footer={<Button onClick={() => setViewScript(null)}>{t('common.close')}</Button>}
-        width={700}
+        width="min(700px, calc(100vw - 24px))"
       >
         {viewScript && (
           <>

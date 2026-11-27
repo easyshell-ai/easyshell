@@ -100,5 +100,8 @@ export function useChatScroll(view: number | string) {
     follow();
   };
 
-  return { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest };
+  /** History reads pin the current eye line instead of following the newest row. */
+  const suspendFollow = useCallback(() => changeMode(true), [changeMode]);
+
+  return { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow };
 }

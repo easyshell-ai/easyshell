@@ -43,7 +43,7 @@ it('invalidates completed cache and reloads active history through GET recovery 
   expect(hook.result.current.messages).toEqual(active);
   expect(hook.result.current.processDataMap).toEqual({});
   await act(async () => hook.result.current.handleSelectSession('session'));
-  expect(mocks.recovery).toHaveBeenCalledTimes(3);
+  expect(mocks.recovery).toHaveBeenCalledTimes(4);
   expect(hook.result.current.messages).toEqual(active);
   expect(mocks.send.mock.calls.every(call => call[0] === null)).toBe(true);
 });

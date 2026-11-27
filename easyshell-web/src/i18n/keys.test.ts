@@ -119,6 +119,32 @@ describe('i18n bundles', () => {
     expect(mismatches).toEqual([]);
   });
 
+  it('rejects machine-translation corruption and truncation markers', () => {
+    const offenders: string[] = [];
+    const zh = flatEntries(zhCN);
+    const hasLetters = (value: string) => /[\p{L}\p{N}]/u.test(value);
+    for (const [locale, entries] of Object.entries(localeEntries)) {
+      for (const [key, value] of entries) {
+        const texts = Array.isArray(value) ? value : [value];
+        const enValue = en.get(key);
+        const enText = Array.isArray(enValue) ? enValue.join(' ') : enValue || '';
+        const zhValue = zh.get(key);
+        const zhText = Array.isArray(zhValue) ? zhValue.join(' ') : zhValue || '';
+        const sourceHasLetters = hasLetters(enText) || hasLetters(zhText);
+        for (const text of texts) {
+          if (sourceHasLetters && /^[\s\p{P}\p{S}]+$/u.test(text)) offenders.push(`${locale} ${key}: punctuation only`);
+          if (/QZPH|ZXPH/.test(text)) offenders.push(`${locale} ${key}: mask leakage`);
+          if (/(..{1,17}?)\1{3,}/.test(text)) offenders.push(`${locale} ${key}: repeated fragment`);
+          if (/(?:\.\s*){4,}/.test(text)) offenders.push(`${locale} ${key}: dot noise`);
+          if (/\s*\([A-Z]\)\s*$/.test(text)) offenders.push(`${locale} ${key}: shortcut tail`);
+          if (/^&\s/.test(text)) offenders.push(`${locale} ${key}: leading ampersand`);
+          if (enText.length > 80 && text === enText.slice(0, 80)) offenders.push(`${locale} ${key}: 80-char truncation`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('never leaves Chinese UI copy in a non-Chinese locale', () => {
     const offenders: string[] = [];
     for (const [locale, entries] of Object.entries(localeEntries)) {

@@ -6,6 +6,7 @@ import {
   Card,
   Col,
   Drawer,
+  Dropdown,
   Modal,
   Row,
   Space,
@@ -21,6 +22,8 @@ import {
   CheckCircleOutlined,
   CloudUploadOutlined,
   DeploymentUnitOutlined,
+  MoreOutlined,
+  PlusOutlined,
   FileTextOutlined,
   PlayCircleOutlined,
   QuestionCircleOutlined,
@@ -119,7 +122,7 @@ const WorkflowEditorPageContent: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const workflowId = Number(id);
   const navigate = useNavigate();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { token } = theme.useToken();
   const narrow = useNarrowLayout();
 
@@ -147,6 +150,7 @@ const WorkflowEditorPageContent: React.FC = () => {
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [validateOpen, setValidateOpen] = useState(false);
   const [jsonOpen, setJsonOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [validateIssues, setValidateIssues] = useState<ValidationIssue[]>([]);
   const [validateLoading, setValidateLoading] = useState(false);
   const detailGeneration = useRef(0);
@@ -896,7 +900,7 @@ const WorkflowEditorPageContent: React.FC = () => {
   }
 
   return (
-    <div className="wf-editor-page" style={{ padding: 16 }}>
+    <div className="wf-editor-page">
       {unsavedNotice}
       <Card size="small" className="wf-editor-toolbar" styles={{ body: { padding: '10px 16px' } }}>
         <Row gutter={[12, 12]} align="middle">
@@ -912,7 +916,7 @@ const WorkflowEditorPageContent: React.FC = () => {
               {editor.dirty ? <Tag color="orange">{t('workflow.editor.dirty')}</Tag> : <Tag>{t('workflow.editor.saved')}</Tag>}
               {editor.lastSavedAt && (
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  {t('workflow.editor.lastSaved', { time: new Date(editor.lastSavedAt).toLocaleTimeString() })}
+                  {t('workflow.editor.lastSaved', { time: new Date(editor.lastSavedAt).toLocaleTimeString(i18n.language) })}
                 </Text>
               )}
               {selectedNodeKeys.length > 1 && (
@@ -929,33 +933,52 @@ const WorkflowEditorPageContent: React.FC = () => {
           </Col>
           <Col>
             <Space size={8} wrap>
-              <Tooltip title={t('workflow.editor.undo')}>
-                <Button type="text" icon={<UndoOutlined />} disabled={!editor.canUndo} onClick={undo} data-testid="undo" />
-              </Tooltip>
-              <Tooltip title={t('workflow.editor.redo')}>
-                <Button type="text" icon={<RedoOutlined />} disabled={!editor.canRedo} onClick={redo} data-testid="redo" />
-              </Tooltip>
-              <Tooltip title={t('workflow.editor.autoLayout')}>
-                <Button type="text" icon={<DeploymentUnitOutlined />} onClick={handleAutoLayout} data-testid="auto-layout" />
-              </Tooltip>
-              <Button type="text" icon={<AppstoreOutlined />} onClick={() => setTemplatesOpen(true)} data-testid="workflow-templates">
-                {t('workflow.template.action')}
-              </Button>
-              <Tooltip title={t('workflow.help.action')}>
-                <Button type="text" icon={<QuestionCircleOutlined />} onClick={() => setHelpOpen(true)} aria-label={t('workflow.help.action')} data-testid="workflow-help" />
-              </Tooltip>
-              <Tooltip title={t('workflow.json.title')}>
-                <Button type="text" onClick={() => setJsonOpen(true)} aria-label={t('workflow.json.title')} data-testid="open-definition-json">{'{}'}</Button>
-              </Tooltip>
-              <Button icon={<CheckCircleOutlined />} onClick={() => void runValidate()} loading={validateLoading} data-testid="validate-workflow">
-                {t('workflow.validate.action')}
-              </Button>
-              <Button icon={<FileTextOutlined />} onClick={() => navigate(`/workflow/run?workflowId=${workflowId}`)}>
-                {t('workflow.run.title')}
-              </Button>
-              <Button icon={<PlayCircleOutlined />} onClick={() => void openTrigger()} data-testid="open-trigger">
-                {t('workflow.trigger.action')}
-              </Button>
+              <span className="wf-editor-aux-actions">
+                <Space size={8} wrap>
+                  <Tooltip title={t('workflow.editor.undo')}>
+                    <Button type="text" icon={<UndoOutlined />} disabled={!editor.canUndo} onClick={undo} data-testid="undo" />
+                  </Tooltip>
+                  <Tooltip title={t('workflow.editor.redo')}>
+                    <Button type="text" icon={<RedoOutlined />} disabled={!editor.canRedo} onClick={redo} data-testid="redo" />
+                  </Tooltip>
+                  <Tooltip title={t('workflow.editor.autoLayout')}>
+                    <Button type="text" icon={<DeploymentUnitOutlined />} onClick={handleAutoLayout} data-testid="auto-layout" />
+                  </Tooltip>
+                  <Button type="text" icon={<AppstoreOutlined />} onClick={() => setTemplatesOpen(true)} data-testid="workflow-templates">
+                    {t('workflow.template.action')}
+                  </Button>
+                  <Tooltip title={t('workflow.help.action')}>
+                    <Button type="text" icon={<QuestionCircleOutlined />} onClick={() => setHelpOpen(true)} aria-label={t('workflow.help.action')} data-testid="workflow-help" />
+                  </Tooltip>
+                  <Tooltip title={t('workflow.json.title')}>
+                    <Button type="text" onClick={() => setJsonOpen(true)} aria-label={t('workflow.json.title')} data-testid="open-definition-json">{'{}'}</Button>
+                  </Tooltip>
+                  <Button icon={<CheckCircleOutlined />} onClick={() => void runValidate()} loading={validateLoading} data-testid="validate-workflow">
+                    {t('workflow.validate.action')}
+                  </Button>
+                  <Button icon={<FileTextOutlined />} onClick={() => navigate(`/workflow/run?workflowId=${workflowId}`)}>
+                    {t('workflow.run.title')}
+                  </Button>
+                  <Button icon={<PlayCircleOutlined />} onClick={() => void openTrigger()} data-testid="open-trigger">
+                    {t('workflow.trigger.action')}
+                  </Button>
+                </Space>
+              </span>
+              <span className="wf-editor-mobile-more">
+                <Dropdown trigger={['click']} menu={{ items: [
+                  { key: 'undo', label: t('workflow.editor.undo'), disabled: !editor.canUndo, onClick: undo },
+                  { key: 'redo', label: t('workflow.editor.redo'), disabled: !editor.canRedo, onClick: redo },
+                  { key: 'layout', label: t('workflow.editor.autoLayout'), onClick: handleAutoLayout },
+                  { key: 'templates', label: t('workflow.template.action'), onClick: () => setTemplatesOpen(true) },
+                  { key: 'validate', label: t('workflow.validate.action'), onClick: () => void runValidate() },
+                  { key: 'runs', label: t('workflow.run.title'), onClick: () => navigate(`/workflow/run?workflowId=${workflowId}`) },
+                  { key: 'json', label: t('workflow.json.title'), onClick: () => setJsonOpen(true) },
+                  { key: 'help', label: t('workflow.help.action'), onClick: () => setHelpOpen(true) },
+                  { key: 'trigger', label: t('workflow.trigger.action'), onClick: () => void openTrigger() },
+                ] }}>
+                  <Button type="text" icon={<MoreOutlined />} aria-label={t('common.actions')} />
+                </Dropdown>
+              </span>
               <Button icon={<SaveOutlined />} loading={editor.saving} onClick={handleSaveDraft} data-testid="save-draft">
                 {t('common.save')}
               </Button>
@@ -990,6 +1013,9 @@ const WorkflowEditorPageContent: React.FC = () => {
           <NodePalette />
         </div>
         <div className="wf-editor-canvas-shell">
+          <Button className="wf-palette-fab" icon={<PlusOutlined />} onClick={() => setPaletteOpen(true)}>
+            {t('workflow.palette.title')}
+          </Button>
           <WorkflowCanvas
             nodes={editor.nodes}
             edges={editor.edges}
@@ -1049,6 +1075,11 @@ const WorkflowEditorPageContent: React.FC = () => {
           {inspector}
         </Drawer>
       )}
+
+      <Drawer placement="bottom" height="65dvh" open={paletteOpen} onClose={() => setPaletteOpen(false)}
+        title={t('workflow.palette.title')} styles={{ body: { padding: 0 } }}>
+        <NodePalette onAdd={() => setPaletteOpen(false)} />
+      </Drawer>
 
       <HelpDrawer open={helpOpen} onClose={() => setHelpOpen(false)} />
       <TemplateGallery

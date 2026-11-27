@@ -16,6 +16,7 @@ import type { ColumnsType } from 'antd/es/table';
 import SystemConfig from './config';
 import { DeleteOutlined, ClearOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { formatTime } from '../../utils/format';
 import { getMemoryList, deleteMemory, clearAllMemory, triggerSummarization } from '../../api/memory';
 import type { AiSessionSummary } from '../../types';
 
@@ -129,7 +130,7 @@ const MemoryManagement: React.FC = () => {
       dataIndex: 'createdAt',
       key: 'createdAt',
       width: 150,
-      render: (text: string) => text ? new Date(text).toLocaleString() : '-',
+      render: (text: string) => text ? formatTime(text) : '-',
     },
     {
       title: t('memory.col.actions'),

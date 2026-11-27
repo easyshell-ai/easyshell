@@ -65,6 +65,7 @@ const ThemedApp: React.FC = () => {
 
   useEffect(() => {
     dayjs.locale(dayjsLocales[language]);
+    document.documentElement.lang = language;
   }, [language]);
 
   return (

@@ -268,7 +268,7 @@ const RiskConfig: React.FC = () => {
 
       <div className="risk-behavior-strip">
         <Text strong>{t('risk.behavior.title')}<HelpTip text={t('risk.behavior.coverage')} /></Text>
-        <Steps size="small" responsive={false} items={[
+        <Steps size="small" items={[
           { title: t('risk.behavior.low'), status: 'finish' },
           { title: t('risk.behavior.confirm'), status: 'process' },
           { title: t('risk.behavior.banned'), status: 'error' },

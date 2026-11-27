@@ -117,7 +117,43 @@ export interface ChatRecoverySnapshot {
   sessionId: string;
   recoveryScope: 'PROCESS_LOCAL' | 'PERSISTENT';
   run: ChatRunSnapshot | null;
+  /** Latest page of persisted history; the UI loads older pages by cursor. */
   messages: AiChatMessage[];
+  /** Present when the server pages recovery history; absent on legacy servers. */
+  hasMoreMessages?: boolean;
+  nextBeforeId?: number | null;
+}
+
+/** One cursor page of persisted chat history, oldest-to-newest within the page. */
+export interface AiChatMessagePage {
+  items: AiChatMessage[];
+  hasMore: boolean;
+  /** Cursor for the next older page; null when the beginning is reached. */
+  nextBeforeId: number | null;
+}
+
+export type AiChatCompactionStatus = 'RUNNING' | 'COMPLETED' | 'FAILED';
+export type AiChatCompactionReason = 'AUTO' | 'MANUAL' | 'OVERFLOW';
+
+/**
+ * Persisted model-context checkpoint. It never hides transcript rows; it only
+ * describes which earlier range the model now receives as a summary.
+ */
+export interface AiChatCompaction {
+  id: number;
+  sessionId: string;
+  status: AiChatCompactionStatus;
+  reason: AiChatCompactionReason | string;
+  summary: string | null;
+  keepFromMessageId: number | null;
+  coveredToMessageId: number | null;
+  provider: string | null;
+  model: string | null;
+  tokensBefore: number | null;
+  tokensAfter: number | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface TerminalChatReply {

@@ -24,6 +24,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { formatTime } from '../../utils/format';
 import { getAiReadiness } from '../../api/ai';
 import { getSopList, updateSop, deleteSop, triggerSopExtraction } from '../../api/sop';
 import type { AiSopTemplate, AiSopTemplateRequest } from '../../types';
@@ -208,7 +209,7 @@ const SopManagement: React.FC = () => {
       dataIndex: 'createdAt',
       key: 'createdAt',
       width: 160,
-      render: (text: string) => text ? new Date(text).toLocaleString() : '-',
+      render: (text: string) => text ? formatTime(text) : '-',
     },
     {
       title: t('sop.col.actions'),

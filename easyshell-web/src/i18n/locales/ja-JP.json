@@ -122,7 +122,7 @@
     }
   },
   "settingsDialog": {
-    "title": "コンテンツ",
+    "title": "設定",
     "categories": "設定カテゴリ",
     "search": "設定検索",
     "noResults": "マッチング設定なし",
@@ -144,6 +144,31 @@
     "users": "ユーザとアクセス"
   },
   "workspace": {
+    "history": {
+      "loadEarlier": "以前のメッセージを読み込む",
+      "loadingEarlier": "以前のメッセージを読み込み中…",
+      "beginning": "会話の先頭です",
+      "loadFailed": "以前のメッセージを読み込めませんでした"
+    },
+    "compaction": {
+      "title": "コンテキスト",
+      "description": "以前のやり取りをモデル用に要約します。履歴はすべて表示されたままです。",
+      "compact": "コンテキストを圧縮",
+      "compacting": "圧縮を開始しています…",
+      "completedTitle": "以前のコンテキストを要約しました",
+      "running": "コンテキストを整理しています…",
+      "failed": "コンテキストの圧縮に失敗しました",
+      "streamingDisabled": "現在の応答が終了してからコンテキストを圧縮してください",
+      "unavailable": "コンテキスト圧縮は利用できません",
+      "empty": "まだ圧縮されていません",
+      "tokens": "{{before}} → {{after}} tokens",
+      "auto": "自動",
+      "manual": "手動",
+      "overflow": "オーバーフロー復旧",
+      "showSummary": "要約を表示",
+      "hideSummary": "要約を非表示",
+      "startFailed": "コンテキスト圧縮を開始できませんでした"
+    },
     "contextRefreshRequired": "会話のコンテキストは更新できませんでした。 再び送信する前に、この会話を再開してください。",
     "autoApprove": {
       "title": "自動承認",
@@ -1048,7 +1073,7 @@
           "reQuerySubmissionBtn": "投稿状況の確認(返信しない)",
           "openSessionLink": "オープンソースのチャット",
           "openApprovalsLink": "承認センターのオープン",
-          "promptVerify": "#{{id}} \"{{title}}\" を見つけるホストセキュリティのためのレビュー可能な検証スクリプト計画を生成します。 (ターゲットホストエージェント: {{agentId}}{{hostExtra}})。 コール getSecurityFinding({{id}}) 最初に; ホストチェックが必要な場合は、プロアクティブな修理(すべてのコマンドはプラットフォームのリスク管理の対象となります)のみ調査クエリを実行します。 その後、saveSecurityFindingScript を呼び出して、Id={{id}} を一種の「VERIFY」で見つけることができます。シェルスクリプトコンテンツ(0=issue Present、1=issue not found、2=inconclusive)、プレーン言語、プリセット、インコンファウンス、およびインファウンスメント(SMPD)、およびSYMPM&S(S)、およびS)、シェルスクリプト)、シェルスクリプトのコンテンツ、およびSYMPM&S(S(S)、およびSY)、およびSYMPM&D(S)、およびS(S(S)、およびS)、およびS(S(S(S)、およびS)、およびS(S(S(S(S)、およびS)、およびS(S(S)、およびS(S(S)、およびS)、およびS(S(S)、およびS(S(S(S)、S)、およびS(S(S(S)、S)、およびS(S(S)、およびS)、S)、S)、およびS(S(S)、S(S(S(S)、および(S(S)、および(S(S(S)、S(S(S)、S)、および(S)、および(S)、および(S(S(S)、および(S(S(S(S(S(S(S(S)、および(S(S))))))))))))、および(S(S(S(S(S(S)))))))))))、および(S(S(S(S(S(S))、および(S(S(S(S)))))))、および(S(S(S)))))))))、および(S(S(S(S(S(S(S(S(S(S(S(S(S(S(S(S( 人間のレビューだけ保存します。修理を実行しません。",
+          "promptVerify": "Generate a reviewable verification script plan for host security finding #{{id}} \"{{title}}\" (target host agentId: {{agentId}}{{hostExtra}}). Call getSecurityFinding({{id}}) first; if host checks are needed, perform investigation queries only without proactive repair (all commands remain subject to platform risk control); then call saveSecurityFindingScript for findingId={{id}} with kind=\"VERIFY\", providing shell script content (0=issue present, 1=issue not found, 2=inconclusive), plain-language purpose, preconditions, impact, and coverage (FINDING or SYMPTOM). Save for human review only; do not execute repair.",
           "promptRemediate": "#{{id}} \"{{title}}\" (ターゲットホストエージェントId: {{agentId}}{{hostExtra}}) を見つけるホストセキュリティのためのレビュー可能な是正スクリプト計画を生成します。 コールgetSecurityFinding({{id}})は、まず、ホストの修正や修復コマンドを実行しません。saveSecurityFindingScript for foundId={{id}}と親切な=\"REMEDIATE\"で、シェルスクリプトのコンテンツ、プレーン言語の目的、プリコンディション(バックアップ、メンテナンスウィンドウ)、インパクトスコープ(サービスリロード、接続インパクト、マニュアルリカバリノート)、およびカバレッジを提供します。 人間のレビューだけを保存します。自動的に実行しません。",
           "chatDraftVerify": "#{{id}} \"{{title}}\" を見つけるための検証スクリプト計画を準備するのに役立ちます(レビューのみ保存、積極的に修理しないでください)",
           "chatDraftRemediate": "インパクトスコープ、プレコンディション、回復限度額(レビューのみ保存、オート実行しない)で#{{id}}「{{title}}」を見つけるための是正計画を準備するのに役立ちます"
@@ -1827,16 +1852,16 @@
     "workflow_confirmations": "ワークフロー確認",
     "run_detail": "実行詳細",
     "group": {
-      "automation": "オートメーション",
+      "automation": "自動化",
       "ai_workspace": "AIワークスペース",
       "operations": "レビューと監査",
-      "overview": "プロフィール",
-      "infrastructure": "インフラ",
-      "devops": "オペレーションズ",
+      "overview": "概要",
+      "infrastructure": "インフラストラクチャ",
+      "devops": "運用",
       "intelligence": "AIインテリジェンス",
-      "administration": "アドミニストレーション",
-      "approval": "アクセラレータ",
-      "common_tools": "一般的なツール"
+      "administration": "管理",
+      "approval": "承認",
+      "common_tools": "共通ツール"
     },
     "dashboard": "ダッシュボード",
     "host": "ホスト",
@@ -1873,7 +1898,7 @@
     "files": "ファイル"
   },
   "header": {
-    "language": "中国語(簡体)",
+    "language": "言語",
     "ai_capabilities": "AI機能",
     "help": "ヘルプ",
     "external_link": "外部リンク",
@@ -1882,7 +1907,7 @@
     "top_navigation": "トップナビゲーション",
     "main_content": "主な内容",
     "switch_to_en": "英語への切り替え",
-    "switch_to_zh": "切口部 中文",
+    "switch_to_zh": "簡体字中国語 (Chinese)",
     "theme_light": "ライト",
     "theme_dark": "ダーク",
     "reset_theme_default": "テーマを初期化",
@@ -4193,7 +4218,7 @@
         },
         "notify": {
           "purpose": "結果を構成するチャンネルにプッシュします。",
-          "when": "聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道、聴講道",
+          "when": "通知ノードは前のノードの出力を使ってメッセージを送信します。",
           "input": "アップストリーム出力は、メッセージテンプレートに埋め込むことができます。",
           "output": "お問い合わせ",
           "example": "channels: [telegram]\nmessageTemplate: \"Disk alert: ${nodes.check.output.usage}%\""
@@ -5341,7 +5366,7 @@
     "rebootOption": "リブート",
     "prefixPeriod": "みんなが",
     "prefixMonths": "のりょう",
-    "prefixMonthDays": "で に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の に の は の に の に の に の に の の に の に に の の の に の に の の は に の の に に に の の の に に の の の の の の に ?",
+    "prefixMonthDays": "日",
     "prefixWeekDays": "お問い合わせ",
     "prefixWeekDaysForMonthAndYearPeriod": "とりあえず",
     "prefixHours": "で、",

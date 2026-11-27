@@ -169,7 +169,7 @@ const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
     {
       title: t('common.actions'),
       key: 'action',
-      width: 200,
+      width: 240,
       render: (_, record) => {
         const approveReason = record.canApprove !== true ? reason(record, 'approve') : undefined;
         const rejectReason = record.canReject !== true ? reason(record, 'reject') : undefined;
@@ -212,7 +212,7 @@ const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
             placeholder={t('approval.searchWorkflowPlaceholder')}
             aria-label={t('approval.searchWorkflowPlaceholder')}
             style={{ width: 220 }} />
-          <Select size="small" value={statusFilter} style={{ width: 130 }} onChange={setStatusFilter}
+          <Select size="small" value={statusFilter} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false} onChange={setStatusFilter}
             options={[
               { value: 'all', label: t('approval.filter.all') },
               { value: 'pending', label: t('approval.filter.pending') },
@@ -237,6 +237,7 @@ const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
           dataSource={visibleApprovals}
           rowKey="id"
           loading={loading && approvals.length === 0}
+          scroll={{ x: 1060 }}
           pagination={{ pageSize: 20, showTotal: (total) => t('common.totalItems', { count: total }) }}
           locale={{ emptyText: t('workflow.approval.empty') }}
         />
@@ -247,7 +248,7 @@ const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
         open={!!detail}
         onCancel={() => setDetail(null)}
         footer={null}
-        width={640}
+        width="min(640px, calc(100vw - 24px))"
       >
         {detail && (
           <Descriptions size="small" column={1}>

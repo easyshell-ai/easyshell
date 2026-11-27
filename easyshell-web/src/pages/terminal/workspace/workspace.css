@@ -78,7 +78,7 @@
 .host-workspace-chip-ip {
   color: var(--es-color-text-tertiary);
   font-family: var(--es-font-family-code);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .host-workspace-empty {
@@ -162,7 +162,7 @@
 .host-workspace-card-copy span {
   overflow: hidden;
   color: var(--es-color-text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -25,7 +25,7 @@ interface PaletteItem {
   outputs: number;
 }
 
-const NodePalette: React.FC = () => {
+const NodePalette: React.FC<{ onAdd?: () => void }> = ({ onAdd }) => {
   const { t } = useTranslation();
   const [keyword, setKeyword] = useState('');
 
@@ -64,6 +64,7 @@ const NodePalette: React.FC = () => {
         bubbles: true,
       })
     );
+    onAdd?.();
   };
 
   return (

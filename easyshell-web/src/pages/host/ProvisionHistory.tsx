@@ -36,7 +36,7 @@ export default function ProvisionHistory({ credentialId, onClose }: { credential
       setDetail(response.data);
     } catch { if (request === detailGeneration.current) setError(true); }
   };
-  return <Drawer open width={680} title={t('host.attemptHistory')} onClose={onClose} extra={<Button loading={loading} onClick={() => void load()}>{t('common.refresh')}</Button>}>
+  return <Drawer open width="min(680px, 100vw)" title={t('host.attemptHistory')} onClose={onClose} extra={<Button loading={loading} onClick={() => void load()}>{t('common.refresh')}</Button>}>
     {error && <Alert type="error" title={t('host.attemptHistoryFailed')} />}
     {!loading && !attempts.length && !error && <Empty />}
     <Space orientation="vertical" style={{ width: '100%' }}>{attempts.map(item => <Button key={item.id} block onClick={() => void open(item.id)} style={{ height: 'auto', whiteSpace: 'normal', textAlign: 'start' }}>{item.operation} · {item.status} · {item.actorName} · {item.createdAt}</Button>)}</Space>

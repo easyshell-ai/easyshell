@@ -789,7 +789,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
         confirmLoading={submitting}
         okText={editingTask ? t('common.save') : t('common.create')}
         cancelText={t('common.cancel')}
-        width={680}
+        width="min(680px, calc(100vw - 24px))"
         destroyOnClose
         styles={{ body: { maxHeight: '70vh', overflowY: 'auto' } }}
       >

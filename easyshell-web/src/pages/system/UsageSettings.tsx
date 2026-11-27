@@ -85,6 +85,7 @@ function UsageContent({ epoch }: { epoch: number }) {
         <label style={{ display: 'grid', gap: 4 }}>{text('from')} – {text('to')}
           <span data-testid="usage-range">
             <DatePicker.RangePicker
+              style={{ maxWidth: '100%' }}
               showTime={{ format: 'HH:mm' }}
               format="YYYY-MM-DD HH:mm"
               value={[dayjs(draft.from), dayjs(draft.to)]}

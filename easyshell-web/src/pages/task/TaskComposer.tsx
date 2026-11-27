@@ -128,7 +128,7 @@ export default function TaskComposer({ scriptId, onClose, onCreated }: Props) {
     } catch { if (mounted.current) setError(t('task.createFailed')); release(); }
   };
   const fields = watched || {};
-  return <Drawer open width={760} title={t('task.createTask')} onClose={close} closable={!sending} mask={{ closable: !sending }} keyboard={!sending}
+  return <Drawer open width="min(760px, 100vw)" title={t('task.createTask')} onClose={close} closable={!sending} mask={{ closable: !sending }} keyboard={!sending}
     footer={<Space wrap><Button onClick={close} disabled={sending}>{t('common.cancel')}</Button>{step > 0 && <Button disabled={sending} onClick={() => { setStep(step - 1); setReview(null); }}>{t('task.composer.back')}</Button>}
       {step < 2 ? <Button type="primary" disabled={catalog !== 'ready' || (step === 0 && (schemaState !== 'ready' || source === 'manual' && !content.trim()))} onClick={() => setStep(step + 1)}>{t('task.composer.next')}</Button>
         : step === 2 ? <Button type="primary" disabled={catalog !== 'ready' || schemaState !== 'ready'} onClick={() => void prepareReview()}>{t('task.composer.review')}</Button>

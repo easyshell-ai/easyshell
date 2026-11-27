@@ -83,7 +83,7 @@ describe('sectioned system settings', () => {
   it('keeps secrets on dedicated pages, unknown keys uneditable, and legacy limits hidden', async () => {
     setup([config('api.token', 'RAW_SECRET_CANARY'), config('unknown.key', 'unknown'), config('ai.memory.token-budget-ratio', '0.3')],
       [definition('api.token', { type: 'secret', secret: true, writeSurfaces: ['AI_CONFIG'] }), definition('ai.memory.token-budget-ratio', { type: 'number', minimum: 0, maximum: 1 })]);
-    expect(await screen.findByRole('link', { name: 'Open dedicated settings' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Open dedicated settings' })).toBeTruthy();
     expect(screen.queryByDisplayValue('RAW_SECRET_CANARY')).toBeNull();
     expect(screen.queryByText('RAW_SECRET_CANARY')).toBeNull();
     expect(screen.getByRole('spinbutton', { name: 'memory · token budget ratio' })).toBeTruthy();

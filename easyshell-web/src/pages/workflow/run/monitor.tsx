@@ -304,27 +304,28 @@ const WorkflowRunMonitorPage: React.FC = () => {
               <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
                 {t('common.refresh')}
               </Button>
-              <Popconfirm
-                title={t('workflow.run.cancelConfirm')}
-                description={t('workflow.run.cancelHint')}
-                okText={t('common.confirm')}
-                cancelText={t('common.cancel')}
-                okButtonProps={{ danger: true }}
-                disabled={TERMINAL.includes(run.status)}
-                onConfirm={async () => {
-                  const res = await cancelWorkflowRun(run.id);
-                  if (res.code === 200) {
-                    message.success(t('workflow.run.cancelRequested'));
-                    void load();
-                  } else {
-                    message.error(res.message || t('workflow.run.cancelFailed'));
-                  }
-                }}
-              >
-                <Button danger icon={<StopOutlined />} disabled={TERMINAL.includes(run.status)}>
-                  {t('workflow.run.cancel')}
-                </Button>
-              </Popconfirm>
+              {!TERMINAL.includes(run.status) && (
+                <Popconfirm
+                  title={t('workflow.run.cancelConfirm')}
+                  description={t('workflow.run.cancelHint')}
+                  okText={t('common.confirm')}
+                  cancelText={t('common.cancel')}
+                  okButtonProps={{ danger: true }}
+                  onConfirm={async () => {
+                    const res = await cancelWorkflowRun(run.id);
+                    if (res.code === 200) {
+                      message.success(t('workflow.run.cancelRequested'));
+                      void load();
+                    } else {
+                      message.error(res.message || t('workflow.run.cancelFailed'));
+                    }
+                  }}
+                >
+                  <Button danger icon={<StopOutlined />}>
+                    {t('workflow.run.cancel')}
+                  </Button>
+                </Popconfirm>
+              )}
             </Space>
           </Col>
         </Row>

@@ -39,10 +39,12 @@ export default function PageStats({ items, columns }: { items: PageStat[]; colum
                 fontSize: 24,
                 lineHeight: 1.2,
                 fontVariantNumeric: 'tabular-nums',
-                color: tone === 'success' ? token.colorSuccess
-                  : tone === 'warning' ? token.colorWarning
-                    : tone === 'error' ? token.colorError
-                      : tone === 'info' ? token.colorInfo : token.colorText,
+                color: Number(item.value) === 0 && (tone === 'error' || tone === 'warning')
+                  ? token.colorText
+                  : tone === 'success' ? token.colorSuccess
+                    : tone === 'warning' ? token.colorWarning
+                      : tone === 'error' ? token.colorError
+                        : tone === 'info' ? token.colorInfo : token.colorText,
               }}
             />
           </Card>

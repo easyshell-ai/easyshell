@@ -124,7 +124,7 @@ const WorkflowRunListPage: React.FC = () => {
       icon={<FieldTimeOutlined />}
       extra={
         <Space wrap>
-          <Select value={statusFilter} onChange={value => { setStatusFilter(value); setPage(previous => ({ ...previous, number: 0 })); }} style={{ width: 150 }}
+          <Select value={statusFilter} onChange={value => { setStatusFilter(value); setPage(previous => ({ ...previous, number: 0 })); }} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
             aria-label={t('common.status')}
             options={[
               { value: 'all', label: t('host.filterAll') },

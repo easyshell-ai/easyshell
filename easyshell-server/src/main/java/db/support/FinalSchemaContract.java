@@ -36,6 +36,7 @@ public final class FinalSchemaContract {
                 Map.entry("ai_chat_context_revision",Set.of("session_id","revision","operation","created_by","created_at")),
                 Map.entry("ai_chat_context_entry",Set.of("session_id","revision","ordinal","source_session_id","source_message_id")),
                 Map.entry("ai_chat_context_fork_key",Set.of("actor_user_id","key_digest","request_digest","result_session_id")),
+                Map.entry("ai_chat_compaction",Set.of("id","session_id","status","reason","summary","keep_from_message_id","covered_from_message_id","covered_to_message_id","provider","model","native_payload","tokens_before","tokens_after","error","version","created_at","updated_at")),
                 Map.entry("ai_chat_turn",Set.of("id","session_id","user_id","status","active_run_id","approval_task_id","question_id","authorization_digest","runtime_digest","last_error","created_at","updated_at","finished_at","version")),
                 Map.entry("ai_chat_run_attempt",Set.of("run_id","turn_id","session_id","attempt_no","status","assistant_message_id","last_error","started_at","finished_at")),
                 Map.entry("monitor_probe",Set.of("id","name","kind","enabled","target","config_json","interval_seconds","timeout_seconds","next_run_at","last_run_at","last_status","target_agent_id","target_generation","script_content","result_contract_json","alert_json","alert_state","created_by","created_at","updated_at","version")),

@@ -24,7 +24,7 @@
 
 .security-console .ant-tabs-tab {
   padding: 10px 6px;
-  font-size: 0.75rem;
+  font-size: 14px;
   font-weight: 500;
   letter-spacing: 0.01em;
 }
@@ -258,7 +258,7 @@
 .security-section-title {
   margin: 1px 0 0;
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
 }
@@ -331,7 +331,7 @@
 
 .security-risk-title {
   overflow-wrap: anywhere;
-  font-size: 0.75rem;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
 }
@@ -664,7 +664,7 @@
 
 .security-plan-name strong {
   overflow: hidden;
-  font-size: 0.75rem;
+  font-size: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1527,7 +1527,7 @@
 }
 
 .security-summary-strip strong {
-  font-size: 0.75rem;
+  font-size: 24px;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
@@ -1578,7 +1578,7 @@
 .security-console .security-panel-title,
 .security-console .security-section-title {
   margin: 2px 0 0;
-  font-size: 0.75rem;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.35;
@@ -1632,7 +1632,7 @@
 }
 
 .security-summary-strip strong {
-  font-size: 0.75rem;
+  font-size: 24px;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.05;
@@ -1641,7 +1641,7 @@
 
 .security-summary-strip > button strong .anticon {
   display: inline-flex;
-  font-size: 0.75rem;
+  font-size: 20px;
 }
 
 .security-summary-strip span {
@@ -1678,7 +1678,7 @@
 
 .security-console .ant-tabs-tab {
   padding: 12px 2px 14px;
-  font-size: 0.75rem;
+  font-size: 14px;
   font-weight: 500;
   letter-spacing: 0;
 }
@@ -1731,7 +1731,7 @@
 }
 
 .security-risk-title {
-  font-size: 0.75rem;
+  font-size: 14px;
   line-height: 1.45;
 }
 
@@ -1903,7 +1903,7 @@
 
 .security-scan-metric > strong {
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.35;
@@ -1916,7 +1916,7 @@
 .security-scan-metric-text {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 0.75rem !important;
+  font-size: 15px !important;
   font-weight: 500 !important;
   line-height: 1.55 !important;
   -webkit-box-orient: vertical;
@@ -1963,7 +1963,7 @@
 .security-scan-facts dd {
   margin: 5px 0 0;
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 14px;
   line-height: 1.6;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -1995,7 +1995,7 @@
 }
 
 .security-scan-target-host {
-  font-size: 0.75rem;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -2095,7 +2095,7 @@
 }
 
 .security-launch-form .ant-form-item-label > label {
-  font-size: 0.75rem;
+  font-size: 14px;
   font-weight: 500;
 }
 

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, theme } from 'antd';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Spin, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
@@ -11,7 +11,8 @@ import type { AiToolCall, ExecutionPlan } from '../../../types';
 import MessageRow from './MessageRow';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
-import type { ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
+import type { AiChatCompaction, ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
+import ContextCompactionNotice from './ContextCompactionNotice';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
 import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
@@ -57,6 +58,12 @@ interface ChatMessagesProps {
   loading: boolean;
   /** True while fetching persisted history for an already-selected session. */
   loadingMessages?: boolean;
+  /** Older persisted pages not yet loaded; the top control and top-edge auto-load use this. */
+  hasOlderMessages?: boolean;
+  loadingOlderMessages?: boolean;
+  onLoadOlderMessages?: () => void;
+  /** Latest model-context checkpoint; never hides transcript rows. */
+  compaction?: AiChatCompaction | null;
   liveReplySelected?: boolean;
   processDataMap: Record<number, ProcessData>;
   liveReply: LiveReplyReader;
@@ -140,6 +147,8 @@ function timestamp(value?: string | null): number {
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, trustedContextMessages, onRevertMessage, onBranchMessage, isStreaming,
   messages, childSessions, childAnchorAt, loading, loadingMessages = false, liveReplySelected = true, liveReply, streamingPlan, streamingStepIndex,
+  hasOlderMessages = false, loadingOlderMessages = false, onLoadOlderMessages,
+  compaction,
   streamingRunId, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
   planConfirmationStatus, reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
   decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY, planConfirmLoading, currentSessionId,
@@ -151,10 +160,42 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest } = useChatScroll(chatView ?? currentSessionId);
+  const { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow } = useChatScroll(chatView ?? currentSessionId);
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
   const liveActive = loading && liveReplySelected;
   const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
+  const firstMessageId = orderedMessages[0]?.id ?? null;
+  const onLoadOlderRef = useLatestRef(onLoadOlderMessages);
+  const loadAnchorRef = useRef<{ height: number; top: number; firstId: number | null } | null>(null);
+  const beginLoadOlder = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (viewport) {
+      // Capture before React prepends anything; useLayoutEffect restores the eye line.
+      loadAnchorRef.current = { height: viewport.scrollHeight, top: viewport.scrollTop, firstId: firstMessageId };
+      // A resize during the read must not schedule a follow-to-bottom frame.
+      suspendFollow();
+    }
+    onLoadOlderRef.current?.();
+  }, [firstMessageId, onLoadOlderRef, suspendFollow, viewportRef]);
+  useLayoutEffect(() => {
+    const anchor = loadAnchorRef.current;
+    const viewport = viewportRef.current;
+    if (!anchor || !viewport) return;
+    if (firstMessageId !== anchor.firstId) {
+      const delta = viewport.scrollHeight - anchor.height;
+      viewport.scrollTop = anchor.top + Math.max(0, delta);
+      loadAnchorRef.current = null;
+    } else if (!loadingOlderMessages) {
+      // A failed/empty page leaves the viewport where the reader left it.
+      loadAnchorRef.current = null;
+    }
+  }, [firstMessageId, loadingOlderMessages, viewportRef]);
+  const handleScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    onScroll(event);
+    if (event.target !== event.currentTarget) return;
+    if (!hasOlderMessages || loadingOlderMessages || event.currentTarget.scrollTop > 8) return;
+    beginLoadOlder();
+  }, [onScroll, hasOlderMessages, loadingOlderMessages, beginLoadOlder]);
   const { beforeLivePending, afterLivePending } = useMemo(() => {
     if (!pendingMessages.length) {
       return { beforeLivePending: EMPTY_PENDING_MESSAGES, afterLivePending: EMPTY_PENDING_MESSAGES };
@@ -339,7 +380,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     <div className="workspace-messages-shell" style={{ color: token.colorText }}>
       <div className="workspace-message-viewport">
       <div className="ai-chat-messages" ref={viewportRef} tabIndex={0}
-        data-following={!detached} onScroll={onScroll} onWheel={onWheel}
+        data-following={!detached} onScroll={handleScroll} onWheel={onWheel}
         onKeyDown={onKeyDown} onTouchStart={onTouchStart} onTouchMove={onTouchMove}>
         <div ref={columnRef} className={`workspace-reading-column${showWelcome ? ' workspace-empty' : ''}`}>
           {showWelcome ? <>
@@ -362,6 +403,19 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               ))}
             </div>
           </> : <>
+            {hasOlderMessages && (
+              <div className="workspace-history-control">
+                {loadingOlderMessages
+                  ? <><Spin size="small" aria-hidden="true" /><span role="status">{t('workspace.history.loadingEarlier')}</span></>
+                  : <Button type="text" size="small" onClick={beginLoadOlder}>{t('workspace.history.loadEarlier')}</Button>}
+              </div>
+            )}
+            {compaction && (
+              <ContextCompactionNotice
+                key={compaction.id}
+                compaction={compaction}
+              />
+            )}
             {historyEntries.map((entry) => {
               if (entry.kind === 'question') {
                 return <ChatQuestionTimelineCard key={entry.key} question={entry.question}

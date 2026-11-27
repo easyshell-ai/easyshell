@@ -2,7 +2,18 @@ import request from './request';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from './request';
 import i18n from '../i18n';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
-import type { ChatRunSnapshot, ChatRecoverySnapshot } from '../pages/ai/chat/types';
+import type {
+  AiChatCompaction,
+  AiChatMessagePage,
+  ChatRunSnapshot,
+  ChatRecoverySnapshot,
+} from '../pages/ai/chat/types';
+export type {
+  AiChatCompaction,
+  AiChatCompactionReason,
+  AiChatCompactionStatus,
+  AiChatMessagePage,
+} from '../pages/ai/chat/types';
 import type {
   ApiResponse,
   PageResponse,
@@ -216,6 +227,27 @@ export function getChatMessages(sessionId: string): Promise<ApiResponse<AiChatMe
 }
 
 /**
+ * One cursor page of persisted history. `beforeId` is exclusive: omit it for the
+ * newest page, then pass the previous `nextBeforeId` to walk toward the beginning.
+ */
+export function getChatMessagesPage(
+  sessionId: string,
+  options: { beforeId?: number; limit?: number } = {},
+): Promise<ApiResponse<AiChatMessagePage>> {
+  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages/page`, {
+    params: {
+      ...(options.beforeId != null ? { beforeId: options.beforeId } : {}),
+      ...(options.limit != null ? { limit: options.limit } : {}),
+    },
+  });
+}
+
+/** Latest persisted context checkpoint for a session, including failed/running ones. */
+export function getChatCompaction(sessionId: string): Promise<ApiResponse<AiChatCompaction | null>> {
+  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/compaction`);
+}
+
+/**
  * Offer a durable steer. The server decides between steer and queue admission and
  * always returns the stored row, so callers must not append the message locally.
  */
@@ -365,8 +397,13 @@ export function isChatRunFinalized(run: RecoverableChatRun): boolean {
   return run.finalized ?? !['RUNNING', 'STOPPING'].includes(run.status);
 }
 
-export function getChatRecovery(sessionId: string): Promise<ApiResponse<ChatRecoverySnapshot>> {
-  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/recovery`);
+export function getChatRecovery(
+  sessionId: string,
+  messageLimit?: number,
+): Promise<ApiResponse<ChatRecoverySnapshot>> {
+  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/recovery`, {
+    params: messageLimit != null ? { messageLimit } : undefined,
+  });
 }
 
 export function getChatRun(runId: string, signal?: AbortSignal): Promise<ApiResponse<ChatRunSnapshot>> {

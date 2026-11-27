@@ -144,6 +144,31 @@
     "users": "Nutzer & Zugang"
   },
   "workspace": {
+    "history": {
+      "loadEarlier": "Frühere Nachrichten laden",
+      "loadingEarlier": "Frühere Nachrichten werden geladen…",
+      "beginning": "Anfang der Unterhaltung",
+      "loadFailed": "Frühere Nachrichten konnten nicht geladen werden"
+    },
+    "compaction": {
+      "title": "Kontext",
+      "description": "Fasst frühere Runden für das Modell zusammen. Der vollständige Verlauf bleibt sichtbar.",
+      "compact": "Kontext komprimieren",
+      "compacting": "Komprimierung wird gestartet…",
+      "completedTitle": "Früherer Kontext wurde zusammengefasst",
+      "running": "Kontext wird zusammengefasst…",
+      "failed": "Kontextkomprimierung fehlgeschlagen",
+      "streamingDisabled": "Beenden Sie die aktuelle Antwort, bevor Sie den Kontext komprimieren",
+      "unavailable": "Kontextkomprimierung ist nicht verfügbar",
+      "empty": "Noch nicht komprimiert",
+      "tokens": "{{before}} → {{after}} Tokens",
+      "auto": "Automatisch",
+      "manual": "Manuell",
+      "overflow": "Überlauf-Wiederherstellung",
+      "showSummary": "Zusammenfassung anzeigen",
+      "hideSummary": "Zusammenfassung ausblenden",
+      "startFailed": "Kontextkomprimierung konnte nicht gestartet werden"
+    },
     "contextRefreshRequired": "Der konversationskontext konnte nicht aktualisiert werden. Öffnen Sie dieses Gespräch, bevor Sie es erneut senden.",
     "autoApprove": {
       "title": "Automatische Genehmigung",
@@ -344,7 +369,7 @@
     "executionMode": {
       "label": "Ausführungsmodus",
       "PLAN": "Plan",
-      "BUILD": "Bauwerk",
+      "BUILD": "Build",
       "planHint": "Plan: Read-only Analyse. Shell-Ausführung, Aufgabenerstellung und Host-Änderungen werden blockiert.",
       "buildHint": "Build: Führen Sie Shell-Befehle und Aufgaben aus; Aktionen mit mittlerem und hohem Risiko erfordern immer noch eine Bestätigung.",
       "readOnly": "Read-only",
@@ -1830,12 +1855,12 @@
       "automation": "Automatisierung",
       "ai_workspace": "KI-Arbeitsbereich",
       "operations": "Prüfung & Audit",
-      "overview": "ÜBERSICHT",
-      "infrastructure": "INFRASTRUKTUR",
-      "devops": "BETRIEB",
-      "intelligence": "KI-INTELLIGENZ",
-      "administration": "VERWALTUNG",
-      "approval": "GENEHMIGUNG",
+      "overview": "Übersicht",
+      "infrastructure": "Infrastruktur",
+      "devops": "Betrieb",
+      "intelligence": "KI-Intelligenz",
+      "administration": "Verwaltung",
+      "approval": "Genehmigungen",
       "common_tools": "Allgemeine Werkzeuge"
     },
     "dashboard": "Übersicht",
@@ -1882,7 +1907,7 @@
     "top_navigation": "Top-Navigation",
     "main_content": "Hauptinhalte",
     "switch_to_en": "Wechseln Sie auf Englisch",
-    "switch_to_zh": "切换到中",
+    "switch_to_zh": "Chinesisch (vereinfacht)",
     "theme_light": "Hell",
     "theme_dark": "Dunkel",
     "reset_theme_default": "Standarddesign wiederherstellen",
@@ -2409,8 +2434,8 @@
       "pushTargetsExtra": "Push-Ziele für geplante Aufgabenbenachrichtigungen im Stream-Modus. Format: group:openConversationId oder user:userId, kommagetrennt. Lassen Sie leer, um Webhook zu verwenden.",
       "pushTargetsExtraFeishu": "Push-Ziele für geplante Aufgabenbenachrichtigungen im Stream-Modus. Format: chat:chat_id (oc_-Präfix) oder user:open_id (ou_-Präfix), kommagetrennt. Lassen Sie leer, um Webhook zu verwenden.",
       "dingtalkStreamTips": "Der Stream-Modus erfordert eine Konfiguration in der DingTalk Open Platform:",
-      "dingtalkStreamTip1": "Server-IP zu \"Server IP Whitelist\" hinzufügen (出口IP白名单)",
-      "dingtalkStreamTip2": "Aktivieren Sie die Berechtigung \"Enterprise Internal Robot Send Message\" (企业内机器人发送消息权限)",
+      "dingtalkStreamTip1": "Server-IP zu \"Server IP Whitelist\" hinzufügen",
+      "dingtalkStreamTip2": "Aktivieren Sie die Berechtigung \"Enterprise Internal Robot Send Message\"",
       "dingtalkStreamTip3": "Push-Ziele user:xxx muss staffId (interne Mitarbeiter-ID) verwenden, nicht Telefon oder unionId",
       "dingtalkStreamTip4": "Push-Ziele group:xxx muss openConversationId aus dem Gruppenchat verwenden",
       "feishuStreamTips": "Der Stream-Modus erfordert eine Konfiguration in Feishu Open Platform:",
@@ -3312,7 +3337,7 @@
     "confirmBatchDeploy": "Bestätigen Sie die Bereitstellung von {{count}} ausstehender Hosts?",
     "batchDeploySubmitted": "Übermittelte {{count}} Bereitstellungsaufgaben",
     "batchDeployFailed": "Batch Deployment fehlgeschlagen",
-    "importCSV": "Einfuhrbuchhalter",
+    "importCSV": "Hosts importieren",
     "importTitle": "Großhändler für Einfuhr",
     "importDescription": "Importieren Sie Hosts über CSV-Datei. Importierte Hosts haben den Status \"Ausstehend\" und können batchweise bereitgestellt werden.",
     "downloadTemplate": "Vorlage herunterladen",
@@ -4104,7 +4129,7 @@
     },
     "node": {
       "type": {
-        "script-exec": "Script exec",
+        "script-exec": "Skriptausführung",
         "condition": "Zustand",
         "notify": "Notifizierung",
         "approval": "Genehmigung",
@@ -4140,7 +4165,7 @@
         "flow": "Durchfluss",
         "human": "Mensch"
       },
-      "fixed": "Festnetz",
+      "fixed": "Fixiert",
       "docs": {
         "start": {
           "purpose": "Workflow-Eintrag; deklariert ausgeführte Eingaben.",
@@ -4154,21 +4179,21 @@
           "when": "Verwenden Sie, wenn Downstream ein stabiles Ergebnis benötigt; höchstens eines, ohne ausgehende Kanten.",
           "input": "Ausgabe eines beliebigen Upstream-Knotens.",
           "output": "Die config.outputs {name, value} map, d.h. workflow_run.output.",
-          "example": "outputs:\n  - { name: summary, value: \"${nodes.report.output.text}\" }"
+          "example": "outputs: - { name: summary, value: \"${nodes.report.output.text}\" }"
         },
         "script-exec": {
           "purpose": "Führen Sie ein Skript auf Zielhosts als echte Aufgabe aus.",
           "when": "Host-Inspektion, Operationen oder Änderungen sind erforderlich.",
           "input": "Upstream-Ausgabe kann in Skript-Slots durch Parameter injiziert werden.",
           "output": "Script Stdout (Text oder JSON, kein festes Schema).",
-          "example": "script: df -h {{MOUNT}}\nparameters:\n  MOUNT: ${run.input.mount}"
+          "example": "script: df -h {{MOUNT}}\nparameters: MOUNT: ${run.input.mount}"
         },
         "transform": {
           "purpose": "Map Upstream Output in benannte Felder.",
           "when": "Downstream benötigt stabile Namen oder eine zusammengesetzte Zusammenfassung.",
           "input": "Upstream Node Output.",
           "output": "Das Objekt config.mappings {name, value}.",
-          "example": "mappings:\n  - { name: usage, value: \"${nodes.check.output.usage}\" }"
+          "example": "mappings: - { name: usage, value: \"${nodes.check.output.usage}\" }"
         },
         "condition": {
           "purpose": "Verzweigen Sie auf ein Ausdrucksergebnis.",
@@ -4210,22 +4235,22 @@
           "when": "Wenn Sie Zusammenfassungen, Feldextraktionen oder maschinenlesbare Ausgaben benötigen, aber keine Befehlsausführung; Text gibt Prosa zurück, json gibt ein analysiertes Objekt zurück.",
           "input": "userPrompt / systemPrompt Templates, mit Upstream-Eingabe gekürzt auf maxInputChars.",
           "output": "{text, json, structured, model}; json mode strips ``json zäune und parses, wiederholt einmal mit einer reparaturaufforderung, dann schlägt der knoten fehl, wenn er noch ungültig ist.",
-          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: |\n  Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
+          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: | Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
         },
         "classifier": {
           "purpose": "Bitten sie ein modell, die eingabe in genau eine klasse und route nach klasse zu setzen.",
           "when": "Wenn verschiedene Problemtypen (Disk / Netzwerk / Berechtigung) unterschiedliche Zweige benötigen.",
           "input": "Eingabevorlage (erforderlich) plus 1.10 Klassen (Name + Beschreibung).",
           "output": "{class, reason, raw }; ein Quellhandle pro Klasse plus ein Standard-Fallback.",
-          "example": "input: ${nodes.check.output}\nclasses:\n  - { name: disk, description: Disk / capacity / mount issues }\n  - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
+          "example": "input: ${nodes.check.output}\nclasses: - { name: disk, description: Disk / capacity / mount issues } - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
         },
         "code": {
           "purpose": "Führen Sie Datentransformationscode in einer isolierten Sandbox aus und geben Sie ein JSON-serialisierbares Ergebnis zurück.",
           "when": "Wenn vorgelagertes JSON zusammengeführt, getrimmt oder umgeformt werden muss, ist jedoch kein Host-Zugriff erforderlich.",
           "input": "inputs mapping (name → ${path} template) becomes the object passed to main(input).",
           "output": "Der Rückgabewert von main, gespeichert als Knoten.<key>.output.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
-          "examplePython": "def main(input):\n    return {\"total\": input[\"a\"] + input[\"b\"]}\n\n# inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "example": "function main(input) { return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "examplePython": "def main(input): return {\"total\": input[\"a\"] + input[\"b\"]} # inputs: { a: ${nodes.a.output.count}, b: 2 }",
           "pythonLabel": "Python Beispiel"
         }
       }
@@ -4750,7 +4775,7 @@
       "done": "Start/End-Knoten abgeschlossen"
     },
     "validate": {
-      "action": "Validat",
+      "action": "Validieren",
       "title": "Validierungsergebnis",
       "ok": "Validierung bestanden — bereit zur Veröffentlichung"
     },
@@ -4817,12 +4842,12 @@
         },
         "code": {
           "desc": "Schreibe main(input) für die Datentransformation (JavaScript oder Python). Inputs speisen Upstream-Werte in Input ein; Code läuft in einer isolierten Sandbox ohne Host-IO, Befehle oder Netzwerk.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
+          "example": "function main(input) { return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
         }
       }
     },
     "template": {
-      "action": "Meldebögen",
+      "action": "Vorlagen",
       "title": "Vorlagengalerie",
       "intro": "Das Anwenden einer Vorlage ersetzt die Leinwand (mit Bestätigung); Anpassen und Speichern danach.",
       "badge": "Beispiel",

@@ -48,7 +48,7 @@
 
 .dash-pulse-item strong {
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 26px;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.15;
@@ -114,7 +114,7 @@
   gap: 7px;
   margin: 4px 0 0;
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.35;
@@ -122,7 +122,7 @@
 
 .dash-panel-head h2 .anticon {
   color: var(--es-color-text-tertiary);
-  font-size: 0.75rem;
+  font-size: 15px;
 }
 
 .dash-panel-link {
@@ -165,7 +165,7 @@
 
 .dash-vital b {
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -269,7 +269,7 @@
 .dash-host-identity strong {
   overflow: hidden;
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -387,7 +387,7 @@
 
 .dash-task-summary b {
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 18px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -462,7 +462,7 @@
 
 .dash-security-total strong {
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 32px;
   font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1;
@@ -596,7 +596,7 @@
   }
 
   .dash-panel-head h2 {
-    font-size: 0.75rem;
+    font-size: 15px;
   }
 }
 
@@ -843,10 +843,10 @@
 .dash-page-head.is-compact .dash-page-toolbar { margin-top: 10px; }
 .dash-page-head.is-compact .dash-sync { display: inline-flex; align-items: center; gap: 6px; }
 .dash-toolbar-count { color: var(--es-color-text-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dash-pulse-item strong { font-size: 24px; font-weight: 600; line-height: 1.2; }
+.dash-pulse-item strong { font-size: 26px; font-weight: 600; line-height: 1.2; }
 .dash-pulse-label { font-size: 12px; }
 .dash-panel-head h2 { font-size: 16px; line-height: 1.45; }
-.dash-panel-head h2 .anticon { font-size: 16px; }
+.dash-panel-head h2 .anticon { font-size: 15px; }
 .dash-panel-count {
   margin-inline-start: 8px; padding: 1px 7px; border-radius: 999px;
   background: var(--es-color-fill-quaternary); color: var(--es-color-text-tertiary);
@@ -856,5 +856,5 @@
 .dash-vital b { font-size: 14px; }
 @media (max-width: 640px) {
   .dash-page-head.is-compact { padding: 10px 12px 8px; }
-  .dash-panel-head h2 { font-size: 16px; }
+  .dash-panel-head h2 { font-size: 15px; }
 }

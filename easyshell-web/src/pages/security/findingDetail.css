@@ -53,7 +53,7 @@
 
 .finding-ux-server-name {
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 15px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -163,7 +163,7 @@
 .finding-ux-section-title {
   margin: 0;
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.45;
 }
@@ -248,14 +248,14 @@
 
 .finding-ux-field-title {
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 14px;
   font-weight: 600;
 }
 
 .finding-ux-prose {
   margin: 0;
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 14px;
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

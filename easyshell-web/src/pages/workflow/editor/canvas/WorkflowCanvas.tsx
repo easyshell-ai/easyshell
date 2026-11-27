@@ -38,6 +38,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { semanticVar } from '../../../../theme/semantics';
 import { useTheme } from '../../../../contexts/themeContext';
+import { useResponsive } from '../../../../hooks/useResponsive';
 import {
   HANDLE_IN,
   HANDLE_OUT,
@@ -201,6 +202,7 @@ const edgeTypes = { workflowEdge: WorkflowEdge };
  * 再渲染，形成 "Maximum update depth exceeded" 自环。
  */
 const FIT_VIEW_OPTIONS = { padding: 0.2, maxZoom: 1 };
+const FIT_VIEW_OPTIONS_MOBILE = { padding: 0.16, minZoom: 0.45, maxZoom: 1 };
 const TRANSLATE_EXTENT: [[number, number], [number, number]] = [
   [-4000, -4000],
   [8000, 8000],
@@ -266,6 +268,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
   const { t } = useTranslation();
   const { screenToFlowPosition } = useReactFlow();
   const { isDark } = useTheme();
+  const { isMobile } = useResponsive();
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
@@ -542,7 +545,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
         edgeTypes={edgeTypes}
         colorMode={isDark ? 'dark' : 'light'}
         fitView
-        fitViewOptions={FIT_VIEW_OPTIONS}
+        fitViewOptions={isMobile ? FIT_VIEW_OPTIONS_MOBILE : FIT_VIEW_OPTIONS}
         minZoom={0.2}
         maxZoom={2}
         translateExtent={TRANSLATE_EXTENT}

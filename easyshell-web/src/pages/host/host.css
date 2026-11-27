@@ -43,7 +43,7 @@
   border-radius: 10px;
   background: var(--es-color-fill-tertiary);
   color: var(--es-color-primary);
-  font-size: 0.75rem;
+  font-size: 20px;
 }
 
 .host-card-title {
@@ -54,7 +54,7 @@
 .host-card-title strong {
   display: block;
   overflow-wrap: anywhere;
-  font-size: 0.75rem;
+  font-size: 15px;
   line-height: 1.35;
 }
 
@@ -72,7 +72,7 @@
 
 .host-card-metric {
   display: grid;
-  grid-template-columns: 46px minmax(0, 1fr) 56px;
+  grid-template-columns: minmax(58px, 72px) minmax(0, 1fr) 56px;
   align-items: center;
   gap: 8px;
 }
@@ -130,8 +130,8 @@
   gap: 6px;
   min-width: 0;
   padding: 10px 12px;
-  border: 1px solid var(--es-color-border-secondary);
-  border-radius: 10px;
+  border: 0;
+  border-radius: 8px;
   background: var(--es-color-fill-quaternary);
 }
 .host-trend-metric-head {
@@ -148,3 +148,12 @@
   font-variant-numeric: tabular-nums;
 }
 .host-trend-metric .es-mini-spark { width: 100%; }
+.host-card .ant-card-body { display: flex; flex-direction: column; height: 100%; }
+.host-card-footer { margin-top: auto; }
+.host-trend-current {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 22px;
+  padding: 10px 12px; border-radius: 8px; background: var(--es-color-fill-quaternary);
+}
+.host-trend-current span { display: inline-flex; align-items: baseline; gap: 7px; }
+.host-trend-current i { color: var(--es-color-text-tertiary); font-style: normal; font-size: 12px; }
+.host-trend-current strong { color: var(--es-color-text); font-size: 15px; font-variant-numeric: tabular-nums; }

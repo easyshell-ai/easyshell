@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Button, Input, Select, Space, Typography, message, theme, Spin, Tooltip, Alert, Modal } from 'antd';
+import { Button, Input, Select, Space, Typography, message, theme, Spin, Tooltip, Alert, Modal, Segmented } from 'antd';
 import {
   ArrowLeftOutlined, SaveOutlined,
   FullscreenOutlined, FullscreenExitOutlined,
@@ -14,6 +14,7 @@ import { getScript, createScript, updateScript } from '../../api/script';
 import ScriptAiPanel from './ScriptAiPanel';
 import DraftNavigationGuard from './DraftNavigationGuard';
 import { useTheme } from '../../contexts/themeContext';
+import { useResponsive } from '../../hooks/useResponsive';
 
 const MIN_PANEL_PCT = 20; // minimum panel width %
 const DEFAULT_LEFT_PCT = 55;
@@ -24,6 +25,7 @@ export default function ScriptWorkbench() {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const { isDark } = useTheme();
+  const { isMobile } = useResponsive();
   const isEdit = !!id;
   const [searchParams] = useSearchParams();
   const templateId = searchParams.get('templateId');
@@ -47,6 +49,7 @@ export default function ScriptWorkbench() {
   // Panel layout state
   const [leftPct, setLeftPct] = useState(DEFAULT_LEFT_PCT);
   const [expandedPanel, setExpandedPanel] = useState<'left' | 'right' | null>(null);
+  const [mobilePane, setMobilePane] = useState<'editor' | 'ai'>('editor');
   const containerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
   const editorContainerRef = useRef<HTMLDivElement>(null);
@@ -188,9 +191,9 @@ export default function ScriptWorkbench() {
   }, []);
 
   // Compute actual widths
-  const leftWidth = expandedPanel === 'left' ? '100%' : expandedPanel === 'right' ? '0%' : `${leftPct}%`;
-  const rightWidth = expandedPanel === 'right' ? '100%' : expandedPanel === 'left' ? '0%' : `${100 - leftPct}%`;
-  const showDivider = !expandedPanel;
+  const leftWidth = isMobile ? '100%' : expandedPanel === 'left' ? '100%' : expandedPanel === 'right' ? '0%' : `${leftPct}%`;
+  const rightWidth = isMobile ? '100%' : expandedPanel === 'right' ? '100%' : expandedPanel === 'left' ? '0%' : `${100 - leftPct}%`;
+  const showDivider = !isMobile && !expandedPanel;
 
   if (loading) {
     return (
@@ -201,9 +204,9 @@ export default function ScriptWorkbench() {
   }
 
   return (
-    <div style={{ 
-      display: 'flex', 
-      flexDirection: 'column', 
+    <div style={{
+      display: 'flex',
+      flexDirection: 'column',
       height: 'var(--es-content-inner-height, calc(100vh - 112px))',
       backgroundColor: token.colorBgContainer,
       borderRadius: token.borderRadiusLG,
@@ -212,34 +215,36 @@ export default function ScriptWorkbench() {
       <DraftNavigationGuard dirty={!saved && (templateCopy || saving || JSON.stringify({ name, description, content, scriptType }) !== baseline)} />
       {loadError && <Alert type="error" title={t('script.workbench.loadFailed')} action={<Button onClick={() => setLoadAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
       {/* Header */}
-      <div style={{ 
-        padding: '12px 16px', 
+      <div style={{
+        padding: '12px 16px',
         borderBottom: `1px solid ${token.colorBorderSecondary}`,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: 8,
         flexShrink: 0,
       }}>
-        <Space align="center" size="middle">
-          <Button 
-            type="text" 
-            icon={<ArrowLeftOutlined />} 
+        <Space align="center" size="middle" style={{ minWidth: 0, flex: '1 1 180px' }}>
+          <Button
+            type="text"
+            icon={<ArrowLeftOutlined />}
             onClick={leaveWorkbench}
             title={t('script.workbench.backToList')}
           />
-          <Typography.Title level={4} style={{ margin: 0 }}>
+          <Typography.Title level={4} style={{ margin: 0, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={isEdit && name ? `${t('script.workbench.editTitle')} : ${name}` : undefined}>
             {isEdit ? t('script.workbench.editTitle') : t('script.workbench.newTitle')}
-            {isEdit && name && ` : ${name}`}
+            {isEdit && name && !isMobile && ` : ${name}`}
           </Typography.Title>
         </Space>
-        <Space>
+        <Space wrap>
           <Button disabled={saving} onClick={leaveWorkbench}>
             {t('common.cancel')}
           </Button>
           <Button disabled={loadError || saving} onClick={() => void handleSave(true)}>{t('script.saveAndRun')}</Button>
-          <Button 
-            type="primary" 
-            icon={<SaveOutlined />} 
+          <Button
+            type="primary"
+            icon={<SaveOutlined />}
             onClick={() => void handleSave()} disabled={loadError || saving}
             loading={saving}
           >
@@ -248,20 +253,25 @@ export default function ScriptWorkbench() {
         </Space>
       </div>
 
+      {isMobile && <div style={{ padding: '8px 12px 0', flexShrink: 0 }}>
+        <Segmented block value={mobilePane} onChange={value => setMobilePane(value as 'editor' | 'ai')}
+          options={[{ value: 'editor', label: t('script.workbench.editorPanel') }, { value: 'ai', label: t('script.workbench.aiPanel') }]} />
+      </div>}
+
       {/* Main Content: Two Columns with resize divider */}
       <div ref={containerRef} style={{ display: 'flex', flex: 1, minHeight: 0, position: 'relative' }}>
-        
+
         {/* Left Column: Form & Editor */}
-        <div style={{ 
+        <div style={{
           width: leftWidth,
-          display: expandedPanel === 'right' ? 'none' : 'flex',
-          flexDirection: 'column', 
+          display: isMobile ? (mobilePane === 'editor' ? 'flex' : 'none') : expandedPanel === 'right' ? 'none' : 'flex',
+          flexDirection: 'column',
           minHeight: 0,
           overflow: 'hidden',
           transition: expandedPanel !== null ? 'width 0.25s ease' : undefined,
         }}>
           {/* Expand button for left panel */}
-          <div style={{ 
+          {!isMobile && <div style={{
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
             padding: '8px 16px 0 16px', flexShrink: 0,
           }}>
@@ -276,11 +286,11 @@ export default function ScriptWorkbench() {
                 onClick={() => toggleExpand('left')}
               />
             </Tooltip>
-          </div>
+          </div>}
 
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '8px 16px 16px 16px', minHeight: 0, overflow: 'auto' }}>
             <Space direction="vertical" size="small" style={{ width: '100%', marginBottom: 8, flexShrink: 0 }}>
-              <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
                 <Input
                   placeholder={t('script.scriptName')}
                   value={name}
@@ -293,7 +303,7 @@ export default function ScriptWorkbench() {
                   value={scriptType}
                   disabled={saving}
                   onChange={setScriptType}
-                  style={{ width: 120 }}
+                  style={{ width: isMobile ? 96 : 120 }}
                   options={[
                     { value: 'bash', label: 'Bash' },
                     { value: 'shell', label: 'Shell' }
@@ -318,7 +328,7 @@ export default function ScriptWorkbench() {
               style={{ marginBottom: 8, flexShrink: 0 }}
             />
 
-            <div ref={editorContainerRef} style={{ 
+            <div ref={editorContainerRef} style={{
               flex: 1,
               minHeight: 200,
               border: `1px solid ${token.colorBorder}`,
@@ -387,16 +397,16 @@ export default function ScriptWorkbench() {
         )}
 
         {/* Right Column: AI Panel */}
-        <div style={{ 
+        <div style={{
           width: rightWidth,
-          display: expandedPanel === 'left' ? 'none' : 'flex',
-          flexDirection: 'column', 
-          minHeight: 0, 
+          display: isMobile ? (mobilePane === 'ai' ? 'flex' : 'none') : expandedPanel === 'left' ? 'none' : 'flex',
+          flexDirection: 'column',
+          minHeight: 0,
           overflow: 'hidden',
           transition: expandedPanel !== null ? 'width 0.25s ease' : undefined,
         }}>
           {/* Expand button for right panel */}
-          <div style={{ 
+          {!isMobile && <div style={{
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
             padding: '8px 16px 0 16px', flexShrink: 0,
           }}>
@@ -411,10 +421,10 @@ export default function ScriptWorkbench() {
                 onClick={() => toggleExpand('right')}
               />
             </Tooltip>
-          </div>
+          </div>}
 
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '8px 16px 16px 16px', minHeight: 0, overflow: 'auto' }}>
-            <ScriptAiPanel 
+            <ScriptAiPanel
               scriptType={scriptType}
               currentScript={content}
               onApply={handleAiApply}

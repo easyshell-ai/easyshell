@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { getActualUsage, type UsageReport } from '../../../api/usage';
 import { getTurnStats, type TurnStats } from '../../../api/turnStats';
 import type { AiChatSession } from '../../../types';
+import type { AiChatCompaction } from './types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
 const DAY_MS = 86_400_000;
@@ -31,10 +32,11 @@ function speed(value?: number | null): string {
     : `~${value < 10 ? value.toFixed(1) : Math.round(value)} tok/s`;
 }
 
-export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
+export default function SessionInfoPanel({ session, sessionId, isStreaming, compaction }: {
   session?: AiChatSession;
   sessionId: string | null;
   isStreaming: boolean;
+  compaction?: AiChatCompaction | null;
 }) {
   const { t } = useTranslation();
   const [report, setReport] = useState<UsageReport | null>(null);
@@ -118,6 +120,34 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming }: {
       <Typography.Text type="secondary">{t('workspace.provider')}</Typography.Text>
       <div>{maskChatSecrets(session?.provider || 'default')}</div>
     </div>
+
+    {compaction && (
+      <div className="workspace-info-block workspace-compaction-info">
+        <Typography.Text strong>{t('workspace.compaction.title')}</Typography.Text>
+        <Typography.Text type="secondary">{t('workspace.compaction.description')}</Typography.Text>
+        {compaction.status === 'RUNNING' && (
+          <span className="workspace-compaction-state" data-status="running" role="status">
+            <Spin size="small" aria-hidden="true" />
+            <span>{t('workspace.compaction.running')}</span>
+          </span>
+        )}
+        {compaction.status === 'COMPLETED' && (
+          <span className="workspace-compaction-state" data-status="completed">
+            <span>{t('workspace.compaction.completedTitle')}</span>
+            <span className="workspace-compaction-tokens">
+              {t('workspace.compaction.tokens', {
+                before: tokens(compaction.tokensBefore),
+                after: tokens(compaction.tokensAfter),
+              })}
+            </span>
+          </span>
+        )}
+        {compaction.status === 'FAILED' && (
+          <Alert type="warning" showIcon title={t('workspace.compaction.failed')}
+            description={compaction.error ? maskChatSecrets(compaction.error) : undefined} />
+        )}
+      </div>
+    )}
 
     <div className="workspace-info-block">
       <Typography.Text strong>{t('workspace.turnStats.title')}</Typography.Text>

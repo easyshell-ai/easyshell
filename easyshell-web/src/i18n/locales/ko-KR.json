@@ -30,7 +30,7 @@
     "outputTokens": "산출 토큰",
     "knownInputTokens": "입력 subtotal 알고",
     "knownOutputTokens": "산출 subtotal를 알고 있으십시오",
-    "complete": "....",
+    "complete": "완료",
     "incomplete": "불완전한",
     "status": "토큰 완전성",
     "countHelp": "확인된 통화에는 공급자 응답이 있습니다. 확인되지 않은 통화는 uncertain outcome가 있습니다. 사용법 누락된 조사 끝은 유효한 토큰 없이 기록하고 그 외침을 극복할 수 있습니다. Pending은 여전히 실행되거나 할당됩니다. NOT_SENT는 아무런 문제가 없으며 토큰을 기부하지 않습니다.",
@@ -39,7 +39,7 @@
     "callTrend": "통화 추세",
     "chartHint": "차트는 현재 그룹화 및 페이지를 따릅니다. 토큰 차트는 subtotals를 보고했습니다.",
     "empty": "이 범위에서 기록된 사용 없음.",
-    "loading": "관련 상품"
+    "loading": "Loading usage"
   },
   "workspaceModels": {
     "label": "모형:",
@@ -83,8 +83,8 @@
     "title": "Resource 대화",
     "expired": "귀하의 계정이 변경됩니다. 계속하기 위하여 닫히고 재개.",
     "error": "요청을 완료 할 수 없습니다. 닫고 재개, 또는 재개 가능 역사를 새로 고침.",
-    "history": "- 연혁",
-    "conversation": "관련 기사",
+    "history": "History",
+    "conversation": "Conversation",
     "execution": "계정 관리",
     "available": "을 얻",
     "unavailable": "이용안내",
@@ -99,30 +99,30 @@
     "loading": "로드 리소스 대화"
   },
   "appearance": {
-    "title": "이름 *",
+    "title": "화면",
     "description": "이 브라우저에서 개인 설정이 자동으로 저장됩니다.",
     "theme": "(주)아이디",
-    "light": "(주)",
-    "dark": "뚱 베어",
+    "light": "Light",
+    "dark": "다크",
     "system": "시스템 선택",
-    "accent": "Accent 색깔",
+    "accent": "강조 색상",
     "custom": "주문 색깔",
     "pickColor": "주문 색상 선택",
     "invalidColor": "유효한 HEX 색깔을 #2563eb와 같은 입력하십시오. 이전 색상은 여전히 활성화됩니다.",
     "colorHelp": "3- 또는 6 자리 HEX 색상을 사용하십시오. 공용영역 그늘은 읽기 쉬운 대조를 위해 조정합니다.",
     "colors": {
       "coral": "팟캐스트",
-      "blue": "(주)",
+      "blue": "Blue",
       "teal": "팟캐스트",
-      "violet": "뚱 베어",
+      "violet": "바이올렛",
       "rose": "으로:",
-      "amber": "뚱 베어",
+      "amber": "앰버",
       "idea": "아이디어 푸른",
       "vscode": "VS 코드 블루"
     }
   },
   "settingsDialog": {
-    "title": "을 읽다",
+    "title": "설정",
     "categories": "설정 범주",
     "search": "검색 설정",
     "noResults": "일치하는 설정 없음",
@@ -131,19 +131,44 @@
     "ai": "AI 공급자",
     "bot": "메시징 채널",
     "risk": "안전 실행",
-    "agents": "뚱 베어",
+    "agents": "에이전트",
     "memory": "기억 & 지식",
     "sop": "SOP",
     "system": "시스템 및 계정",
     "systemSettings": "사이트 및 호스트",
     "accounts": "계정 관리",
-    "advanced": "....",
+    "advanced": "고급 설정",
     "memoryEntries": "메모리 항목",
-    "appearance": "이름 *",
+    "appearance": "Appearance",
     "config": "시스템 구성",
     "users": "사용자 및 액세스"
   },
   "workspace": {
+    "history": {
+      "loadEarlier": "이전 메시지 불러오기",
+      "loadingEarlier": "이전 메시지를 불러오는 중…",
+      "beginning": "대화의 시작입니다",
+      "loadFailed": "이전 메시지를 불러오지 못했습니다"
+    },
+    "compaction": {
+      "title": "컨텍스트",
+      "description": "이전 대화를 모델용 요약으로 정리합니다. 전체 기록은 계속 표시됩니다.",
+      "compact": "컨텍스트 압축",
+      "compacting": "압축을 시작하는 중…",
+      "completedTitle": "이전 컨텍스트가 요약되었습니다",
+      "running": "컨텍스트를 정리하는 중…",
+      "failed": "컨텍스트 압축에 실패했습니다",
+      "streamingDisabled": "현재 응답이 끝난 후 컨텍스트를 압축하세요",
+      "unavailable": "컨텍스트 압축을 사용할 수 없습니다",
+      "empty": "아직 압축되지 않음",
+      "tokens": "{{before}} → {{after}} tokens",
+      "auto": "자동",
+      "manual": "수동",
+      "overflow": "오버플로 복구",
+      "showSummary": "요약 보기",
+      "hideSummary": "요약 숨기기",
+      "startFailed": "컨텍스트 압축을 시작하지 못했습니다"
+    },
     "contextRefreshRequired": "대화의 맥락은 새로워질 수 없습니다. 다시 보내기 전에이 대화를 다시 엽니다.",
     "autoApprove": {
       "title": "자동 승인",
@@ -228,14 +253,14 @@
     },
     "knowledge": {
       "title": "AI 프로젝트 노트",
-      "notes": ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+      "notes": "노트",
       "todos": "도도스",
       "plansShort": "계획하기",
       "noNotes": "AI는 아직 기록되지 않았습니다.",
       "noTodos": "AI는 아직까지 만들지 않았습니다.",
       "noPlans": "AI는 아직 계획하지 않았습니다.",
       "fromSession": "대화하기",
-      "plan": "- 연혁",
+      "plan": "Plan",
       "loadFailed": "프로젝트 지식로드 가능",
       "aiReadOnly": "AI는 대화 중 이러한 항목을 기록합니다. 그들은 당신을 위해 읽기 전용입니다. 뭔가 변경 될 때 AI를 말하십시오.",
       "clusterScope": "이 클러스터의 대화와 공유; AI에 의해 유지하고 당신을 위해 읽기 전용.",
@@ -293,7 +318,7 @@
     "recentChats": "최근의 대화",
     "inProgress": "최근의 대화",
     "runningSessions": "진행 중",
-    "projects": "- 연혁",
+    "projects": "프로젝트",
     "globalSessions": "글로벌 대화",
     "unavailableProjects": "사용 가능한 프로젝트의 대화",
     "inputPlaceholder": "당신의 목표를 설명, 또는 질문을 시작 ...",
@@ -309,7 +334,7 @@
     "childStop": "자녀의 업무",
     "childNoMessages": "아직 메시지 없음",
     "childEvents": "작업 활동",
-    "childRunning": "...",
+    "childRunning": "하위 작업 실행 중",
     "childStopping": "자주 묻는 질문",
     "childCompleted": "을 읽다",
     "childCancelled": "뚱 베어",
@@ -332,7 +357,7 @@
     "runStatus": {
       "IDLE": "아이들",
       "RUNNING": "실행 중",
-      "STOPPING": "관련 기사",
+      "STOPPING": "Stopping",
       "FAILED": "실패",
       "COMPLETED": "을 읽다",
       "CANCELLED": "취소됨",
@@ -343,13 +368,13 @@
     "waitingForYou": "당신을 위해 기다리고",
     "executionMode": {
       "label": "실행 모드",
-      "PLAN": "- 연혁",
-      "BUILD": "...",
+      "PLAN": "계획",
+      "BUILD": "빌드",
       "planHint": "계획: 읽기 전용 분석. Shell 실행, 작업 작성 및 호스트 변경은 차단됩니다.",
       "buildHint": "빌드 : 쉘 명령 및 작업을 실행; 중간 및 높은 리스크 작업은 여전히 확인을 필요로한다.",
       "readOnly": "읽기 전용",
       "canExecute": "실행할 수 있습니다",
-      "helpTitle": "플랜 대. ...",
+      "helpTitle": "플랜과 빌드의 차이",
       "help": "전체 계획을 표시하고 비교를 구축",
       "planDetail": "읽기 전용 분석 : 쿼리 호스트, 모니터링, 작업, 스크립트, 클러스터, 감사 및 기타 플랫폼 데이터, 지식 및 웹 검색. Shell 실행, 작업 작성, 호스트 변경 및 위임 실행은 차단됩니다.",
       "buildDetail": "쉘 명령을 실행할 수 있으며 작업을 만들고 호스트를 변경할 수 있습니다. 중간 및 고위험 작업은 여전히 실행하기 전에 인간의 확인이 필요합니다.",
@@ -372,7 +397,7 @@
       "revertDescription": "이 사용자 메시지와 미래의 대화 컨텍스트에서 다음 메시지 제외. 새 메시지를 보내기 전에 복원 할 수 있습니다.",
       "restoreDescription": "저장된 대화의 맥락을 복원합니다. 이 메시지, 작업, 또는 승인이 중단되지 않습니다.",
       "forkDescription": "선택한 사용자 메시지 또는 선택한 완료된 응답을 통해 독립적 인 대화를 만듭니다. 소스 대화는 변경되지 않습니다. 작업이나 확인이 실행되지 않습니다.",
-      "confirm": "* 이름 *",
+      "confirm": "Confirm",
       "conflict": "대화는 변경되거나 여전히 실행됩니다. Context는 새로 고침되었습니다. idle이 된 후 다시 동작을 선택하십시오.",
       "unavailable": "Conversation context는 사용할 수 없습니다. 메시지 컨텍스트 작업은 일시적으로 비활성화됩니다.",
       "failed": "컨텍스트 작업이 확인되지 않을 수 있습니다. 동일한 동작이나 취소를 구합니다. 브랜치 리트리는 동일한 요청 키를 사용합니다."
@@ -426,8 +451,8 @@
     "reject": "제품 설명",
     "approvalContinuePrompt": "승인이 부여되었습니다. 승인 된 작업 결과를 읽고 나머지 작업을 계속하십시오.",
     "archived": "팟캐스트",
-    "rename": "이름 *",
-    "renameTitle": "이름 대화",
+    "rename": "이름 변경",
+    "renameTitle": "Rename conversation",
     "archive": "의논문",
     "restoreArchived": "Restore 대화",
     "moreActions": "더 많은 작업",
@@ -481,11 +506,11 @@
       },
       "recordOnly": "플랫폼 레코드 만 제거하십시오. 원격 에이전트가 제거되지 않습니다.",
       "confirm": "플랫폼 작동 확인",
-      "cancel": "...."
+      "cancel": "취소"
     },
     "confirmationTimeout": "Timeout 실행",
-    "resources": "....",
-    "activity": "- 연혁",
+    "resources": "리소스",
+    "activity": "활동",
     "otherSessionRunning": "또 다른 대화는 여전히 실행됩니다. 진행을 확인하거나 전송하기 전에 중지합니다.",
     "findingPrefill": "보안 위험을 분석하십시오 #{{id}}: {{title}}",
     "findingPrefillNoTitle": "보안 위험을 분석하십시오 #{{id}}",
@@ -494,7 +519,7 @@
     "steerFailed": "현재 응답을 steer 할 수 없습니다. 재해석.",
     "followUpMode": "메시지 배달",
     "followUpQueue": "팟캐스트",
-    "followUpSteer": "...",
+    "followUpSteer": "실행 중 조정",
     "steerMessageHint": "현재 작업에 즉시, 다음 모델 호출에 적용",
     "queueMessageHint": "메시지를 대기하고 현재 작업이 완료 될 때 보내",
     "steerMessage": "지금 구매",
@@ -534,7 +559,7 @@
       "expired": "만료됨",
       "awaitingApproval": "승인 대기 중",
       "unknown": "알 수 없음",
-      "recorded": "관련 기사"
+      "recorded": "Recorded"
     }
   },
   "setup": {
@@ -593,8 +618,8 @@
         "quickFilterHint": "필터 위험에 대한 개요 타일을 선택하거나 조사에 점프"
       },
       "host": {
-        "online": "- 한국어",
-        "offline": "관련 상품",
+        "online": "온라인",
+        "offline": "오프라인",
         "unknownStatus": "알 수없는 상태",
         "unknownIdentity": "현재 호스트 정보 unknown",
         "historicalGeneration": "역사 세대",
@@ -692,7 +717,7 @@
           "unknownDesc": "제출 결과가 없습니다. 검사에 대한 조사 세부 사항을 엽니 다; 시스템은 자동 복구하지 않습니다",
           "failedTitle": "투자 #{{id}} 등록되었지만 AI 실행은 아직 시작되지 않았습니다.",
           "failedDesc": "Investigation #{{id}}는 저장되고 중복 검사는 창조될 것입니다. 이 조사를 직접 시작하거나 세부 페이지를 열 수 있습니다.",
-          "openDetail": "관련 기사",
+          "openDetail": "Open investigation detail",
           "startExisting": "이 조사를 시작",
           "recheckStatus": "Re-check 상태",
           "startingExisting": "이 조사를 시작 ..."
@@ -726,7 +751,7 @@
         "startExplain": "이 기록은 단지 등록되어 아직 AI에 제출되지 않았습니다 (법적 빈 스캔과 같은); 서버의 현재 상태를 확인하고 하나의 AI 조사를 제출하십시오.",
         "startConfirmOk": "자주 묻는 질문",
         "startFailed": "조사를 시작할 수 없습니다.",
-        "stopButton": "관련 기사",
+        "stopButton": "Stop investigation",
         "stopConfirmTitle": "AI 조사를 중지?",
         "stopWarning": "AI 조사 실행을 중지; 이미 호스트에 파견 된 작업은 여전히 실행하고 자동으로 다시 롤하지 않을 수 있습니다.",
         "stopConfirmOk": "자주 묻는 질문",
@@ -734,7 +759,7 @@
         "stoppingPending": "요청된 중지; AI가 정착하기 위해 대기. 아래에서 모든 in-flight 호스트 작업을 확인하십시오.",
         "inFlightWarning": "{{count}} 호스트 작업은 여전히 비행 중입니다. 채팅 세션 또는 작업 기록을 확인",
         "inFlightHint": "AI 실행을 중지하거나 스캔 레코드를 아카이브는 이미 대상 호스트에 파견 된 작업을 다시 롤하지 않습니다.",
-        "openChat": "관련 기사",
+        "openChat": "Open investigation chat",
         "handleWaitingCta": "자주 묻는 질문",
         "waitingDefaultSummary": "이 조사는 명령 확인을 기다리고 있습니다 또는 채팅 세션에 응답.",
         "archiveMenu": "Archive record only (AI 또는 호스트 작업을 중지하지 않음)",
@@ -786,7 +811,7 @@
         "kicker": "투자 ledger",
         "filterStatus": "상태별 필터",
         "objectiveFallback": "자주 묻는 질문",
-        "openChat": "이름 *",
+        "openChat": "Chat",
         "zeroRiskNote": "등록된 위험 없음"
       },
       "findings": {
@@ -823,15 +848,15 @@
       "never": "—",
       "host": {
         "sectionLabel": "대상 서버",
-        "online": "- 한국어",
-        "offline": "관련 상품",
+        "online": "온라인",
+        "offline": "오프라인",
         "statusUnknown": "알 수없는 상태",
         "unknownIdentity": "현재 호스트 ID 알 수없는; 역사는 결코 backfilled",
         "shortId": "ID {{id}}",
         "historicalGenerationTag": "Historical host generation (view and manual disposition only; 스크립트 실행 장애인)",
         "historicalGenerationDesc": "이 발견에 연결된 호스트는 더 새로운 세대에 따라 다시 시작되었습니다. 역사 증거와 수동 분해는 사용할 수 있지만 스크립트 실행이 차단됩니다.",
         "openRelatedScan": "조사 보기 #{{scanId}}",
-        "location": "- 연혁",
+        "location": "Location",
         "asset": "자산 / 부품",
         "firstSeen": "첫 번째 관찰",
         "lastSeen": "마지막 관찰"
@@ -903,8 +928,8 @@
         "acceptedUntilLabel": "위험 합격 expiry (선택 사항)",
         "acceptedUntilPlaceholder": "리뷰 선택 만료일 및 시간",
         "acceptedUntilHint": "만 검토를 프롬프트; 그것은 자동으로 위험이 사라지지 않습니다.",
-        "submit": "* 이름 *",
-        "cancel": "....",
+        "submit": "Confirm",
+        "cancel": "취소",
         "failed": "분해를 제출하기 위해 실패; retry하시기 바랍니다",
         "versionNote": "레코드 버전 v{{version}}에 대한 제출; 업데이트 된 경우, 당신은 새로 고침에 신속하게 될 것입니다."
       },
@@ -947,7 +972,7 @@
       "refs": {
         "sectionTitle": "외부 참조",
         "empty": "외부 참조 링크 없음",
-        "untitled": "이름 *"
+        "untitled": "Reference"
       },
       "tech": {
         "panelTitle": "기술 세부 사항",
@@ -1030,7 +1055,7 @@
           "pinnedContent": "Pinned 스크립트 콘텐츠를 실행하기",
           "sha256Label": "Pinned SHA-256 지문",
           "riskGateNote": "이 SHA-256 버전을 확인하고 플랫폼 위험 게이트를 통해 제출하십시오. 중간 / 높은 위험 명령은 호스트에서 실행하기 전에 승인 센터의 보조 확인을 요구합니다.",
-          "cancelBtn": "....",
+          "cancelBtn": "Cancel",
           "hashChangedConflict": "스크립트 버전 변경 (409). 이전 미리보기가 만료되고 최신 버전이 다시로드되었습니다. 다시 미리보기하십시오.",
           "manualRemediateNote": "이 복구 스크립트는 EasyShell에서 실행되지 않습니다. 검토와 수동 실행을 위해 터미널에 붙여넣습니다."
         },
@@ -1133,7 +1158,7 @@
           "purposeLabel": "제품정보",
           "purposePlaceholder": "예를 들면: sshd -T에서 효과적인 PermitRootLogin를 검열하십시오",
           "urlLabel": "제어 URL에서 Fetch 초안 (선택 사항; 편집기를 작성, 저장하거나 실행하지 않음)",
-          "urlPlaceholder": "https://example.com/script.sh/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js/js",
+          "urlPlaceholder": "https://example.com/script.sh",
           "fetchBtn": "Fetch 초안",
           "fetchedTitle": "{{url}}에서 그림 초안",
           "fetchedDesc": "저장하기 전에 스크립트 내용을 신중하게 검토합니다.",
@@ -1168,7 +1193,7 @@
     },
     "schedUx": {
       "freq": {
-        "daily": "- 한국어",
+        "daily": "Daily",
         "weekly": "주중일",
         "everyHours": "모든 N 시간",
         "custom": "사용자 정의 Cron",
@@ -1191,7 +1216,7 @@
           "4": "₢ 킹",
           "5": "₢ 킹",
           "6": "₢ 킹",
-          "7": "(주)"
+          "7": "Sun"
         },
         "hourOption": "{{hour}}h의",
         "minuteOption": ": {{minute}}"
@@ -1251,7 +1276,7 @@
       "mediumHint": "현재 보기의 중간 심각도 항목입니다.",
       "search": "제목, 자산 또는 CVE 검색",
       "empty": "현재 위험에 CVE 참조가 없습니다. “위험 발견”에서 모든 추적 위험을 확인하세요.",
-      "fetchFailed": "취약점 라이브러리를로드 할 수 없습니다. . ..",
+      "fetchFailed": "Unable to load the vulnerability library. Retry.",
       "hint": "CVEs는 NVD 링크와 기존의 발견에서 집계됩니다. 이것은 전체 외부 피드 동기화가 아닙니다.",
       "sourceNote": "구성, 노출 및 CVE 관련 위험을 포함합니다. CVE 번호는 위험 제목과 참조에서 추출합니다.",
       "viewFindings": "위험 발견({{count}})",
@@ -1305,7 +1330,7 @@
     "disposition": {
       "OPEN": "열기",
       "ACKNOWLEDGED": "Acknowledged의 특징",
-      "ACCEPTED": "이름 *",
+      "ACCEPTED": "Accepted",
       "FALSE_POSITIVE": "False 긍정적",
       "RESOLVED": "해결 된",
       "REOPENED": "재개정",
@@ -1316,11 +1341,11 @@
       "CONFIGURATION": "제품 설명",
       "SUSPICIOUS_BEHAVIOR": "감정적인 행동",
       "EXPOSURE": "제품정보",
-      "INFORMATION": "- 기타"
+      "INFORMATION": "Information"
     },
     "confidence": {
-      "CONFIRMED": "* 이름 *",
-      "LIKELY": "이름 *",
+      "CONFIRMED": "Confirmed",
+      "LIKELY": "Likely",
       "NEEDS_REVIEW": "자주 묻는 질문"
     },
     "observationSource": {
@@ -1334,7 +1359,7 @@
       "RUNNING": "실행 중",
       "WAITING": "뚱 베어",
       "COMPLETED": "을 읽다",
-      "PARTIAL": "- 연혁",
+      "PARTIAL": "Partial",
       "FAILED": "실패",
       "CANCELLED": "취소됨"
     },
@@ -1370,11 +1395,11 @@
       "scanId": "스캔 ID",
       "scanType": "검사 유형",
       "createdAt": "으로",
-      "startedAt": "...",
+      "startedAt": "시작 시간",
       "finishedAt": "의 끝",
       "targetCount": "의 특징",
       "findingCount": "위험",
-      "observationCount": "관련 기사",
+      "observationCount": "Observations",
       "latestReport": "최근 보고서",
       "showReportStatus": "보고서 상태 표시",
       "hideReportStatus": "자주 묻는 질문",
@@ -1399,8 +1424,8 @@
       "notificationState": "알림 상태",
       "never": "—",
       "targetAgent": "호스트",
-      "targetGeneration": "- 연혁",
-      "targetState": "(주)",
+      "targetGeneration": "Generation",
+      "targetState": "State",
       "targetLastTask": "마지막 작업",
       "targetLastSeen": "마지막 활동"
     },
@@ -1419,7 +1444,7 @@
       "download": "PDF 다운로드",
       "downloading": "다운로드 ...",
       "downloadFailed": "PDF 다운로드 실패",
-      "version": "....",
+      "version": "버전",
       "versionLabel": "V{{version}}의 특징",
       "latest": "최신 버전",
       "historical": "역사 버전",
@@ -1436,7 +1461,7 @@
       "never": "—",
       "status": {
         "PENDING": "뚱 베어",
-        "RENDERING": "회사연혁",
+        "RENDERING": "Rendering",
         "READY": "팟캐스트",
         "FAILED": "실패",
         "UNKNOWN": "알 수 없음"
@@ -1497,7 +1522,7 @@
     "list": {
       "title": "위험",
       "type": "제품정보",
-      "confidence": "- 연혁",
+      "confidence": "Confidence",
       "host": "호스트 / 세대",
       "generation": "세대 {{generation}}",
       "generationUnknown": "불명한 것",
@@ -1513,9 +1538,9 @@
       "fetchFailed": "위험 세부 사항로드 실패",
       "loading": "적재 위험 세부 사항",
       "refresh": "새로 고침",
-      "asset": "- 연혁",
-      "location": "- 연혁",
-      "generation": "회사연혁",
+      "asset": "Asset",
+      "location": "Location",
+      "generation": "Host generation",
       "confidence": "AI 신뢰",
       "version": "기록 버전",
       "versionTag": "버전 {{version}}",
@@ -1526,8 +1551,8 @@
       "description": "의 특징",
       "attackScenario": "가능한 공격 시나리오",
       "verification": "인증 및 인증",
-      "remediation": "관련 기사",
-      "references": "이름 *",
+      "remediation": "Remediation",
+      "references": "References",
       "observations": "관찰 (최신 첫 번째)",
       "stateEvents": "국가 역사 (최초)",
       "noDescription": "설명 없음",
@@ -1536,7 +1561,7 @@
       "noVerificationHint": "executable 스크립트가 없는 실행 항목이 없습니다. 검증 스크립트를 추가하고, 콘텐츠를 미리보기하고 SHA를 실행합니다. MEDIUM/HIGH는 기존 확인을 사용합니다.",
       "noRemediation": "자동화된 치료는 없습니다. 수정을 수동으로 분류합니다.",
       "noReferences": "외부 참고 또는 CVE 링크가 없습니다.",
-      "reference": "관련 상품",
+      "reference": "Untitled reference",
       "noObservations": "전망 없음",
       "noStateEvents": "국가 역사",
       "noEvidenceSummary": "증거 요약 없음",
@@ -1544,7 +1569,7 @@
       "late": "검사 끝 후에 받기",
       "revision": "관측 개정 {{revision}}",
       "resultCode": "결과 코드 {{code}}",
-      "initialState": "....",
+      "initialState": "초기 상태",
       "actor": "배우 계정 #{{id}}",
       "actorSystem": "시스템",
       "expectedVersion": "예상된 버전 {{version}}",
@@ -1601,14 +1626,14 @@
         "attemptsKicker": "실행 트레일",
         "kind": {
           "VERIFY": "인증 및 인증",
-          "REMEDIATE": "관련 기사"
+          "REMEDIATE": "Remediation"
         },
         "coverage": {
           "FINDING": "전체 찾기 커버",
           "SYMPTOM": "지역 증상을 다룹니다"
         },
-        "active": "....",
-        "inactive": "- 연혁",
+        "active": "활성",
+        "inactive": "Historical",
         "hash": "SHA-256의 장점",
         "preview": "미리보기 및 확인",
         "previewRequired": "실행하기 전에이 정확한 버전과 SHA 미리보기",
@@ -1652,11 +1677,11 @@
         "resultCode": "Result 코드",
         "resultSummary": "Result 요약",
         "task": "작업",
-        "job": "....",
+        "job": "작업",
         "confirmation": "확인",
         "findingRevision": "자주 묻는 질문",
         "createdAt": "으로",
-        "receivedAt": "이름 *",
+        "receivedAt": "Received",
         "appliedAt": "제품정보",
         "inconclusive": "INCONCLUSIVE - 고정으로 치료하지 마십시오",
         "issuePresent": "아직도 현재 문제",
@@ -1683,7 +1708,7 @@
         "purposePlaceholder": "예를 들면: 포트 8080가 여전히 노출되는지 확인",
         "preconditions": "사전조건",
         "impact": "제품정보",
-        "advanced": "....",
+        "advanced": "고급",
         "advancedHint": "적용, 전조, 충격 및 결과 계약",
         "resultContract": "결과 계약 (옵션 JSON)",
         "resultContractPlaceholder": "{\"0\":\"ISSUE_PRESENT\",\"1\":\"ISSUE_NOT_FOUND\",\"2\":\"INCONCLUSIVE\"}",
@@ -1707,7 +1732,7 @@
       "targets": "대상 호스트",
       "targetsPlaceholder": "1명 이상 호스트(최대 50명)",
       "targetsHint": "서버는 제출에 대상 생성을 동결합니다. 오프라인 또는 변경된 호스트는 거부됩니다.",
-      "offline": "관련 상품",
+      "offline": "Offline",
       "objective": "투자목표",
       "objectivePlaceholder": "예를 들어: unauthorized-access 증거에 대한 공공 HTTP 서비스를 확인하고 증거 제한을 주지하십시오.",
       "scope": "(선택) 범위",
@@ -1721,7 +1746,7 @@
       "hostsLoadFailed": "호스트를 로드하는 실패",
       "retry": "다시 시도",
       "submit": "연구 시작",
-      "cancel": "....",
+      "cancel": "취소",
       "close": "닫기",
       "success": "Investigation 시작",
       "successHint": "헌신적인 조사 채팅이 생성되었습니다; 표적과 세대는 얼어붙습니다.",
@@ -1729,22 +1754,22 @@
       "status": "검사 상태",
       "frozenTargets": "냉동 대상 및 세대",
       "generation": "세대 {{generation}}",
-      "openChat": "관련 기사",
+      "openChat": "Open investigation chat",
       "chatKicker": "다음 단계",
       "chatReady": "채팅은 조사 또는 후속 질문에 대한 준비가되어 있습니다.",
       "finish": "끝 수사",
       "cancelScan": "자주 묻는 질문",
       "finished": "의 끝",
       "finishedHint": "조사가 완료되었습니다. 검토하거나 후속 조치에 대해 채팅을 열 수 있습니다.",
-      "finishFailed": "조사를 완료 할 수 없습니다. . ..",
+      "finishFailed": "Could not finish the investigation. Retry.",
       "errors": {
         "required": "대상 호스트를 선택하고 목표를 입력합니다.",
-        "sessionCreateFailed": "조사 채팅을 만들 수 없습니다. 스캔이 시작되지 않았습니다. . ..",
+        "sessionCreateFailed": "Could not create the investigation chat; no scan was started. Retry.",
         "sessionAlreadyScanning": "이 조사 채팅은 이미 활성 검사를 가지고 있습니다. 완료 또는 다시 시작을 위해 기다립니다.",
         "targetNotActive": "대상 호스트 {{agentId}}는 유효하지 않습니다 (동일 또는 세대 변경). 호스트 목록과 재스트를 새로 고침합니다.",
         "targetNotActiveGeneric": "적어도 하나의 대상 호스트는 활성화되지 않습니다 (가능하게 오프라인 또는 그 세대가 변경). 호스트 목록과 재스트를 새로 고침합니다.",
         "idempotencyConflict": "이 idempotency 열쇠는 다른 요구를 위해 사용되었습니다. 닫고 다시 시작.",
-        "failed": "조사를 시작하기 위해 실패. . .."
+        "failed": "Failed to start the investigation. Retry."
       }
     }
   },
@@ -1782,7 +1807,7 @@
     "createSuccess": "성공적으로 만든",
     "updateSuccess": "업데이트됨",
     "deleteSuccess": "성공적으로 삭제됨",
-    "deleted": "관련 기사",
+    "deleted": "삭제됨",
     "deleteFailed": "삭제 실패",
     "submitFailed": "제출하지 못했습니다",
     "operationFailed": "작업에 실패했습니다",
@@ -1798,13 +1823,13 @@
     "requestFailed": "요청을 완료하지 못했습니다. 다시 시도하거나 관리자에게 문의하세요."
   },
   "nav": {
-    "monitor": "관련 기사",
+    "monitor": "모니터링",
     "taskCenter": {
       "title": "작업 센터",
       "viewAll": "모두 보기",
       "active": "진행 중",
       "completed": "을 읽다",
-      "history": "- 연혁",
+      "history": "기록",
       "loadFailed": "작업 데이터는 일시적으로 사용할 수 없습니다. 다시 시도하십시오.",
       "pendingApprovals": "보류 확인/리뷰: {{count}}",
       "empty": "작업 없음",
@@ -1817,7 +1842,7 @@
       "requestState": {
         "pending": "대기 중",
         "expired": "만료됨",
-        "answered": "이름 *",
+        "answered": "Answered",
         "handled": "제품정보"
       }
     },
@@ -1825,17 +1850,17 @@
     "ai_schedules": "AI 일정",
     "task_confirmations": "작업 확인",
     "workflow_confirmations": "Workflow 확인",
-    "run_detail": "관련 기사",
+    "run_detail": "실행 상세",
     "group": {
-      "automation": "회사연혁",
+      "automation": "자동화",
       "ai_workspace": "AI 작업 공간",
-      "operations": "리뷰 및 감사",
-      "overview": "OVERVIEW의 특징",
-      "infrastructure": "관련 상품",
-      "devops": "- 연혁",
-      "intelligence": "AI INTELLIGENCE _ 아이티",
-      "administration": "관련 기사",
-      "approval": "APPROVAL 소개",
+      "operations": "검토 및 감사",
+      "overview": "개요",
+      "infrastructure": "인프라",
+      "devops": "운영",
+      "intelligence": "AI 인텔리전스",
+      "administration": "시스템 관리",
+      "approval": "승인",
       "common_tools": "일반 도구"
     },
     "dashboard": "대시보드",
@@ -1843,7 +1868,7 @@
     "script": "스크립트",
     "task": "작업",
     "task_center": "작업 센터",
-    "approval_center": "회사연혁",
+    "approval_center": "승인 센터",
     "cluster": "클러스터",
     "audit": "감사 로그",
     "ai": "AI의 기회",
@@ -1873,20 +1898,20 @@
     "files": "파일"
   },
   "header": {
-    "language": "* 이름 *",
+    "language": "언어",
     "ai_capabilities": "AI 기능",
     "help": "도움말",
     "external_link": "외부 링크",
     "account_menu": "계정 메뉴: {{username}}",
     "sidebar_navigation": "사이드바 탐색",
-    "top_navigation": "관련 기사",
-    "main_content": "관련 상품",
+    "top_navigation": "상단 탐색",
+    "main_content": "주요 콘텐츠",
     "switch_to_en": "한국어로 전환",
-    "switch_to_zh": "切换到中文",
+    "switch_to_zh": "중국어(간체) (Chinese)",
     "theme_light": "라이트",
     "theme_dark": "다크",
     "reset_theme_default": "기본 테마로 초기화",
-    "skip_to_content": "관련 기사",
+    "skip_to_content": "본문으로 건너뛰기",
     "logout": "로그아웃",
     "collapse_sidebar": "콜랩 사이드바",
     "expand_sidebar": "사이드바를 확장",
@@ -1943,7 +1968,7 @@
       "sshKey": "개인 키 우스 업로드",
       "audit": "Query 감사 로그",
       "notifications": "자주 묻는 질문",
-      "knowledge": "관련 기사",
+      "knowledge": "Knowledge search",
       "web": "검색/읽기 웹 페이지",
       "dataTools": "데이터 활용",
       "workflows": "Workflow 초안 / 유효성"
@@ -2049,7 +2074,7 @@
       "defaultValue": "카탈로그 기본값 사용",
       "configured": "저장 값",
       "groups": {
-        "deployment": "관련 상품",
+        "deployment": "Deployment",
         "hosts": "호스트 & 에이전트",
         "runtime": "런타임",
         "memory": "(주)아이디",
@@ -2085,7 +2110,7 @@
     "confirmDelete": "이 구성을 삭제해야 합니까?",
     "filterPlaceholder": "그룹별 필터",
     "col": {
-      "group": "- 한국어",
+      "group": "Group",
       "key": "주요 특징",
       "value": "주요 특징",
       "description": "의 특징",
@@ -2106,7 +2131,7 @@
       "valueRequired": "config 값을 입력하세요",
       "description": "의 특징",
       "descriptionPlaceholder": "Config 묘사 (선택)",
-      "group": "- 한국어",
+      "group": "Group",
       "groupPlaceholder": "그룹 선택 (옵션)"
     },
     "desc": {
@@ -2276,7 +2301,7 @@
       "autoExecutable": "자동 실행 가능",
       "notAutoExecutable": "자동 실행 가능",
       "bannedMatch": "Banned 본 경기:",
-      "colCommand": "이름 *",
+      "colCommand": "Command",
       "colLevel": "위험 수준",
       "colReason": "레아슨"
     }
@@ -2288,7 +2313,7 @@
     "providersTitle": "AI 공급자 연결",
     "providersHint": "검사에 대한 연결을 선택; 발견 만 업데이트 후보자 및 기본 모델을 변경하지.",
     "configured": "제품 설명",
-    "notConfigured": "이름 *",
+    "notConfigured": "Not configured",
     "noEndpoint": "기본 endpoint",
     "manageConnection": "연결하기",
     "configureConnection": "연결 설정",
@@ -2409,8 +2434,8 @@
       "pushTargetsExtra": "Stream 모드에서 일정한 작업 알림을 위한 푸시 대상. 체재: 그룹:openConversationId 또는 사용자: userId, comma 격리하는. Webhook을 사용하려면 빈번하게 하세요.",
       "pushTargetsExtraFeishu": "Stream 모드에서 일정한 작업 알림을 위한 푸시 대상. 형식 : 채팅 :chat_id (oc_ prefix) 또는 사용자 :open_id (ou_ prefix), comma-separated. Webhook을 사용하려면 빈번하게 하세요.",
       "dingtalkStreamTips": "스트림 모드는 DingTalk Open Platform의 구성을 요구합니다:",
-      "dingtalkStreamTip1": "서버 IP를 \"Server IP Whitelist\"로 추가하십시오 (出口IP白名)",
-      "dingtalkStreamTip2": "Enable \"Enterprise 내부 로봇 메시지 보내기\" permission (人人人限)",
+      "dingtalkStreamTip1": "서버 IP를 \"Server IP Whitelist\"로 추가하십시오",
+      "dingtalkStreamTip2": "Enable \"Enterprise 내부 로봇 메시지 보내기\" permission",
       "dingtalkStreamTip3": "푸시 대상 사용자 : XXX는 staffId (내부 직원 ID), 전화 또는 UnionId를 사용해야합니다",
       "dingtalkStreamTip4": "푸시 대상 그룹 : XXX는 openConversationId를 그룹 채팅에서 사용해야합니다",
       "feishuStreamTips": "스트림 모드는 Feishu Open Platform의 구성을 요구합니다:",
@@ -2492,7 +2517,7 @@
       "empty": "추가 연결 없음 아직",
       "enabled": "사용",
       "disabled": "사용 안 함",
-      "credential": "관련 상품",
+      "credential": "Stored credential",
       "discoveryFailed": "Sync 실패",
       "manage": "의 특징",
       "sync": "Sync 모형",
@@ -2503,7 +2528,7 @@
       "modelId": "모델 ID",
       "enabledColumn": "회사 소개",
       "defaults": "기본 사항",
-      "chatDefault": "이름 *",
+      "chatDefault": "Chat",
       "modelDeleteConfirm": "카탈로그에서이 모델을 제거?",
       "archivedHint": "아카이브된 연결: {{count}} (지문 참조 유지; 더 이상 호출에 사용).",
       "name": "연결 이름",
@@ -2529,7 +2554,7 @@
     "executionAccount": "계정 실행",
     "executionAccountHint": "이 활성 계정을 사용하십시오. 불행히도, 창조자는 변하지 않는다.",
     "executionAccountRequired": "Active 실행 계정 선택",
-    "title": "시간표",
+    "title": "예약 작업",
     "createTask": "새로운 작업",
     "editTask": "시간표 작업",
     "fetchError": "계획된 작업을 fetch로 실패",
@@ -2559,7 +2584,7 @@
     "targetType": {
       "agent": "호스트",
       "cluster": "클러스터",
-      "tag": "(주)"
+      "tag": "Tag"
     },
     "taskType": {
       "inspect": "시스템 검사",
@@ -2611,7 +2636,7 @@
       "hint": "봄 Cron 6 필드 형식 : Sec 분 시간 주간 주",
       "minute": "미나토",
       "hour": "소요시간",
-      "day": ". ..",
+      "day": "일",
       "month": "월별일",
       "week": "주가정보",
       "everyMinute": "매분 (*)",
@@ -2652,18 +2677,18 @@
         "12": "12 월"
       },
       "weekdays": {
-        "0": "(주)",
+        "0": "Sunday",
         "1": "월요일, 월요일",
-        "2": "(주)",
+        "2": "Tuesday",
         "3": "ᄋᄋᄋ",
         "4": "담당자: Ms.",
         "5": "월~금",
-        "6": "(주)"
+        "6": "Saturday"
       }
     },
     "occurrence": {
       "loadFailed": "load run 레코드에 실패",
-      "title": "- 연혁",
+      "title": "History",
       "time": "계정 만들기",
       "state": "상태",
       "error": "세부 정보",
@@ -2738,7 +2763,7 @@
     "fetchError": "실패를 습득",
     "approveSuccess": "작업은 실행을 위해 승인",
     "approveError": "승인 실패",
-    "rejectSuccess": "관련 상품",
+    "rejectSuccess": "Task rejected",
     "rejectError": "거절 실패",
     "noTasks": "출원 중",
     "noPending": "출원 중",
@@ -2849,7 +2874,7 @@
       "stop": "정지 응답",
       "thinking": "...에",
       "iteration": "반복 {{current}}/{{max}}",
-      "reflection": "관련 상품",
+      "reflection": "Reflection",
       "subtask_started": "하위 작업: {{agent}} - {{description}}",
       "subtask_completed": "Subtask 완료",
       "subtask_progress": "Subtask 진행",
@@ -2861,7 +2886,7 @@
       "plan_summary": "계획 실행 요약",
       "step_retry": "단계 retry",
       "review_start": "자주 묻는 질문",
-      "review_complete": "관련 상품",
+      "review_complete": "Review complete",
       "parallel_start": "병렬 작업 시작",
       "parallel_progress": "병렬 작업 진행",
       "parallel_complete": "병렬 작업 완료",
@@ -2880,7 +2905,7 @@
     "config": {
       "title": "AI 구성",
       "model": "모형:",
-      "provider": "- 연혁",
+      "provider": "Provider",
       "max_iterations": "최대 Iterations",
       "max_errors": "Max Consecutive 오류"
     }
@@ -2904,8 +2929,8 @@
       "inheritModel": "Inherit 기본 모델",
       "edit": "편집",
       "setDefault": "기본 역할로 설정",
-      "editTitle": "관련 기사",
-      "displayName": "이름 *",
+      "editTitle": "Edit agent",
+      "displayName": "Name",
       "nameRequired": "이름 입력",
       "systemPrompt": "책임 신속한",
       "promptRequired": "책임의 한계",
@@ -2913,29 +2938,29 @@
       "provider": "모델 공급자",
       "model": "모형:",
       "save": "저장",
-      "cancel": "....",
+      "cancel": "취소",
       "resetConfirm": "이 정체성의 기본 이름, 프롬프트 및 모델 복원? 이것은 현재 초안을 대체합니다.",
       "reset": "기본값 복원"
     },
     "title": "에이전트 관리",
     "create": "새로운 에이전트",
     "createTitle": "제품 정보",
-    "editTitle": "관련 기사",
+    "editTitle": "Edit Agent",
     "total": "합계: {{count}}",
-    "builtIn": "- - - -",
+    "builtIn": "기본 제공",
     "inheritModel": "Inherit 주요 모델",
     "fetchError": "fetch 에이전트 목록에 실패",
     "createSuccess": "에이전트 성공적으로 만든",
     "createError": "에이전트를 만들 실패",
     "updateSuccess": "Agent 업데이트",
-    "updateError": "관련 기사",
+    "updateError": "Failed to update agent",
     "toggleSuccess": "상태 toggled",
     "toggleError": "toggle 상태에 실패",
-    "deleteSuccess": "관련 상품",
+    "deleteSuccess": "Agent deleted",
     "deleteError": "관련 항목",
     "confirmDelete": "이 대리인을 삭제? 내장 에이전트는 삭제할 수 없습니다.",
     "col": {
-      "name": "이름 *",
+      "name": "Name",
       "mode": "의 특징",
       "model": "모형:",
       "maxIterations": "인기 있는",
@@ -2966,14 +2991,14 @@
       "systemPromptRequired": "시스템에 들어가기",
       "systemPromptPlaceholder": "이 에이전트의 행동과 기능을 정의 ...",
       "modelProviderInherit": "inherit 기본",
-      "providerNotConfigured": "이름 *",
+      "providerNotConfigured": "Not configured",
       "permAllowAll": "모든 도구",
       "permCustom": "주문 권한",
       "loadingTools": "로딩..."
     },
     "mode": {
       "primary": "1명2명3명",
-      "subagent": "관련 기사"
+      "subagent": "Sub-agent"
     }
   },
   "plan": {
@@ -2993,7 +3018,7 @@
       "HIGH": "높은 위험"
     },
     "confirm": "실행 계획 확인",
-    "reject": "관련 상품",
+    "reject": "Reject plan",
     "summary": "실행 요약",
     "parallelGroup": "평행한 그룹 {{group}}",
     "rollbackHint": "롤백 힌트",
@@ -3002,10 +3027,10 @@
     "hosts": "대상 호스트"
   },
   "review": {
-    "title": "관련 상품",
+    "title": "Review Result",
     "pass": "패스워드",
     "fail": "뚱 베어",
-    "partial": "- 연혁"
+    "partial": "Partial"
   },
   "memory": {
     "title": "메모리 관리",
@@ -3019,16 +3044,16 @@
     "col": {
       "id": "ID",
       "sessionId": "세션 ID",
-      "summary": "....",
+      "summary": "요약",
       "outcome": "뚱 베어",
       "hosts": "호스트",
-      "tags": "....",
+      "tags": "태그",
       "createdAt": "에 게시 됨",
       "actions": "팟캐스트"
     },
     "outcome": {
       "SUCCESS": "지원하다",
-      "PARTIAL": "- 연혁",
+      "PARTIAL": "Partial",
       "FAILED": "실패"
     },
     "confirmDelete": "이 메모리를 삭제?",
@@ -3053,8 +3078,8 @@
     "col": {
       "id": "ID",
       "title": "1,900원",
-      "category": ".. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-      "confidence": "- 연혁",
+      "category": "카테고리",
+      "confidence": "Confidence",
       "enabled": "사용",
       "usageCount": "제품 정보",
       "createdAt": "에 게시 됨",
@@ -3068,7 +3093,7 @@
       "stepsJsonPlaceholder": "[{\"action\":\"...\",\"tool\":\"...\"}]",
       "triggerPattern": "방아쇠 본",
       "triggerPatternPlaceholder": "₢ 킹 nginx 배포",
-      "category": ".. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+      "category": "카테고리",
       "categoryPlaceholder": "₢ 킹 팟캐스트",
       "enabled": "사용"
     },
@@ -3095,7 +3120,7 @@
     "step": {
       "timeout": "단계 timeout",
       "skipped": "단계 건너 뛰기",
-      "condition": "(주)",
+      "condition": "Condition",
       "dependsOn": "에 따라",
       "onFailure": "실패에",
       "outputVar": "출력 변수"
@@ -3140,10 +3165,10 @@
       "noClusters": "클러스터 없음",
       "clusterMembers": "회원: {{count}}",
       "taskUnavailableHint": "작업 통계는 비활성화 또는 사용할 수 없습니다. 호스트 및 보안 메트릭은 사용할 수 있습니다.",
-      "online": "- 한국어",
-      "offline": "관련 상품",
+      "online": "Online",
+      "offline": "Offline",
       "ungrouped": "분류되지 않음",
-      "openHost": "관련 기사",
+      "openHost": "Open host",
       "balanced": "부하가 안정적입니다",
       "noMatches": "일치하는 호스트가 없습니다"
     }
@@ -3166,13 +3191,13 @@
     "summaryAttentionHint": "85%에 따로 잇기, CPU 또는 기억, 또는 90%에 디스크.",
     "eligibilityUnavailable": "현재 자격 증명은 사용할 수 없거나 시도는 능동적입니다. 연결 기록 새로 고침; Agent IDs는 관리된 임명 소유권을 설치하지 않습니다.",
     "inspectTarget": "Inspect 대상 (읽기 전용)",
-    "attemptHistory": "관련 기사",
+    "attemptHistory": "Attempt history",
     "attemptHistoryFailed": "역사가 확인되지 않을 수 있습니다. 재채팅을 위해 새로 고침",
     "olderAttempts": "이전 시도",
     "attemptActor": "에 의해 시작",
     "targetRevision": "대상 개정",
-    "operation": "- 연혁",
-    "attemptDeadline": "이름 *",
+    "operation": "Operation",
+    "attemptDeadline": "Deadline",
     "attemptFinished": "끝마친",
     "stageHistory": "무대 역사 (공유 코드)",
     "reviewReinstall": "eligibility 재설치",
@@ -3190,18 +3215,18 @@
     "archiveRecord": "기록 보관소",
     "archived": "팟캐스트",
     "attempt": "최근 시도",
-    "attemptSummary": "관련 기사",
+    "attemptSummary": "Attempt result",
     "legacyUnverified": "역사 / 불확실",
     "pollUnknown": "현재 시도 상태는 알 수 없습니다. 더 많은 작업을 복용하기 전에 새로 고침; 자동 재발이 제출되지 않았습니다.",
     "importSaved": "{{count}} 연결 기록 저장; {{errors}} 줄 필요 개정. 가져오기는 배포하지 않습니다.",
     "provisionStates": {
-      "CHECKING_TARGET": "관련 상품",
+      "CHECKING_TARGET": "Checking target",
       "FRESH_INSTALL_ELIGIBLE": "검사는 신선한 임명을 허용합니다",
       "EXISTING_INSTALLATION": "Existing 설치 감지",
       "RECONCILIATION_INCONCLUSIVE": "검사 inconclusive",
       "SAVED": "팟캐스트",
       "QUEUED": "뚱 베어",
-      "PREFLIGHT": "관련 상품",
+      "PREFLIGHT": "Checking installation",
       "INSTALLED_UNVERIFIED": "설치; 에이전트 확인되지 않음",
       "BLOCKED_EXISTING_INSTALLATION": "Existing 설치는 리뷰가 필요합니다.",
       "INTERRUPTED_UNKNOWN": "중단; uncome"
@@ -3213,21 +3238,21 @@
     "deleteDoesNotUninstall": "이 레코드를 삭제하는 것은 원격 에이전트를 제거하지 않습니다.",
     "deleteRevokesCredentials": "호스트 정체성을 은퇴하고 오래된 에이전트 자격 증명을 부과합니다. Reconnecting은 reactivation을 확인하기 위해 서명된 계정이 필요합니다.",
     "detail": "호스트 세부 사항",
-    "online": "- 한국어",
-    "offline": "관련 상품",
+    "online": "온라인",
+    "offline": "오프라인",
     "unstable": "기타 제품",
-    "connect": "...",
+    "connect": "연결",
     "disconnect": "연결하기",
-    "terminal": "- 연혁",
+    "terminal": "Terminal",
     "fetchError": "fetch host list에 실패",
     "management": "호스트 관리",
     "units": "의 특징",
-    "hostname": "이름 *",
+    "hostname": "호스트 이름",
     "ipAddress": "IP 주소",
     "status": "상태",
-    "tags": "....",
+    "tags": "태그",
     "os": "OS 버전",
-    "arch": "- 연혁",
+    "arch": "Architecture",
     "memory": "(주)아이디",
     "disk": "(주)디지",
     "totalMemory": "총 기억",
@@ -3235,7 +3260,7 @@
     "agentOutdated": "에이전트는 ({{current}})를 outdated. {{latest}}로 업데이트 해주세요.",
     "keyExpiredReinstall": "액세스 키가 만료되었습니다. 에이전트를 다시 설치",
     "keyExpiredTooltip": "이 호스트는 오프라인이며 오래된 액세스 키가 만료되거나 더 이상 확인 할 수 없습니다. \"Update Agent\"를 선택하여 한 번의 재설치 토큰을 발급하고 호스트에 에이전트를 다시 설치하십시오.",
-    "updateAgent": "관련 기사",
+    "updateAgent": "Update Agent",
     "updateAgentTitle": "업데이트 에이전트 / 재빈 호스트",
     "updateAgentWarning": "이 즉시 오래된 액세스 키가 유효하며 호스트 생성을 회전합니다. 오래된 대리인은 더 이상 연결할 수 없습니다.",
     "updateAgentDescription": "호스트가 접근할 수 있도록 합니다. 토큰을 생성한 후, 호스트에 에이전트를 다시 설치하고 이 일회성 토큰을 사용하여 바인딩합니다.",
@@ -3251,7 +3276,7 @@
     "reinstallInstructions": "auth-mode 설정으로 호스트에 EasyShell Agent를 제거하여 생성 및 1 시간 토큰을 사용하여 설정합니다. 호스트는 바인딩 후 다시 온라인 온다.",
     "lastHeartbeat": "마지막 Heartbeat",
     "addServer": "서버 추가",
-    "deployHistory": "관련 기사",
+    "deployHistory": "Deploy History",
     "loadingHistory": "로딩...",
     "exportCSV": "수출 CSV",
     "startDeploy": "시작 Deploy",
@@ -3312,7 +3337,7 @@
     "confirmBatchDeploy": "일괄 배치를 확인 {{count}} 종료 호스트?",
     "batchDeploySubmitted": "{{count}}의 제출된 작업",
     "batchDeployFailed": "일괄 배포 실패",
-    "importCSV": "수입 호스트",
+    "importCSV": "호스트 가져오기",
     "importTitle": "대량 수입 호스트",
     "importDescription": "CSV 파일을 통해 호스트를 가져옵니다. 수입된 호스트는 'Pending'상태를 가지고 배치할 수 있습니다.",
     "downloadTemplate": "다운로드 Template",
@@ -3321,8 +3346,8 @@
     "importFailed": "수입 실패",
     "statusAll": "전체",
     "statusPending": "대기 중",
-    "statusDeploying": "관련 기사",
-    "statusDeployed": "관련 기사",
+    "statusDeploying": "Deploying",
+    "statusDeployed": "Deployed",
     "statusFailed": "실패",
     "deploy": "계정 만들기",
     "pendingDeploy": "Pending 배포",
@@ -3361,13 +3386,13 @@
     "publicScript": "공공 스크립트",
     "createScript": "Script 만들기",
     "editScript": "편집 Script",
-    "name": "이름 *",
+    "name": "Name",
     "scriptName": "Script 이름",
     "description": "의 특징",
     "content": "의 의 의",
     "type": "제품정보",
     "scriptType": "Script 유형",
-    "version": "....",
+    "version": "버전",
     "creator": "(주)이앤씨",
     "public": "뚱 베어",
     "template": "(주)삼성",
@@ -3398,9 +3423,9 @@
       "osAlpine": "알파인 리눅스",
       "osGeneric": "일반 리눅스",
       "stop": "뚱 베어",
-      "tabCode": ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+      "tabCode": "코드",
       "tabDiff": "뚱 베어",
-      "tabSummary": "....",
+      "tabSummary": "요약",
       "writingScript": "AI는 스크립트를 작성하고 있습니다 ...",
       "finalizingOutput": "출력을 정의 ...",
       "preparingScript": "스크립트를 준비 ...",
@@ -3428,8 +3453,8 @@
     "selectedCount": "{{count}} 선택 (숨겨진 경기 포함)",
     "search": "검색 클러스터",
     "searchMembers": "호스트 이름, 주소 또는 ID 찾기",
-    "tableView": "(주)",
-    "cardView": "이름 *",
+    "tableView": "표",
+    "cardView": "카드",
     "noMatchingMembers": "일치하는 호스트가 없습니다. 숨겨진 선택은 보존됩니다.",
     "listLoadFailed": "클러스터를 로드할 수 없습니다. 현재 데이터를 볼 수 있습니다.",
     "detailLoadFailed": "이 클러스터를 로드할 수 없습니다. 회원은 사용할 수 없습니다.",
@@ -3471,12 +3496,12 @@
     "removed": "제품 정보",
     "confirmRemoveAgent": "클러스터에서 이 호스트를 제거합니까?",
     "agent": {
-      "hostname": "이름 *",
+      "hostname": "Hostname",
       "ip": "IP 주소",
       "os": "OS 버전",
       "status": "상태",
-      "online": "- 한국어",
-      "offline": "관련 상품"
+      "online": "Online",
+      "offline": "Offline"
     }
   },
   "monitor": {
@@ -3485,7 +3510,7 @@
     "subtitle": "Platform-side 가용성, 대기 시간, HTTP 및 대역폭 프로브; 쉘 프로브는 파견 승인 모델이 완료된 후 도착합니다.",
     "create": "새로운 감시자",
     "edit": "편집 모니터",
-    "name": "이름 *",
+    "name": "Name",
     "kind": {
       "PING": "PING",
       "TCP": "TCP",
@@ -3498,11 +3523,11 @@
     "maxBytes": "Max 다운로드",
     "expectedStatus": "예상된 상태",
     "attempts": "팟캐스트",
-    "port": "(주)",
+    "port": "Port",
     "pingCount": "Ping 조사",
     "notifyChannels": "알림 채널",
     "alertThreshold": "팟캐스트",
-    "alertComparator": "관련 기사",
+    "alertComparator": "Comparator",
     "metricUnit": "제품정보",
     "metricKey": "미터 키",
     "agentPlaceholder": "활동 호스트 선택",
@@ -3524,7 +3549,7 @@
       "FAILED": "실패",
       "UNKNOWN": "알 수 없음"
     },
-    "interval": "회사연혁",
+    "interval": "Interval",
     "timeout": "시간 아웃",
     "enabled": "사용",
     "config": "고급 구성 JSON",
@@ -3536,9 +3561,9 @@
     "last24h": "마지막 24 시간",
     "noSeries": "메트릭 포인트 없음",
     "recentRuns": "최근 실행",
-    "started": "...",
+    "started": "시작 시간",
     "duration": "ᄋᄋᄋ",
-    "message": "이름 *",
+    "message": "Message",
     "saved": "저장된 감시",
     "saveFailed": "모니터를 저장할 수 없습니다",
     "runAccepted": "자주 묻는 질문",
@@ -3550,10 +3575,10 @@
     "deleteConfirm": "이 모니터와 미터의 역사를 삭제?",
     "help": "이 조각은 플랫폼 측 네트워크 조사를 포함합니다. Shell 모니터는 기존의 파견 게이트 승인 모델을 사용할 수 있습니다.",
     "summary": {
-      "total": "관련 상품",
+      "total": "Monitors",
       "enabled": "사용",
       "healthy": "뚱뚱 베어",
-      "failing": "관련 기사",
+      "failing": "Failing",
       "alerting": "제품 정보"
     },
     "metrics": {
@@ -3621,8 +3646,8 @@
     "col": {
       "user": "제품 정보",
       "username": "사용자 이름",
-      "action": "....",
-      "resource": "관련 기사",
+      "action": "작업",
+      "resource": "Resource",
       "resourceType": "Resource 유형",
       "resourceId": "자원 ID",
       "ip": "IP 주소",
@@ -3636,7 +3661,7 @@
     },
     "resource": {
       "cluster": "클러스터",
-      "tag": "(주)",
+      "tag": "Tag",
       "script": "스크립트",
       "task": "작업",
       "workflow": "워크플로",
@@ -3669,8 +3694,8 @@
     "terminalCommands": "터미널 명령"
   },
   "terminal": {
-    "title": "- 연혁",
-    "connect": "...",
+    "title": "Terminal",
+    "connect": "연결",
     "disconnect": "연결하기",
     "clear": "뚱 베어",
     "connecting": "연결 ...",
@@ -3709,11 +3734,11 @@
     },
     "files": {
       "title": "파일 관리자",
-      "upload": "....",
-      "download": ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+      "upload": "업로드",
+      "download": "다운로드",
       "newFolder": "새로운 폴더",
       "delete": "삭제",
-      "rename": "이름 *",
+      "rename": "Rename",
       "refresh": "새로 고침",
       "deleteConfirm": "\"{{name}}\"를 삭제하시겠습니까?",
       "uploadSuccess": "File 성공적으로 업로드",
@@ -3772,14 +3797,14 @@
       "timeout": "시간 아웃"
     },
     "host": {
-      "offline": "관련 상품",
-      "online": "- 한국어",
+      "offline": "Offline",
+      "online": "Online",
       "unstable": "기타 제품"
     },
     "provision": {
       "pending": "대기 중",
       "connecting": "연결하기",
-      "uploading": "관련 기사",
+      "uploading": "Uploading",
       "installing": "설치하기",
       "starting": "을 시작",
       "success": "지원하다",
@@ -3808,7 +3833,7 @@
       "custom": "제품 정보"
     },
     "software": {
-      "database": "- 연혁",
+      "database": "Database",
       "service": "의 의 의",
       "runtime": "런타임",
       "containerEngine": "컨테이너 엔진",
@@ -3819,20 +3844,20 @@
       "running": "실행 중",
       "success": "지원하다",
       "failed": "실패",
-      "partial": "- 연혁"
+      "partial": "Partial"
     },
     "provisionStep": {
-      "connect": "...",
-      "upload": "....",
+      "connect": "Connect",
+      "upload": "Upload",
       "install": "설치하기",
       "start": "을 얻",
-      "complete": "...."
+      "complete": "Complete"
     },
     "uninstallStep": {
-      "connect": "...",
+      "connect": "Connect",
       "stopService": "공지사항",
       "cleanup": "회사 소개",
-      "complete": "...."
+      "complete": "Complete"
     }
   },
   "hostDetail": {
@@ -3856,10 +3881,10 @@
     "startTime": "시작 시간",
     "finishTime": "끝 시간",
     "softwareName": "소프트웨어 이름",
-    "version": "....",
+    "version": "Version",
     "softwareType": "소프트웨어 유형",
     "softwareTypes": {
-      "database": "- 연혁",
+      "database": "Database",
       "service": "의 의 의",
       "runtime": "런타임",
       "containerEngine": "컨테이너 엔진",
@@ -3867,7 +3892,7 @@
       "other": "기타 제품"
     },
     "listeningPorts": "듣기 항구",
-    "detectTime": "관련 기사",
+    "detectTime": "Detected At",
     "containerName": "컨테이너 이름",
     "image": "의 의",
     "portMapping": "항구 Mapping",
@@ -3876,14 +3901,14 @@
     "cpuUsage": "CPU 사용",
     "memoryUsage": "메모리 사용",
     "diskUsage": "Disk 사용법",
-    "resourceHistory": "회사연혁",
+    "resourceHistory": "리소스 사용 기록",
     "noHistoryData": "역사 자료",
     "usagePercent": "사용법 (%)",
     "systemInfo": "시스템 정보",
     "kernel": "Kernel의",
     "cpuModel": "CPU 모형",
     "cpuCores": "CPU 코어",
-    "registeredAt": "관련 기사",
+    "registeredAt": "Registered At",
     "noTags": "태그 없음",
     "softwareInventory": "소프트웨어 발명품",
     "detecting": "검색...",
@@ -3901,7 +3926,7 @@
       "source": "Script 소스",
       "targets": "의 특징",
       "options": "매개 변수 및 옵션",
-      "review": "(주)",
+      "review": "Review",
       "back": "뒤로",
       "next": "으로:",
       "catalogFailed": "실행 옵션을 로드할 수 없습니다. 계속하기 전에 구호.",
@@ -3917,7 +3942,7 @@
     "confirmation": {
       "status": "위험 확인: {{status}}",
       "pending": "확인을 Awaiting",
-      "confirmed": "* 이름 *",
+      "confirmed": "Confirmed",
       "consumed": "인증 및 인증",
       "expired": "만료됨",
       "rejected": "거부됨",
@@ -4016,7 +4041,7 @@
       "explanation": "회사 소개",
       "confirmHint": "이 스크립트는 위험한 명령을 포함합니다. 확인 요청을 작성하고 정확한 표적과 의도를 검토 한 다음 실행하기 전에 자신을 확인합니다.",
       "submitApproval": "위험 관리",
-      "cancel": "....",
+      "cancel": "Cancel",
       "approvalSubmitted": "위험 확인 생성. 작업 확인을 열고 작업 확인을 엽니다.",
       "approvalFailed": "승인 제출 실패",
       "notConfirmable": "이 명령은 차단되고 실행할 수 없습니다. retrying 전에 스크립트를 변경합니다."
@@ -4039,7 +4064,7 @@
       "serverValidation": "schema 및 모델 출력은 서버에서 검증됩니다.",
       "rawOnly": "이 스키마는 시각적 테이블에서 무손실로 편집 할 수 없습니다. 대신 익지않는 schema를 편집하십시오.",
       "fieldType": "필드 유형",
-      "required": ". ..",
+      "required": "Required",
       "removeField": "관련 제품",
       "fieldName": "필드 이름",
       "addField": "제품정보",
@@ -4054,7 +4079,7 @@
         "unknown": "실패한 상태"
       },
       "title": "워크플로",
-      "create": "새로운 작업 흐름",
+      "create": "새 워크플로",
       "created": "Workflow 생성",
       "createFailed": "워크플로우를 생성하기 위해 실패",
       "edit": "편집",
@@ -4068,11 +4093,11 @@
       "archived": "팟캐스트",
       "archiveFailed": "아카이브 실패",
       "col": {
-        "name": "이름 *",
+        "name": "Name",
         "visibility": "제품정보",
-        "category": ".. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        "version": "....",
-        "runs": "관련 기사",
+        "category": "Category",
+        "version": "Version",
+        "runs": "Run statistics",
         "lastRunAt": "마지막 런"
       },
       "template": "스타터 템플릿",
@@ -4081,17 +4106,17 @@
       "seedFailed": "스타터 초안을 저장하기 위해 실패; 편집기를 열어서 수동으로 저장하십시오.",
       "statusFilter": {
         "label": "Workflow 상태",
-        "active": "...."
+        "active": "Active"
       },
       "publishFirst": "트리거하기 전에 게시하세요"
     },
     "status": {
       "draft": "퀵메뉴",
-      "published": "....",
+      "published": "Published",
       "archived": "팟캐스트"
     },
     "visibility": {
-      "private": "- 한국어",
+      "private": "Private",
       "public": "뚱 베어"
     },
     "palette": {
@@ -4105,17 +4130,17 @@
     "node": {
       "type": {
         "script-exec": "Script 실행",
-        "condition": "(주)",
-        "notify": "이름 *",
+        "condition": "Condition",
+        "notify": "Notify",
         "approval": "승인",
         "wait": "을 읽다",
         "start": "을 얻",
-        "transform": "관련 기사",
+        "transform": "Transform",
         "ai-analyze": "AI 분석",
-        "end": "이름 *",
+        "end": "End",
         "llm": "LLM",
         "classifier": "회사 소개",
-        "code": ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . ."
+        "code": "Code"
       },
       "desc": {
         "script-exec": "실제 작업을 통해 대상 호스트에 스크립트를 실행",
@@ -4137,10 +4162,10 @@
         "ai": "AI",
         "entry": "의논하기",
         "execute": "계정 관리",
-        "flow": "(주)",
+        "flow": "Flow",
         "human": "담당자: Ms."
       },
-      "fixed": "....",
+      "fixed": "Fixed",
       "docs": {
         "start": {
           "purpose": "Workflow Entry; 선언은 입력을 실행합니다.",
@@ -4154,21 +4179,21 @@
           "when": "다운스트림이 안정된 결과를 필요로 할 때 사용; 대부분의 경우, outgoing 가장자리가 없습니다.",
           "input": "모든 업스트림 노드의 출력.",
           "output": "config.outputs {name, value} 지도, 즉. 워크플로우_run.output.",
-          "example": "outputs:\n  - { name: summary, value: \"${nodes.report.output.text}\" }"
+          "example": "outputs: - { name: summary, value: \"${nodes.report.output.text}\" }"
         },
         "script-exec": {
           "purpose": "대상 호스트에서 실제 작업으로 스크립트를 실행합니다.",
           "when": "호스트 검사, 운영 또는 변경이 필요합니다.",
           "input": "Upstream 출력은 매개 변수를 통해 스크립트 슬롯으로 주입 할 수 있습니다.",
           "output": "스크립트 stdout (텍스트 또는 JSON, 고정 스키마 없음).",
-          "example": "script: df -h {{MOUNT}}\nparameters:\n  MOUNT: ${run.input.mount}"
+          "example": "script: df -h {{MOUNT}}\nparameters: MOUNT: ${run.input.mount}"
         },
         "transform": {
           "purpose": "지도 상류 출력은 지정된 필드로 출력됩니다.",
           "when": "다운스트림은 안정적인 이름이나 구성 요약을 필요로 합니다.",
           "input": "Upstream 노드 출력.",
           "output": "config.mappings {name, value} 객체.",
-          "example": "mappings:\n  - { name: usage, value: \"${nodes.check.output.usage}\" }"
+          "example": "mappings: - { name: usage, value: \"${nodes.check.output.usage}\" }"
         },
         "condition": {
           "purpose": "표현 결과의 지점.",
@@ -4210,22 +4235,22 @@
           "when": "summaries, 필드 추출 또는 기계 읽기 쉬운 출력이 필요하면 명령 실행이 없습니다. 텍스트가 prose를 반환하면 json은 파싱 된 객체를 반환합니다.",
           "input": "userPrompt / systemPrompt 템플릿, maxInputChars에 truncated 상류 입력.",
           "output": "{ text, json, Structured, model }; json mode strips ``json Fences and parses, retries 한 번 수리 프롬프트로, 그 후에 아직 잘못된 경우 노드가 실패합니다.",
-          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: |\n  Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
+          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: | Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
         },
         "classifier": {
           "purpose": "입력을 정확히 하나의 클래스로 입력하고 클래스로 경로를 넣어 모델에 문의하십시오.",
           "when": "다른 문제 유형 (disk / 네트워크 / 권한)이 다른 지점을 필요로 할 때.",
           "input": "입력 템플릿 (필수) 플러스 1.10 클래스 (이름 + 설명).",
           "output": "{ class, reason, raw }; 클래스당 하나의 소스 핸들과 기본 fallback.",
-          "example": "input: ${nodes.check.output}\nclasses:\n  - { name: disk, description: Disk / capacity / mount issues }\n  - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
+          "example": "input: ${nodes.check.output}\nclasses: - { name: disk, description: Disk / capacity / mount issues } - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
         },
         "code": {
           "purpose": "고립된 샌드박스에서 데이터 전송 코드를 실행하고 JSON-serializable 결과를 반환합니다.",
           "when": "업스트림 JSON이 merging, trimming 또는 reshaping을 필요로 할 때, 호스트 액세스가 필요하지 않습니다.",
           "input": "inputs mapping (name → ${path} template) becomes the object passed to main(input).",
           "output": "노드로 저장되는 메인의 반환 값.<key>.output.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
-          "examplePython": "def main(input):\n    return {\"total\": input[\"a\"] + input[\"b\"]}\n\n# inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "example": "function main(input) { return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "examplePython": "def main(input): return {\"total\": input[\"a\"] + input[\"b\"]} # inputs: { a: ${nodes.a.output.count}, b: 2 }",
           "pythonLabel": "Python 예제"
         }
       }
@@ -4257,7 +4282,7 @@
       "deleteTitle": "자주 묻는 질문",
       "deleteConfirm": "{{nodes}} 노드(s)와 {{edges}} Edge(s)를 제거합니다. Ctrl + Z가 그것을 취소합니다.",
       "deleteNodes": "Nodes는 영향을 받습니다.",
-      "deleted": "관련 기사",
+      "deleted": "Deleted",
       "copied": "복사된 노드: {{count}}",
       "autoLayoutDone": "깊이에 의해 밖으로 Re-laid",
       "fixedNodeOnly": "Start/End 노드는 시스템 관리이며, 떨어질 수 없습니다.",
@@ -4355,12 +4380,12 @@
       "durationSec": "ᄋᄋᄋ",
       "durationSecRequired": "자주 묻는 질문",
       "durationSecHint": "1..3600 초; 취소는 각 500ms를 검사하므로 수면 뒤에 결코 찔리지 않습니다.",
-      "advanced": "....",
+      "advanced": "Advanced",
       "sideEffectRetryHint": "자동 리트리는 호스트 실행, 알림 및 코드에 사용할 수 없습니다. 기존의 레거시 값은 보존됩니다. 알 수없는 효과는 반복되지 않아야합니다.",
       "duplicateParameter": "모수 이름은 손질 공간 후에, 독특해야 합니다. 저장하기 전에 중복을 해결합니다.",
       "outputVar": "출력 변수",
       "outputVarHint": "nodes.<key>.output로 참조된 다운스트림; 노드 키와는 다릅니다.",
-      "retryMax": "관련 기사",
+      "retryMax": "Retries",
       "retryInterval": "Retry 간격",
       "timeout": "노드 타임아웃 (s)",
       "timeoutHint": "빈 용도 engine.default-node-timeout-sec; script-exec 작업 타임아웃은 별도의 config.timeoutSeconds입니다",
@@ -4389,7 +4414,7 @@
       "sourceBranch": "팟캐스트",
       "classifierGatedTitle": "Routing는 outgoing 손잡이에 의해 결정됩니다",
       "classifierGatedDesc": "클래스터 맵의 각 윤곽 가장자리는 하나의 클래스에; 실행은 일치 클래스의 지점을 따르고, 아무것도 일치하지 않을 때 기본적으로. 표현은 여기에 편집되지 않습니다.",
-      "conditionBadge": "(주)",
+      "conditionBadge": "Condition",
       "conditionBadgeWithValue": "조건 · {{condition}}"
     },
     "json": {
@@ -4427,7 +4452,7 @@
       "noIssues": "유효성 검사 - 게시 할 준비",
       "errorCount": "오류: {{count}}",
       "errorHint": "캔버스와 재스트에 구조적 문제를 수정; ERRORs 블록 출판.",
-      "success": "....",
+      "success": "Published",
       "failed": "게시 실패",
       "riskBlocked": "위험 게이트 차단: 필요한 승인 또는 스크립트를 조정"
     },
@@ -4465,7 +4490,7 @@
       "outputPreview": "저장된 미리보기 만 사용할 수 있습니다. 이것은 완전한 노드 출력이 아닙니다.",
       "outputDamaged": "저장된 노드 출력은 손상되고 읽을 수 없습니다. 이것은 빈 출력이 아닙니다.",
       "title": "실행",
-      "monitor": "(주)",
+      "monitor": "Monitor",
       "empty": "아직 실행되지 않음",
       "fetchFailed": "로드 실행 실패",
       "detailUnavailable": "런 세부 사항은 사용할 수 없습니다. 런은 확인 할 수 없습니다. 나중에 다시 시도하거나 관리자에 문의하십시오.",
@@ -4473,7 +4498,7 @@
       "filtered": "워크 플로우 #{{id}} 전용",
       "canvasTitle": "그래프 실행 (read-only)",
       "nodes": "Node 실행",
-      "info": "관련 기사",
+      "info": "Run info",
       "input": "Trigger 입력",
       "variables": "변수 스냅 샷",
       "variablesTruncated": "변수 스냅 샷 truncated",
@@ -4486,7 +4511,7 @@
         "connected": "관련 링크",
         "disconnected": "연결하기"
       },
-      "cancel": "관련 기사",
+      "cancel": "Cancel run",
       "cancelConfirm": "이 실행을 취소?",
       "cancelHint": "다음 체크포인트에서 취소 propagates; 스크립트를 시작 여전히 완료.",
       "cancelRequested": "자주 묻는 질문",
@@ -4496,7 +4521,7 @@
       "col": {
         "id": "런 ID",
         "workflow": "워크플로",
-        "version": "....",
+        "version": "Version",
         "trigger": "Trigger의 특징",
         "currentNodes": "현재 노드",
         "nodeKey": "팟캐스트",
@@ -4519,7 +4544,7 @@
       },
       "inspector": {
         "title": "Node 런 세부 정보",
-        "input": "* 이름 *",
+        "input": "Input",
         "output": "제품정보",
         "warning": "의 의",
         "testRun": "이 노드를 미리보기",
@@ -4606,7 +4631,7 @@
         "when": "이용 시",
         "highRiskApprovalUnavailable": "High-risk 승인 바인딩은 구현되지 않습니다. 승인 노드는 위험 게이트에 의해 차단 될 수 있는 고리스크 명령을 승인하지 않습니다.",
         "llmExecutionWarning": "LLM 산출은 익지않는 스크립트 모수로 사용될 수 없습니다. 호스트 실행은 스크립트-exec를 사용 하 여 위험 문에 따라 남아.",
-        "input": "* 이름 *",
+        "input": "Input",
         "output": "제품정보",
         "example": "Minimal 예제",
         "security": {
@@ -4642,7 +4667,7 @@
         "alias": "산출 aliases"
       },
       "type": {
-        "string": ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+        "string": "Text",
         "number": "의 의 의",
         "boolean": "보로란",
         "json": "JSON"
@@ -4687,10 +4712,10 @@
     "start": {
       "addVariable": "입력을 추가",
       "empty": "아직 입력이 없습니다. 트리거 양식은 이러한 선언에서 렌더링됩니다.",
-      "name": "이름 *",
+      "name": "Name",
       "namePlaceholder": "₢ 킹 팟캐스트",
       "type": "제품정보",
-      "required": ". ..",
+      "required": "Required",
       "default": "기본값",
       "defaultPlaceholder": "옵션 정보",
       "description": "의 특징",
@@ -4730,7 +4755,7 @@
       "inputHint": "Reference upstream output with ${path}; long input is truncated to the max characters.",
       "maxInputChars": "최대 입력 chars",
       "maxInputCharsHint": "1000..32000; 기본 8000.",
-      "provider": "- 연혁",
+      "provider": "Provider",
       "providerHint": "빈은 시스템 기본 AI 공급자를 사용합니다. 옵션은 AI config에서 제공됩니다.",
       "defaultProvider": "Default 공급자",
       "model": "모형:",
@@ -4755,7 +4780,7 @@
       "ok": "유효성 검사 - 게시 할 준비"
     },
     "help": {
-      "action": ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+      "action": "Help",
       "title": "Workflow 도움말",
       "intro": "시작 4 단계, 그 변수 문법, 12 노드 유형 및 보안 경계.",
       "steps": {
@@ -4779,8 +4804,8 @@
       },
       "syntax": {
         "title": "변수 구문",
-        "form": "이름 *",
-        "example": "이름 *",
+        "form": "Form",
+        "example": "Example",
         "where": "자주하는 질문",
         "template": "(주)삼성",
         "expression": "(주)디지오",
@@ -4797,7 +4822,7 @@
         "desc": "start → script → transform → condition → notify → 끝"
       },
       "security": {
-        "title": "관련 기사",
+        "title": "Security boundaries",
         "ai": "AI / LLM은 텍스트 또는 JSON을 생성하고 명령을 실행하지 않습니다. LLM 출력은 원시 스크립트 매개 변수가 될 수 없습니다.",
         "approval": "승인은 유일한 인간 허가 경로입니다; 높 강성 스크립트는 승인 조상이 필요합니다.",
         "script": "Scripts는 여전히 공유 위험 게이트를 통과합니다. 작업 흐름에 감싸는 것은 우회하지 않습니다.",
@@ -4817,7 +4842,7 @@
         },
         "code": {
           "desc": "데이터 변환 (JavaScript 또는 Python)에 대한 주(입력)를 작성합니다. 입력 피드 업스트림 값 입력; 코드는 호스트 IO, 명령 또는 네트워크없이 격리 샌드 박스에서 실행.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
+          "example": "function main(input) { return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
         }
       }
     },
@@ -4825,7 +4850,7 @@
       "action": "의 의 의",
       "title": "템플릿 갤러리",
       "intro": "템플릿 적용은 캔버스를 대체합니다 (확인); 조정하고 나중에 저장합니다.",
-      "badge": "이름 *",
+      "badge": "Example",
       "simulated": "가장 큰 데이터",
       "realSideEffects": "실제 부작용",
       "apply": "템플릿 추가",
@@ -4918,11 +4943,11 @@
       "sampleOutput": "표본 산출",
       "sampleElapsed": "탈출: {{ms}} ms",
       "previewOnly": "단일 노드 테스트 실행은 미리보기 만이며이 코드를 실행하지 않습니다. 작업 흐름을 실행하여 데이터 샌드박스에서 실행합니다.",
-      "language": "* 이름 *",
+      "language": "Language",
       "languageHint": "javascript는 주(입력); python은 주(입력)를 뺍니다.",
       "languageJavascript": "(주)이노이",
       "languagePython": "팟캐스트",
-      "code": ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+      "code": "Code",
       "codeHint": "최대 20,000개의 숯; 반환 값은 JSON-serializable이어야 합니다.",
       "codeRequired": "자주 묻는 질문",
       "insertSkeleton": "주요 골격을 삽입",
@@ -4992,7 +5017,7 @@
     "sourceConnection": "연결 설정",
     "sourceLegacy": "법률 기록",
     "scopePublic": "뚱 베어",
-    "scopePrivate": "- 한국어",
+    "scopePrivate": "Private",
     "scopeLoopback": "루프백",
     "scopeLinkLocal": "링크-local",
     "scopeReserved": "의논하기 공지 사항",
@@ -5015,10 +5040,10 @@
     "updated": "동기화된 {{time}}",
     "hosts": "호스트",
     "clusters": "학회소개",
-    "attention": "....",
+    "attention": "Attention",
     "unavailable": "알 수 없음",
-    "online": "- 한국어",
-    "offline": "관련 상품",
+    "online": "Online",
+    "offline": "Offline",
     "unstable": "기타 제품",
     "stale": "Stale 심장부",
     "unknown": "자주 묻는 질문",
@@ -5071,7 +5096,7 @@
     "stateNominal": "모든 의무, 부드러운 항해",
     "stateAttention": "주의 사항: {{count}}",
     "syncing": "Syncing의",
-    "todayMissions": ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+    "todayMissions": "Today",
     "successRate": "성공률",
     "viewMode": "보기",
     "peak": "팟캐스트",
@@ -5090,13 +5115,13 @@
     "bossBriefMissions": "오늘: {{today}} 작업 ({{success}} ok / {{failed}} 실패), {{rate}} % 성공률.",
     "bossBriefPending": "보스 책상에 : {{approvals}}는 승인 및 {{security}}는 보안을 찾는다.",
     "globalAi": "글로벌 AI",
-    "openTerminal": "- 연혁",
+    "openTerminal": "Terminal",
     "terminalOfflineHint": "호스트가 오프라인으로 사용할 수 없는 터미널",
     "highLoadCount": "높은 {{count}}",
     "scriptsCount": "스크립트",
     "todayBreakdown": "{{success}} ok/{{failed}}는 실패합니다",
     "pendingApprovals": "승인",
-    "securityFindings": "- 연혁",
+    "securityFindings": "Security",
     "floorJump": "층 점프",
     "ungroupedHint": "여기서 클러스터 작업 밖에 호스트. 클러스터 관리에서 그들을 할당.",
     "assignCluster": "클러스터",
@@ -5110,7 +5135,7 @@
     "expandRoom": "넓은 방",
     "collapseBulletin": "골절 게시판",
     "expandBulletin": "갑작스런",
-    "motionOn": "관련 기사",
+    "motionOn": "Motion on",
     "motionOff": "뚱 베어",
     "filterHot": "높은 짐",
     "sortLabel": "으로",
@@ -5142,7 +5167,7 @@
     "allTasksFilter": "전체",
     "runningTasksFilter": "실행 중",
     "failedTasksFilter": "실패",
-    "latestTicker": "....",
+    "latestTicker": "Latest",
     "loungeRoom": "휴게실",
     "loungeCount": "휴식: {{count}}",
     "loungeEmpty": "모두 바쁜",
@@ -5219,7 +5244,7 @@
     "bubbleSupervisorCoffeeTrip": "커피를 얻기",
     "bubbleInspectHot": "🔥 {{heat}}% 힘내세요",
     "bubbleInspectHotUnknown": "🔥 높은 부하 - 거기에서 걸린다",
-    "bubbleInspectTask": "⚡ ⚡",
+    "bubbleInspectTask": "⚡ Watching the task",
     "bubbleInspectUnstable": "네트워크 지터",
     "bubbleInspectPuzzled": "확인하기",
     "bubbleInspectRestroom": "굉장한 공간",
@@ -5251,11 +5276,11 @@
     "rejected": "거부됨",
     "expired": "만료됨",
     "cancelled": "취소됨",
-    "answered": "이름 *",
+    "answered": "Answered",
     "skippedShort": "팟캐스트",
     "rejectedShort": "제품 설명",
     "expiredShort": "만료됨",
-    "cancelledShort": "...."
+    "cancelledShort": "Cancel"
   },
   "taskCenter": {
     "shellPreview": "쉘 출력 미리보기",
@@ -5284,14 +5309,14 @@
     "filters": {
       "keyword": "작업 검색",
       "keywordPlaceholder": "작업 이름 또는 ID 찾기",
-      "source": "(주)",
+      "source": "Source",
       "risk": "위험 수준",
       "dateRange": "생성된 범위",
       "reset": "필터 재설정"
     },
     "source": {
       "ai": "AI 시작",
-      "monitor": "관련 기사",
+      "monitor": "Monitoring",
       "workflow": "워크플로",
       "user": "수동"
     }
@@ -5310,14 +5335,14 @@
     "sessionId": "세션 ID",
     "agent": "Agent",
     "unspecified": "제품정보",
-    "provider": "- 연혁",
+    "provider": "Provider",
     "parentSession": "학부모",
     "none": "없음",
     "created": "으로",
-    "updated": "....",
+    "updated": "Updated",
     "unknown": "알 수 없음",
     "user": "제품 정보",
-    "attachments": "관련 기사",
+    "attachments": "Attachments",
     "timeUnknown": "알 수없는 시간",
     "noText": "(문서 없음)",
     "noMessages": "( 메시지 없음)"
@@ -5351,13 +5376,13 @@
     "errorInvalidCron": "잘못된 cron 표현",
     "clearButtonText": "뚱 베어",
     "weekDays": [
-      "(주)",
+      "Sunday",
       "월요일, 월요일",
-      "(주)",
+      "Tuesday",
       "ᄋᄋᄋ",
       "담당자: Ms.",
       "월~금",
-      "(주)"
+      "Saturday"
     ],
     "months": [
       "1월 1일",
@@ -5374,7 +5399,7 @@
       "12 월"
     ],
     "altWeekDays": [
-      "(주)",
+      "Sun",
       "월 - 월",
       "(주)오토",
       "뚱 베어",
@@ -5385,7 +5410,7 @@
     "altMonths": [
       "1월 1일",
       "2월 2일",
-      "* * *",
+      "Mar",
       "4월 4일",
       "5 월",
       "6 월",

@@ -105,7 +105,7 @@
     "light": "Luz",
     "dark": "Oscuro",
     "system": "Sistema de seguimiento",
-    "accent": "Color de aroma",
+    "accent": "Color de acento",
     "custom": "Color personalizado",
     "pickColor": "Elija un color personalizado",
     "invalidColor": "Introduzca un color HEX válido, como #2563eb. Su color anterior sigue activo.",
@@ -144,6 +144,31 @@
     "users": "Usuarios y acceso"
   },
   "workspace": {
+    "history": {
+      "loadEarlier": "Cargar mensajes anteriores",
+      "loadingEarlier": "Cargando mensajes anteriores…",
+      "beginning": "Inicio de la conversación",
+      "loadFailed": "No se pudieron cargar los mensajes anteriores"
+    },
+    "compaction": {
+      "title": "Contexto",
+      "description": "Resume los turnos anteriores para el modelo. El historial completo sigue visible.",
+      "compact": "Compactar contexto",
+      "compacting": "Iniciando la compactación…",
+      "completedTitle": "El contexto anterior se ha resumido",
+      "running": "Compactando el contexto…",
+      "failed": "Error al compactar el contexto",
+      "streamingDisabled": "Detén la respuesta actual antes de compactar el contexto",
+      "unavailable": "La compactación de contexto no está disponible",
+      "empty": "Aún no compactado",
+      "tokens": "{{before}} → {{after}} tokens",
+      "auto": "Automático",
+      "manual": "Manual",
+      "overflow": "Recuperación de desbordamiento",
+      "showSummary": "Mostrar resumen",
+      "hideSummary": "Ocultar resumen",
+      "startFailed": "No se pudo iniciar la compactación de contexto"
+    },
     "contextRefreshRequired": "El contexto de conversación no puede ser refrescado. Repita esta conversación antes de enviar otra vez.",
     "autoApprove": {
       "title": "Aprobación automática",
@@ -344,7 +369,7 @@
     "executionMode": {
       "label": "Modo de ejecución",
       "PLAN": "Plan",
-      "BUILD": "Construido",
+      "BUILD": "Construir",
       "planHint": "Plan: análisis solo lectura. Se bloquean la ejecución del casco, la creación de tareas y los cambios del anfitrión.",
       "buildHint": "Construir: ejecutar comandos y tareas de shell; las acciones de riesgo medio y alto todavía requieren confirmación.",
       "readOnly": "Solo lectura",
@@ -1830,12 +1855,12 @@
       "automation": "Automatización",
       "ai_workspace": "Espacio de trabajo de IA",
       "operations": "Revisión y auditoría",
-      "overview": "GENERAL",
-      "infrastructure": "INFRAESTRUCTURA",
-      "devops": "OPERACIONES",
-      "intelligence": "INTELIGENCIA CON AI",
-      "administration": "ADMINISTRACIÓN",
-      "approval": "APROBACIÓN",
+      "overview": "General",
+      "infrastructure": "Infraestructura",
+      "devops": "Operaciones",
+      "intelligence": "Inteligencia IA",
+      "administration": "Administración",
+      "approval": "Aprobaciones",
       "common_tools": "Herramientas comunes"
     },
     "dashboard": "Panel",
@@ -1882,7 +1907,7 @@
     "top_navigation": "Navegación superior",
     "main_content": "Contenido principal",
     "switch_to_en": "Cambiar a inglés",
-    "switch_to_zh": "♫",
+    "switch_to_zh": "Chino (simplificado)",
     "theme_light": "Claro",
     "theme_dark": "Oscuro",
     "reset_theme_default": "Restablecer tema",
@@ -4154,21 +4179,21 @@
           "when": "Utilizar cuando el flujo de aguas abajo necesita un resultado estable; en la mayoría de uno, sin bordes salientes.",
           "input": "Producto de cualquier nodo de aguas arriba.",
           "output": "Los config.outputs {nombre, valor} mapa, es decir. workflow_run.output.",
-          "example": "outputs:\n  - { name: summary, value: \"${nodes.report.output.text}\" }"
+          "example": "outputs: - { name: summary, value: \"${nodes.report.output.text}\" }"
         },
         "script-exec": {
           "purpose": "Ejecute un script en los hosts de destino como una tarea real.",
           "when": "Se necesitan inspecciones, operaciones o cambios en los hospedadores.",
           "input": "La salida de arriba se puede inyectar en ranuras de script a través de parámetros.",
           "output": "Script stdout (texto o JSON, no schema fijo).",
-          "example": "script: df -h {{MOUNT}}\nparameters:\n  MOUNT: ${run.input.mount}"
+          "example": "script: df -h {{MOUNT}}\nparameters: MOUNT: ${run.input.mount}"
         },
         "transform": {
           "purpose": "Map upstream de salida en campos nombrados.",
           "when": "Downstream necesita nombres estables o un resumen compuesto.",
           "input": "Producción de nodo de corriente.",
           "output": "El objeto config.mappings {nombre, valor}.",
-          "example": "mappings:\n  - { name: usage, value: \"${nodes.check.output.usage}\" }"
+          "example": "mappings: - { name: usage, value: \"${nodes.check.output.usage}\" }"
         },
         "condition": {
           "purpose": "Sucursal en un resultado de expresión.",
@@ -4210,22 +4235,22 @@
           "when": "Cuando usted necesita resúmenes, extracción de campo o salida legible por máquina, pero no ejecución de comandos; texto devuelve prose, json devuelve un objeto parsed.",
           "input": "userPrompt / systemPrompt templates, with upstream input truncated to maxInputChars.",
           "output": "{ text, json, structured, model }; json mode strips ``json fences and parses, retries once with a repair prompt, then fails the node if still invalid.",
-          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: |\n  Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
+          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: | Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
         },
         "classifier": {
           "purpose": "Pida a un modelo que ponga la entrada en exactamente una clase y ruta por clase.",
           "when": "Cuando diferentes tipos de problemas (disk / red / permiso) necesitan diferentes ramas.",
           "input": "plantilla de entrada (requerido) más 1..10 clases (nombre + descripción).",
           "output": "{ clase, razón, cruda }; un mango fuente por clase más una caída predeterminada.",
-          "example": "input: ${nodes.check.output}\nclasses:\n  - { name: disk, description: Disk / capacity / mount issues }\n  - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
+          "example": "input: ${nodes.check.output}\nclasses: - { name: disk, description: Disk / capacity / mount issues } - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
         },
         "code": {
           "purpose": "Ejecute código de transferencia de datos en una caja de arena aislada y devuelva un resultado JSON-serializable.",
           "when": "Cuando JSON upstream necesita fusionarse, recortar o remodelar, pero no se necesita acceso de host.",
           "input": "inputs mapping (name → ${path} template) becomes the object passed to main(input).",
           "output": "El valor de retorno de los principales, almacenados como nodos.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
-          "examplePython": "def main(input):\n    return {\"total\": input[\"a\"] + input[\"b\"]}\n\n# inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "example": "function main(input) { return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "examplePython": "def main(input): return {\"total\": input[\"a\"] + input[\"b\"]} # inputs: { a: ${nodes.a.output.count}, b: 2 }",
           "pythonLabel": "Python ejemplo"
         }
       }
@@ -4817,7 +4842,7 @@
         },
         "code": {
           "desc": "Escriba principal(input) para la transformación de datos (JavaScript o Python). entradas alimentan valores de corriente arriba en entrada; el código se ejecuta en una caja de arena aislada sin host IO, comandos o red.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
+          "example": "function main(input) { return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
         }
       }
     },

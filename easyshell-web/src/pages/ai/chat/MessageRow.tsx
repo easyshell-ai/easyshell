@@ -14,15 +14,18 @@ import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ApprovalRequest, StreamSegment } from './types';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 import { parseChatTimestamp } from './timeline';
+import i18next from 'i18next';
+import { normalizeLanguage } from '../../../i18n/localeResources';
 
 function formatMessageTime(value?: string | null): string {
   const ms = parseChatTimestamp(value);
   if (!Number.isFinite(ms)) return '';
+  const locale = normalizeLanguage(i18next.resolvedLanguage || i18next.language);
   const date = new Date(ms);
   const sameDay = date.toDateString() === new Date().toDateString();
   return sameDay
-    ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    ? date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 export const StreamingToolGroup: React.FC<{
@@ -169,7 +172,7 @@ const MessageRow: React.FC<MessageRowProps> = ({
   const time = formatMessageTime(message.createdAt);
   const actions = <div className="workspace-message-actions">
     {time && <time className="workspace-message-time" dateTime={message.createdAt}
-      title={new Date(message.createdAt).toLocaleString()}>{time}</time>}
+      title={new Date(message.createdAt).toLocaleString(normalizeLanguage(i18next.resolvedLanguage || i18next.language))}>{time}</time>}
     <Dropdown menu={menu} trigger={['click']} placement={isUser ? 'bottomRight' : 'bottomLeft'}>
       <Button type="text" size="small" aria-label={t('workspace.messageMore')}
         title={t('workspace.messageMore')} icon={<MoreOutlined />} />

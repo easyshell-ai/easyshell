@@ -144,6 +144,31 @@
     "users": "用户与权限"
   },
   "workspace": {
+    "history": {
+      "loadEarlier": "加载更早消息",
+      "loadingEarlier": "正在加载更早消息…",
+      "beginning": "已到对话开头",
+      "loadFailed": "无法加载更早消息"
+    },
+    "compaction": {
+      "title": "上下文",
+      "description": "将较早的对话整理为摘要供模型使用，完整历史仍会保留。",
+      "compact": "压缩上下文",
+      "compacting": "正在启动压缩…",
+      "completedTitle": "较早的上下文已整理为摘要",
+      "running": "正在整理上下文…",
+      "failed": "上下文压缩失败",
+      "streamingDisabled": "当前回复生成中，结束后才能压缩上下文",
+      "unavailable": "上下文压缩暂不可用",
+      "empty": "尚未压缩",
+      "tokens": "{{before}} → {{after}} tokens",
+      "auto": "自动",
+      "manual": "手动",
+      "overflow": "溢出恢复",
+      "showSummary": "展开摘要",
+      "hideSummary": "收起摘要",
+      "startFailed": "无法启动上下文压缩"
+    },
     "contextRefreshRequired": "当前会话的上下文刷新失败，请重新打开该会话后再发送。",
     "autoApprove": {
       "title": "自动审批",

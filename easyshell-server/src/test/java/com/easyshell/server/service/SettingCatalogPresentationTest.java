@@ -44,6 +44,19 @@ class SettingCatalogPresentationTest {
     }
 
     @Test
+    void compactionRecoveryKeysExposeSafeBounds() {
+        var stale = SettingCatalog.definition("ai.compaction.stale-minutes");
+        assertThat(stale.supportStatus()).isEqualTo("SUPPORTED");
+        assertThat(stale.type()).isEqualTo("integer");
+        assertThat(stale.minimum()).isEqualTo(1.0);
+
+        var cooldown = SettingCatalog.definition("ai.compaction.failure-cooldown-minutes");
+        assertThat(cooldown.supportStatus()).isEqualTo("SUPPORTED");
+        assertThat(cooldown.type()).isEqualTo("integer");
+        assertThat(cooldown.minimum()).isEqualTo(0.0);
+    }
+
+    @Test
     void genericListingMaterialisesCatalogDefaultsWithoutInventingSecrets() {
         var repository = mock(SystemConfigRepository.class);
         when(repository.findAll()).thenReturn(List.of());

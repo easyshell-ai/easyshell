@@ -32,6 +32,14 @@ function modTimeMillis(value: number): number {
   return value > 100_000_000_000 ? value : value * 1000;
 }
 
+function fileMoment(item: FileInfo): dayjs.Dayjs | null {
+  const raw = (item.modTime ?? (item as FileInfo & { modifiedAt?: number | string }).modifiedAt) as number | string | undefined;
+  if (raw == null || raw === '') return null;
+  const numeric = typeof raw === 'string' ? Number(raw) : raw;
+  const parsed = Number.isFinite(numeric) ? dayjs(modTimeMillis(numeric)) : dayjs(raw);
+  return parsed.isValid() ? parsed : null;
+}
+
 function fileKind(item: FileInfo): 'folder' | 'image' | 'archive' | 'code' | 'text' | 'file' {
   if (item.isDir) return 'folder';
   const ext = item.name.includes('.') ? item.name.split('.').pop()?.toLowerCase() ?? '' : '';
@@ -131,6 +139,9 @@ export const FileTree: React.FC<FileTreeProps> = ({
     <div className="terminal-file-list" role="list">
       {sortedFiles.map(item => {
         const isEditing = editingFile === item.name;
+        const time = fileMoment(item);
+        const timeText = time ? time.format('MM-DD HH:mm') : '—';
+        const timeTitle = time ? time.format('YYYY-MM-DD HH:mm') : '—';
         const kind = fileKind(item);
         return (
           <div className={`terminal-file-row is-${kind}`} key={item.name} role="listitem">
@@ -157,11 +168,11 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   </button>
                 </Tooltip>
               )}
-              <Tooltip title={`${item.mode || ''} · ${dayjs(modTimeMillis(item.modTime)).format('YYYY-MM-DD HH:mm')}`}>
+              <Tooltip title={`${item.mode || ''} · ${timeTitle}`}>
                 <span className="terminal-file-meta">
                   {!item.isDir && <span className="terminal-file-size">{formatSize(item.size)}</span>}
                   {!item.isDir && <span aria-hidden="true">·</span>}
-                  <span>{dayjs(modTimeMillis(item.modTime)).format('MM-DD HH:mm')}</span>
+                  <span>{timeText}</span>
                 </span>
               </Tooltip>
             </div>

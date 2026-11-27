@@ -516,7 +516,7 @@ describe('chat run hook recovery', () => {
   it('restores a selected URL session through the recovery API and retains the module stream on remount', async () => {
     const first = renderHook(() => useAiChat());
     await act(async () => { first.result.current.handleSelectSession('session'); });
-    expect(mocks.recovery).toHaveBeenCalledWith('session');
+    expect(mocks.recovery).toHaveBeenCalledWith('session', 50);
     expect(mocks.send).toHaveBeenCalledOnce();
     expect(mocks.send.mock.calls[0][4]).toEqual(run);
     act(() => mocks.send.mock.calls[0][1]({ type: 'CONTENT', content: 'recovered' }));

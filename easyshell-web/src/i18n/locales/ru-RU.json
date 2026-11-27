@@ -144,6 +144,31 @@
     "users": "Пользователи и доступ"
   },
   "workspace": {
+    "history": {
+      "loadEarlier": "Загрузить предыдущие сообщения",
+      "loadingEarlier": "Загрузка предыдущих сообщений…",
+      "beginning": "Начало беседы",
+      "loadFailed": "Не удалось загрузить предыдущие сообщения"
+    },
+    "compaction": {
+      "title": "Контекст",
+      "description": "Сжимает предыдущие реплики для модели. Полная история остаётся доступной.",
+      "compact": "Сжать контекст",
+      "compacting": "Запуск сжатия…",
+      "completedTitle": "Предыдущий контекст сжат в сводку",
+      "running": "Сжатие контекста…",
+      "failed": "Не удалось сжать контекст",
+      "streamingDisabled": "Остановите текущий ответ перед сжатием контекста",
+      "unavailable": "Сжатие контекста недоступно",
+      "empty": "Ещё не сжато",
+      "tokens": "{{before}} → {{after}} токенов",
+      "auto": "Автоматически",
+      "manual": "Вручную",
+      "overflow": "Восстановление после переполнения",
+      "showSummary": "Показать сводку",
+      "hideSummary": "Скрыть сводку",
+      "startFailed": "Не удалось запустить сжатие контекста"
+    },
     "contextRefreshRequired": "Контекст разговора не мог быть обновлен. Откройте этот разговор перед отправкой снова.",
     "autoApprove": {
       "title": "Автоматическое утверждение",
@@ -344,7 +369,7 @@
     "executionMode": {
       "label": "Режим исполнения",
       "PLAN": "План",
-      "BUILD": "строить",
+      "BUILD": "Сборка",
       "planHint": "План: анализ только для чтения. Выполнение оболочки, создание задач и изменения хоста блокируются.",
       "buildHint": "Запуск команд и задач оболочки; действия среднего и высокого риска по-прежнему требуют подтверждения.",
       "readOnly": "только для чтения",
@@ -1827,15 +1852,15 @@
     "workflow_confirmations": "Подтверждения рабочего процесса",
     "run_detail": "Запускайте детали",
     "group": {
-      "automation": "автоматизация",
+      "automation": "Автоматизация",
       "ai_workspace": "Рабочее пространство AI",
       "operations": "Обзор и аудит",
-      "overview": "ВЕДОМОСТИ",
-      "infrastructure": "ИНФРАСТРУКТУРА",
-      "devops": "ОПЕРАЦИИ",
-      "intelligence": "ИНТЕЛЛЕКЦИЯ",
-      "administration": "АДМИНИСТРАЦИЯ",
-      "approval": "ПРИНЯТИЕ",
+      "overview": "Обзор",
+      "infrastructure": "Инфраструктура",
+      "devops": "Операции",
+      "intelligence": "ИИ-аналитика",
+      "administration": "Администрирование",
+      "approval": "Согласования",
       "common_tools": "Общие инструменты"
     },
     "dashboard": "Панель",
@@ -1882,7 +1907,7 @@
     "top_navigation": "Лучшая навигация",
     "main_content": "Основной контент",
     "switch_to_en": "Переход на английский",
-    "switch_to_zh": "中中",
+    "switch_to_zh": "Китайский (упрощённый)",
     "theme_light": "Светлая",
     "theme_dark": "Тёмная",
     "reset_theme_default": "Сбросить тему",
@@ -2410,7 +2435,7 @@
       "pushTargetsExtraFeishu": "Нажимайте цели для запланированных уведомлений о задачах в режиме Stream. Формат: chat:chat_id (oc_prefix) или user:open_id (ou_prefix), разделенный запятой. Оставьте пустой, чтобы использовать Webhook.",
       "dingtalkStreamTips": "Режим потоковой передачи требует настройки на открытой платформе DingTalk:",
       "dingtalkStreamTip1": "Добавить IP-адрес сервера в «Белый список IP-сервера» ()IP ) ) ))",
-      "dingtalkStreamTip2": "Включите разрешение «Внутренний робот предприятия отправляет сообщение» (限天)人)",
+      "dingtalkStreamTip2": "Включите разрешение «Внутренний робот предприятия отправляет сообщение»)",
       "dingtalkStreamTip3": "Нажимать цели пользователя: xxx должен использовать staffId (внутренний идентификатор сотрудника), а не телефон или UnionId.",
       "dingtalkStreamTip4": "Push Targets Group:xxx должен использовать openConversationId из группового чата",
       "feishuStreamTips": "Режим потоковой передачи требует настройки на открытой платформе Feishu:",
@@ -4154,21 +4179,21 @@
           "when": "Используйте, когда нисходящий поток нуждается в стабильном результате; в лучшем случае, без уходящих краев.",
           "input": "Выход любого восходящего узла.",
           "output": "Config.outputs {имя, значение} карта, т.е. workflow_run.output - рабочий процесс.",
-          "example": "outputs:\n  - { name: summary, value: \"${nodes.report.output.text}\" }"
+          "example": "outputs: - { name: summary, value: \"${nodes.report.output.text}\" }"
         },
         "script-exec": {
           "purpose": "Запуск сценария на целевых хостах как реальная задача.",
           "when": "Необходимы инспекция хоста, операции или изменения.",
           "input": "Вывод вверх по течению может быть введен в слоты сценариев через параметры.",
           "output": "Script stdout (текст или JSON, не фиксированная схема).",
-          "example": "script: df -h {{MOUNT}}\nparameters:\n  MOUNT: ${run.input.mount}"
+          "example": "script: df -h {{MOUNT}}\nparameters: MOUNT: ${run.input.mount}"
         },
         "transform": {
           "purpose": "Карта выхода вверх по течению в названные поля.",
           "when": "Вниз по течению нужны стабильные имена или составленное резюме.",
           "input": "Вывод узла вверх по потоку.",
           "output": "Config.mappings {имя, значение} объект.",
-          "example": "mappings:\n  - { name: usage, value: \"${nodes.check.output.usage}\" }"
+          "example": "mappings: - { name: usage, value: \"${nodes.check.output.usage}\" }"
         },
         "condition": {
           "purpose": "Отделение на результат выражения.",
@@ -4210,22 +4235,22 @@
           "when": "Когда вам нужны резюме, извлечение поля или машиночитаемый вывод, но не выполнение команды; текст возвращает прозу, json возвращает парсированный объект.",
           "input": "шаблоны userPrompt / systemPrompt, с восходящим входом, усеченным до maxInputChars.",
           "output": "{текст, json, структурированная, модель }; json mode полоскает ''json fences и парсирует, повторяет один раз с помощью подсказки ремонта, затем выводит из строя узел, если он все еще недействителен.",
-          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: |\n  Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
+          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: | Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
         },
         "classifier": {
           "purpose": "Попросите модель поместить вход в один класс и маршрут по классу.",
           "when": "При разных типах задач (диск/сеть/разрешение) нужны разные ветки.",
           "input": "шаблон ввода (обязательно) плюс 1..10 классов (имя + описание).",
           "output": "{класс, причина, сырой }; одна ручка источника на класс плюс запасной вариант по умолчанию.",
-          "example": "input: ${nodes.check.output}\nclasses:\n  - { name: disk, description: Disk / capacity / mount issues }\n  - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
+          "example": "input: ${nodes.check.output}\nclasses: - { name: disk, description: Disk / capacity / mount issues } - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
         },
         "code": {
           "purpose": "Запустите код преобразования данных в изолированной песочнице и верните JSON-сериализируемый результат.",
           "when": "Когда вышестоящий JSON нуждается в слиянии, обрезке или изменении, но доступ к хосту не требуется.",
           "input": "inputs mapping (name → ${path} template) becomes the object passed to main(input).",
           "output": "Возвратное значение основного, хранящегося в виде узлов.<key>.output.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
-          "examplePython": "def main(input):\n    return {\"total\": input[\"a\"] + input[\"b\"]}\n\n# inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "example": "function main(input) { return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "examplePython": "def main(input): return {\"total\": input[\"a\"] + input[\"b\"]} # inputs: { a: ${nodes.a.output.count}, b: 2 }",
           "pythonLabel": "Пример Python"
         }
       }
@@ -4817,7 +4842,7 @@
         },
         "code": {
           "desc": "Напишите main(input) для преобразования данных (JavaScript или Python). Входные данные подают значения восходящего потока во входные данные; код работает в изолированной песочнице без ввода-вывода, команд или сети.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
+          "example": "function main(input) { return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
         }
       }
     },

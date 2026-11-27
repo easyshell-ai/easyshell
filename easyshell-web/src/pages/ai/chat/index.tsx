@@ -1366,6 +1366,10 @@ const AiChat: React.FC = () => {
           childAnchorAt={childAnchorAt}
           loading={chat.loading}
           loadingMessages={chat.loadingMessages || (!!routeSessionId && routeSessionId !== chat.currentSessionId)}
+          hasOlderMessages={chat.hasOlderMessages}
+          loadingOlderMessages={chat.loadingOlderMessages}
+          onLoadOlderMessages={() => { void chat.loadOlderMessages(); }}
+          compaction={chat.compaction}
           liveReplySelected={admission.status !== 'blocked' && (!routeSessionId || routeSessionId === chat.currentSessionId)}
           processDataMap={chat.processDataMap}
           liveReply={chat.liveReply}
@@ -1529,6 +1533,7 @@ const AiChat: React.FC = () => {
             session={currentSession}
             sessionId={chat.currentSessionId}
             isStreaming={chat.isStreaming}
+            compaction={chat.compaction}
           />}
           {rightMode === 'shell' && <SessionShellInline
             sessionId={chat.currentSessionId}

@@ -105,7 +105,7 @@
     "light": "Lumière",
     "dark": "Ténèbre",
     "system": "Suivre le système",
-    "accent": "Couleur exacte",
+    "accent": "Couleur d'accent",
     "custom": "Couleur personnalisée",
     "pickColor": "Choisir une couleur personnalisée",
     "invalidColor": "Saisissez une couleur HEX valide, comme #2563eb. Votre couleur précédente est toujours active.",
@@ -144,6 +144,31 @@
     "users": "Utilisateurs & accès"
   },
   "workspace": {
+    "history": {
+      "loadEarlier": "Charger les messages précédents",
+      "loadingEarlier": "Chargement des messages précédents…",
+      "beginning": "Début de la conversation",
+      "loadFailed": "Impossible de charger les messages précédents"
+    },
+    "compaction": {
+      "title": "Contexte",
+      "description": "Résume les échanges précédents pour le modèle. L’historique complet reste visible.",
+      "compact": "Compacter le contexte",
+      "compacting": "Démarrage du compactage…",
+      "completedTitle": "Le contexte précédent a été résumé",
+      "running": "Compactage du contexte…",
+      "failed": "Échec du compactage du contexte",
+      "streamingDisabled": "Arrêtez la réponse en cours avant de compacter le contexte",
+      "unavailable": "Le compactage du contexte est indisponible",
+      "empty": "Pas encore compacté",
+      "tokens": "{{before}} → {{after}} tokens",
+      "auto": "Automatique",
+      "manual": "Manuel",
+      "overflow": "Récupération de dépassement",
+      "showSummary": "Afficher le résumé",
+      "hideSummary": "Masquer le résumé",
+      "startFailed": "Impossible de démarrer le compactage du contexte"
+    },
     "contextRefreshRequired": "Le contexte de la conversation n'a pas pu être rafraîchi. Réouvrir cette conversation avant d'envoyer à nouveau.",
     "autoApprove": {
       "title": "Approbation automatique",
@@ -344,7 +369,7 @@
     "executionMode": {
       "label": "Mode d'exécution",
       "PLAN": "Plan",
-      "BUILD": "Construire",
+      "BUILD": "Build",
       "planHint": "Plan : analyse en lecture seule. L'exécution de Shell, la création de tâches et les changements d'hôte sont bloqués.",
       "buildHint": "Construire : exécuter des commandes et des tâches shell ; les actions à risque moyen et élevé doivent encore être confirmées.",
       "readOnly": "En lecture seule",
@@ -1830,12 +1855,12 @@
       "automation": "Automatisation",
       "ai_workspace": "Espace de travail IA",
       "operations": "Revue et audit",
-      "overview": "APERÇU",
-      "infrastructure": "INFRASTRUCTURE",
-      "devops": "OPÉRATIONS",
-      "intelligence": "A. INTELLIGENCE",
-      "administration": "ADMINISTRATION",
-      "approval": "HOMOLOGATION",
+      "overview": "Aperçu",
+      "infrastructure": "Infrastructure",
+      "devops": "Opérations",
+      "intelligence": "Intelligence IA",
+      "administration": "Administration",
+      "approval": "Approbations",
       "common_tools": "Outils courants"
     },
     "dashboard": "Tableau de bord",
@@ -1882,7 +1907,7 @@
     "top_navigation": "Navigation en haut",
     "main_content": "Contenu principal",
     "switch_to_en": "Passer à l'anglais",
-    "switch_to_zh": "Le système de gestion de l'information",
+    "switch_to_zh": "Chinois (simplifié)",
     "theme_light": "Clair",
     "theme_dark": "Sombre",
     "reset_theme_default": "Rétablir le thème par défaut",
@@ -4147,28 +4172,28 @@
           "when": "Chaque workflow a exactement un nœud de départ.",
           "input": "Aucun (le démarrage n'a pas de bords entrants).",
           "output": "Each definition.variables entry: run.input.<name> or nodes.start.output.<name>.",
-          "example": "variables & #160;:\n cibles: { type: json, requis: true }\n montage : { type : chaîne, par défaut : \"/\" }"
+          "example": "variables & #160;: cibles: { type: json, requis: true } montage : { type : chaîne, par défaut : \"/\" }"
         },
         "end": {
           "purpose": "Agrégez la sortie finale du workflow.",
           "when": "Utiliser lorsque l'aval a besoin d'un résultat stable; au plus un, sans bords sortants.",
           "input": "Sortie de n'importe quel nœud amont.",
           "output": "La carte config.outputs {nom, valeur}, c'est à dire flux de travail_run.output.",
-          "example": "outputs:\n  - { name: summary, value: \"${nodes.report.output.text}\" }"
+          "example": "outputs: - { name: summary, value: \"${nodes.report.output.text}\" }"
         },
         "script-exec": {
           "purpose": "Exécutez un script sur les hôtes cibles en tant que véritable tâche.",
           "when": "L'inspection, les opérations ou les changements de l'hôte sont nécessaires.",
           "input": "La sortie en amont peut être injectée dans les slots de script par l'intermédiaire de paramètres.",
           "output": "Script stdout (texte ou JSON, pas de schéma fixe).",
-          "example": "script: df -h {{MOUNT}}\nparameters:\n  MOUNT: ${run.input.mount}"
+          "example": "script: df -h {{MOUNT}}\nparameters: MOUNT: ${run.input.mount}"
         },
         "transform": {
           "purpose": "Carter la sortie en amont dans les champs nommés.",
           "when": "En aval, il faut des noms stables ou un résumé composé.",
           "input": "Sortie de nœuds en amont.",
           "output": "L'objet config.mappings {nom, valeur}.",
-          "example": "mappings:\n  - { name: usage, value: \"${nodes.check.output.usage}\" }"
+          "example": "mappings: - { name: usage, value: \"${nodes.check.output.usage}\" }"
         },
         "condition": {
           "purpose": "Branche sur un résultat d'expression.",
@@ -4210,22 +4235,22 @@
           "when": "Lorsque vous avez besoin de résumés, d'extraction de champ ou de sortie lisible par machine, mais pas d'exécution de commande ; texte retourne prose, json retourne un objet analysé.",
           "input": "userPrompt / systemPrompt templates, avec entrée en amont tronquée à maxInputChars.",
           "output": "{ texte, json, structuré, modèle }; json mode bande ``json clôtures et parses, rétrie une fois avec une demande de réparation, puis échoue le noeud si toujours invalide.",
-          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: |\n  Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
+          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: | Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
         },
         "classifier": {
           "purpose": "Demandez à un modèle de mettre l'entrée dans une classe et l'itinéraire par classe.",
           "when": "Lorsque différents types de problèmes (disque / réseau / permission) ont besoin de différentes branches.",
           "input": "modèle d'entrée (obligatoire) plus classes 1..10 (nom + description).",
           "output": "{ classe, raison, brut }; une poignée source par classe plus un retour par défaut.",
-          "example": "input: ${nodes.check.output}\nclasses:\n  - { name: disk, description: Disk / capacity / mount issues }\n  - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
+          "example": "input: ${nodes.check.output}\nclasses: - { name: disk, description: Disk / capacity / mount issues } - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
         },
         "code": {
           "purpose": "Exécutez le code de transformation des données dans un bac à sable isolé et retournez un résultat sérialisable JSON.",
           "when": "Lorsque JSON en amont a besoin de fusionner, de tailler ou de remodeler, mais aucun accès hôte n'est nécessaire.",
           "input": "inputs mapping (name → ${path} template) becomes the object passed to main(input).",
           "output": "La valeur de retour de main, stockée comme nœuds.<key>.output.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
-          "examplePython": "def main(input):\n    return {\"total\": input[\"a\"] + input[\"b\"]}\n\n# inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "example": "function main(input) { return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "examplePython": "def main(input): return {\"total\": input[\"a\"] + input[\"b\"]} # inputs: { a: ${nodes.a.output.count}, b: 2 }",
           "pythonLabel": "Exemple de python"
         }
       }
@@ -4813,11 +4838,11 @@
         },
         "classifier": {
           "desc": "Définir les classes 1..10. Chaque classe crée une poignée de source visible et est câblée par nom de classe; par défaut, elle ne prend qu'une seule correspondance, et chaque classe / par défaut permet au plus un bord sortant.",
-          "example": "classes: disque / réseau / permission\n bords: disque → nettoyage, réseau → triage réseau"
+          "example": "classes: disque / réseau / permission bords: disque → nettoyage, réseau → triage réseau"
         },
         "code": {
           "desc": "Écrivez main(input) pour la transformation des données (JavaScript ou Python). entrées alimentent les valeurs en amont en entrée; le code fonctionne dans un bac à sable isolé sans IO hôte, commandes ou réseau.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
+          "example": "function main(input) { return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
         }
       }
     },

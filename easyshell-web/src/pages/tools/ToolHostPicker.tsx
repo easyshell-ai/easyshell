@@ -122,7 +122,7 @@ export default function ToolHostPicker({ mode }: { mode: CommonToolMode }) {
                       [t('host.disk'), host.diskUsage],
                     ] as const).map(([label, value]) => (
                       <div className="tool-host-metric" key={String(label)}>
-                        <span>{label}</span>
+                        <span title={label}>{label}</span>
                         {typeof value === 'number'
                           ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} />
                           : <Typography.Text type="secondary">—</Typography.Text>}

@@ -130,7 +130,7 @@ const AgentConfig: React.FC = () => {
           })}
         </div>
       </>}
-      <Modal title={text('editTitle')} open={!!editing} width={600} centered destroyOnHidden
+      <Modal title={text('editTitle')} open={!!editing} width="min(600px, calc(100vw - 24px))" centered destroyOnHidden
         closable={!busy} maskClosable={!busy} keyboard={!busy}
         onCancel={() => { if (!lock.current) setEditing(null); }} footer={null}>
         <Form form={form} layout="vertical" onFinish={save} disabled={busy}>

@@ -39,7 +39,7 @@
 }
 .wf-palette-label {
   color: var(--es-color-text);
-  font-size: 0.75rem;
+  font-size: 13px;
   font-weight: 600;
 }
 .wf-palette-meta {
@@ -202,6 +202,7 @@
   flex-direction: column;
   gap: 10px;
   padding-right: 2px;
+  padding-bottom: 12px;
 }
 .wf-palette-group {
   display: flex;
@@ -581,7 +582,7 @@
 }
 .wf-help-node-icon {
   color: var(--es-color-primary);
-  font-size: 0.75rem;
+  font-size: 15px;
 }
 .wf-help-node-desc {
   color: var(--es-color-text-secondary);
@@ -670,3 +671,33 @@
 .wf-palette-item[data-node-type='notify'] .wf-palette-icon { background: var(--es-color-warning-bg); color: var(--es-color-warning-text); }
 .wf-editor-toolbar { margin-bottom: 8px; }
 .wf-definition-json { max-height: 60vh; overflow: auto; }
+
+/* Phase 7: maker canvas owns the viewport instead of a fixed subtraction. */
+.wf-editor-page {
+  display: flex;
+  flex-direction: column;
+  height: var(--es-content-inner-height, calc(100dvh - 112px));
+  min-height: 0;
+  padding: 0;
+}
+.wf-editor-main {
+  flex: 1 1 auto;
+  min-height: 380px;
+  height: auto;
+}
+.wf-editor-page:has(> .wf-unsaved-notice) .wf-editor-main { height: auto; }
+.wf-palette-fab { display: none; position: absolute; top: 10px; left: 10px; z-index: 12; }
+.wf-editor-mobile-more { display: none; }
+
+@media (max-width: 767px) {
+  .wf-editor-palette { display: none !important; }
+  .wf-palette-fab { display: inline-flex; }
+  .wf-editor-aux-actions { display: none; }
+  .wf-editor-mobile-more { display: inline-flex; }
+  .wf-editor-toolbar.ant-card .ant-card-body { padding: 8px 10px !important; }
+  .wf-editor-main { min-height: 420px; }
+  .wf-editor-canvas-shell { border-radius: 10px; }
+}
+@media (max-width: 767px) {
+  .react-flow__minimap { display: none !important; }
+}

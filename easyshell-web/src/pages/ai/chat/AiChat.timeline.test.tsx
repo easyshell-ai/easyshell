@@ -86,6 +86,7 @@ function setupTimeline() {
     [sessionsPath]: [session],
     [sessionPath]: { session },
     [`${sessionPath}/recovery`]: { sessionId, messages, run: null },
+    [`${sessionPath}/compaction`]: null,
     [`${sessionPath}/snapshot`]: snapshot,
     [`${sessionPath}/approval-history`]: [],
     [`${sessionPath}/todos`]: [],
@@ -99,7 +100,7 @@ it('renders only the live reply for CONTENT, updates approvals, and hands off to
   vi.stubEnv('MODE', 'production'); // Exercise the existing cadence, not the hook's test-mode immediate flush.
   const unexpectedReads: string[] = [];
   const contextPath = `/v1/ai/chat/context/${sessionId}`;
-  const messagesPath = `${sessionPath}/messages`;
+  const messagesPagePath = `${sessionPath}/messages/page`;
   type GatedRead = { code: number; data: unknown };
   let resolvePersisted!: (response: GatedRead) => void;
   let resolveContext!: (response: GatedRead) => void;
@@ -108,7 +109,7 @@ it('renders only the live reply for CONTENT, updates approvals, and hands off to
   let completing = false;
   const get = vi.spyOn(request, 'get').mockImplementation(async path => {
     if (completing && path === contextPath) return refreshedContext;
-    if (completing && path === messagesPath) return persisted;
+    if (completing && path === messagesPagePath) return persisted;
     if (Object.hasOwn(reads, path)) return { code: 200, data: reads[path] };
     unexpectedReads.push(path);
     return { code: 404 };
@@ -193,13 +194,15 @@ it('renders only the live reply for CONTENT, updates approvals, and hands off to
     onRun?.({ ...run, assistantMessageId: 4 });
     onComplete();
   });
-  expect(get.mock.calls.some(([path]) => path === messagesPath)).toBe(true);
+  expect(get.mock.calls.some(([path]) => path === messagesPagePath)).toBe(true);
   expect(screen.getByText(finalAnswer).closest('.workspace-live-reply')).toBeNull();
   const committed = [...messages,
     { id: 3, sessionId, role: 'user', content: 'New prompt', createdAt: '2026-11-23 10:00:03' },
     { id: 4, sessionId, role: 'assistant', content: finalAnswer, createdAt: '2026-11-23 10:00:04' },
   ];
-  await act(async () => { resolvePersisted({ code: 200, data: committed }); });
+  await act(async () => { resolvePersisted({ code: 200, data: {
+    items: committed, hasMore: false, nextBeforeId: null,
+  } }); });
   await act(async () => { resolveContext({ code: 200, data: { sessionId, revision: 8, canRestore: false, activeMessages: committed } }); });
   act(() => vi.advanceTimersToNextFrame());
   expect(terminalCommits.length).toBeGreaterThan(0);

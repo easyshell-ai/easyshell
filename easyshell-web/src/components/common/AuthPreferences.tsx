@@ -1,5 +1,5 @@
 import { Button, Dropdown, Space, Tooltip } from 'antd';
-import { CheckOutlined, GlobalOutlined, MoonOutlined, SunOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { CheckOutlined, GlobalOutlined, MoonOutlined, SunOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../../contexts/themeContext';
 import { loadLocale, normalizeLanguage, SUPPORTED_LANGUAGES, type SupportedLanguage } from '../../i18n/localeResources';
@@ -43,7 +43,9 @@ export function AuthPreferences() {
 
 export function AuthBrand({ subtitle }: { subtitle?: string }) {
   return <div className="auth-brand">
-    <div className="auth-brand-mark"><ThunderboltOutlined /></div>
+    <div className="auth-brand-mark">
+      <img src="/logo.png" alt="EasyShell" width={44} height={44} />
+    </div>
     <h1>EasyShell</h1>
     {subtitle && <p>{subtitle}</p>}
   </div>;

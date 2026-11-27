@@ -19,8 +19,8 @@
   --es-content-max-width: 1600px;
 
   /* 派生高度：滚动区 = 视口 - 顶栏；内容盒 = 再减去上下内边距（terminal / ScriptWorkbench 消费） */
-  --es-content-height: calc(100vh - var(--es-header-height));
-  --es-content-inner-height: calc(100vh - var(--es-header-height) - var(--es-content-padding) * 2);
+  --es-content-height: calc(100dvh - var(--es-header-height));
+  --es-content-inner-height: calc(100dvh - var(--es-header-height) - var(--es-content-padding) * 2);
 
   /* 响应式断点（§4.10.5）：与 src/hooks/useResponsive.ts 的 6 档逐字一致。
      媒体查询里不能用 var()，所以这里是"给 JS / 文档引用"的登记表；
@@ -202,7 +202,7 @@ body {
 .main-layout-sider {
   position: sticky;
   top: 0;
-  height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   z-index: 11;
@@ -443,7 +443,7 @@ body {
   }
 
   .main-layout-content {
-    height: calc(100vh - var(--es-header-height) - var(--es-content-padding) * 2);
+    height: calc(100dvh - var(--es-header-height) - var(--es-content-padding) * 2);
   }
 
   .ai-chat-container {
@@ -586,4 +586,10 @@ body {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* Mobile range picker: never push a two-month desktop panel outside the viewport. */
+@media (max-width: 767px) {
+  .ant-picker-dropdown .ant-picker-panel-container { max-width: calc(100vw - 16px); overflow-x: auto; }
+  .ant-picker-dropdown .ant-picker-panels { flex-wrap: wrap; }
 }

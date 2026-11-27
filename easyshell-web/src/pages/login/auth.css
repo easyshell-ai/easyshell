@@ -1,6 +1,6 @@
 .auth-screen {
   position: relative;
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -38,13 +38,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   margin-bottom: 12px;
-  border-radius: 10px;
-  background: var(--es-color-primary);
-  color: var(--es-color-text-light-solid);
-  font-size: 20px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #1f1e1b;
+}
+
+.auth-brand-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .auth-brand h1 {
   margin: 0;

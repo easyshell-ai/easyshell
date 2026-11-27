@@ -12,6 +12,8 @@ import {
 import type { SecurityOverview } from '../../../api/security';
 import type { HostFilterKey, OfficeSummary } from '../officeModel';
 import type { OfficeKey } from '../officeKeys';
+import i18next from 'i18next';
+import { normalizeLanguage } from '../../../i18n/localeResources';
 
 export type DashboardViewMode = 'charts' | 'scene';
 
@@ -65,6 +67,7 @@ export function GameHud({
   text,
 }: GameHudProps) {
   const [cpuAvg, memAvg, diskAvg] = summary.averages;
+  const locale = normalizeLanguage(i18next.language);
 
   const filters = [
     { key: 'all', label: text('allHosts') },
@@ -81,7 +84,7 @@ export function GameHud({
             <h1>{text('overviewTitle')}</h1>
             <span className="dash-sync">
               <span className="office-live-dot" />
-              {updatedAt ? text('updated', { time: new Date(updatedAt).toLocaleTimeString() }) : text('syncing')}
+              {updatedAt ? text('updated', { time: new Date(updatedAt).toLocaleTimeString(locale) }) : text('syncing')}
             </span>
           </div>
           <div className="dash-page-actions">
@@ -271,7 +274,7 @@ export function GameHud({
           {updatedAt && (
             <>
               <span className="hud-sep" aria-hidden="true" />
-              <span>{text('updated', { time: new Date(updatedAt).toLocaleTimeString() })}</span>
+              <span>{text('updated', { time: new Date(updatedAt).toLocaleTimeString(locale) })}</span>
             </>
           )}
         </span>

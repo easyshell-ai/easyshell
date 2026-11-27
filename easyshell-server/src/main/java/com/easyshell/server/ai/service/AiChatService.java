@@ -112,6 +112,7 @@ public class AiChatService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ChatTurnService chatTurns;
     private final com.easyshell.server.ai.context.AiMessageContextService messageContexts;
+    private final com.easyshell.server.ai.context.ChatContextCompactionService contextCompaction;
     private final com.easyshell.server.ai.context.SessionMutationLease sessionMutationLease;
     private final java.util.concurrent.ConcurrentHashMap<String,Object> activeSessionActors=new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<java.util.concurrent.CompletableFuture<Void>, String> recoveryRunIds =
@@ -288,26 +289,47 @@ public class AiChatService {
     }
 
     public record RecoverySnapshot(String sessionId, String recoveryScope, String runtimeStatus, AiChatRuns.Snapshot run,
-                                   List<AiChatMessageVO> messages, Long assistantMessageId, String responseSource) {}
+                                   List<AiChatMessageVO> messages, Long assistantMessageId, String responseSource,
+                                   boolean hasMoreMessages) {
+        /** Compatibility constructor for callers that do not request a bounded page. */
+        public RecoverySnapshot(String sessionId, String recoveryScope, String runtimeStatus, AiChatRuns.Snapshot run,
+                                List<AiChatMessageVO> messages, Long assistantMessageId, String responseSource) {
+            this(sessionId, recoveryScope, runtimeStatus, run, messages, assistantMessageId, responseSource, false);
+        }
+    }
 
     public RecoverySnapshot recoverySnapshot(String sessionId, Long userId) {
+        return recoverySnapshot(sessionId, userId, 100);
+    }
+
+    /**
+     * Recovery returns only the newest page of messages plus enough run state to resume the
+     * stream. Full history remains available through {@link #getSessionMessages} and the page
+     * endpoint. {@code assistantMessageId} is still resolved against the complete list so a
+     * terminal run is not misclassified merely because its message fell outside the page.
+     */
+    public RecoverySnapshot recoverySnapshot(String sessionId, Long userId, int messageLimit) {
         sessionAccess.requireReadable(sessionId, userId);
+        int limit = Math.max(1, Math.min(200, messageLimit));
         synchronized (responseProjectionLock(sessionId)) {
-            var messages = getSessionMessages(sessionId, userId);
+            var allMessages = sortedMessages(getSessionMessages(sessionId, userId));
+            var messages = latestPage(allMessages, limit);
+            boolean hasMoreMessages = allMessages.size() > messages.size();
             var run = chatRuns.latest(sessionId);
             // A completed run excluded by revert remains audit history, not a live response to replay.
             if (run != null && run.finalized()
                     && !messageContexts.mayRecoverTerminalRun(sessionId, run.assistantMessageId(), userId)) {
-                return new RecoverySnapshot(sessionId, run.recoveryScope(), "IDLE", null, messages, null, "NONE");
+                return new RecoverySnapshot(sessionId, run.recoveryScope(), "IDLE", null, messages, null, "NONE",
+                        hasMoreMessages);
             }
             Long messageId = run == null ? null : run.assistantMessageId();
-            boolean persisted = messageId != null && messages.stream().anyMatch(message ->
+            boolean persisted = messageId != null && allMessages.stream().anyMatch(message ->
                     messageId.equals(message.getId()) && "assistant".equals(message.getRole()));
             // MESSAGE means render that exact message ID in place of this run's content/events.
             // Status may remain RUNNING while the finalizer waits for synchronous audit.
             return new RecoverySnapshot(sessionId, run == null ? "UNKNOWN" : run.recoveryScope(),
                     run == null ? "UNKNOWN" : run.status(), run, messages, messageId,
-                    persisted ? "MESSAGE" : run == null ? "NONE" : "RUN");
+                    persisted ? "MESSAGE" : run == null ? "NONE" : "RUN", hasMoreMessages);
         }
     }
 
@@ -418,7 +440,9 @@ public class AiChatService {
                     // withSessionActor releases through this completion, after persistence and audit.
                     saveUserMessageWithMode(sid, originalMessage, attachmentIds, userId,
                             workspaceCapture == null ? null : workspaceCapture.context(), orchRequest.getExecutionMode());
-                    subscriptionRequest.setHistory(buildMessages(messageContexts.activeMessages(sid, userId),providerKey,userId));
+                    maybeCompactAutomatically(sid, userId, providerKey, request.getModel(), sourceIp);
+                    subscriptionRequest.setHistory(buildMessages(messageContexts.activeMessages(sid, userId),
+                            providerKey, userId, sid));
                     subscriptionRequest.setKnowledgeContext(projectKnowledge == null ? null
                             : projectKnowledge.contextForSession(sid));
                     if (workspaceCapture != null && !workspaceCapture.hasHosts()) {
@@ -707,16 +731,9 @@ public class AiChatService {
                 lifetime.setToolContext(current.context().withExecutionMode(mode));
                 saveUserMessageWithMode(sid, originalMessage, attachmentIds, userId,
                         current.context(), mode);
-                List<Message> history = new ArrayList<>();
-                for (AiChatMessage stored : messageContexts.activeMessages(sid, userId)) {
-                    String text = sensitiveDataFilter.filter(stored.getContent() == null ? "" : stored.getContent());
-                    if ("user".equals(stored.getRole())) {
-                        addAttachmentMaterials(history, stored, userId);
-                        history.add(userMessageWithAttachments(stored, text, userId));
-                    }
-                    else if ("assistant".equals(stored.getRole())) history.add(new AssistantMessage(text));
-                }
-                lifetime.setHistory(history);
+                maybeCompactAutomatically(sid, userId, provider, model, sourceIp);
+                lifetime.setHistory(buildBoundMessages(messageContexts.activeMessages(sid, userId),
+                        userId, sid));
                 lifetime.setKnowledgeContext(projectKnowledge == null ? null : projectKnowledge.contextForSession(sid));
                 return Flux.defer(() -> orchestratorEngine.process(lifetime, lifetime.getRun()))
                         .doOnNext(event -> { if (event.getType() == AgentEvent.Type.ERROR) lifetime.getRun().fail(); })
@@ -850,6 +867,61 @@ public class AiChatService {
     }
 
     /**
+     * Loads one page of UI history. Pages are ordered oldest-to-newest inside the response.
+     * {@code beforeId} selects rows strictly older than that message; null selects the newest
+     * page. The next cursor is the oldest returned ID only when another older page exists.
+     */
+    public com.easyshell.server.ai.model.vo.AiChatMessagePageVO getSessionMessagesPage(
+            String sessionId, Long beforeId, int requestedLimit, Long userId) {
+        int limit = Math.max(1, Math.min(200, requestedLimit));
+        List<AiChatMessageVO> sorted = sortedMessages(getSessionMessages(sessionId, userId));
+        if (sorted.isEmpty()) {
+            return com.easyshell.server.ai.model.vo.AiChatMessagePageVO.builder()
+                    .items(List.of()).hasMore(false).nextBeforeId(null).build();
+        }
+        List<AiChatMessageVO> candidates;
+        if (beforeId == null) {
+            candidates = sorted;
+        } else {
+            // Inherited/forked history can carry source-session IDs that are not monotonic with
+            // this session's createdAt order. The cursor is an identity, not a numeric range.
+            int index = indexOfMessage(sorted, beforeId);
+            candidates = index < 0 ? List.of() : sorted.subList(0, index);
+        }
+        int end = candidates.size();
+        int start = Math.max(0, end - limit);
+        List<AiChatMessageVO> items = List.copyOf(candidates.subList(start, end));
+        boolean hasMore = start > 0;
+        return com.easyshell.server.ai.model.vo.AiChatMessagePageVO.builder()
+                .items(items)
+                .hasMore(hasMore)
+                .nextBeforeId(hasMore && !items.isEmpty() ? items.get(0).getId() : null)
+                .build();
+    }
+
+    private static List<AiChatMessageVO> sortedMessages(List<AiChatMessageVO> messages) {
+        return messages.stream().sorted(Comparator
+                        .comparing(AiChatMessageVO::getCreatedAt,
+                                Comparator.nullsFirst(Comparator.naturalOrder()))
+                        .thenComparing(AiChatMessageVO::getId,
+                                Comparator.nullsFirst(Comparator.naturalOrder())))
+                .toList();
+    }
+
+    private static int indexOfMessage(List<AiChatMessageVO> messages, Long messageId) {
+        for (int i = 0; i < messages.size(); i++) {
+            if (messageId.equals(messages.get(i).getId())) return i;
+        }
+        return -1;
+    }
+
+    private static List<AiChatMessageVO> latestPage(List<AiChatMessageVO> messages, int limit) {
+        if (messages.isEmpty()) return List.of();
+        int start = Math.max(0, messages.size() - Math.max(1, limit));
+        return List.copyOf(messages.subList(start, messages.size()));
+    }
+
+    /**
      * Historical access for any active Lite user; attribution is not an ACL.
      */
     public AiChatSession requireSessionOwner(String sessionId, Long userId) {
@@ -899,6 +971,20 @@ public class AiChatService {
     }
 
     private List<Message> buildMessages(List<AiChatMessage> history, String provider, Long userId) {
+        return buildMessages(history, provider, userId, null);
+    }
+
+    /**
+     * Converts active history into model messages. A valid completed checkpoint replaces the
+     * messages it already covers with one untrusted-history checkpoint message; the remaining
+     * raw tail is always included and the current user message is never omitted.
+     */
+    private List<Message> buildMessages(List<AiChatMessage> history, String provider, Long userId,
+                                        String sessionId) {
+        com.easyshell.server.ai.context.ChatContextCompactionService.CheckpointContext checkpoint =
+                contextCompaction == null ? null
+                        : contextCompaction.checkpointContext(sessionId, history, userId);
+        List<AiChatMessage> effective = checkpoint == null ? history : checkpoint.tail();
         int contextWindow = chatModelFactory.getContextWindowSize(provider);
         double reserveRatio = agenticConfigService.getDouble("ai.context.response-reserve-ratio", 0.3);
         int tokenBudget = (int) (contextWindow * (1.0 - reserveRatio));
@@ -907,7 +993,10 @@ public class AiChatService {
         int remainingBudget = tokenBudget - systemTokens;
 
         List<Message> allMessages = new ArrayList<>();
-        for (AiChatMessage msg : history) {
+        if (checkpoint != null && checkpoint.present()) {
+            allMessages.add(new UserMessage(checkpoint.checkpointText()));
+        }
+        for (AiChatMessage msg : effective) {
             String content = sensitiveDataFilter.filter(msg.getContent() == null ? "" : msg.getContent());
             if ("tool".equals(msg.getRole()) || msg.getToolCallId() != null) {
                 content = truncateToolResult(content);
@@ -932,6 +1021,10 @@ public class AiChatService {
             return allMessages;
         }
 
+        // The newest turn must survive any hard-trim fallback. A compaction checkpoint is
+        // also pinned: dropping it would silently discard the summary it represents.
+        boolean hasCheckpoint = checkpoint != null && checkpoint.present();
+        int firstTrimmable = hasCheckpoint ? 1 : 0;
         LinkedList<Message> result = new LinkedList<>();
         int usedTokens = 0;
 
@@ -940,7 +1033,13 @@ public class AiChatService {
         result.addFirst(lastMessage);
         usedTokens += lastTokens;
 
-        for (int i = allMessages.size() - 2; i >= 0; i--) {
+        if (hasCheckpoint && allMessages.size() > 1) {
+            Message checkpointMessage = allMessages.get(0);
+            result.addFirst(checkpointMessage);
+            usedTokens += tokenEstimator.estimateMessage(checkpointMessage);
+        }
+
+        for (int i = allMessages.size() - 2; i >= firstTrimmable; i--) {
             Message msg = allMessages.get(i);
             int msgTokens = tokenEstimator.estimateMessage(msg);
             if (usedTokens + msgTokens > remainingBudget) break;
@@ -954,6 +1053,31 @@ public class AiChatService {
         return new ArrayList<>(result);
     }
 
+    /**
+     * Bound resource chat keeps its established text-only history shape (no system/tool rows).
+     * A compaction checkpoint, when present, is prepended just like ordinary chat.
+     */
+    private List<Message> buildBoundMessages(List<AiChatMessage> history, Long userId, String sessionId) {
+        com.easyshell.server.ai.context.ChatContextCompactionService.CheckpointContext checkpoint =
+                contextCompaction == null ? null
+                        : contextCompaction.checkpointContext(sessionId, history, userId);
+        List<AiChatMessage> effective = checkpoint == null ? history : checkpoint.tail();
+        List<Message> messages = new ArrayList<>();
+        if (checkpoint != null && checkpoint.present()) {
+            messages.add(new UserMessage(checkpoint.checkpointText()));
+        }
+        for (AiChatMessage stored : effective) {
+            String text = sensitiveDataFilter.filter(stored.getContent() == null ? "" : stored.getContent());
+            if ("user".equals(stored.getRole())) {
+                addAttachmentMaterials(messages, stored, userId);
+                messages.add(userMessageWithAttachments(stored, text, userId));
+            } else if ("assistant".equals(stored.getRole())) {
+                messages.add(new AssistantMessage(text));
+            }
+        }
+        return messages;
+    }
+
     private String truncateToolResult(String content) {
         if (content == null) return "";
         int maxLength = agenticConfigService.getInt("ai.context.tool-result-max-length", 3000);
@@ -964,6 +1088,21 @@ public class AiChatService {
         return content.substring(0, headLength)
                 + "\n...[truncated]...\n"
                 + content.substring(content.length() - tailLength);
+    }
+
+    /**
+     * Context compaction is fail-open: a failed summary leaves the existing hard-trim fallback
+     * in place and never fails the chat request.
+     */
+    private void maybeCompactAutomatically(String sessionId, Long userId, String provider,
+                                           String model, String sourceIp) {
+        if (contextCompaction == null) return;
+        try {
+            contextCompaction.maybeCompactAutomatically(sessionId, userId, provider, model, sourceIp);
+        } catch (RuntimeException failure) {
+            log.warn("AI_CHAT_COMPACTION_AUTO_FAILED session={} exceptionClass={}", sessionId,
+                    failure.getClass().getName());
+        }
     }
 
     static AiChatSessionVO toSessionVO(AiChatSession session) {

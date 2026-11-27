@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 import { Button, Empty, Input, InputNumber, Select, Switch, Typography } from 'antd';
-import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { SettingDefinitionVO, SystemConfigVO } from '../../types';
 import HelpTip from '../../components/HelpTip';
+import { requestSettings } from '../../utils/settingsNavigation';
 import './SettingsSections.css';
 
 const SETTINGS_GROUP_KEYS = {
@@ -92,7 +92,8 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
         />
       </div>
       <div className="settings-row-control">
-        {!definition ? <Typography.Text type="secondary">—</Typography.Text> : secret ? <Link to={key.startsWith('ai.channel.') ? '/system/bot' : key.startsWith('ai.memory.embedding-') ? '/system/config' : '/system/ai'}>{text('dedicated')}</Link>
+        {!definition ? <Typography.Text type="secondary">—</Typography.Text> : secret ? <Button type="link" size="small" style={{ padding: 0 }}
+          onClick={() => requestSettings(key.startsWith('ai.channel.') ? 'channels' : key.startsWith('ai.memory.embedding-') ? 'advanced' : 'ai')}>{text('dedicated')}</Button>
           : <>
             {definition?.type === 'boolean' ? <Switch {...controlProps} checked={value === 'true'} onChange={checked => onChange(key, String(checked))} />
               : definition?.type === 'enum' ? <Select {...controlProps} value={value} options={(definition.allowedValues ?? []).map(item => ({ label: item, value: item }))} onChange={next => onChange(key, next)} />

@@ -529,7 +529,7 @@ export default function Dashboard() {
       ) : null}
 
       {(error || (snapshot && snapshot.details.size !== snapshot.clusters.length)) && (
-        <div className="floor-alerts">
+        <div className={`floor-alerts${view === 'charts' ? ' is-flow' : ''}`}>
           {error && (
             <Alert
               type="warning"

@@ -851,7 +851,7 @@ const Host: React.FC = () => {
             <Select
               value={hostFilter}
               onChange={setHostFilter}
-              style={{ width: 150 }}
+              style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
               prefix={<FilterOutlined />}
               options={[
                 { value: 'all', label: t('host.filterAll') },
@@ -889,6 +889,18 @@ const Host: React.FC = () => {
         title={<span className="host-trend-title"><LineChartOutlined />{t('hostDetail.resourceHistory')}</span>}
         extra={<Tag>{t('host.summaryOnline')}: {hostSummary.online}</Tag>}
       >
+        {fleetTrend.length < 2 ? (
+          <div className="host-trend-current">
+            {([
+              ['cpuUsage', t('hostDetail.cpuUsage')],
+              ['memUsage', t('hostDetail.memoryUsage')],
+              ['diskUsage', t('hostDetail.diskUsage')],
+            ] as const).map(([key, label]) => {
+              const current = fleetTrend.at(-1)?.[key] ?? fleetCurrent[key];
+              return <span key={key}><i>{label}</i><strong>{current == null ? '—' : `${current.toFixed(1)}%`}</strong></span>;
+            })}
+          </div>
+        ) : (
         <Row gutter={[16, 12]}>
           {([
             ['cpuUsage', t('hostDetail.cpuUsage'), 'primary'],
@@ -908,6 +920,7 @@ const Host: React.FC = () => {
             </Col>;
           })}
         </Row>
+        )}
       </Card>
       <Tabs activeKey={dataset} onChange={key => { setDataset(key); if (key === 'provision') void loadProvisionHistory(); }} items={[{ key: 'agents', label: t('host.registeredAgents') }, { key: 'provision', label: t('host.connectionRecords') }]} />
       {dataset === 'agents' && agentState === 'error' && <Alert type="error" title={t('host.agentsLoadFailed')} action={<Button onClick={() => { void fetchHostData({ current: 1, pageSize: 20 }); }}>{t('common.refresh')}</Button>} />}
@@ -976,7 +989,7 @@ const Host: React.FC = () => {
              )}
              {record.agentId ? <>
                <Text type="secondary">{[record.os, record.arch, record.memTotal ? formatBytes(record.memTotal) : null].filter(Boolean).join(' · ') || '—'}</Text>
-               <div className="host-card-metrics">{[['cpuUsage', 'CPU', record.cpuUsage, 'primary'], ['memUsage', t('host.memory'), record.memUsage, 'success'], ['diskUsage', t('host.disk'), record.diskUsage, 'warning']].map(([key, label, value, tone]) => <div className="host-card-metric" key={String(key)}><span>{label}</span>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}<Sparkline values={(metricsByHost[record.agentId!] || []).map(point => point[key as 'cpuUsage' | 'memUsage' | 'diskUsage'])} width={54} height={18} tone={tone as 'primary' | 'success' | 'warning'} ariaLabel={`${label} ${t('hostDetail.resourceHistory')}`} /></div>)}</div>
+               <div className="host-card-metrics">{[['cpuUsage', 'CPU', record.cpuUsage, 'primary'], ['memUsage', t('host.memory'), record.memUsage, 'success'], ['diskUsage', t('host.disk'), record.diskUsage, 'warning']].map(([key, label, value, tone]) => <div className="host-card-metric" key={String(key)}><span title={String(label)}>{label}</span>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}<Sparkline values={(metricsByHost[record.agentId!] || []).map(point => point[key as 'cpuUsage' | 'memUsage' | 'diskUsage'])} width={54} height={18} tone={tone as 'primary' | 'success' | 'warning'} ariaLabel={`${label} ${t('hostDetail.resourceHistory')}`} /></div>)}</div>
                <Space size={[0, 4]} wrap>{(agentTags[record.agentId] || []).map(tag => <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>)}</Space>
                <div className="host-card-meta">{t('host.lastHeartbeat')}: {record.lastHeartbeat ? dayjs(record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}</div>
              </> : <><div style={{ marginBottom: 12 }}><Checkbox disabled={!canDeployProvision(record)} checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div><p style={{ overflowWrap: 'anywhere' }}>{t('host.attempt')}: {record.latestAttemptId || '—'}</p><p>{record.attemptSummary || '—'}</p></>}

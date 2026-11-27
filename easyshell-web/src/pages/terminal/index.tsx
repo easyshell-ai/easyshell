@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { Alert, Button, Tag, Tooltip } from 'antd';
+import { Alert, Button, Drawer, Tag, Tooltip } from 'antd';
 import { ArrowLeftOutlined, DesktopOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { SearchAddon } from '@xterm/addon-search';
@@ -173,6 +173,8 @@ const TerminalPage: React.FC = () => {
   // Get active tab status for header display
   const activeTab = tabs.find(t => t.id === activeTabId);
   const statusInfo = statusConfig[activeTab?.status || 'disconnected'];
+  const hostTitle = host?.hostname || host?.id || agentId;
+  const hostMeta = [host?.ip, host?.os, host?.arch].filter(Boolean).join(' · ') || agentId || t('terminal.connectingHost');
 
   return (
     <div
@@ -192,18 +194,14 @@ const TerminalPage: React.FC = () => {
           <span className="terminal-host-avatar"><DesktopOutlined /></span>
           <div className="terminal-host-copy">
             <div className="terminal-host-name">
-              <strong>{host?.hostname || t('terminal.title')}</strong>
+              <strong>{hostTitle || t('terminal.title')}</strong>
               <Tag color="default" className="terminal-agent-tag">
                 <Tooltip title={agentId}>
                   <span>{agentId ? agentId.substring(0, 14) : ''}{agentId && agentId.length > 14 ? '…' : ''}</span>
                 </Tooltip>
               </Tag>
             </div>
-            <span className="terminal-host-meta">
-              {host
-                ? [host.ip, host.os, host.arch].filter(Boolean).join(' · ')
-                : agentId || t('terminal.connectingHost')}
-            </span>
+            <span className="terminal-host-meta">{hostMeta}</span>
           </div>
         </div>
         <span className="terminal-status" data-status={activeTab?.status || 'disconnected'}>
@@ -269,15 +267,33 @@ const TerminalPage: React.FC = () => {
           />
         </div>
 
-        {isFileManagerOpen && agentId && (
+        {isFileManagerOpen && agentId && !isMobile && (
           <FileManager
             agentId={agentId}
             visible={isFileManagerOpen}
             onClose={() => setIsFileManagerOpen(false)}
-            hostLabel={host ? `${host.hostname || host.id}${host.ip ? ` · ${host.ip}` : ''}` : undefined}
+            hostLabel={host ? [hostTitle, host.ip].filter(Boolean).join(' · ') || agentId : undefined}
           />
         )}
       </div>
+
+      {isFileManagerOpen && agentId && isMobile && (
+        <Drawer
+          open={isFileManagerOpen}
+          onClose={() => setIsFileManagerOpen(false)}
+          placement="right"
+          width="100%"
+          closable={false}
+          styles={{ body: { padding: 0 } }}
+        >
+          <FileManager
+            agentId={agentId}
+            visible={isFileManagerOpen}
+            onClose={() => setIsFileManagerOpen(false)}
+            hostLabel={[hostTitle, host?.ip].filter(Boolean).join(' · ') || agentId}
+          />
+        </Drawer>
+      )}
     </div>
   );
 };

@@ -32,7 +32,7 @@ describe('header actions', () => {
   });
   it('switches and persists language on desktop', async () => {
     const actions = await show();
-    fireEvent.click(screen.getByRole('button', { name: '切换到中文' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Simplified Chinese (Chinese)' }));
     fireEvent.click(await screen.findByText('简体中文 · Chinese (Simplified)'));
     expect(actions.i18n.language).toBe('zh-CN');
     expect(localStorage.getItem('locale')).toBe('zh-CN');

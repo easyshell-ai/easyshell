@@ -27,7 +27,7 @@
 
 .es-mini-bar {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 36px;
+  grid-template-columns: minmax(58px, 72px) minmax(0, 1fr) 36px;
   align-items: center;
   gap: 7px;
   min-width: 0;
@@ -36,7 +36,7 @@
 .es-mini-bar-label {
   overflow: hidden;
   color: var(--es-color-text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -59,7 +59,7 @@
 
 .es-mini-bar-value {
   color: var(--es-color-text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
   text-align: end;
@@ -96,6 +96,6 @@
 
 .es-mini-donut-text small {
   color: var(--es-color-text-tertiary);
-  font-size: 9px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }

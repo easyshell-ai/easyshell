@@ -105,7 +105,7 @@
     "light": "Luz",
     "dark": "Escuro",
     "system": "Seguir o sistema",
-    "accent": "Cor do sotaque",
+    "accent": "Cor de destaque",
     "custom": "Cor personalizada",
     "pickColor": "Escolha uma cor personalizada",
     "invalidColor": "Digite uma cor HEX válida, como o #2563eb. Sua cor anterior ainda está ativa.",
@@ -126,16 +126,16 @@
     "categories": "Categorias de configurações",
     "search": "Configurações de pesquisa",
     "noResults": "Sem configurações correspondentes",
-    "general": "& Aspecto geral",
-    "usage": "& Insights de uso",
+    "general": "Aspecto geral",
+    "usage": "Insights de uso",
     "ai": "Prestadores de IA",
     "bot": "Canais de mensagens",
     "risk": "Segurança de execução",
     "agents": "Agentes",
     "memory": "Memória & conhecimento",
     "sop": "SOP",
-    "system": "& Conta do sistema",
-    "systemSettings": "& Servidores de sites",
+    "system": "Conta do sistema",
+    "systemSettings": "Servidores de sites",
     "accounts": "Gestão de contas",
     "advanced": "Avançado",
     "memoryEntries": "Entradas de memória",
@@ -144,6 +144,31 @@
     "users": "Utilizadores & acesso"
   },
   "workspace": {
+    "history": {
+      "loadEarlier": "Carregar mensagens anteriores",
+      "loadingEarlier": "Carregando mensagens anteriores…",
+      "beginning": "Início da conversa",
+      "loadFailed": "Não foi possível carregar as mensagens anteriores"
+    },
+    "compaction": {
+      "title": "Contexto",
+      "description": "Resume turnos anteriores para o modelo. O histórico completo continua visível.",
+      "compact": "Compactar contexto",
+      "compacting": "Iniciando a compactação…",
+      "completedTitle": "O contexto anterior foi resumido",
+      "running": "Compactando o contexto…",
+      "failed": "Falha na compactação do contexto",
+      "streamingDisabled": "Pare a resposta atual antes de compactar o contexto",
+      "unavailable": "A compactação de contexto não está disponível",
+      "empty": "Ainda não compactado",
+      "tokens": "{{before}} → {{after}} tokens",
+      "auto": "Automático",
+      "manual": "Manual",
+      "overflow": "Recuperação de estouro",
+      "showSummary": "Mostrar resumo",
+      "hideSummary": "Ocultar resumo",
+      "startFailed": "Não foi possível iniciar a compactação de contexto"
+    },
     "contextRefreshRequired": "O contexto da conversação não pôde ser atualizado. Reabrir esta conversa antes de enviar novamente.",
     "autoApprove": {
       "title": "Aprovação automática",
@@ -343,7 +368,7 @@
     "waitingForYou": "À tua espera",
     "executionMode": {
       "label": "Modo de execução",
-      "PLAN": "Plano",
+      "PLAN": "Plan",
       "BUILD": "Compilar",
       "planHint": "Plano: análise somente leitura. A execução do Shell, a criação de tarefas e as alterações do host estão bloqueadas.",
       "buildHint": "Compilação: execute comandos e tarefas de shell; as ações de médio e alto risco ainda requerem confirmação.",
@@ -757,7 +782,7 @@
         "targetsCardTitle": "Servidores- alvo: {{count}}",
         "expandAllTargets": "Mostrar todas as máquinas de destino {{count}}",
         "collapseTargets": "Mostrar menos máquinas de destino",
-        "snapshotCol": "& Geração de instantâneo histórico",
+        "snapshotCol": "Geração de instantâneo histórico",
         "findingsCardTitle": "Riscos associados ao presente inquérito",
         "moreActions": "Mais",
         "resumeTitle": "Investigação interrompida — continue do chat",
@@ -1571,7 +1596,7 @@
         "versionHint": "Esta submissão é baseada na versão {{version}}. Se o registro mudou, o servidor o rejeita e pede para você atualizá-lo."
       },
       "scripts": {
-        "title": "& Execução de verificação",
+        "title": "Execução de verificação",
         "kicker": "VERIFICAÇÃO",
         "intro": "Os scripts de verificação são executados no host-alvo através da porta de risco unificada (o que requer a confirmação se for igual); o achado muda somente quando um contrato de resultado válido é devolvido.",
         "newVersion": "Adicionar um programa de verificação",
@@ -1830,12 +1855,12 @@
       "automation": "Automação",
       "ai_workspace": "Espaço de trabalho de IA",
       "operations": "Revisão e auditoria",
-      "overview": "REPARTIÇÃO GERAL",
-      "infrastructure": "INFRA-ESTRUTURA",
-      "devops": "OPERAÇÕES",
-      "intelligence": "AI INTELIGÊNCIA",
-      "administration": "ADMINISTRAÇÃO",
-      "approval": "HOMOLOGAÇÃO",
+      "overview": "Visão geral",
+      "infrastructure": "Infraestrutura",
+      "devops": "Operações",
+      "intelligence": "Inteligência de IA",
+      "administration": "Administração",
+      "approval": "Aprovações",
       "common_tools": "Ferramentas comuns"
     },
     "dashboard": "Painel",
@@ -1882,7 +1907,7 @@
     "top_navigation": "Navegação de topo",
     "main_content": "Conteúdo principal",
     "switch_to_en": "Mudar para o Inglês",
-    "switch_to_zh": "..",
+    "switch_to_zh": "Chinês (simplificado)",
     "theme_light": "Claro",
     "theme_dark": "Escuro",
     "reset_theme_default": "Restaurar tema padrão",
@@ -2023,7 +2048,7 @@
   "config": {
     "sections": {
       "intro": "As configurações são agrupadas por propósito. As alterações só produzem efeito após salvar cada linha.",
-      "general": "& Máquinas gerais",
+      "general": "Máquinas gerais",
       "connections": "Modelos e conexões",
       "runtime": "Ferramentas de execução",
       "memory": "Memória & conhecimento",
@@ -2228,7 +2253,7 @@
       "ai_dag_step_timeout_sec": "Tempo- limite padrão (segundos)",
       "ai_dag_checkpoint_timeout_sec": "Tempo- limite do ponto de controlo (segundos)"
     },
-    "systemTitle": "& Conta do sistema"
+    "systemTitle": "Conta do sistema"
   },
   "risk": {
     "behavior": {
@@ -4154,21 +4179,21 @@
           "when": "Use quando a jusante precisa de um resultado estável; no máximo um, sem bordas de saída.",
           "input": "Saída de qualquer nó a montante.",
           "output": "O mapa config.outputs {nome, valor}, ou seja, workflow_run.output.",
-          "example": "outputs:\n  - { name: summary, value: \"${nodes.report.output.text}\" }"
+          "example": "outputs: - { name: summary, value: \"${nodes.report.output.text}\" }"
         },
         "script-exec": {
           "purpose": "Execute um script em hosts de destino como uma tarefa real.",
           "when": "São necessárias inspecções, operações ou alterações do hospedeiro.",
           "input": "A saída a montante pode ser injetada em slots de script através de parâmetros.",
           "output": "Script stdout (texto ou JSON, sem esquema fixo).",
-          "example": "script: df -h {{MOUNT}}\nparameters:\n  MOUNT: ${run.input.mount}"
+          "example": "script: df -h {{MOUNT}}\nparameters: MOUNT: ${run.input.mount}"
         },
         "transform": {
           "purpose": "Mapear a saída upstream em campos nomeados.",
           "when": "Downstream precisa de nomes estáveis ou um resumo composto.",
           "input": "Saída do nó de fluxo ascendente.",
           "output": "O objeto config.mappings {nome, valor}.",
-          "example": "mappings:\n  - { name: usage, value: \"${nodes.check.output.usage}\" }"
+          "example": "mappings: - { name: usage, value: \"${nodes.check.output.usage}\" }"
         },
         "condition": {
           "purpose": "Ramo em um resultado de expressão.",
@@ -4210,22 +4235,22 @@
           "when": "Quando você precisa de resumos, extração de campo ou saída legível por máquina, mas sem execução de comando; texto retorna prose, json retorna um objeto analisado.",
           "input": "userPrompt / systemTemplates Prompt, com entrada upstream truncada para maxInputChars.",
           "output": "{ texto, json, estruturado, modelo }; tiras de modo json ```json cercas e análise, retorna uma vez com um prompt de reparo, em seguida, falha o nó se ainda inválido.",
-          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: |\n  Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
+          "example": "provider: openai\nmodel: gpt-4o-mini\nuserPrompt: | Analyze ${nodes.check.output} and return a risk verdict\noutputMode: json\njsonSchema: {\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}}}"
         },
         "classifier": {
           "purpose": "Peça a um modelo para colocar a entrada em exatamente uma classe e rota por classe.",
           "when": "Quando diferentes tipos de problemas (disk / network / permission) precisam de diferentes ramos.",
           "input": "modelo de entrada (obrigatório) mais 1..10 classes (nome + descrição).",
           "output": "{ classe, razão, } bruto; um manipulador de código por classe mais um recurso padrão.",
-          "example": "input: ${nodes.check.output}\nclasses:\n  - { name: disk, description: Disk / capacity / mount issues }\n  - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
+          "example": "input: ${nodes.check.output}\nclasses: - { name: disk, description: Disk / capacity / mount issues } - { name: network, description: Network / port / connectivity }\ninstructions: Classify the input into exactly one class."
         },
         "code": {
           "purpose": "Execute o código de transformação de dados em uma caixa de areia isolada e retorne um resultado serializável para JSON.",
           "when": "Quando o JSON upstream precisa de mesclar, aparar ou remodelar, mas não é necessário nenhum acesso ao host.",
           "input": "inputs mapping (name → ${path} template) becomes the object passed to main(input).",
           "output": "O valor de retorno do main, armazenado como nós.<chave>.output.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
-          "examplePython": "def main(input):\n    return {\"total\": input[\"a\"] + input[\"b\"]}\n\n# inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "example": "function main(input) { return { total: input.a + input.b };\n}\n// inputs: { a: ${nodes.a.output.count}, b: 2 }",
+          "examplePython": "def main(input): return {\"total\": input[\"a\"] + input[\"b\"]} # inputs: { a: ${nodes.a.output.count}, b: 2 }",
           "pythonLabel": "Exemplo em Python"
         }
       }
@@ -4817,7 +4842,7 @@
         },
         "code": {
           "desc": "Escreva main(input) para transformação de dados (JavaScript ou Python). entradas alimentam valores de upstream em entrada; o código é executado em uma sandbox isolada sem host IO, comandos ou rede.",
-          "example": "function main(input) {\n  return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
+          "example": "function main(input) { return { total: input.a + input.b };\n}\ninputs: { a: ${nodes.a.output.count}, b: 2 }"
         }
       }
     },
@@ -5212,7 +5237,7 @@
     "bubbleBossCheck": "□ Revisão de métricas",
     "bubbleBossCat": "* Acariciando o gato",
     "bubbleBossStable": "□ Correndo suavemente",
-    "bubbleBossScripts": "& Ler os scripts",
+    "bubbleBossScripts": "Ler os scripts",
     "bubbleSupervisorCoffee": "• Reencher o café",
     "bubbleSupervisorCatch": "□ Verificando por ociosos...",
     "bubbleSupervisorWc": "Verificar o banheiro",

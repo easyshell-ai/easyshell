@@ -11,6 +11,7 @@ ai_chat_context_entry
 ai_chat_context_fork_key
 ai_chat_context_revision
 ai_chat_context_state
+ai_chat_compaction
 ai_chat_continuation
 ai_chat_question
 ai_chat_work_state
