@@ -61,6 +61,7 @@ var systemRoots = map[string]bool{
 type SecurityConfig struct {
 	Enabled         bool
 	RootPath        string
+	SystemRoot      bool
 	ReadOnly        bool
 	MaxFileSize     int64
 	MaxListEntries  int
@@ -80,6 +81,7 @@ func NewSecurityConfig(cfg *config.FileConfig) (*SecurityConfig, error) {
 	sc := &SecurityConfig{
 		Enabled:        cfg.Enabled,
 		RootPath:       root,
+		SystemRoot:     systemRoots[root],
 		ReadOnly:       cfg.ReadOnly,
 		MaxFileSize:    int64(cfg.MaxSizeMB) * 1024 * 1024,
 		MaxListEntries: cfg.MaxListEntries,

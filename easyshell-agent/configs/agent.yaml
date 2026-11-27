@@ -8,11 +8,13 @@ server:
 agent:
   id: ""
 
-  # File management scope. The default root is /var/lib/easyshell (a dedicated directory);
-  # using a system directory such as "/" requires allow-system-root: true.
+  # File management scope. File access is already gated by the host terminal permission,
+  # so the server-provisioned agent exposes the host root by default. Use a dedicated
+  # directory (for example /var/lib/easyshell) when the agent is shared more broadly.
   file:
     enabled: true
-    root: /var/lib/easyshell
+    root: /
+    allow-system-root: true
     readonly: false
     max-size-mb: 500
     max-list-entries: 1000

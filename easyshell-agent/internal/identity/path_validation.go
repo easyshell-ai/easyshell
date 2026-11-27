@@ -35,6 +35,12 @@ func ValidateDirectorySeparation(identityDir, fileRoot string) error {
 	if err != nil {
 		return fmt.Errorf("identity: cannot validate identity directory: %w", err)
 	}
+	// A whole-filesystem file root necessarily contains the identity directory. This
+	// mode is only reachable after the explicit allow-system-root opt-in, where the
+	// file server's blacklist and protected-path rules remain in force.
+	if filepath.Clean(fileRoot) == string(filepath.Separator) {
+		return nil
+	}
 	root, err := resolve(fileRoot)
 	if err != nil {
 		return fmt.Errorf("identity: cannot validate file root: %w", err)

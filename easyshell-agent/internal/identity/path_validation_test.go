@@ -47,7 +47,7 @@ func TestValidateDirectorySeparation(t *testing.T) {
 		{"relative", "identity", root, false},
 		{"empty", "", root, false},
 		{"identity filesystem root", string(filepath.Separator), root, false},
-		{"file filesystem root", id, string(filepath.Separator), false},
+		{"file filesystem root", id, string(filepath.Separator), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

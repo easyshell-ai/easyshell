@@ -91,7 +91,7 @@ func main() {
 	}
 
 	if cfg.Agent.AuthMode == "bound" {
-		if err := ensureFileRoot(cfg.Agent.File.Root); err != nil {
+		if err := ensureFileRoot(cfg.Agent.File.Root, cfg.Agent.File.AllowSystemRoot); err != nil {
 			slog.Error("unsafe file root", "error", err)
 			os.Exit(1)
 		}
@@ -119,7 +119,7 @@ func main() {
 
 	// Initialize file server handler
 	fileCfg := cfg.Agent.File
-	if err := ensureFileRoot(fileCfg.Root); err != nil {
+	if err := ensureFileRoot(fileCfg.Root, fileCfg.AllowSystemRoot); err != nil {
 		slog.Error("refusing to start: unsafe or unavailable file root", "error", err)
 		os.Exit(1)
 	}
@@ -187,16 +187,20 @@ func main() {
 	slog.Info("easyshell-agent stopped")
 }
 
-func ensureFileRoot(root string) error {
+func ensureFileRoot(root string, allowSystemRoot bool) error {
 	if root == "" {
 		root = config.DefaultFileRoot
 	}
 	root = filepath.Clean(root)
-	if root == "/" {
-		return fmt.Errorf("file root must not be /")
+	systemRoot := config.IsSystemRoot(root)
+	if systemRoot && !allowSystemRoot {
+		return fmt.Errorf("system file root %s requires agent.file.allow-system-root: true", root)
 	}
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return err
+
+	if !systemRoot {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return err
+		}
 	}
 	info, err := os.Lstat(root)
 	if err != nil {
@@ -205,8 +209,12 @@ func ensureFileRoot(root string) error {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return fmt.Errorf("file root is not a directory")
 	}
-	if err := os.Chmod(root, 0700); err != nil {
-		return err
+	// Never chmod a system directory: changing /, /etc or /var to 0700 would break
+	// the host. Dedicated file roots remain private to the agent owner.
+	if !systemRoot {
+		if err := os.Chmod(root, 0700); err != nil {
+			return err
+		}
 	}
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != 0 {
 		return fmt.Errorf("file root is not root-owned")

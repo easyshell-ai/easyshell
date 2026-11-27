@@ -109,6 +109,18 @@ func decodeJSON(r *http.Request, target any) error {
 	return json.NewDecoder(r.Body).Decode(target)
 }
 
+func TestEnsureFileRootAllowsSystemRootOnlyWithOptIn(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("agent requires a root-owned file root")
+	}
+	if err := ensureFileRoot("/", false); err == nil {
+		t.Fatal("expected / to require allow-system-root")
+	}
+	if err := ensureFileRoot("/", true); err != nil {
+		t.Fatalf("explicit system-root opt-in should be accepted: %v", err)
+	}
+}
+
 func TestSIGTERMStopsRunningTaskAndExitsWithin30Seconds(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("agent requires a root-owned file root")

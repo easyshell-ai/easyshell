@@ -788,6 +788,12 @@ func (h *Handler) CleanupStaleTempFiles() {
 	if !h.config.Enabled {
 		return
 	}
+	// Walking a system root on startup can traverse the whole host (including mounts
+	// and pseudo filesystems). Upload temp files are created next to their destination
+	// and are still removed by the per-session reaper.
+	if h.config.SystemRoot {
+		return
+	}
 	root := h.config.RootPath
 	cutoff := time.Now().Add(-time.Hour)
 	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {

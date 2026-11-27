@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -61,6 +62,18 @@ type LogConfig struct {
 // DefaultFileRoot is used when no file section is configured: a dedicated directory
 // instead of the whole filesystem.
 const DefaultFileRoot = "/var/lib/easyshell"
+
+// systemRoots are directories that need the explicit allow-system-root opt-in.
+var systemRoots = map[string]bool{
+	"/": true, "/etc": true, "/root": true, "/home": true,
+	"/var": true, "/usr": true, "/opt": true, "/boot": true,
+}
+
+// IsSystemRoot reports whether path is a system directory that requires an explicit
+// agent.file.allow-system-root opt-in.
+func IsSystemRoot(path string) bool {
+	return systemRoots[filepath.Clean(path)]
+}
 
 func Load(path string) (*Config, error) {
 	cfg := &Config{
