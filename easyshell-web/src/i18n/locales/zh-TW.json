@@ -3573,7 +3573,10 @@
       "aiPlatformUpdateCluster": "AI 更新叢集",
       "aiPlatformDeleteCluster": "AI 刪除分組",
       "aiPlatformAddClusterMembers": "AI 增加分組成員",
-      "aiPlatformRemoveClusterMember": "AI 刪除組成員"
+      "aiPlatformRemoveClusterMember": "AI 刪除組成員",
+      "terminalOpen": "開啟終端",
+      "terminalClose": "關閉終端",
+      "terminalCommand": "終端命令"
     },
     "filterAction": "篩選操作",
     "filterResourceType": "篩選資源型別",
@@ -3605,7 +3608,8 @@
       "aiConfig": "AI 配置",
       "aiChatSession": "大赦國際會議",
       "securityScan": "安全掃描",
-      "securityFinding": "安全調查"
+      "securityFinding": "安全調查",
+      "agent": "主機"
     },
     "stats": {
       "hint": "合計數覆蓋了完整的審計日誌,不遵循下面的過濾器.",
@@ -3623,7 +3627,8 @@
       "topActions": "高頻操作"
     },
     "searchPlaceholder": "搜尋使用者或資源 ID",
-    "filterResult": "結果"
+    "filterResult": "結果",
+    "terminalCommands": "終端命令"
   },
   "terminal": {
     "title": "終端",

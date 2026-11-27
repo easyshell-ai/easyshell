@@ -3573,7 +3573,10 @@
       "aiPlatformUpdateCluster": "Module de mise à jour AI",
       "aiPlatformDeleteCluster": "AI supprimer le groupe",
       "aiPlatformAddClusterMembers": "IA ajouter des membres du groupe",
-      "aiPlatformRemoveClusterMember": "AI supprimer membre du cluster"
+      "aiPlatformRemoveClusterMember": "AI supprimer membre du cluster",
+      "terminalOpen": "Terminal ouvert",
+      "terminalClose": "Terminal fermé",
+      "terminalCommand": "Commande du terminal"
     },
     "filterAction": "Filtrer l’action",
     "filterResourceType": "Type de ressource",
@@ -3605,7 +3608,8 @@
       "aiConfig": "Config AI",
       "aiChatSession": "Séance d ' AI",
       "securityScan": "Analyse de sécurité",
-      "securityFinding": "Recherche de sécurité"
+      "securityFinding": "Recherche de sécurité",
+      "agent": "Hôte"
     },
     "stats": {
       "hint": "Les agrégats couvrent le journal de vérification complet et ne suivent pas les filtres ci-dessous.",
@@ -3623,7 +3627,8 @@
       "topActions": "Actions fréquentes"
     },
     "searchPlaceholder": "Rechercher un utilisateur ou un ID",
-    "filterResult": "Résultat"
+    "filterResult": "Résultat",
+    "terminalCommands": "Commandes du terminal"
   },
   "terminal": {
     "title": "Terminal",

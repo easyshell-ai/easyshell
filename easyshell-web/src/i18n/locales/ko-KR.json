@@ -3573,7 +3573,10 @@
       "aiPlatformUpdateCluster": "AI 업데이트 클러스터",
       "aiPlatformDeleteCluster": "AI 삭제 클러스터",
       "aiPlatformAddClusterMembers": "AI 클러스터 회원 추가",
-      "aiPlatformRemoveClusterMember": "AI는 클러스터 회원을 제거합니다."
+      "aiPlatformRemoveClusterMember": "AI는 클러스터 회원을 제거합니다.",
+      "terminalOpen": "터미널 열기",
+      "terminalClose": "터미널 닫기",
+      "terminalCommand": "터미널 명령"
     },
     "filterAction": "작업 필터",
     "filterResourceType": "리소스 유형",
@@ -3605,7 +3608,8 @@
       "aiConfig": "AI 설정",
       "aiChatSession": "AI 세션",
       "securityScan": "보안 검사",
-      "securityFinding": "보안 찾기"
+      "securityFinding": "보안 찾기",
+      "agent": "호스트"
     },
     "stats": {
       "hint": "Aggregates는 전체 감사 로그를 커버하고 아래 필터를 따르지 않습니다.",
@@ -3623,7 +3627,8 @@
       "topActions": "빈번한 작업"
     },
     "searchPlaceholder": "사용자 또는 리소스 ID 검색",
-    "filterResult": "결과"
+    "filterResult": "결과",
+    "terminalCommands": "터미널 명령"
   },
   "terminal": {
     "title": "- 연혁",

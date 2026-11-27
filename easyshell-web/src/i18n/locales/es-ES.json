@@ -3573,7 +3573,10 @@
       "aiPlatformUpdateCluster": "Grupo de actualización de la información",
       "aiPlatformDeleteCluster": "Grupo de expertos",
       "aiPlatformAddClusterMembers": "Agrega miembros de grupos temáticos",
-      "aiPlatformRemoveClusterMember": "AI eliminar miembro del grupo temático"
+      "aiPlatformRemoveClusterMember": "AI eliminar miembro del grupo temático",
+      "terminalOpen": "Terminal abierta",
+      "terminalClose": "Terminal cerrada",
+      "terminalCommand": "Comando de terminal"
     },
     "filterAction": "Filtrar acción",
     "filterResourceType": "Tipo de recurso",
@@ -3605,7 +3608,8 @@
       "aiConfig": "Configuración de AI",
       "aiChatSession": "Período de sesiones de la AI",
       "securityScan": "Análisis de seguridad",
-      "securityFinding": "Determinación de la seguridad"
+      "securityFinding": "Determinación de la seguridad",
+      "agent": "Host"
     },
     "stats": {
       "hint": "Los agregados cubren el registro completo de auditoría y no siguen los filtros a continuación.",
@@ -3623,7 +3627,8 @@
       "topActions": "Acciones frecuentes"
     },
     "searchPlaceholder": "Buscar usuario o ID de recurso",
-    "filterResult": "Resultado"
+    "filterResult": "Resultado",
+    "terminalCommands": "Comandos de terminal"
   },
   "terminal": {
     "title": "Terminal",

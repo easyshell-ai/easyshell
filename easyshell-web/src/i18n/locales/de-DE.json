@@ -3573,7 +3573,10 @@
       "aiPlatformUpdateCluster": "AI Update Cluster",
       "aiPlatformDeleteCluster": "AI: Cluster löschen",
       "aiPlatformAddClusterMembers": "AI: Cluster-Mitglieder hinzufügen",
-      "aiPlatformRemoveClusterMember": "AI entfernen Cluster-Mitglied"
+      "aiPlatformRemoveClusterMember": "AI entfernen Cluster-Mitglied",
+      "terminalOpen": "Terminal geöffnet",
+      "terminalClose": "Terminal geschlossen",
+      "terminalCommand": "Terminalbefehl"
     },
     "filterAction": "Aktion filtern",
     "filterResourceType": "Ressourcentyp",
@@ -3605,7 +3608,8 @@
       "aiConfig": "AI-Konfiguration",
       "aiChatSession": "AI-Sitzung",
       "securityScan": "Sicherheits-Scan",
-      "securityFinding": "Sicherheitsüberprüfung"
+      "securityFinding": "Sicherheitsüberprüfung",
+      "agent": "Host"
     },
     "stats": {
       "hint": "Aggregate decken das vollständige Auditprotokoll ab und folgen nicht den Filtern unten.",
@@ -3623,7 +3627,8 @@
       "topActions": "Häufige Aktionen"
     },
     "searchPlaceholder": "Benutzer oder Ressourcen-ID suchen",
-    "filterResult": "Ergebnis"
+    "filterResult": "Ergebnis",
+    "terminalCommands": "Terminalbefehle"
   },
   "terminal": {
     "title": "Terminal",

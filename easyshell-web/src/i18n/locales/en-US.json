@@ -3573,7 +3573,10 @@
       "aiPlatformUpdateCluster": "AI update cluster",
       "aiPlatformDeleteCluster": "AI delete cluster",
       "aiPlatformAddClusterMembers": "AI add cluster members",
-      "aiPlatformRemoveClusterMember": "AI remove cluster member"
+      "aiPlatformRemoveClusterMember": "AI remove cluster member",
+      "terminalOpen": "Open terminal",
+      "terminalClose": "Close terminal",
+      "terminalCommand": "Terminal command"
     },
     "filterAction": "Filter Action",
     "filterResourceType": "Filter Resource Type",
@@ -3605,7 +3608,8 @@
       "aiConfig": "AI config",
       "aiChatSession": "AI session",
       "securityScan": "Security scan",
-      "securityFinding": "Security finding"
+      "securityFinding": "Security finding",
+      "agent": "Host"
     },
     "stats": {
       "hint": "Aggregates cover the full audit log and do not follow the filters below.",
@@ -3623,7 +3627,8 @@
       "topActions": "Frequent actions"
     },
     "searchPlaceholder": "Search user or resource ID",
-    "filterResult": "Result"
+    "filterResult": "Result",
+    "terminalCommands": "Terminal commands"
   },
   "terminal": {
     "title": "Terminal",

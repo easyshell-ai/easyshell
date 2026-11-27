@@ -3573,7 +3573,10 @@
       "aiPlatformUpdateCluster": "AIアップデートクラスター",
       "aiPlatformDeleteCluster": "AIがクラスターを削除",
       "aiPlatformAddClusterMembers": "AIがクラスターメンバーを追加",
-      "aiPlatformRemoveClusterMember": "AIがクラスターメンバーを削除"
+      "aiPlatformRemoveClusterMember": "AIがクラスターメンバーを削除",
+      "terminalOpen": "ターミナルを開く",
+      "terminalClose": "ターミナルを閉じる",
+      "terminalCommand": "ターミナルコマンド"
     },
     "filterAction": "操作で絞り込み",
     "filterResourceType": "リソース種別",
@@ -3605,7 +3608,8 @@
       "aiConfig": "AI の設定",
       "aiChatSession": "AIセッション",
       "securityScan": "セキュリティスキャン",
-      "securityFinding": "セキュリティ調査"
+      "securityFinding": "セキュリティ調査",
+      "agent": "ホスト"
     },
     "stats": {
       "hint": "アグレゲートは、完全な監査ログをカバーし、以下のフィルターに従わない。",
@@ -3623,7 +3627,8 @@
       "topActions": "頻出操作"
     },
     "searchPlaceholder": "ユーザーまたはリソース ID を検索",
-    "filterResult": "結果"
+    "filterResult": "結果",
+    "terminalCommands": "ターミナルコマンド"
   },
   "terminal": {
     "title": "ターミナル",

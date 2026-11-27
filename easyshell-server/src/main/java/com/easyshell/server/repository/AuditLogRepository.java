@@ -24,7 +24,8 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
             + "AND (:action IS NULL OR a.action = :action) "
             + "AND (:result IS NULL OR a.result = :result) "
             + "AND (:keyword IS NULL OR LOWER(a.username) LIKE LOWER(CONCAT('%', :keyword, '%')) "
-            + "OR LOWER(a.resourceId) LIKE LOWER(CONCAT('%', :keyword, '%'))) "
+            + "OR LOWER(a.resourceId) LIKE LOWER(CONCAT('%', :keyword, '%')) "
+            + "OR a.detail LIKE CONCAT('%', :keyword, '%')) "
             + "AND (:fromTime IS NULL OR a.createdAt >= :fromTime) "
             + "AND (:toTime IS NULL OR a.createdAt <= :toTime) "
             + "ORDER BY a.createdAt DESC, a.id DESC")

@@ -3573,7 +3573,10 @@
       "aiPlatformUpdateCluster": "AI 修改集群",
       "aiPlatformDeleteCluster": "AI 删除集群",
       "aiPlatformAddClusterMembers": "AI 添加集群成员",
-      "aiPlatformRemoveClusterMember": "AI 移除集群成员"
+      "aiPlatformRemoveClusterMember": "AI 移除集群成员",
+      "terminalOpen": "打开终端",
+      "terminalClose": "关闭终端",
+      "terminalCommand": "终端命令"
     },
     "filterAction": "筛选操作",
     "filterResourceType": "筛选资源类型",
@@ -3605,7 +3608,8 @@
       "aiConfig": "AI 配置",
       "aiChatSession": "AI 会话",
       "securityScan": "安全调查",
-      "securityFinding": "安全发现"
+      "securityFinding": "安全发现",
+      "agent": "主机"
     },
     "stats": {
       "hint": "统计来自全量审计记录，不受下方筛选条件影响。",
@@ -3623,7 +3627,8 @@
       "topActions": "高频操作"
     },
     "searchPlaceholder": "搜索用户或资源 ID",
-    "filterResult": "结果"
+    "filterResult": "结果",
+    "terminalCommands": "终端命令"
   },
   "terminal": {
     "title": "终端",

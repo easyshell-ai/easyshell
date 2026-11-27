@@ -33,6 +33,25 @@ class AuditSearchIntegrationTest {
     }
 
     @Test
+    void keywordSearchCoversTerminalCommandDetail() {
+        var event = new AuditLog();
+        event.setUserId(7L);
+        event.setUsername("account-7");
+        event.setResourceType("agent");
+        event.setResourceId("agent-1");
+        event.setAction("TERMINAL_COMMAND");
+        event.setDetail("session=term_1; command=echo AUDIT_MARKER_123");
+        event.setResult("success");
+        repository.save(event);
+        repository.flush();
+
+        var page = repository.searchAdvanced(null, null, "TERMINAL_COMMAND", null,
+                "AUDIT_MARKER_123", null, null, PageRequest.of(0, 10));
+        assertEquals(1, page.getTotalElements());
+        assertEquals("agent-1", page.getContent().get(0).getResourceId());
+    }
+
+    @Test
     void aggregateStatisticsCoverTheWholeLog() {
         save(7L, "task", "CREATE");
         save(7L, "task", "CANCEL");

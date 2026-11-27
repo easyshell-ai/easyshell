@@ -38,6 +38,7 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
     private final Map<String, WebSocketSession> sessionMap = new ConcurrentHashMap<>();
     private final Map<String, String> sessionToAgent = new ConcurrentHashMap<>();
     private final Map<String, Binding> bindings = new ConcurrentHashMap<>();
+    private final Map<String, TerminalCommandAuditor> commandAuditors = new ConcurrentHashMap<>();
 
     private record Binding(Long userId, String agentId, long generation) { }
 
@@ -91,6 +92,11 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         sessionMap.put(sessionId, session);
         sessionToAgent.put(sessionId, agentId);
         bindings.put(sessionId, new Binding(userId, agentId, generation.getAsLong()));
+        String username = usernameOf(session);
+        String ip = remoteIp(session);
+        commandAuditors.put(sessionId, new TerminalCommandAuditor(
+                command -> auditLogService.log(userId, username, "TERMINAL_COMMAND", "agent", agentId,
+                        "session=" + sessionId + "; command=" + command, ip, "success")));
 
         if (!revalidate(sessionId, session)) return;
 
@@ -131,6 +137,11 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
                         "sessionId", sessionId,
                         "data", data
                 );
+                if (agentHandler.sendToAgent(agentId, objectMapper.writeValueAsString(forwardMsg))) {
+                    TerminalCommandAuditor auditor = commandAuditors.get(sessionId);
+                    if (auditor != null) auditor.accept(data);
+                }
+                return;
             }
             case "resize" -> {
                 int cols = node.has("cols") ? node.get("cols").asInt() : 80;
@@ -200,6 +211,8 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         WebSocketSession session = sessionMap.get(sessionId);
         if (session == null || !session.isOpen()) return;
         if (!revalidate(sessionId, session)) return;
+        TerminalCommandAuditor auditor = commandAuditors.get(sessionId);
+        if (auditor != null) auditor.observeOutput(data);
 
         try {
             Map<String, Object> payload = Map.of(
@@ -243,6 +256,17 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         sessionMap.remove(sessionId);
         sessionToAgent.remove(sessionId);
         bindings.remove(sessionId);
+        commandAuditors.remove(sessionId);
+    }
+
+    private static String usernameOf(WebSocketSession session) {
+        Object name = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USERNAME);
+        return name instanceof String text && !text.isBlank() ? text : "unknown";
+    }
+
+    private static String remoteIp(WebSocketSession session) {
+        var address = session.getRemoteAddress();
+        return address == null ? null : address.getHostString();
     }
 
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 10000)

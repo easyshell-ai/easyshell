@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  AuditOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined,
+  AuditOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, CodeOutlined,
   ReloadOutlined, TeamOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
@@ -48,6 +48,9 @@ const actionColorMap: Record<string, string> = {
   UPDATE_AGENT_CONFIG: 'purple',
   DELETE_HOST: 'red',
   HOST_CREDENTIAL_SAVED: 'cyan',
+  TERMINAL_OPEN: 'green',
+  TERMINAL_CLOSE: 'default',
+  TERMINAL_COMMAND: 'blue',
 };
 
 const actionLabelMap: Record<string, string> = {
@@ -79,6 +82,9 @@ const actionLabelMap: Record<string, string> = {
   UPDATE_AGENT_CONFIG: 'audit.action.updateAgentConfig',
   DELETE_HOST: 'audit.action.deleteHost',
   HOST_CREDENTIAL_SAVED: 'audit.action.hostCredentialSaved',
+  TERMINAL_OPEN: 'audit.action.terminalOpen',
+  TERMINAL_CLOSE: 'audit.action.terminalClose',
+  TERMINAL_COMMAND: 'audit.action.terminalCommand',
   AI_PLATFORM_OPERATION_CONFIRM: 'audit.action.aiPlatformConfirm',
   AI_PLATFORM_OPERATION_REJECT: 'audit.action.aiPlatformReject',
   AI_PLATFORM_CREATE_CLUSTER: 'audit.action.aiPlatformCreateCluster',
@@ -96,6 +102,7 @@ const resourceTypeLabelMap: Record<string, string> = {
   workflow: 'audit.resource.workflow',
   workflow_run: 'audit.resource.workflowRun',
   host: 'audit.resource.host',
+  agent: 'audit.resource.agent',
   system_config: 'audit.resource.systemConfig',
   ai_config: 'audit.resource.aiConfig',
   ai_chat_session: 'audit.resource.aiChatSession',
@@ -238,7 +245,9 @@ const AuditPage: React.FC = () => {
               ? <Link to={`/workflow/run/${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
               : record.resourceType === 'host_security_scan'
                 ? <Link to={`/security/scans/${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
-                : <Typography.Text type="secondary">{record.resourceId}</Typography.Text>)}
+                : record.resourceType === 'agent'
+                  ? <Link to={`/host/${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
+                  : <Typography.Text type="secondary">{record.resourceId}</Typography.Text>)}
         </Space>;
       },
     },
@@ -355,6 +364,16 @@ const AuditPage: React.FC = () => {
           }}>
             {t('common.reset')}
           </Button>
+          <Tag
+            color={filterAction === 'TERMINAL_COMMAND' ? 'blue' : undefined}
+            style={{ cursor: 'pointer', marginInlineEnd: 0 }}
+            onClick={() => {
+              setFilterAction(filterAction === 'TERMINAL_COMMAND' ? undefined : 'TERMINAL_COMMAND');
+              setPage(0);
+            }}
+          >
+            <CodeOutlined /> {t('audit.terminalCommands')}
+          </Tag>
           {stats.topActions.length > 0 && (
             <div className="audit-quick-inline">
               <Typography.Text type="secondary"><ThunderboltOutlined /> {t('audit.stats.topActions')}</Typography.Text>

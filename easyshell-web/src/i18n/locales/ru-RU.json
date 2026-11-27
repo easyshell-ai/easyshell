@@ -3573,7 +3573,10 @@
       "aiPlatformUpdateCluster": "Кластер обновлений AI",
       "aiPlatformDeleteCluster": "ИИ удаляет кластер",
       "aiPlatformAddClusterMembers": "ИИ добавляет кластеры",
-      "aiPlatformRemoveClusterMember": "ИИ удаляет кластер"
+      "aiPlatformRemoveClusterMember": "ИИ удаляет кластер",
+      "terminalOpen": "Терминал открыт",
+      "terminalClose": "Терминал закрыт",
+      "terminalCommand": "Команда терминала"
     },
     "filterAction": "Фильтр действия",
     "filterResourceType": "Тип ресурса",
@@ -3605,7 +3608,8 @@
       "aiConfig": "Конфигурация ИИ",
       "aiChatSession": "Сессия AI",
       "securityScan": "Сканирование безопасности",
-      "securityFinding": "Поиск безопасности"
+      "securityFinding": "Поиск безопасности",
+      "agent": "Хост"
     },
     "stats": {
       "hint": "Агрегаты охватывают полный журнал аудита и не следуют фильтрам ниже.",
@@ -3623,7 +3627,8 @@
       "topActions": "Частые действия"
     },
     "searchPlaceholder": "Поиск пользователя или ID ресурса",
-    "filterResult": "Результат"
+    "filterResult": "Результат",
+    "terminalCommands": "Команды терминала"
   },
   "terminal": {
     "title": "Терминал",
