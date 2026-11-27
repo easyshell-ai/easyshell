@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import { Button, Empty, Pagination, Space, Tag, Tooltip, Typography } from 'antd';
-import { InfoCircleOutlined } from '@ant-design/icons';
+import { Button, Empty, Input, Pagination, Select, Space, Tag, Tooltip, Typography } from 'antd';
+import { InfoCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import type {
@@ -44,7 +44,24 @@ const typeLabelKey = (type: SecurityFindingType) => `security.type.${type}`;
 const confidenceLabelKey = (confidence: SecurityConfidence) =>
   `security.confidence.${confidence}`;
 
+const severityRank: Record<SecuritySeverity, number> = {
+  HIGH: 0,
+  MEDIUM: 1,
+  LOW: 2,
+};
+
+const dispositionOptions: SecurityDisposition[] = [
+  'OPEN',
+  'ACKNOWLEDGED',
+  'ACCEPTED',
+  'FALSE_POSITIVE',
+  'RESOLVED',
+  'REOPENED',
+  'NEEDS_REVIEW',
+];
+
 export type FindingEmptyKind = 'never' | 'running' | 'zeroRisk' | 'filtered' | 'error';
+export type FindingSort = 'lastSeenDesc' | 'lastSeenAsc' | 'severityDesc' | 'severityAsc' | 'titleAsc';
 
 export interface FindingListProps {
   findings: SecurityFindingSummary[];
@@ -60,10 +77,46 @@ export interface FindingListProps {
   onLaunchScan?: () => void;
   onResetFilters?: () => void;
   onViewScans?: () => void;
+  /** Search / filter / sort toolbar is opt-in for the scan detail risk register. */
+  showFilters?: boolean;
+  keyword?: string;
+  onKeywordChange?: (value: string) => void;
+  severity?: SecuritySeverity;
+  onSeverityChange?: (value?: SecuritySeverity) => void;
+  disposition?: SecurityDisposition;
+  onDispositionChange?: (value?: SecurityDisposition) => void;
+  sort?: FindingSort;
+  onSortChange?: (value: FindingSort) => void;
 }
 
 function formatTime(value: string | null, fallback: string): string {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : fallback;
+}
+
+function sortFindings(findings: SecurityFindingSummary[], sort: FindingSort): SecurityFindingSummary[] {
+  const sorted = [...findings];
+  sorted.sort((left, right) => {
+    switch (sort) {
+      case 'lastSeenAsc':
+        return timeValue(left.lastSeenAt) - timeValue(right.lastSeenAt) || left.id - right.id;
+      case 'severityDesc':
+        return severityRank[left.severity] - severityRank[right.severity] || right.id - left.id;
+      case 'severityAsc':
+        return severityRank[right.severity] - severityRank[left.severity] || right.id - left.id;
+      case 'titleAsc':
+        return left.title.localeCompare(right.title);
+      case 'lastSeenDesc':
+      default:
+        return timeValue(right.lastSeenAt) - timeValue(left.lastSeenAt) || right.id - left.id;
+    }
+  });
+  return sorted;
+}
+
+function timeValue(value: string | null): number {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
 }
 
 export default function FindingList({
@@ -79,6 +132,15 @@ export default function FindingList({
   onLaunchScan,
   onResetFilters,
   onViewScans,
+  showFilters = false,
+  keyword = '',
+  onKeywordChange,
+  severity,
+  onSeverityChange,
+  disposition,
+  onDispositionChange,
+  sort = 'lastSeenDesc',
+  onSortChange,
 }: FindingListProps) {
   const { t } = useTranslation();
 
@@ -89,6 +151,7 @@ export default function FindingList({
   }, [findings, hosts]);
 
   const identityMap = useMemo(() => buildHostIdentityMap(peerList), [peerList]);
+  const sortedFindings = useMemo(() => sortFindings(findings, sort), [findings, sort]);
 
   const renderEmptyState = () => {
     if (emptyKind === 'filtered') {
@@ -184,8 +247,63 @@ export default function FindingList({
     );
   };
 
+  const filterActive = Boolean(keyword.trim() || severity || disposition);
+
   return (
     <div className="security-risk-register">
+      {showFilters && (
+        <div className="security-risk-toolbar" data-testid="security-finding-filters">
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            value={keyword}
+            placeholder={t('security.findingUx.filters.searchPlaceholder')}
+            aria-label={t('security.findingUx.filters.searchPlaceholder')}
+            onChange={(event) => onKeywordChange?.(event.target.value)}
+            style={{ minWidth: 200, flex: '1 1 220px' }}
+          />
+          <Select<SecuritySeverity>
+            allowClear
+            value={severity}
+            placeholder={t('security.findingUx.filters.severity')}
+            aria-label={t('security.findingUx.filters.severity')}
+            onChange={(value) => onSeverityChange?.(value)}
+            options={(['HIGH', 'MEDIUM', 'LOW'] as SecuritySeverity[]).map((value) => ({
+              value,
+              label: t(severityLabelKey(value)),
+            }))}
+            style={{ width: 125 }}
+          />
+          <Select<SecurityDisposition>
+            allowClear
+            value={disposition}
+            placeholder={t('security.findingUx.filters.disposition')}
+            aria-label={t('security.findingUx.filters.disposition')}
+            onChange={(value) => onDispositionChange?.(value)}
+            options={dispositionOptions.map((value) => ({
+              value,
+              label: t(dispositionLabelKey(value)),
+            }))}
+            style={{ width: 150 }}
+          />
+          <Select<FindingSort>
+            value={sort}
+            aria-label={t('security.findingUx.filters.sort')}
+            onChange={(value) => onSortChange?.(value)}
+            options={[
+              { value: 'lastSeenDesc', label: t('security.findingUx.filters.sortLastSeenDesc') },
+              { value: 'lastSeenAsc', label: t('security.findingUx.filters.sortLastSeenAsc') },
+              { value: 'severityDesc', label: t('security.findingUx.filters.sortSeverityDesc') },
+              { value: 'severityAsc', label: t('security.findingUx.filters.sortSeverityAsc') },
+              { value: 'titleAsc', label: t('security.findingUx.filters.sortTitleAsc') },
+            ]}
+            style={{ width: 170 }}
+          />
+          {filterActive && (
+            <Button onClick={onResetFilters}>{t('security.filter.reset')}</Button>
+          )}
+        </div>
+      )}
       <div className="security-risk-list" aria-busy={loading}>
         {loading && findings.length === 0
           ? Array.from({ length: 4 }, (_, index) => (
@@ -197,7 +315,7 @@ export default function FindingList({
             ))
           : findings.length === 0
             ? renderEmptyState()
-            : findings.map((finding) => {
+            : sortedFindings.map((finding) => {
                 const resolvedHost = resolveHostIdentity(findingToPeer(finding), peerList);
                 const cached = identityMap.get(finding.agentId);
                 const displayIdentity =

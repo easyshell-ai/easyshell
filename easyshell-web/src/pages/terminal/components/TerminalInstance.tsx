@@ -16,6 +16,8 @@ interface TerminalInstanceProps {
   agentId: string;
   isActive: boolean;
   onStatusChange: (tabId: string, status: ConnectionStatus) => void;
+  /** A reviewed script pasted after the PTY is ready. It is never followed by Enter. */
+  initialDraft?: string;
 }
 
 export interface TerminalInstanceRef {
@@ -26,13 +28,14 @@ export interface TerminalInstanceRef {
 }
 
 const TerminalInstance = forwardRef<TerminalInstanceRef, TerminalInstanceProps>(
-  ({ tabId, agentId, isActive, onStatusChange }, ref) => {
+  ({ tabId, agentId, isActive, onStatusChange, initialDraft }, ref) => {
     const { t } = useTranslation();
     const containerRef = useRef<HTMLDivElement>(null);
     const termRef = useRef<Terminal | null>(null);
     const fitAddonRef = useRef<FitAddon | null>(null);
     const searchAddonRef = useRef<SearchAddon | null>(null);
     const sendRef = useRef<(data: string) => boolean>(() => false);
+    const draftPastedRef = useRef(false);
 
     const copySelection = useCallback(() => {
       if (termRef.current) {
@@ -139,6 +142,11 @@ const TerminalInstance = forwardRef<TerminalInstanceRef, TerminalInstanceProps>(
                 setTimeout(() => {
                   fitAddonRef.current?.fit();
                   sendRef.current(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+                  if (initialDraft && !draftPastedRef.current) {
+                    draftPastedRef.current = true;
+                    term.paste(initialDraft);
+                    term.focus();
+                  }
                 }, 200);
                 break;
               case 'output':

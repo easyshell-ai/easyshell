@@ -525,6 +525,7 @@ function mountPage(props: {
     <MemoryRouter>
       <Routes>
         <Route path="/security/scans/:scanId" element={<ScanDetailPage />} />
+        <Route path="/terminal/:agentId" element={<Location />} />
         <Route path="*" element={<SecurityPage {...props} />} />
       </Routes>
       <Location />
@@ -787,6 +788,49 @@ describe('security risk dashboard', () => {
 
     await waitFor(() => expect(getSecurityFinding).toHaveBeenCalledWith(1));
     expect(screen.getByTestId('location').textContent).toBe('/security/scans/42');
+  });
+
+  it('filters and sorts the scan risk register without leaving the page', async () => {
+    mountInvestigation();
+    await screen.findByTestId('security-scan-detail-42');
+    await waitFor(() =>
+      expect(screen.getByTestId('security-finding-filters')).toBeTruthy(),
+    );
+
+    fireEvent.change(
+      screen.getByLabelText('security.findingUx.filters.searchPlaceholder'),
+      { target: { value: 'ssh' } },
+    );
+    await waitFor(() =>
+      expect(getSecurityFindings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ scanId: 42, keyword: 'ssh', page: 0 }),
+      ),
+    );
+
+    fireEvent.mouseDown(
+      screen.getByRole('combobox', { name: 'security.findingUx.filters.severity' }),
+    );
+    fireEvent.click(
+      await screen.findByText('security.severity.HIGH', {
+        selector: '.ant-select-item-option-content',
+      }),
+    );
+    await waitFor(() =>
+      expect(getSecurityFindings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ scanId: 42, severity: 'HIGH', page: 0 }),
+      ),
+    );
+
+    const sort = screen.getByRole('combobox', { name: 'security.findingUx.filters.sort' });
+    fireEvent.mouseDown(sort);
+    fireEvent.click(
+      await screen.findByText('security.findingUx.filters.sortLastSeenAsc', {
+        selector: '.ant-select-item-option-content',
+      }),
+    );
+    const rows = document.querySelectorAll('.security-risk-row');
+    expect(rows[0]?.getAttribute('data-severity')).toBe('LOW');
+    expect(rows[1]?.getAttribute('data-severity')).toBe('HIGH');
   });
 
   it('shows an honest empty state when the scan API returns no records', async () => {
@@ -1347,6 +1391,38 @@ describe('security scripts', () => {
     expect(screen.queryByTestId('security-script-preview')).toBeNull();
   });
 
+  it('opens a remediation script in the terminal as a non-executing draft', async () => {
+    vi.mocked(getSecurityScriptVersions).mockResolvedValue(response([remediateVersion]));
+    vi.mocked(previewSecurityScriptVersion).mockResolvedValue(
+      response({
+        ...verifyPreview,
+        versionId: remediateVersion.id,
+        kind: 'REMEDIATE',
+        sha256: remediateHash,
+        coverage: remediateVersion.coverage,
+        purpose: remediateVersion.purpose,
+        content: '#!/bin/bash\necho reviewed',
+      }),
+    );
+
+    mountPage();
+    await openDetail();
+    await screen.findByTestId('security-scripts');
+    fireEvent.click(
+      await screen.findByRole('button', { name: /manualTerminalBtn/i }),
+    );
+
+    await waitFor(() =>
+      expect(previewSecurityScriptVersion).toHaveBeenCalledWith(2, remediateVersion.id),
+    );
+    const location = await screen.findByTestId('location');
+    await waitFor(() =>
+      expect(location.textContent).toContain('/terminal/h2?manualDraft='),
+    );
+    expect(executeSecurityScriptVersion).not.toHaveBeenCalled();
+    expect(executeSecurityScriptVersion).not.toHaveBeenCalled();
+  });
+
   it('keeps UNKNOWN or contract-less execution fail-closed', async () => {
     vi.mocked(executeSecurityScriptVersion).mockResolvedValue(
       response<SecurityScriptExecution>({
@@ -1404,7 +1480,10 @@ describe('security scripts', () => {
     expect(result.textContent).toContain('security.findingUx.scripts.outcome.confirmationTitle');
     expect(result.textContent).toContain('conf-1');
     expect(result.textContent).toContain('security.findingUx.scripts.outcome.openApprovalsBtn');
-    expect(screen.queryByRole('button', { name: /approve|批准|确认执行/i })).toBeNull();
+    const approve = await screen.findByRole('button', { name: /approveNow/i });
+    fireEvent.click(approve);
+    await waitFor(() => expect(approveExecution).toHaveBeenCalledWith('task-pending'));
+    expect(await screen.findByText('security.findingUx.scripts.outcome.approvedNow')).toBeTruthy();
   });
 
   it('surfaces 403/404/409 backend messages and clears the hash gate on a content change', async () => {
@@ -1460,12 +1539,33 @@ describe('security scripts', () => {
     await screen.findByTestId('security-script-attempts');
 
     expect(within(screen.getByTestId('security-script-attempt-51')).getByText('security.findingUx.scripts.outcome.remediateCompleted')).toBeTruthy();
-    expect(within(screen.getByTestId('security-script-attempt-52')).getByText('security.findingUx.scripts.outcome.inconclusive')).toBeTruthy();
+    expect(within(screen.getByTestId('security-script-attempt-52')).getByText('security.findingUx.scripts.outcome.resultMissing')).toBeTruthy();
+    expect(within(screen.getByTestId('security-script-attempt-52')).getByText('security.findingUx.scripts.attempts.noFindingChange')).toBeTruthy();
     expect(screen.queryByText('security.detail.scripts.fixed')).toBeNull();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'security.findingUx.scripts.attempts.detailBtn' })[0]);
     await waitFor(() => expect(getSecurityScriptAttempt).toHaveBeenCalledWith(2, 51));
     expect(await screen.findByText(/security\.findingUx\.scripts\.attempts\.taskRef.*task-9.*job-9/)).toBeTruthy();
+  });
+
+  it('approves a pending verification attempt directly from the execution history', async () => {
+    vi.mocked(getSecurityScriptAttempts).mockResolvedValue(
+      response(attemptPage([
+        scriptAttempt({
+          id: 77,
+          executionState: 'PREPARED',
+          resultCode: null,
+          applyState: 'PENDING',
+          taskId: 'task-pending',
+          jobId: null,
+          resultSummary: null,
+        }),
+      ])),
+    );
+
+    await openScripts();
+    fireEvent.click(await screen.findByRole('button', { name: /approval\.approve/ }));
+    await waitFor(() => expect(approveExecution).toHaveBeenCalledWith('task-pending'));
   });
 
   it('keeps the H-1 manual hint and hides execution when no version is fixed', async () => {
@@ -1754,6 +1854,25 @@ describe('security scan launch', () => {
     await waitFor(() => expect(getSessionApprovals).toHaveBeenCalled());
     expect(approveExecution).not.toHaveBeenCalled();
     expect(screen.queryByText('Stale command after cancellation')).toBeNull();
+  });
+
+  it('keeps security verification approvals actionable after the investigation ends', async () => {
+    const approval: SessionApproval = {
+      id: 'task-security-1',
+      name: '[Security VERIFY] finding 25 v1',
+      riskLevel: 'HIGH',
+      approvalStatus: 'pending',
+      sessionId: 'sess-1',
+      canConfirm: true,
+      source: 'security_script',
+    };
+    vi.mocked(getSecurityScan).mockResolvedValue(response({ ...scanDetail, status: 'COMPLETED' }));
+    vi.mocked(getSessionApprovals).mockResolvedValue(response([approval]));
+
+    mountInvestigation();
+    expect(await screen.findByText('[Security VERIFY] finding 25 v1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /components\.approval\.confirmExecute/ }));
+    await waitFor(() => expect(approveExecution).toHaveBeenCalledWith('task-security-1'));
   });
 
   it('auto-approves matching investigation commands on the detail page like chat', async () => {

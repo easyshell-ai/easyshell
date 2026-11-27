@@ -999,7 +999,10 @@
           "regenerateBtn": "AI를 묻고 새로운 구제 버전을 생성하십시오.",
           "generatingStatus": "AI는 구제 계획 생성 ...",
           "draftInChatBtn": "채팅에서 초안",
-          "latestResultLabel": "최근의 구제 실행"
+          "latestResultLabel": "최근의 구제 실행",
+          "manualTerminalBtn": "터미널 열고 스크립트 붙여넣기",
+          "manualTerminalHint": "복구는 수동으로만 진행됩니다. EasyShell이 대상 호스트의 터미널을 열고 검토한 스크립트를 Enter 없이 붙여넣습니다.",
+          "draftUnavailable": "터미널 초안을 준비할 수 없습니다. 브라우저 저장소를 확인한 후 다시 시도하세요."
         },
         "fields": {
           "coverage": {
@@ -1028,7 +1031,8 @@
           "sha256Label": "Pinned SHA-256 지문",
           "riskGateNote": "이 SHA-256 버전을 확인하고 플랫폼 위험 게이트를 통해 제출하십시오. 중간 / 높은 위험 명령은 호스트에서 실행하기 전에 승인 센터의 보조 확인을 요구합니다.",
           "cancelBtn": "....",
-          "hashChangedConflict": "스크립트 버전 변경 (409). 이전 미리보기가 만료되고 최신 버전이 다시로드되었습니다. 다시 미리보기하십시오."
+          "hashChangedConflict": "스크립트 버전 변경 (409). 이전 미리보기가 만료되고 최신 버전이 다시로드되었습니다. 다시 미리보기하십시오.",
+          "manualRemediateNote": "이 복구 스크립트는 EasyShell에서 실행되지 않습니다. 검토와 수동 실행을 위해 터미널에 붙여넣습니다."
         },
         "aiGen": {
           "nonExecNotice": "세대는 검토 계획 만 저장하고 자동으로 실행하지 않습니다",
@@ -1080,7 +1084,14 @@
           "openChatBtn": "AI 채팅 열기",
           "unknownExecNotice": "네트워크 또는 응답 중단; 서버가이 스크립트를 파견했는지 확인할 수 없습니다. 가장 큰 온스 실행을 보존하려면 클라이언트가 재판매하지 않습니다. 아래를 클릭하여 재조정 시도를 클릭합니다.",
           "reQueryAttemptBtn": "재조절 시도 상태 (재정되지 않음)",
-          "reQueryAttemptsBtn": "최신 시도 (잘못하지 않음)"
+          "reQueryAttemptsBtn": "최신 시도 (잘못하지 않음)",
+          "approveNow": "승인 후 실행",
+          "rejectNow": "거부",
+          "approvedNow": "승인했습니다. 대상 호스트에서 스크립트를 실행합니다.",
+          "rejectedNow": "거부했습니다. 아무 작업도 전송되지 않았습니다.",
+          "approveFailed": "승인 실패",
+          "rejectFailed": "거부 실패",
+          "resultMissing": "구조화 결과 없음"
         },
         "tech": {
           "title": "기술 세부 사항",
@@ -1101,7 +1112,15 @@
           "detailBtn": "실행 세부사항",
           "modalTitle": "스크립트 실행은 #{{id}}를 호출",
           "taskRef": "작업 {{task}} · 작업 {{job}}",
-          "close": "닫기"
+          "close": "닫기",
+          "stateLabel": "실행 상태",
+          "resultSummaryLabel": "결과 요약",
+          "timestampsLabel": "시간",
+          "timestampsValue": "생성 {{created}} · 결과 {{received}}",
+          "inconclusiveTitle": "결과를 판단할 수 없음",
+          "inconclusiveDesc": "작업이 완료되었지만 신뢰할 수 있는 구조화 결과가 없어 위험 기록이 변경되지 않았습니다. 작업 출력을 확인하고 필요하면 검증을 다시 실행하세요.",
+          "openTask": "작업 열기",
+          "noFindingChange": "위험 기록 변경 없음"
         },
         "manual": {
           "collapseTitle": "고급: 수동으로 스크립트 버전을 작성하거나 가져 오기",
@@ -1133,6 +1152,17 @@
         },
         "sessionTitle": "보안 계획 발생 #{{id}}",
         "sessionCreateFailed": "계획 세션을 만들 수 없습니다."
+      },
+      "filters": {
+        "searchPlaceholder": "제목, 자산 또는 위치 검색",
+        "severity": "심각도",
+        "disposition": "상태",
+        "sort": "정렬",
+        "sortLastSeenDesc": "최근 발견순",
+        "sortLastSeenAsc": "오래된 발견순",
+        "sortSeverityDesc": "심각도 높은 순",
+        "sortSeverityAsc": "심각도 낮은 순",
+        "sortTitleAsc": "제목 A–Z"
       }
     },
     "schedUx": {
@@ -3692,6 +3722,33 @@
       "itemCount": "항목: {{count}}",
       "emptyHint": "파일을 업로드하거나 폴더를 만들어 시작하세요.",
       "go": "이동"
+    },
+    "workspace": {
+      "title": "터미널 워크스페이스",
+      "description": "최대 10개 호스트를 나란히 열 수 있습니다. 호스트를 필터링한 뒤 카드를 확대해 집중하세요.",
+      "filesTitle": "파일 워크스페이스",
+      "filesDescription": "최대 10개 호스트를 나란히 탐색할 수 있습니다. 호스트를 필터링한 뒤 카드를 확대해 집중하세요.",
+      "searchPlaceholder": "호스트 이름, IP 또는 Agent ID로 필터",
+      "selected": "열림",
+      "maxReached": "한 번에 최대 10개 호스트만 열 수 있습니다.",
+      "emptyTitle": "아직 열린 호스트가 없습니다",
+      "terminalEmptyDesc": "위 목록에서 호스트를 선택해 터미널 카드를 여세요.",
+      "filesEmptyDesc": "위 목록에서 호스트를 선택해 파일 카드를 여세요.",
+      "focus": "집중",
+      "restore": "그리드로 복원",
+      "openFullPage": "전체 페이지 열기",
+      "close": "닫기",
+      "closeAll": "모두 닫기",
+      "cardCount": "{{count}} / {{max}} 열림",
+      "offline": "호스트가 오프라인입니다",
+      "notFound": "호스트를 찾을 수 없습니다",
+      "addHost": "호스트 추가"
+    },
+    "manualDraft": {
+      "title": "AI 복구 스크립트가 터미널에 붙여넣어졌습니다",
+      "description": "아래 스크립트를 검토하세요. EasyShell은 아직 실행하지 않았습니다. 준비되면 Enter를 누르세요.",
+      "dismiss": "닫기",
+      "pasted": "스크립트가 실행 없이 붙여넣어졌습니다"
     }
   },
   "status": {

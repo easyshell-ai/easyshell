@@ -999,7 +999,10 @@
           "regenerateBtn": "AIに新しい修正版を生成するよう依頼する",
           "generatingStatus": "AIは、是正計画を生成しています...",
           "draftInChatBtn": "チャットでのドラフトの削除",
-          "latestResultLabel": "最新修正実行"
+          "latestResultLabel": "最新修正実行",
+          "manualTerminalBtn": "ターミナルを開いてスクリプトを貼り付け",
+          "manualTerminalHint": "修復は手動のみです。EasyShell は対象ホストのターミナルを開き、確認済みスクリプトを Enter を押さずに貼り付けます。",
+          "draftUnavailable": "ターミナル用ドラフトを準備できませんでした。ブラウザのストレージを確認して再試行してください。"
         },
         "fields": {
           "coverage": {
@@ -1028,7 +1031,8 @@
           "sha256Label": "ピン付きSHA-256指紋",
           "riskGateNote": "このSHA-256バージョンをロックし、プラットフォームのリスクゲートを介して送信することを確認します。 中/高リスクコマンドは、ホスト上で実行する前に承認センターで二次確認が必要です。",
           "cancelBtn": "キャンセル",
-          "hashChangedConflict": "スクリプトバージョンが変更されました(409)。 以前のプレビューが期限切れとなり、最新バージョンが再読み込みされました。もう一度プレビューしてください。"
+          "hashChangedConflict": "スクリプトバージョンが変更されました(409)。 以前のプレビューが期限切れとなり、最新バージョンが再読み込みされました。もう一度プレビューしてください。",
+          "manualRemediateNote": "この修復スクリプトは EasyShell では実行されません。確認と手動実行のためにターミナルへ貼り付けます。"
         },
         "aiGen": {
           "nonExecNotice": "生成は、レビューのための計画を保存し、自動的に実行しません",
@@ -1080,7 +1084,14 @@
           "openChatBtn": "AIチャットを開く",
           "unknownExecNotice": "ネットワークまたは応答が中断される。サーバーがこのスクリプトをディスパッチしたかどうか確認できません。 クライアントは、最大限の実行を維持するためには、クライアントは決して返済しません。 以下をクリックして、再クエリの試みをしてください。",
           "reQueryAttemptBtn": "試行状況を再確認(再送信しない)",
-          "reQueryAttemptsBtn": "最新の試みを再クエリする(再送信しない)"
+          "reQueryAttemptsBtn": "最新の試みを再クエリする(再送信しない)",
+          "approveNow": "承認して実行",
+          "rejectNow": "拒否",
+          "approvedNow": "承認しました。対象ホストでスクリプトを実行します。",
+          "rejectedNow": "拒否しました。何も送信されていません。",
+          "approveFailed": "承認に失敗しました",
+          "rejectFailed": "拒否に失敗しました",
+          "resultMissing": "構造化結果がありません"
         },
         "tech": {
           "title": "技術的な細部",
@@ -1101,7 +1112,15 @@
           "detailBtn": "実行の詳細",
           "modalTitle": "スクリプトの実行を試みる #{{id}}",
           "taskRef": "タスク {{task}}・{{job}}",
-          "close": "閉じる"
+          "close": "閉じる",
+          "stateLabel": "実行状態",
+          "resultSummaryLabel": "結果概要",
+          "timestampsLabel": "日時",
+          "timestampsValue": "作成 {{created}} · 結果 {{received}}",
+          "inconclusiveTitle": "結果を判断できません",
+          "inconclusiveDesc": "ジョブは完了しましたが、信頼できる構造化結果が返されなかったため、リスク記録は変更されていません。ジョブ出力を確認し、必要に応じて検証を再実行してください。",
+          "openTask": "タスクを開く",
+          "noFindingChange": "リスク記録は未変更"
         },
         "manual": {
           "collapseTitle": "高度な: 手動でスクリプトバージョンを記述またはインポートする",
@@ -1133,6 +1152,17 @@
         },
         "sessionTitle": "セキュリティプラン生成 #{{id}}",
         "sessionCreateFailed": "プランセッションを作成できません"
+      },
+      "filters": {
+        "searchPlaceholder": "タイトル・資産・場所を検索",
+        "severity": "重大度",
+        "disposition": "ステータス",
+        "sort": "並び順",
+        "sortLastSeenDesc": "新しい順",
+        "sortLastSeenAsc": "古い順",
+        "sortSeverityDesc": "重大度が高い順",
+        "sortSeverityAsc": "重大度が低い順",
+        "sortTitleAsc": "タイトル A–Z"
       }
     },
     "schedUx": {
@@ -3692,6 +3722,33 @@
       "itemCount": "項目数：{{count}}",
       "emptyHint": "ファイルをアップロードするか、フォルダーを作成して開始します。",
       "go": "移動"
+    },
+    "workspace": {
+      "title": "ターミナルワークスペース",
+      "description": "最大 10 台のホストを並べて開けます。ホストを絞り込み、カードを拡大して集中できます。",
+      "filesTitle": "ファイルワークスペース",
+      "filesDescription": "最大 10 台のホストを並べて閲覧できます。ホストを絞り込み、カードを拡大して集中できます。",
+      "searchPlaceholder": "ホスト名・IP・Agent ID で絞り込み",
+      "selected": "開いています",
+      "maxReached": "同時に開けるホストは最大 10 台です。",
+      "emptyTitle": "ホストが開かれていません",
+      "terminalEmptyDesc": "上のリストからホストを選んでターミナルカードを開きます。",
+      "filesEmptyDesc": "上のリストからホストを選んでファイルカードを開きます。",
+      "focus": "フォーカス",
+      "restore": "グリッドに戻す",
+      "openFullPage": "フルページで開く",
+      "close": "閉じる",
+      "closeAll": "すべて閉じる",
+      "cardCount": "{{count}} / {{max}} 開いています",
+      "offline": "ホストはオフラインです",
+      "notFound": "ホストが見つかりません",
+      "addHost": "ホストを追加"
+    },
+    "manualDraft": {
+      "title": "AI 修復スクリプトをターミナルに貼り付けました",
+      "description": "以下のスクリプトを確認してください。EasyShell はまだ実行していません。準備ができたら Enter を押してください。",
+      "dismiss": "閉じる",
+      "pasted": "スクリプトを貼り付けました（未実行）"
     }
   },
   "status": {

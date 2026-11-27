@@ -999,7 +999,10 @@
           "regenerateBtn": "Ask AI to generate a new remediation version",
           "generatingStatus": "AI is generating a remediation plan…",
           "draftInChatBtn": "Refine draft in chat",
-          "latestResultLabel": "Latest remediation execution"
+          "latestResultLabel": "Latest remediation execution",
+          "manualTerminalBtn": "Open terminal and paste script",
+          "manualTerminalHint": "Remediation is manual only: EasyShell opens a terminal for the target host and pastes the reviewed script without pressing Enter.",
+          "draftUnavailable": "Unable to prepare the terminal draft. Check browser storage and try again."
         },
         "fields": {
           "coverage": {
@@ -1028,7 +1031,8 @@
           "sha256Label": "Pinned SHA-256 fingerprint",
           "riskGateNote": "Confirming locks this SHA-256 version and submits it through the platform risk gate. Medium/High risk commands require secondary confirmation in the approval center before running on the host.",
           "cancelBtn": "Cancel",
-          "hashChangedConflict": "Script version changed (409). The previous preview expired and the latest version was reloaded; please preview again."
+          "hashChangedConflict": "Script version changed (409). The previous preview expired and the latest version was reloaded; please preview again.",
+          "manualRemediateNote": "This remediation script is never executed by EasyShell. It will be pasted into a terminal for you to review and run."
         },
         "aiGen": {
           "nonExecNotice": "Generation only saves a plan for review and never executes automatically",
@@ -1080,7 +1084,14 @@
           "openChatBtn": "Open AI chat",
           "unknownExecNotice": "Network or response interrupted; unable to confirm whether the server dispatched this script. To preserve at-most-once execution, the client never resends; click below to re-query attempts.",
           "reQueryAttemptBtn": "Re-query attempt status (does not resend)",
-          "reQueryAttemptsBtn": "Re-query latest attempts (does not resend)"
+          "reQueryAttemptsBtn": "Re-query latest attempts (does not resend)",
+          "approveNow": "Approve & run",
+          "rejectNow": "Reject",
+          "approvedNow": "Approved. The script will run on the target host.",
+          "rejectedNow": "Rejected. Nothing was dispatched.",
+          "approveFailed": "Approval failed",
+          "rejectFailed": "Rejection failed",
+          "resultMissing": "Structured result missing"
         },
         "tech": {
           "title": "Technical Details",
@@ -1101,7 +1112,15 @@
           "detailBtn": "Execution details",
           "modalTitle": "Script Execution Attempt #{{id}}",
           "taskRef": "Task {{task}} · Job {{job}}",
-          "close": "Close"
+          "close": "Close",
+          "stateLabel": "Execution state",
+          "resultSummaryLabel": "Result summary",
+          "timestampsLabel": "Timestamps",
+          "timestampsValue": "Created {{created}} · Result {{received}}",
+          "inconclusiveTitle": "Result cannot be determined",
+          "inconclusiveDesc": "The job finished, but no trusted structured result was returned, so the finding was not changed. Review the job output and re-run verification if needed.",
+          "openTask": "Open task",
+          "noFindingChange": "Finding unchanged"
         },
         "manual": {
           "collapseTitle": "Advanced: Manually write or import a script version",
@@ -1133,6 +1152,17 @@
         },
         "sessionTitle": "Security plan generation #{{id}}",
         "sessionCreateFailed": "Could not create the plan session"
+      },
+      "filters": {
+        "searchPlaceholder": "Search title, asset or location",
+        "severity": "Severity",
+        "disposition": "Status",
+        "sort": "Sort",
+        "sortLastSeenDesc": "Newest seen",
+        "sortLastSeenAsc": "Oldest seen",
+        "sortSeverityDesc": "Highest severity",
+        "sortSeverityAsc": "Lowest severity",
+        "sortTitleAsc": "Title A–Z"
       }
     },
     "schedUx": {
@@ -3692,6 +3722,33 @@
       "itemCount": "Items: {{count}}",
       "emptyHint": "Upload a file or create a folder to get started.",
       "go": "Go"
+    },
+    "workspace": {
+      "title": "Terminal workspace",
+      "description": "Open up to 10 hosts side by side. Filter the host list, then expand any card to focus.",
+      "filesTitle": "File workspace",
+      "filesDescription": "Browse up to 10 hosts side by side. Filter the host list, then expand any card to focus.",
+      "searchPlaceholder": "Filter hosts by name, IP or agent ID",
+      "selected": "Open",
+      "maxReached": "You can open at most 10 hosts at a time.",
+      "emptyTitle": "No host is open yet",
+      "terminalEmptyDesc": "Pick a host from the list above to open its terminal card.",
+      "filesEmptyDesc": "Pick a host from the list above to open its file card.",
+      "focus": "Focus",
+      "restore": "Restore grid",
+      "openFullPage": "Open full page",
+      "close": "Close",
+      "closeAll": "Close all",
+      "cardCount": "{{count}} / {{max}} open",
+      "offline": "Host is offline",
+      "notFound": "Host was not found",
+      "addHost": "Add host"
+    },
+    "manualDraft": {
+      "title": "AI remediation pasted into the terminal",
+      "description": "Review the script below. EasyShell has not run it; press Enter only when you are ready.",
+      "dismiss": "Dismiss",
+      "pasted": "Script pasted without executing"
     }
   },
   "status": {

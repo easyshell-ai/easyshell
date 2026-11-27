@@ -999,7 +999,10 @@
           "regenerateBtn": "让 AI 生成新版修复方案",
           "generatingStatus": "AI 正在生成修复方案…",
           "draftInChatBtn": "在对话中补充",
-          "latestResultLabel": "最近修复执行情况"
+          "latestResultLabel": "最近修复执行情况",
+          "manualTerminalBtn": "打开终端并粘贴脚本",
+          "manualTerminalHint": "修复仅支持手动执行：EasyShell 会打开目标主机终端并粘贴已审阅脚本，不会自动回车执行。",
+          "draftUnavailable": "无法准备终端草稿，请检查浏览器存储后重试。"
         },
         "fields": {
           "coverage": {
@@ -1028,7 +1031,8 @@
           "sha256Label": "固定版本指纹 (SHA-256)",
           "riskGateNote": "确认后将锁定该 SHA-256 指纹并提交平台风控门禁；若命中中/高风险规则，需在审批中心完成二次确认后才会在主机上运行。",
           "cancelBtn": "取消",
-          "hashChangedConflict": "脚本版本已更新（409），原预览指纹失效，已为你刷新最新版本，请重新预览确认。"
+          "hashChangedConflict": "脚本版本已更新（409），原预览指纹失效，已为你刷新最新版本，请重新预览确认。",
+          "manualRemediateNote": "修复脚本不会由 EasyShell 执行，将粘贴到终端中供你检查并手动运行。"
         },
         "aiGen": {
           "nonExecNotice": "生成仅保存待审阅方案，不会自动执行",
@@ -1080,7 +1084,14 @@
           "openChatBtn": "前往 AI 对话",
           "unknownExecNotice": "网络或响应中断，无法确认服务端是否已下发该脚本。根据至多执行一次规则，客户端不会重发请求，请点击下方按钮查询执行记录。",
           "reQueryAttemptBtn": "重新查询此记录状态（不重发）",
-          "reQueryAttemptsBtn": "查询最新执行记录（不重发）"
+          "reQueryAttemptsBtn": "查询最新执行记录（不重发）",
+          "approveNow": "批准并执行",
+          "rejectNow": "拒绝",
+          "approvedNow": "已批准，脚本将在目标主机执行。",
+          "rejectedNow": "已拒绝，未派发任何操作。",
+          "approveFailed": "批准失败",
+          "rejectFailed": "拒绝失败",
+          "resultMissing": "未返回结构化结果"
         },
         "tech": {
           "title": "技术详情",
@@ -1101,7 +1112,15 @@
           "detailBtn": "执行详情",
           "modalTitle": "脚本执行详情 #{{id}}",
           "taskRef": "任务 {{task}} · 作业 {{job}}",
-          "close": "关闭"
+          "close": "关闭",
+          "stateLabel": "执行状态",
+          "resultSummaryLabel": "结果摘要",
+          "timestampsLabel": "时间",
+          "timestampsValue": "创建 {{created}} · 结果 {{received}}",
+          "inconclusiveTitle": "无法判断结果",
+          "inconclusiveDesc": "任务已完成，但未返回可信的结构化结果，因此风险记录未变更。请检查任务输出，必要时重新执行验证。",
+          "openTask": "打开任务",
+          "noFindingChange": "风险记录未变更"
         },
         "manual": {
           "collapseTitle": "高级：手动编写或导入脚本版本",
@@ -1133,6 +1152,17 @@
         },
         "sessionTitle": "安全方案生成 #{{id}}",
         "sessionCreateFailed": "无法创建方案会话"
+      },
+      "filters": {
+        "searchPlaceholder": "搜索标题、资产或位置",
+        "severity": "严重程度",
+        "disposition": "处置状态",
+        "sort": "排序",
+        "sortLastSeenDesc": "最近发现",
+        "sortLastSeenAsc": "最早发现",
+        "sortSeverityDesc": "严重程度从高到低",
+        "sortSeverityAsc": "严重程度从低到高",
+        "sortTitleAsc": "标题 A–Z"
       }
     },
     "schedUx": {
@@ -3692,6 +3722,33 @@
       "itemCount": "项目：{{count}}",
       "emptyHint": "上传文件或新建文件夹开始使用。",
       "go": "前往"
+    },
+    "workspace": {
+      "title": "终端工作区",
+      "description": "可同时打开最多 10 台主机。筛选主机后，可放大任意卡片聚焦查看。",
+      "filesTitle": "文件工作区",
+      "filesDescription": "可同时浏览最多 10 台主机。筛选主机后，可放大任意卡片聚焦查看。",
+      "searchPlaceholder": "按主机名、IP 或 Agent ID 筛选",
+      "selected": "已打开",
+      "maxReached": "最多同时打开 10 台主机。",
+      "emptyTitle": "尚未打开主机",
+      "terminalEmptyDesc": "从上方列表选择主机以打开终端卡片。",
+      "filesEmptyDesc": "从上方列表选择主机以打开文件卡片。",
+      "focus": "聚焦",
+      "restore": "恢复网格",
+      "openFullPage": "打开完整页面",
+      "close": "关闭",
+      "closeAll": "全部关闭",
+      "cardCount": "已打开 {{count}} / {{max}}",
+      "offline": "主机离线",
+      "notFound": "未找到主机",
+      "addHost": "添加主机"
+    },
+    "manualDraft": {
+      "title": "AI 修复脚本已粘贴到终端",
+      "description": "请检查下方脚本。EasyShell 尚未执行，确认无误后再按回车。",
+      "dismiss": "关闭提示",
+      "pasted": "脚本已粘贴，未执行"
     }
   },
   "status": {

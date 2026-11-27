@@ -527,3 +527,142 @@
     gap: 2px;
   }
 }
+
+/* Scan-detail risk drawer: clear sections and readable execution history. */
+.finding-ux-section {
+  padding: 16px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 10px;
+  background: var(--es-color-bg-container);
+}
+
+.finding-ux-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.finding-ux-section-head h5.ant-typography {
+  margin: 0;
+}
+
+.finding-ux-section-hint {
+  margin: 2px 0 0;
+  color: var(--es-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.finding-ux-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-inline-start: 4px solid var(--es-color-primary);
+  border-radius: 10px;
+  background: var(--es-color-fill-quaternary);
+}
+
+.finding-ux-summary-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-summary-host {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.finding-ux-summary-title {
+  margin: 0;
+  color: var(--es-color-text);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.finding-ux-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-attempt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.finding-ux-attempt-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 8px;
+  background: var(--es-color-bg-container);
+}
+
+.finding-ux-attempt-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.finding-ux-attempt-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-attempt-result {
+  color: var(--es-color-text);
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.finding-ux-attempt-side {
+  display: flex;
+  align-items: flex-end;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+
+.finding-ux-attempt-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+@media (max-width: 767px) {
+  .finding-ux-attempt-row {
+    flex-direction: column;
+  }
+  .finding-ux-attempt-side {
+    align-items: stretch;
+    width: 100%;
+  }
+  .finding-ux-attempt-tags {
+    justify-content: flex-start;
+  }
+}

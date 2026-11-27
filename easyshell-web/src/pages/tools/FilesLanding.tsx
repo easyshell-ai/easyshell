@@ -1,5 +1,5 @@
-import ToolHostPicker from './ToolHostPicker';
+import MultiHostWorkspace from '../terminal/workspace/MultiHostWorkspace';
 
 export default function FilesLanding() {
-  return <ToolHostPicker mode="files" />;
+  return <MultiHostWorkspace mode="files" />;
 }

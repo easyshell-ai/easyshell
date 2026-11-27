@@ -32,10 +32,12 @@ import {
   securityRequestError,
   startSecurityScan,
   stopSecurityScan,
+  type SecurityDisposition,
   type SecurityFindingSummary,
   type SecurityScan,
   type SecurityScanFinishStatus,
   type SecurityScanTargetState,
+  type SecuritySeverity,
 } from '../../api/security';
 import {
   approveExecution,
@@ -48,7 +50,7 @@ import { ApprovalCard } from '../ai/chat/components';
 import type { ApprovalRequest } from '../ai/chat/types';
 import ScanAutoApproveField from './ScanAutoApproveField';
 import FindingDetail from './FindingDetail';
-import FindingList from './FindingList';
+import FindingList, { type FindingEmptyKind, type FindingSort } from './FindingList';
 import HostIdentity from './HostIdentity';
 import SecurityScanReports from './SecurityScanReports';
 import {
@@ -121,6 +123,11 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   const [findingsPageSize, setFindingsPageSize] = useState(20);
   const [findingsLoading, setFindingsLoading] = useState(false);
   const [findingsError, setFindingsError] = useState(false);
+  const [findingKeyword, setFindingKeyword] = useState('');
+  const [findingKeywordInput, setFindingKeywordInput] = useState('');
+  const [findingSeverity, setFindingSeverity] = useState<SecuritySeverity | undefined>();
+  const [findingDisposition, setFindingDisposition] = useState<SecurityDisposition | undefined>();
+  const [findingSort, setFindingSort] = useState<FindingSort>('lastSeenDesc');
 
   const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
@@ -191,6 +198,9 @@ function ScanDetail({ scanId }: { scanId?: string }) {
       try {
         const res = await getSecurityFindings({
           scanId: validId,
+          keyword: findingKeyword.trim() || undefined,
+          severity: findingSeverity,
+          status: findingDisposition,
           page: findingsPage,
           size: findingsPageSize,
         });
@@ -207,8 +217,16 @@ function ScanDetail({ scanId }: { scanId?: string }) {
         if (req === findingsReqRef.current && !quiet) setFindingsLoading(false);
       }
     },
-    [validId, findingsPage, findingsPageSize],
+    [validId, findingsPage, findingsPageSize, findingKeyword, findingSeverity, findingDisposition],
   );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setFindingKeyword(findingKeywordInput.trim());
+      setFindingsPage(0);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [findingKeywordInput]);
 
   const loadApprovals = useCallback(async () => {
     if (!scanSessionId) {
@@ -323,13 +341,13 @@ function ScanDetail({ scanId }: { scanId?: string }) {
 
   useEffect(() => {
     void loadApprovals();
-    if (!shouldPoll) return undefined;
+    if (!scanSessionId) return undefined;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void loadApprovals();
-    }, 5000);
+    }, shouldPoll ? 5000 : 15000);
     return () => window.clearInterval(timer);
-  }, [loadApprovals, shouldPoll]);
+  }, [loadApprovals, shouldPoll, scanSessionId]);
 
   useEffect(() => {
     // Never auto-approve a command after the investigation became terminal:
@@ -436,6 +454,17 @@ function ScanDetail({ scanId }: { scanId?: string }) {
     return buildHostIdentityMap(scan.targets.map(targetToPeer));
   }, [scan]);
 
+  // Verification scripts may finish after the investigation itself. Their personal
+  // confirmation stays actionable, while stale commands from a missing run do not.
+  const visibleApprovals = useMemo(() => {
+    if (!scan || !isTerminalScanStatus(scan.status)) return approvals;
+    return approvals.filter(
+      (approval) =>
+        approval.source === 'security_script' ||
+        (approval.name || '').startsWith('[Security '),
+    );
+  }, [approvals, scan]);
+
   const targetStats = useMemo(() => {
     const list = scan?.targets ?? [];
     let completed = 0;
@@ -450,6 +479,25 @@ function ScanDetail({ scanId }: { scanId?: string }) {
     }
     return { total: list.length, completed, running, waiting, failed };
   }, [scan]);
+
+  const findingFilterActive = Boolean(
+    findingKeyword.trim() || findingSeverity || findingDisposition,
+  );
+  const resetFindingFilters = () => {
+    setFindingKeywordInput('');
+    setFindingKeyword('');
+    setFindingSeverity(undefined);
+    setFindingDisposition(undefined);
+    setFindingSort('lastSeenDesc');
+    setFindingsPage(0);
+  };
+  const scanFindingsEmptyKind: FindingEmptyKind = findingFilterActive
+    ? 'filtered'
+    : scan?.launchState === 'NOT_STARTED'
+      ? 'never'
+      : scan && !isTerminalScanStatus(scan.status)
+        ? 'running'
+        : 'zeroRisk';
 
   if (validId == null) {
     return (
@@ -673,17 +721,17 @@ function ScanDetail({ scanId }: { scanId?: string }) {
               <Alert type="error" showIcon title={approvalError} />
             )}
 
-            {approvals.length > 0 && !isTerminalScanStatus(scan.status) && (
+            {visibleApprovals.length > 0 && (
               <section className="security-panel security-approval-panel" aria-label={t('components.approval.needConfirm')}>
                 <header className="security-panel-head">
                   <div>
                     <span className="security-kicker">{t('security.console.riskKicker')}</span>
                     <h2 className="security-panel-title">{t('components.approval.needConfirm')}</h2>
                   </div>
-                  <span className="security-panel-count">{approvals.length}</span>
+                  <span className="security-panel-count">{visibleApprovals.length}</span>
                 </header>
                 <div className="security-panel-body">
-                  {approvals.map((approval) => (
+                  {visibleApprovals.map((approval) => (
                     <div className="security-approval-card" key={approval.id}>
                       <ApprovalCard
                         approval={toApprovalRequest(approval)}
@@ -772,7 +820,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
                         }
                       />
                     )}
-                    {!findingsLoading && findings.length === 0 ? (
+                    {!findingsLoading && findings.length === 0 && !findingFilterActive ? (
                       scan.launchState === 'NOT_STARTED' ? (
                         <Alert type="info" showIcon title={t('security.invest.detail.zeroFindingsNotStarted')} />
                       ) : !isTerminalScanStatus(scan.status) ? (
@@ -797,6 +845,23 @@ function ScanDetail({ scanId }: { scanId?: string }) {
                           setFindingsPageSize(nextSize);
                         }}
                         onOpen={(f) => setSelectedFindingId(f.id)}
+                        showFilters
+                        emptyKind={scanFindingsEmptyKind}
+                        keyword={findingKeywordInput}
+                        onKeywordChange={setFindingKeywordInput}
+                        severity={findingSeverity}
+                        onSeverityChange={(value) => {
+                          setFindingSeverity(value);
+                          setFindingsPage(0);
+                        }}
+                        disposition={findingDisposition}
+                        onDispositionChange={(value) => {
+                          setFindingDisposition(value);
+                          setFindingsPage(0);
+                        }}
+                        sort={findingSort}
+                        onSortChange={setFindingSort}
+                        onResetFilters={resetFindingFilters}
                       />
                     )}
                   </div>

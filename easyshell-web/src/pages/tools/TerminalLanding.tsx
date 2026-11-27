@@ -1,5 +1,5 @@
-import ToolHostPicker from './ToolHostPicker';
+import MultiHostWorkspace from '../terminal/workspace/MultiHostWorkspace';
 
 export default function TerminalLanding() {
-  return <ToolHostPicker mode="terminal" />;
+  return <MultiHostWorkspace mode="terminal" />;
 }

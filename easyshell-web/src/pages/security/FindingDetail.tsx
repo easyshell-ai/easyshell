@@ -399,7 +399,8 @@ export default function FindingDetail({
     <Drawer
       open={open}
       onClose={onClose}
-      size="large"
+      width={760}
+      className="finding-ux-drawer"
       title={t('security.findingUx.drawerTitle')}
       destroyOnHidden
     >
@@ -427,9 +428,9 @@ export default function FindingDetail({
 
       {!loading && !loadError && detail && resolvedHost && (
         <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-          <div className="finding-ux-host-bar" data-testid="finding-host-bar">
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-              <Space size={8} wrap>
+          <div className="finding-ux-summary-card" data-testid="finding-host-bar">
+            <div className="finding-ux-summary-top">
+              <div className="finding-ux-summary-host">
                 <Typography.Text type="secondary">
                   {t('security.findingUx.host.sectionLabel')}:
                 </Typography.Text>
@@ -460,36 +461,37 @@ export default function FindingDetail({
                     </Tag>
                   </>
                 )}
-              </Space>
-              {latestScanId != null && (
-                <Button
-                  size="small"
-                  type="link"
-                  onClick={() => {
-                    onClose();
-                    navigate(securityScanDetailPath(latestScanId));
-                  }}
-                >
-                  {t('security.findingUx.host.openRelatedScan', { scanId: latestScanId })}
-                </Button>
-              )}
+              </div>
+              <div className="finding-ux-summary-actions">
+                {latestScanId != null && (
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={() => {
+                      onClose();
+                      navigate(securityScanDetailPath(latestScanId));
+                    }}
+                  >
+                    {t('security.findingUx.host.openRelatedScan', { scanId: latestScanId })}
+                  </Button>
+                )}
+                <Tooltip title={t('security.findingUx.rating.reEvaluateHint')}>
+                  <Button
+                    size="small"
+                    disabled={addedToChat}
+                    onClick={handleReEvaluate}
+                    aria-label={t('security.findingUx.rating.reEvaluateBtn')}
+                  >
+                    {addedToChat
+                      ? t('security.findingUx.rating.reEvaluatePrepared')
+                      : t('security.findingUx.rating.reEvaluateBtn')}
+                  </Button>
+                </Tooltip>
+              </div>
             </div>
 
-            {detail.generationCurrent === false && (
-              <Alert
-                style={{ marginTop: 8 }}
-                type="warning"
-                showIcon
-                title={t('security.findingUx.host.historicalGenerationTag')}
-                description={t('security.findingUx.host.historicalGenerationDesc')}
-              />
-            )}
-          </div>
+            <h3 className="finding-ux-summary-title">{detail.title}</h3>
 
-          <div>
-            <Typography.Title level={4} style={{ margin: '0 0 8px' }}>
-              {detail.title}
-            </Typography.Title>
             <Space size={6} wrap>
               <Tag color={severityColor[detail.severity]}>
                 {t(
@@ -520,11 +522,19 @@ export default function FindingDetail({
                 <Tag color="cyan">{t('security.findingUx.rating.resolvedByVerifyNote')}</Tag>
               )}
             </Space>
-            <div style={{ marginTop: 6 }}>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {t('security.findingUx.rating.disclaimer')}
-              </Typography.Text>
-            </div>
+
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {t('security.findingUx.rating.disclaimer')}
+            </Typography.Text>
+
+            {detail.generationCurrent === false && (
+              <Alert
+                type="warning"
+                showIcon
+                title={t('security.findingUx.host.historicalGenerationTag')}
+                description={t('security.findingUx.host.historicalGenerationDesc')}
+              />
+            )}
           </div>
 
           {isProvisional && (
@@ -549,26 +559,16 @@ export default function FindingDetail({
             />
           )}
 
-          <section className="finding-ux-card" data-testid="finding-ai-assessment">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <Typography.Title level={5} style={{ margin: 0 }}>
-                {t('security.findingUx.rating.sectionTitle')}
-              </Typography.Title>
-              <Tooltip title={t('security.findingUx.rating.reEvaluateHint')}>
-                <Button
-                  size="small"
-                  disabled={addedToChat}
-                  onClick={handleReEvaluate}
-                  aria-label={t('security.findingUx.rating.reEvaluateBtn')}
-                >
-                  {addedToChat
-                    ? t('security.findingUx.rating.reEvaluatePrepared')
-                    : t('security.findingUx.rating.reEvaluateBtn')}
-                </Button>
-              </Tooltip>
+          <section className="finding-ux-section" data-testid="finding-ai-assessment">
+            <div className="finding-ux-section-head">
+              <div>
+                <Typography.Title level={5} style={{ margin: 0 }}>
+                  {t('security.findingUx.rating.sectionTitle')}
+                </Typography.Title>
+              </div>
             </div>
 
-            <div style={{ marginTop: 10 }}>
+            <div>
               <Typography.Text strong>
                 {t('security.findingUx.rating.rationaleTitle')}
               </Typography.Text>
@@ -595,18 +595,24 @@ export default function FindingDetail({
             </div>
           </section>
 
-          <FindingScripts
-            findingId={detail.id}
-            finding={detail}
-            hasVerification={detail.verification != null}
-            onAddToChat={triggerChatDraft}
-            onFindingShouldRefresh={refresh}
-          />
+          <section className="finding-ux-section">
+            <FindingScripts
+              findingId={detail.id}
+              finding={detail}
+              hasVerification={detail.verification != null}
+              onAddToChat={triggerChatDraft}
+              onFindingShouldRefresh={refresh}
+            />
+          </section>
 
-          <section>
-            <Typography.Title level={5} style={{ marginBottom: 8 }}>
-              {t('security.findingUx.dispose.sectionTitle')}
-            </Typography.Title>
+          <section className="finding-ux-section">
+            <div className="finding-ux-section-head">
+              <div>
+                <Typography.Title level={5} style={{ margin: 0 }}>
+                  {t('security.findingUx.dispose.sectionTitle')}
+                </Typography.Title>
+              </div>
+            </div>
             <Space wrap>
               {actionButtons.map((action) => (
                 <Button
@@ -620,13 +626,18 @@ export default function FindingDetail({
             </Space>
           </section>
 
-          <section>
-            <Space size={8} wrap align="center" style={{ marginBottom: 6 }}>
-              <Typography.Title level={5} style={{ margin: 0 }}>
-                {t('security.findingUx.evidence.sectionTitle')}
-              </Typography.Title>
-              <Tag>{t('security.findingUx.evidence.retentionNote')}</Tag>
-            </Space>
+          <section className="finding-ux-section">
+            <div className="finding-ux-section-head">
+              <div>
+                <Typography.Title level={5} style={{ margin: 0 }}>
+                  {t('security.findingUx.evidence.sectionTitle')}
+                </Typography.Title>
+                <p className="finding-ux-section-hint">
+                  {t('security.findingUx.evidence.retentionNote')}
+                </p>
+              </div>
+              <Tag>{observations.length}</Tag>
+            </div>
             {observations.length === 0 ? (
               <Typography.Text type="secondary">
                 {t('security.findingUx.evidence.empty')}
@@ -647,10 +658,13 @@ export default function FindingDetail({
             )}
           </section>
 
-          <section>
-            <Typography.Title level={5}>
-              {t('security.findingUx.timeline.sectionTitle')}
-            </Typography.Title>
+          <section className="finding-ux-section">
+            <div className="finding-ux-section-head">
+              <Typography.Title level={5} style={{ margin: 0 }}>
+                {t('security.findingUx.timeline.sectionTitle')}
+              </Typography.Title>
+              <Tag>{stateEvents.length}</Tag>
+            </div>
             {stateEvents.length === 0 ? (
               <Typography.Text type="secondary">
                 {t('security.findingUx.timeline.empty')}
@@ -664,58 +678,62 @@ export default function FindingDetail({
             )}
           </section>
 
-          <section>
-            <Typography.Title level={5}>
-              {t('security.findingUx.refs.sectionTitle')}
-            </Typography.Title>
+          <section className="finding-ux-section">
+            <div className="finding-ux-section-head">
+              <Typography.Title level={5} style={{ margin: 0 }}>
+                {t('security.findingUx.refs.sectionTitle')}
+              </Typography.Title>
+            </div>
             <References value={detail.references} />
           </section>
 
-          <Collapse
-            ghost
-            size="small"
-            items={[
-              {
-                key: 'tech',
-                label: `${t('security.findingUx.tech.panelTitle')} · ${t('security.findingUx.tech.panelHint')}`,
-                children: (
-                  <Descriptions size="small" column={1} bordered>
-                    <Descriptions.Item label={t('security.findingUx.tech.findingId')}>
-                      #{detail.id}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('security.findingUx.tech.agentId')}>
-                      <Typography.Text code copyable={{ text: detail.agentId }}>
-                        {detail.agentId}
-                      </Typography.Text>
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('security.findingUx.tech.generation')}>
-                      {detail.generation ?? t('security.findingUx.tech.generationUnknown')}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('security.findingUx.host.location')}>
-                      {detail.location || '—'}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('security.findingUx.host.asset')}>
-                      {detail.assetKey || '—'}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('security.findingUx.tech.fingerprint')}>
-                      <Typography.Text code copyable={{ text: detail.fingerprint }} style={{ fontSize: 12 }}>
-                        {detail.fingerprint}
-                      </Typography.Text>
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('security.findingUx.tech.version')}>
-                      {detail.version ?? '—'}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('security.findingUx.host.firstSeen')}>
-                      {formatTime(detail.firstSeenAt, t('security.findingUx.never'))}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('security.findingUx.host.lastSeen')}>
-                      {formatTime(detail.lastSeenAt, t('security.findingUx.never'))}
-                    </Descriptions.Item>
-                  </Descriptions>
-                ),
-              },
-            ]}
-          />
+          <section className="finding-ux-section">
+            <Collapse
+              ghost
+              size="small"
+              items={[
+                {
+                  key: 'tech',
+                  label: `${t('security.findingUx.tech.panelTitle')} · ${t('security.findingUx.tech.panelHint')}`,
+                  children: (
+                    <Descriptions size="small" column={1} bordered>
+                      <Descriptions.Item label={t('security.findingUx.tech.findingId')}>
+                        #{detail.id}
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t('security.findingUx.tech.agentId')}>
+                        <Typography.Text code copyable={{ text: detail.agentId }}>
+                          {detail.agentId}
+                        </Typography.Text>
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t('security.findingUx.tech.generation')}>
+                        {detail.generation ?? t('security.findingUx.tech.generationUnknown')}
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t('security.findingUx.host.location')}>
+                        {detail.location || '—'}
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t('security.findingUx.host.asset')}>
+                        {detail.assetKey || '—'}
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t('security.findingUx.tech.fingerprint')}>
+                        <Typography.Text code copyable={{ text: detail.fingerprint }} style={{ fontSize: 12 }}>
+                          {detail.fingerprint}
+                        </Typography.Text>
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t('security.findingUx.tech.version')}>
+                        {detail.version ?? '—'}
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t('security.findingUx.host.firstSeen')}>
+                        {formatTime(detail.firstSeenAt, t('security.findingUx.never'))}
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t('security.findingUx.host.lastSeen')}>
+                        {formatTime(detail.lastSeenAt, t('security.findingUx.never'))}
+                      </Descriptions.Item>
+                    </Descriptions>
+                  ),
+                },
+              ]}
+            />
+          </section>
         </Space>
       )}
 

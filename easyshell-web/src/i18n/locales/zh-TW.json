@@ -999,7 +999,10 @@
           "regenerateBtn": "請AI生成一個新的補救版本",
           "generatingStatus": "AI正在生成一個補救計劃...",
           "draftInChatBtn": "完善聊天中的草稿",
-          "latestResultLabel": "最新補救執行"
+          "latestResultLabel": "最新補救執行",
+          "manualTerminalBtn": "開啟終端並貼上腳本",
+          "manualTerminalHint": "修復僅支援手動執行：EasyShell 會開啟目標主機終端並貼上已審閱腳本，不會自動按 Enter 執行。",
+          "draftUnavailable": "無法準備終端草稿，請檢查瀏覽器儲存空間後重試。"
         },
         "fields": {
           "coverage": {
@@ -1028,7 +1031,8 @@
           "sha256Label": "SHA-256指紋",
           "riskGateNote": "確認鎖定此 SHA-256 版本,並透過平颱風險門提交. 中度/高風險指令在執行於主機之前需要在審批中心進行二級確認.",
           "cancelBtn": "取消( E)",
-          "hashChangedConflict": "指令碼版本變更(409). 前一個預覽過期,最新版本被重新裝入;請再次預覽."
+          "hashChangedConflict": "指令碼版本變更(409). 前一個預覽過期,最新版本被重新裝入;請再次預覽.",
+          "manualRemediateNote": "修復腳本不會由 EasyShell 執行，將貼到終端中供你檢查並手動執行。"
         },
         "aiGen": {
           "nonExecNotice": "生成只儲存審查計劃, 絕不自動執行",
@@ -1080,7 +1084,14 @@
           "openChatBtn": "開啟 AI 聊天",
           "unknownExecNotice": "網路或響應中斷; 無法確認伺服器是否傳送了此指令碼 。 要儲存最多一次執行,客戶端從不重新傳送;點選下面以重壓嘗試.",
           "reQueryAttemptBtn": "重排嘗試狀態( 不重傳)",
-          "reQueryAttemptsBtn": "重排最近嘗試( 不重傳)"
+          "reQueryAttemptsBtn": "重排最近嘗試( 不重傳)",
+          "approveNow": "核准並執行",
+          "rejectNow": "拒絕",
+          "approvedNow": "已核准，腳本將在目標主機執行。",
+          "rejectedNow": "已拒絕，未派送任何操作。",
+          "approveFailed": "核准失敗",
+          "rejectFailed": "拒絕失敗",
+          "resultMissing": "未傳回結構化結果"
         },
         "tech": {
           "title": "技術細節",
@@ -1101,7 +1112,15 @@
           "detailBtn": "執行細節",
           "modalTitle": "指令碼執行嘗試 Q{{id}}",
           "taskRef": "任務 {{task}} 任務 {{job}}",
-          "close": "關閉"
+          "close": "關閉",
+          "stateLabel": "執行狀態",
+          "resultSummaryLabel": "結果摘要",
+          "timestampsLabel": "時間",
+          "timestampsValue": "建立 {{created}} · 結果 {{received}}",
+          "inconclusiveTitle": "無法判斷結果",
+          "inconclusiveDesc": "工作已完成，但未傳回可信的結構化結果，因此風險記錄未變更。請檢查工作輸出，必要時重新執行驗證。",
+          "openTask": "開啟工作",
+          "noFindingChange": "風險記錄未變更"
         },
         "manual": {
           "collapseTitle": "高階: 手動寫入或匯入指令碼版本",
@@ -1133,6 +1152,17 @@
         },
         "sessionTitle": "安全計劃生成 {{id}}",
         "sessionCreateFailed": "無法建立計劃會話"
+      },
+      "filters": {
+        "searchPlaceholder": "搜尋標題、資產或位置",
+        "severity": "嚴重程度",
+        "disposition": "處置狀態",
+        "sort": "排序",
+        "sortLastSeenDesc": "最近發現",
+        "sortLastSeenAsc": "最早發現",
+        "sortSeverityDesc": "嚴重程度由高到低",
+        "sortSeverityAsc": "嚴重程度由低到高",
+        "sortTitleAsc": "標題 A–Z"
       }
     },
     "schedUx": {
@@ -3692,6 +3722,33 @@
       "itemCount": "項目：{{count}}",
       "emptyHint": "上傳檔案或新增資料夾開始使用。",
       "go": "前往"
+    },
+    "workspace": {
+      "title": "終端工作區",
+      "description": "可同時開啟最多 10 台主機。篩選主機後，可放大任意卡片聚焦檢視。",
+      "filesTitle": "檔案工作區",
+      "filesDescription": "可同時瀏覽最多 10 台主機。篩選主機後，可放大任意卡片聚焦檢視。",
+      "searchPlaceholder": "依主機名稱、IP 或 Agent ID 篩選",
+      "selected": "已開啟",
+      "maxReached": "最多同時開啟 10 台主機。",
+      "emptyTitle": "尚未開啟主機",
+      "terminalEmptyDesc": "從上方列表選擇主機以開啟終端卡片。",
+      "filesEmptyDesc": "從上方列表選擇主機以開啟檔案卡片。",
+      "focus": "聚焦",
+      "restore": "恢復網格",
+      "openFullPage": "開啟完整頁面",
+      "close": "關閉",
+      "closeAll": "全部關閉",
+      "cardCount": "已開啟 {{count}} / {{max}}",
+      "offline": "主機離線",
+      "notFound": "找不到主機",
+      "addHost": "新增主機"
+    },
+    "manualDraft": {
+      "title": "AI 修復腳本已貼到終端",
+      "description": "請檢查下方腳本。EasyShell 尚未執行，確認無誤後再按 Enter。",
+      "dismiss": "關閉提示",
+      "pasted": "腳本已貼上，未執行"
     }
   },
   "status": {

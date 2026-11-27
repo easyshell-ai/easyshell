@@ -4,5 +4,5 @@ package com.easyshell.server.ai.model.vo;
 public record PendingApprovalVO(String id, String name, String riskLevel, String approvalStatus,
                                 String createdAt, String sessionId, String confirmationId,
                                 String confirmationStatus, String expiresAt, boolean canConfirm,
-                                String dispatchedTaskId) {
+                                String dispatchedTaskId, String source) {
 }

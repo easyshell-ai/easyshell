@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { Button, Tag, Tooltip } from 'antd';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { Alert, Button, Tag, Tooltip } from 'antd';
 import { ArrowLeftOutlined, DesktopOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { SearchAddon } from '@xterm/addon-search';
 import { useResponsive } from '../../hooks/useResponsive';
 import { getHostDetail } from '../../api/host';
 import type { Agent } from '../../types';
+import { takeManualTerminalDraft, type ManualTerminalDraft } from '../../utils/manualTerminalDraft';
 import TerminalInstance from './components/TerminalInstance';
 import type { TerminalInstanceRef } from './components/TerminalInstance';
 import TerminalTabs from './components/TerminalTabs';
@@ -30,7 +31,11 @@ const TerminalPage: React.FC = () => {
   const { isMobile } = useResponsive();
   const { agentId } = useParams<{ agentId: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [host, setHost] = useState<Agent | null>(null);
+  const [manualDraft, setManualDraft] = useState<ManualTerminalDraft | null>(() =>
+    takeManualTerminalDraft(agentId ?? '', searchParams.get('manualDraft')),
+  );
 
   const [tabs, setTabs] = useState<TerminalTab[]>(() =>
     agentId ? [createTab(agentId)] : []
@@ -40,7 +45,10 @@ const TerminalPage: React.FC = () => {
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
   // On a phone the file manager takes the full workbench width; start with the terminal visible.
-  const [isFileManagerOpen, setIsFileManagerOpen] = useState(() => !isMobile);
+  // A pasted remediation draft also starts full-width so long scripts stay readable.
+  const [isFileManagerOpen, setIsFileManagerOpen] = useState(
+    () => !isMobile && !searchParams.has('manualDraft'),
+  );
   const [searchVisible, setSearchVisible] = useState(false);
 
   // Refs map for terminal instances
@@ -57,6 +65,13 @@ const TerminalPage: React.FC = () => {
       .catch(() => { /* Header falls back to the agent id. */ });
     return () => { cancelled = true; };
   }, [agentId]);
+
+  useEffect(() => {
+    if (!searchParams.has('manualDraft')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('manualDraft');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const setInstanceRef = useCallback((tabId: string) => (ref: TerminalInstanceRef | null) => {
     if (ref) {
@@ -197,6 +212,18 @@ const TerminalPage: React.FC = () => {
         </span>
       </div>
 
+      {manualDraft && (
+        <Alert
+          type="warning"
+          showIcon
+          closable
+          className="terminal-manual-draft"
+          title={t('terminal.manualDraft.title')}
+          description={t('terminal.manualDraft.description')}
+          onClose={() => setManualDraft(null)}
+        />
+      )}
+
       {/* One integrated tab-toolbar strip: a single add button lives in the tabs. */}
       <div className="terminal-strip">
         <div className="terminal-strip-tabs">
@@ -223,13 +250,14 @@ const TerminalPage: React.FC = () => {
       {/* Terminal area + File manager share one rounded workbench. */}
       <div className="terminal-workbench">
         <div className="terminal-canvas">
-          {tabs.map(tab => (
+          {tabs.map((tab, index) => (
             <TerminalInstance
               key={tab.id}
               ref={setInstanceRef(tab.id)}
               tabId={tab.id}
               agentId={tab.agentId}
               isActive={tab.id === activeTabId}
+              initialDraft={index === 0 ? manualDraft?.content : undefined}
               onStatusChange={handleStatusChange}
             />
           ))}

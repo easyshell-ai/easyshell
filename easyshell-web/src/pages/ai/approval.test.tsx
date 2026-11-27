@@ -37,6 +37,23 @@ describe('task risk confirmation eligibility', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: /approval.approve/ }) as HTMLButtonElement).disabled).toBe(id !== 1));
     expect((screen.getByRole('button', { name: /approval.reject/ }) as HTMLButtonElement).disabled).toBe(id !== 1);
   });
+  it('does not fan out per-task detail requests for history rows', async () => {
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { id: 1 } } as never);
+    vi.mocked(getPendingApprovals).mockResolvedValue({
+      code: 200,
+      data: Array.from({ length: 100 }, (_, index) => ({
+        id: `history-${index}`,
+        name: `History ${index}`,
+        riskLevel: 'HIGH',
+        approvalStatus: 'approved',
+        createdBy: 1,
+      })),
+    } as never);
+    render(<AiApproval />);
+    expect(await screen.findByText('History 0')).toBeTruthy();
+    expect(getTaskDetail).not.toHaveBeenCalled();
+  });
+
   it('keeps confirmation disabled when evidence cannot be loaded', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { id: 1 } } as never);
     vi.mocked(getPendingApprovals).mockResolvedValue({ code: 200, data: [{ id: 'request', approvalStatus: 'pending', riskLevel: 'HIGH' }] } as never);

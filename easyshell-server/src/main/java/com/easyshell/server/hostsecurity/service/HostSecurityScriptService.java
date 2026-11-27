@@ -222,6 +222,11 @@ public class HostSecurityScriptService {
         if (!version.isActive()) {
             throw new BusinessException(409, "SCRIPT_VERSION_INACTIVE");
         }
+        // Remediation is deliberately manual: the user reviews the script in a terminal
+        // and presses Enter themselves. The platform must never dispatch repair commands.
+        if (version.getKind() == HostSecurityScriptKind.REMEDIATE) {
+            throw new BusinessException(409, "REMEDIATE_MANUAL_ONLY");
+        }
         String actualHash = HostSecurityJson.sha256(version.getContent());
         String expectedHash = request == null || request.getExpectedSha256() == null
                 ? null : request.getExpectedSha256().trim().toLowerCase(Locale.ROOT);

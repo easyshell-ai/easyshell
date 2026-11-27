@@ -999,7 +999,10 @@
           "regenerateBtn": "Demandez à AI de générer une nouvelle version de réhabilitation",
           "generatingStatus": "L'IA produit un plan de réhabilitation...",
           "draftInChatBtn": "Affiner le brouillon dans le chat",
-          "latestResultLabel": "Dernières mesures correctives"
+          "latestResultLabel": "Dernières mesures correctives",
+          "manualTerminalBtn": "Ouvrir le terminal et coller le script",
+          "manualTerminalHint": "La réparation est manuelle : EasyShell ouvre un terminal sur l'hôte cible et colle le script validé sans appuyer sur Entrée.",
+          "draftUnavailable": "Impossible de préparer le brouillon du terminal. Vérifiez le stockage du navigateur et réessayez."
         },
         "fields": {
           "coverage": {
@@ -1028,7 +1031,8 @@
           "sha256Label": "Empreinte de SHA-256 épinglée",
           "riskGateNote": "Confirmer les verrous de cette version SHA-256 et la soumettre à travers la grille de risque de la plate-forme. Les commandes à risque moyen/élevé nécessitent une confirmation secondaire dans le centre d'approbation avant de fonctionner sur l'hôte.",
           "cancelBtn": "Annuler",
-          "hashChangedConflict": "Version Script modifiée (409). L'aperçu précédent a expiré et la dernière version a été rechargée; veuillez l'aperçu à nouveau."
+          "hashChangedConflict": "Version Script modifiée (409). L'aperçu précédent a expiré et la dernière version a été rechargée; veuillez l'aperçu à nouveau.",
+          "manualRemediateNote": "Ce script de réparation n'est jamais exécuté par EasyShell. Il est collé dans un terminal pour que vous puissiez le vérifier et l'exécuter."
         },
         "aiGen": {
           "nonExecNotice": "Génération n'enregistre qu'un plan d'examen et ne s'exécute jamais automatiquement",
@@ -1080,7 +1084,14 @@
           "openChatBtn": "Ouvrir le chat AI",
           "unknownExecNotice": "Réseau ou réponse interrompu; incapable de confirmer si le serveur a envoyé ce script. Pour conserver l'exécution au plus tôt, le client ne renverra jamais; cliquez ci-dessous pour re-demander des tentatives.",
           "reQueryAttemptBtn": "Statut de tentative de ré-requête (ne résend pas)",
-          "reQueryAttemptsBtn": "Re-demander les dernières tentatives (ne pas renvoyer)"
+          "reQueryAttemptsBtn": "Re-demander les dernières tentatives (ne pas renvoyer)",
+          "approveNow": "Approuver et exécuter",
+          "rejectNow": "Rejeter",
+          "approvedNow": "Approuvé. Le script sera exécuté sur l'hôte cible.",
+          "rejectedNow": "Rejeté. Rien n'a été envoyé.",
+          "approveFailed": "Échec de l'approbation",
+          "rejectFailed": "Échec du rejet",
+          "resultMissing": "Résultat structuré absent"
         },
         "tech": {
           "title": "Détails techniques",
@@ -1101,7 +1112,15 @@
           "detailBtn": "Détails de l'exécution",
           "modalTitle": "Tentative d'exécution du script #{{id}}",
           "taskRef": "Tâche {{task}} · Fonction {{job}}",
-          "close": "Fermer"
+          "close": "Fermer",
+          "stateLabel": "État d'exécution",
+          "resultSummaryLabel": "Résumé du résultat",
+          "timestampsLabel": "Horodatages",
+          "timestampsValue": "Créé {{created}} · Résultat {{received}}",
+          "inconclusiveTitle": "Résultat indéterminable",
+          "inconclusiveDesc": "La tâche est terminée, mais aucun résultat structuré fiable n'a été renvoyé ; le constat n'a pas été modifié. Vérifiez la sortie de la tâche et relancez la vérification si nécessaire.",
+          "openTask": "Ouvrir la tâche",
+          "noFindingChange": "Constat inchangé"
         },
         "manual": {
           "collapseTitle": "Avancé : Écrire ou importer manuellement une version de script",
@@ -1133,6 +1152,17 @@
         },
         "sessionTitle": "Génération de plan de sécurité #{{id}}",
         "sessionCreateFailed": "Impossible de créer la session de plan"
+      },
+      "filters": {
+        "searchPlaceholder": "Rechercher un titre, un actif ou un emplacement",
+        "severity": "Gravité",
+        "disposition": "Statut",
+        "sort": "Tri",
+        "sortLastSeenDesc": "Plus récent",
+        "sortLastSeenAsc": "Plus ancien",
+        "sortSeverityDesc": "Gravité décroissante",
+        "sortSeverityAsc": "Gravité croissante",
+        "sortTitleAsc": "Titre A–Z"
       }
     },
     "schedUx": {
@@ -3692,6 +3722,33 @@
       "itemCount": "Éléments : {{count}}",
       "emptyHint": "Importez un fichier ou créez un dossier pour commencer.",
       "go": "Aller"
+    },
+    "workspace": {
+      "title": "Espace de travail terminal",
+      "description": "Ouvrez jusqu'à 10 hôtes côte à côte. Filtrez les hôtes, puis agrandissez une carte pour la cibler.",
+      "filesTitle": "Espace de travail fichiers",
+      "filesDescription": "Parcourez jusqu'à 10 hôtes côte à côte. Filtrez les hôtes, puis agrandissez une carte pour la cibler.",
+      "searchPlaceholder": "Filtrer les hôtes par nom, IP ou ID d'agent",
+      "selected": "Ouvert",
+      "maxReached": "Vous pouvez ouvrir au maximum 10 hôtes à la fois.",
+      "emptyTitle": "Aucun hôte ouvert",
+      "terminalEmptyDesc": "Choisissez un hôte ci-dessus pour ouvrir sa carte terminal.",
+      "filesEmptyDesc": "Choisissez un hôte ci-dessus pour ouvrir sa carte fichiers.",
+      "focus": "Cibler",
+      "restore": "Revenir à la grille",
+      "openFullPage": "Ouvrir en pleine page",
+      "close": "Fermer",
+      "closeAll": "Tout fermer",
+      "cardCount": "{{count}} / {{max}} ouverts",
+      "offline": "L'hôte est hors ligne",
+      "notFound": "Hôte introuvable",
+      "addHost": "Ajouter un hôte"
+    },
+    "manualDraft": {
+      "title": "Script de réparation IA collé dans le terminal",
+      "description": "Vérifiez le script ci-dessous. EasyShell ne l'a pas exécuté ; appuyez sur Entrée seulement lorsque vous êtes prêt.",
+      "dismiss": "Masquer",
+      "pasted": "Script collé sans exécution"
     }
   },
   "status": {

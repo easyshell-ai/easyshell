@@ -160,7 +160,8 @@ public class AiExecutionService {
                 confirmation == null ? task.getApprovalStatus() : confirmation.status(),
                 confirmation == null || confirmation.expiresAt() == null ? null : confirmation.expiresAt().toString(),
                 confirmation != null && confirmation.confirmable(),
-                confirmation == null ? null : confirmation.dispatchedTaskId());
+                confirmation == null ? null : confirmation.dispatchedTaskId(),
+                task.getSource());
     }
 
     private com.easyshell.server.model.vo.TaskDetailVO.Confirmation confirmationSummary(String taskId) {

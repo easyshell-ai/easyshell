@@ -540,7 +540,7 @@ public class HostSecurityFindingTool {
             this.context = context;
         }
 
-        @Tool(description = "Save an immutable, SHA-256-pinned VERIFY or REMEDIATE shell script version on an existing host security finding so the user can preview and execute it in the UI without copy-pasting. For VERIFY scripts, write structured result json via EASYSHELL_RESULT_PATH if applicable (resultCode 0=issue still present, 1=issue not found, 2=inconclusive). This tool ONLY stores the script version and NEVER executes it.")
+        @Tool(description = "Save an immutable, SHA-256-pinned VERIFY or REMEDIATE shell script version on an existing host security finding for human review. VERIFY can be previewed and executed in the UI; REMEDIATE is never executed by the platform and is pasted into a terminal for the user to run manually. For VERIFY scripts, print exactly one stdout line beginning with H2_RESULT followed by strict JSON: {\"schemaVersion\":1,\"resultCode\":0,\"result\":\"ISSUE_PRESENT\",\"summary\":\"...\",\"evidence\":{}}. resultCode/result pairs are 0=ISSUE_PRESENT (issue still present), 1=ISSUE_NOT_FOUND, 2=INCONCLUSIVE. Plain JSON, files and EASYSHELL_RESULT_PATH are ignored. This tool ONLY stores the script version and NEVER executes it.")
         public String saveSecurityFindingScript(
                 @ToolParam(description = "Existing numeric finding id") Long findingId,
                 @ToolParam(description = "Script kind: VERIFY or REMEDIATE") String kind,

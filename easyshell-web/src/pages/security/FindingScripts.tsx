@@ -13,11 +13,17 @@ import {
   Tag,
   Typography,
 } from 'antd';
+import {
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  CodeOutlined,
+  ExportOutlined,
+} from '@ant-design/icons';
 import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import request from '../../api/request';
-import { createChatSession } from '../../api/ai';
+import { approveExecution, createChatSession, rejectExecution } from '../../api/ai';
 import type { ApiResponse } from '../../types';
 import {
   createSecurityScriptVersion,
@@ -40,6 +46,7 @@ import {
   type SecurityScriptVersion,
 } from '../../api/security';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
+import { stageManualTerminalDraft } from '../../utils/manualTerminalDraft';
 import { securityScanChatPath } from './securityNavigation';
 
 const executionStateColor: Record<SecurityScriptExecutionState, string> = {
@@ -59,6 +66,18 @@ const applyStateColor: Record<SecurityScriptApplyState, string> = {
 };
 
 const ATTEMPT_PAGE_SIZE = 20;
+
+/**
+ * The Agent only trusts one stdout line beginning with H2_RESULT followed by a
+ * strict JSON object. Plain JSON, files, and EASYSHELL_RESULT_PATH are ignored.
+ */
+const VERIFY_RESULT_PROTOCOL = [
+  '',
+  'Result protocol (required): print exactly one stdout line shaped like:',
+  'H2_RESULT {"schemaVersion":1,"resultCode":0,"result":"ISSUE_PRESENT","summary":"...","evidence":{}}',
+  'Use resultCode/result pairs 0=ISSUE_PRESENT, 1=ISSUE_NOT_FOUND, 2=INCONCLUSIVE.',
+  'The line must start with H2_RESULT, include all five keys (evidence must be a JSON object), and be printed last. Do not write the result to a file or rely on EASYSHELL_RESULT_PATH.',
+].join('\n');
 
 interface CreateForm {
   kind: SecurityScriptKind;
@@ -240,6 +259,11 @@ export default function FindingScripts({
   const [actionError, setActionError] = useState<string | null>(null);
   const [executingId, setExecutingId] = useState<number | null>(null);
   const [executionResult, setExecutionResult] = useState<SecurityScriptExecution | null>(null);
+  const [confirmationDecision, setConfirmationDecision] = useState<'approved' | 'rejected' | null>(null);
+  const [decidingConfirmation, setDecidingConfirmation] = useState(false);
+  const [decidingAttemptId, setDecidingAttemptId] = useState<number | null>(null);
+  const [attemptDecisions, setAttemptDecisions] = useState<Record<number, 'approved' | 'rejected'>>({});
+  const [manualTerminalLoadingId, setManualTerminalLoadingId] = useState<number | null>(null);
   const executingRef = useRef(false);
   const pendingKeysRef = useRef<Record<number, string>>({});
 
@@ -463,7 +487,7 @@ export default function FindingScripts({
         title: finding.title,
         agentId: finding.agentId,
         hostExtra: hostExtra ? ` (${hostExtra})` : '',
-      });
+      }) + (kind === 'VERIFY' ? VERIFY_RESULT_PROTOCOL : '');
 
       const submitRes = await request.post<never, ApiResponse<SubmissionPayload>>(
         '/v1/ai/chat/runs',
@@ -588,6 +612,7 @@ export default function FindingScripts({
     setExecutingId(version.id);
     setActionError(null);
     setExecutionResult(null);
+    setConfirmationDecision(null);
     const key = pendingKeysRef.current[version.id] ?? newIdempotencyKey();
     pendingKeysRef.current[version.id] = key;
     try {
@@ -622,6 +647,123 @@ export default function FindingScripts({
     } finally {
       executingRef.current = false;
       setExecutingId(null);
+    }
+  };
+
+  const decideAttempt = async (
+    attempt: SecurityScriptAttempt,
+    decision: 'approved' | 'rejected',
+  ) => {
+    if (!attempt.taskId || decidingAttemptId != null || attemptDecisions[attempt.id]) return;
+    setDecidingAttemptId(attempt.id);
+    setActionError(null);
+    try {
+      const response = decision === 'approved'
+        ? await approveExecution(attempt.taskId)
+        : await rejectExecution(attempt.taskId);
+      if (response.code === 200) {
+        setAttemptDecisions((previous) => ({ ...previous, [attempt.id]: decision }));
+        setAttemptsReload((value) => value + 1);
+      } else {
+        setActionError(
+          response.message ||
+            t(
+              decision === 'approved'
+                ? 'security.findingUx.scripts.outcome.approveFailed'
+                : 'security.findingUx.scripts.outcome.rejectFailed',
+            ),
+        );
+      }
+    } catch (error) {
+      setActionError(
+        securityRequestError(
+          error,
+          t(
+            decision === 'approved'
+              ? 'security.findingUx.scripts.outcome.approveFailed'
+              : 'security.findingUx.scripts.outcome.rejectFailed',
+          ),
+        ),
+      );
+    } finally {
+      setDecidingAttemptId(null);
+    }
+  };
+
+  const openManualTerminal = async (version: SecurityScriptVersion) => {
+    if (!finding || historicalBlocked || manualTerminalLoadingId != null) return;
+    setManualTerminalLoadingId(version.id);
+    setActionError(null);
+    try {
+      let content =
+        preview && preview.versionId === version.id && preview.sha256 === version.sha256
+          ? preview.content
+          : null;
+      if (!content) {
+        const response = await previewSecurityScriptVersion(findingId, version.id);
+        if (response.code === 200 && response.data) {
+          content = response.data.content;
+        } else {
+          setActionError(response.message || t('security.findingUx.scripts.preview.failed'));
+          return;
+        }
+      }
+      const token = stageManualTerminalDraft(
+        finding.agentId,
+        version.purpose || finding.title,
+        content,
+      );
+      if (!token) {
+        setActionError(t('security.findingUx.scripts.remediate.draftUnavailable'));
+        return;
+      }
+      navigate(
+        `/terminal/${encodeURIComponent(finding.agentId)}?manualDraft=${encodeURIComponent(token)}`,
+      );
+    } catch (error) {
+      setActionError(
+        securityRequestError(error, t('security.findingUx.scripts.preview.failed')),
+      );
+    } finally {
+      setManualTerminalLoadingId(null);
+    }
+  };
+
+  const decideConfirmation = async (decision: 'approved' | 'rejected') => {
+    const taskId = executionResult?.attempt.taskId;
+    if (!taskId || decidingConfirmation || confirmationDecision) return;
+    setDecidingConfirmation(true);
+    setActionError(null);
+    try {
+      const response = decision === 'approved'
+        ? await approveExecution(taskId)
+        : await rejectExecution(taskId);
+      if (response.code === 200) {
+        setConfirmationDecision(decision);
+        setAttemptsReload((value) => value + 1);
+      } else {
+        setActionError(
+          response.message ||
+            t(
+              decision === 'approved'
+                ? 'security.findingUx.scripts.outcome.approveFailed'
+                : 'security.findingUx.scripts.outcome.rejectFailed',
+            ),
+        );
+      }
+    } catch (error) {
+      setActionError(
+        securityRequestError(
+          error,
+          t(
+            decision === 'approved'
+              ? 'security.findingUx.scripts.outcome.approveFailed'
+              : 'security.findingUx.scripts.outcome.rejectFailed',
+          ),
+        ),
+      );
+    } finally {
+      setDecidingConfirmation(false);
     }
   };
 
@@ -727,6 +869,9 @@ export default function FindingScripts({
     }
     if (attempt.executionState === 'FAILED') {
       return t('security.findingUx.scripts.outcome.execFailed');
+    }
+    if (attempt.executionState === 'COMPLETED' && attempt.resultCode == null) {
+      return t('security.findingUx.scripts.outcome.resultMissing');
     }
     if (attempt.resultCode === 0) {
       return version?.kind === 'REMEDIATE'
@@ -988,22 +1133,33 @@ export default function FindingScripts({
                   {preview.content}
                 </pre>
                 <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '8px 0' }}>
-                  {t('security.findingUx.scripts.preview.riskGateNote')}
+                  {t(
+                    isVerify
+                      ? 'security.findingUx.scripts.preview.riskGateNote'
+                      : 'security.findingUx.scripts.preview.manualRemediateNote',
+                  )}
                 </Typography.Paragraph>
                 <Space wrap>
-                  <Button
-                    type="primary"
-                    danger={!isVerify}
-                    disabled={historicalBlocked || executionUnknown || executingId != null}
-                    loading={executingId === activeVersion.id}
-                    onClick={() => void execute(activeVersion)}
-                  >
-                    {t(
-                      isVerify
-                        ? 'security.findingUx.scripts.verify.confirmRunBtn'
-                        : 'security.findingUx.scripts.remediate.confirmRunBtn',
-                    )}
-                  </Button>
+                  {isVerify ? (
+                    <Button
+                      type="primary"
+                      disabled={historicalBlocked || executionUnknown || executingId != null}
+                      loading={executingId === activeVersion.id}
+                      onClick={() => void execute(activeVersion)}
+                    >
+                      {t('security.findingUx.scripts.verify.confirmRunBtn')}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="primary"
+                      icon={<CodeOutlined />}
+                      disabled={historicalBlocked || manualTerminalLoadingId != null}
+                      loading={manualTerminalLoadingId === activeVersion.id}
+                      onClick={() => void openManualTerminal(activeVersion)}
+                    >
+                      {t('security.findingUx.scripts.remediate.manualTerminalBtn')}
+                    </Button>
+                  )}
                   <Button
                     onClick={() => {
                       setPreview(null);
@@ -1016,18 +1172,26 @@ export default function FindingScripts({
               </div>
             ) : (
               <Space wrap style={{ marginTop: 10 }}>
-                <Button
-                  type={isVerify ? 'primary' : 'default'}
-                  disabled={historicalBlocked || executionUnknown}
-                  loading={previewLoadingId === activeVersion.id}
-                  onClick={() => void openPreviewAndGate(activeVersion)}
-                >
-                  {t(
-                    isVerify
-                      ? 'security.findingUx.scripts.verify.primaryRunBtn'
-                      : 'security.findingUx.scripts.remediate.primaryRunBtn',
-                  )}
-                </Button>
+                {isVerify ? (
+                  <Button
+                    type="primary"
+                    disabled={historicalBlocked || executionUnknown}
+                    loading={previewLoadingId === activeVersion.id}
+                    onClick={() => void openPreviewAndGate(activeVersion)}
+                  >
+                    {t('security.findingUx.scripts.verify.primaryRunBtn')}
+                  </Button>
+                ) : (
+                  <Button
+                    type="primary"
+                    icon={<CodeOutlined />}
+                    disabled={historicalBlocked || manualTerminalLoadingId != null}
+                    loading={manualTerminalLoadingId === activeVersion.id}
+                    onClick={() => void openManualTerminal(activeVersion)}
+                  >
+                    {t('security.findingUx.scripts.remediate.manualTerminalBtn')}
+                  </Button>
+                )}
                 {finding && (
                   <Button
                     size="small"
@@ -1045,6 +1209,11 @@ export default function FindingScripts({
                   </Button>
                 )}
               </Space>
+            )}
+            {!isVerify && (
+              <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '8px 0 0' }}>
+                {t('security.findingUx.scripts.remediate.manualTerminalHint')}
+              </Typography.Paragraph>
             )}
 
             <Collapse
@@ -1256,12 +1425,43 @@ export default function FindingScripts({
                   <Typography.Text>{executionAttempt.resultSummary}</Typography.Text>
                 )}
                 <Space wrap>
-                  {confirmation && (
-                    <Link to="/approvals">
-                      <Button size="small" type="primary">
-                        {t('security.findingUx.scripts.outcome.openApprovalsBtn')}
+                  {confirmation && !confirmationDecision && (
+                    <>
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<CheckCircleOutlined />}
+                        loading={decidingConfirmation}
+                        disabled={!confirmation.confirmable || !executionAttempt.taskId}
+                        onClick={() => void decideConfirmation('approved')}
+                      >
+                        {t('security.findingUx.scripts.outcome.approveNow')}
                       </Button>
-                    </Link>
+                      <Button
+                        size="small"
+                        danger
+                        icon={<CloseCircleOutlined />}
+                        loading={decidingConfirmation}
+                        disabled={!confirmation.confirmable || !executionAttempt.taskId}
+                        onClick={() => void decideConfirmation('rejected')}
+                      >
+                        {t('security.findingUx.scripts.outcome.rejectNow')}
+                      </Button>
+                      <Link to="/approvals">
+                        <Button size="small">
+                          {t('security.findingUx.scripts.outcome.openApprovalsBtn')}
+                        </Button>
+                      </Link>
+                    </>
+                  )}
+                  {confirmation && confirmationDecision && (
+                    <Typography.Text type="secondary">
+                      {t(
+                        confirmationDecision === 'approved'
+                          ? 'security.findingUx.scripts.outcome.approvedNow'
+                          : 'security.findingUx.scripts.outcome.rejectedNow',
+                      )}
+                    </Typography.Text>
                   )}
                   {executionAttempt.executionState === 'UNKNOWN' && (
                     <Button
@@ -1309,7 +1509,7 @@ export default function FindingScripts({
             {t('security.findingUx.scripts.attempts.empty')}
           </Typography.Text>
         ) : (
-          <div data-testid="security-script-attempts">
+          <div data-testid="security-script-attempts" className="finding-ux-attempt-list">
             {attempts.map((attempt) => {
               const version = versionById.get(attempt.scriptVersionId);
               return (
@@ -1318,30 +1518,80 @@ export default function FindingScripts({
                   className="finding-ux-attempt-row"
                   data-testid={`security-script-attempt-${attempt.id}`}
                 >
-                  <Space size={6} wrap>
-                    <Tag color={executionStateColor[attempt.executionState]}>
-                      {t(
-                        `security.findingUx.scripts.outcome.executionState.${attempt.executionState}`,
+                  <div className="finding-ux-attempt-main">
+                    <div className="finding-ux-attempt-head">
+                      <Typography.Text strong style={{ fontSize: 13 }}>
+                        #{attempt.id}
+                        {version && ` · ${version.kind} v${version.version}`}
+                      </Typography.Text>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {formatTime(attempt.createdAt, '—')}
+                      </Typography.Text>
+                    </div>
+                    <div className="finding-ux-attempt-result">{outcomeLabel(attempt)}</div>
+                    {attempt.resultSummary && (
+                      <Typography.Text
+                        type="secondary"
+                        style={{ fontSize: 12 }}
+                        ellipsis={{ tooltip: attempt.resultSummary }}
+                      >
+                        {attempt.resultSummary}
+                      </Typography.Text>
+                    )}
+                  </div>
+                  <div className="finding-ux-attempt-side">
+                    <div className="finding-ux-attempt-tags">
+                      <Tag color={executionStateColor[attempt.executionState]}>
+                        {t(
+                          `security.findingUx.scripts.outcome.executionState.${attempt.executionState}`,
+                        )}
+                      </Tag>
+                      {attempt.executionState === 'COMPLETED' && attempt.resultCode == null ? (
+                        <Tag>{t('security.findingUx.scripts.attempts.noFindingChange')}</Tag>
+                      ) : (
+                        <Tag color={applyStateColor[attempt.applyState]}>
+                          {t(`security.findingUx.scripts.outcome.applyState.${attempt.applyState}`)}
+                        </Tag>
                       )}
-                    </Tag>
-                    <Tag color={applyStateColor[attempt.applyState]}>
-                      {t(`security.findingUx.scripts.outcome.applyState.${attempt.applyState}`)}
-                    </Tag>
-                    {version && <Tag>{version.kind} v{version.version}</Tag>}
-                    <Typography.Text strong style={{ fontSize: 13 }}>
-                      {outcomeLabel(attempt)}
-                    </Typography.Text>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {formatTime(attempt.createdAt, '—')}
-                    </Typography.Text>
+                    </div>
+                    {attempt.executionState === 'PREPARED' && attempt.taskId && (
+                      attemptDecisions[attempt.id] ? (
+                        <Tag color={attemptDecisions[attempt.id] === 'approved' ? 'green' : 'red'}>
+                          {t(
+                            attemptDecisions[attempt.id] === 'approved'
+                              ? 'approval.approve'
+                              : 'approval.reject',
+                          )}
+                        </Tag>
+                      ) : (
+                        <Space size={4} wrap>
+                          <Button
+                            size="small"
+                            type="primary"
+                            icon={<CheckCircleOutlined />}
+                            loading={decidingAttemptId === attempt.id}
+                            onClick={() => void decideAttempt(attempt, 'approved')}
+                          >
+                            {t('approval.approve')}
+                          </Button>
+                          <Button
+                            size="small"
+                            danger
+                            loading={decidingAttemptId === attempt.id}
+                            onClick={() => void decideAttempt(attempt, 'rejected')}
+                          >
+                            {t('approval.reject')}
+                          </Button>
+                        </Space>
+                      )
+                    )}
                     <Button
                       size="small"
-                      type="link"
                       onClick={() => void openAttempt(attempt)}
                     >
                       {t('security.findingUx.scripts.attempts.detailBtn')}
                     </Button>
-                  </Space>
+                  </div>
                 </div>
               );
             })}
@@ -1512,13 +1762,49 @@ export default function FindingScripts({
           <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
             {attemptDetailError && <Alert type="error" showIcon title={attemptDetailError} />}
             {attemptDetailLoading && <Spin size="small" />}
+            {attemptDetail.executionState === 'COMPLETED' && attemptDetail.resultCode == null && (
+              <Alert
+                type="warning"
+                showIcon
+                title={t('security.findingUx.scripts.attempts.inconclusiveTitle')}
+                description={
+                  attemptDetail.resultSummary ||
+                  t('security.findingUx.scripts.attempts.inconclusiveDesc')
+                }
+              />
+            )}
             <Descriptions size="small" column={1} bordered>
               <Descriptions.Item label="ID">#{attemptDetail.id}</Descriptions.Item>
+              <Descriptions.Item label={t('security.findingUx.scripts.attempts.stateLabel')}>
+                <Space size={4} wrap>
+                  <Tag color={executionStateColor[attemptDetail.executionState]}>
+                    {t(
+                      `security.findingUx.scripts.outcome.executionState.${attemptDetail.executionState}`,
+                    )}
+                  </Tag>
+                  {attemptDetail.executionState === 'COMPLETED' && attemptDetail.resultCode == null ? (
+                    <Tag>{t('security.findingUx.scripts.attempts.noFindingChange')}</Tag>
+                  ) : (
+                    <Tag color={applyStateColor[attemptDetail.applyState]}>
+                      {t(`security.findingUx.scripts.outcome.applyState.${attemptDetail.applyState}`)}
+                    </Tag>
+                  )}
+                </Space>
+              </Descriptions.Item>
               <Descriptions.Item label={t('security.findingUx.scripts.verify.latestResultLabel')}>
                 {outcomeLabel(attemptDetail)}
               </Descriptions.Item>
+              <Descriptions.Item label={t('security.findingUx.scripts.attempts.resultSummaryLabel')}>
+                {attemptDetail.resultSummary || '—'}
+              </Descriptions.Item>
               <Descriptions.Item label={t('security.findingUx.scripts.tech.rawResultCode')}>
                 {attemptDetail.resultCode ?? '—'}
+              </Descriptions.Item>
+              <Descriptions.Item label={t('security.findingUx.scripts.attempts.timestampsLabel')}>
+                {t('security.findingUx.scripts.attempts.timestampsValue', {
+                  created: formatTime(attemptDetail.createdAt, '—'),
+                  received: formatTime(attemptDetail.receivedAt, '—'),
+                })}
               </Descriptions.Item>
               <Descriptions.Item label={t('security.findingUx.scripts.tech.sha256')}>
                 <Typography.Text code style={{ fontSize: 12 }}>
@@ -1526,10 +1812,21 @@ export default function FindingScripts({
                 </Typography.Text>
               </Descriptions.Item>
               <Descriptions.Item label={t('security.findingUx.scripts.tech.taskJob')}>
-                {t('security.findingUx.scripts.attempts.taskRef', {
-                  task: attemptDetail.taskId ?? '—',
-                  job: attemptDetail.jobId ?? '—',
-                })}
+                <Space size={4} wrap>
+                  <span>
+                    {t('security.findingUx.scripts.attempts.taskRef', {
+                      task: attemptDetail.taskId ?? '—',
+                      job: attemptDetail.jobId ?? '—',
+                    })}
+                  </span>
+                  {attemptDetail.taskId && (
+                    <Link to={`/task?taskId=${encodeURIComponent(attemptDetail.taskId)}`}>
+                      <Button size="small" type="link" icon={<ExportOutlined />}>
+                        {t('security.findingUx.scripts.attempts.openTask')}
+                      </Button>
+                    </Link>
+                  )}
+                </Space>
               </Descriptions.Item>
             </Descriptions>
           </Space>

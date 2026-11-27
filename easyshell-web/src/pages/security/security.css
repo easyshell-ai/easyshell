@@ -2261,3 +2261,26 @@
 .security-plan-cell code { white-space: normal; }
 .security-plan-head { align-items: flex-start; }
 .security-scan-hero-actions { justify-content: flex-start; }
+
+/* Scan risk register: search / filter / sort toolbar. */
+.security-risk-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--security-line);
+  margin-bottom: 4px;
+}
+
+.security-risk-toolbar .ant-input-affix-wrapper,
+.security-risk-toolbar .ant-select {
+  font-size: 12px;
+}
+
+@media (max-width: 767px) {
+  .security-risk-toolbar > * {
+    flex: 1 1 100%;
+    width: 100% !important;
+  }
+}

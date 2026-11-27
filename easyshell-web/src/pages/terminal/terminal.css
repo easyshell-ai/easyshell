@@ -461,3 +461,8 @@
   font-size: 12px;
   line-height: 1.5;
 }
+
+.terminal-manual-draft {
+  margin-bottom: 8px;
+  border-radius: 10px;
+}

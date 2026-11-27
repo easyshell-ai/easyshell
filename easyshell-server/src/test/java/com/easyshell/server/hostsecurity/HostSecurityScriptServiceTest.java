@@ -211,6 +211,23 @@ class HostSecurityScriptServiceTest {
     }
 
     @Test
+    @DisplayName("remediation scripts are manual-only and never create a platform task")
+    void remediationCannotExecute() {
+        HostSecurityScriptVersion version = version(31L, 1, "sed -i 's/x/y/' /etc/service.conf", true);
+        version.setKind(HostSecurityScriptKind.REMEDIATE);
+        when(versions.findByIdAndFindingId(31L, 100L)).thenReturn(Optional.of(version));
+
+        assertThatThrownBy(() -> service.execute(100L, 31L, null, "key-remediate", actor, null))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("REMEDIATE_MANUAL_ONLY");
+
+        verifyNoInteractions(tasks);
+        verify(attempts, never()).saveAndFlush(any());
+        verify(attempts, never()).save(any());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
     @DisplayName("the same Idempotency-Key returns the same attempt and never creates a second task")
     void doubleClickIsIdempotent() {
         HostSecurityScriptVersion version = version(31L, 1, "id -u", true);

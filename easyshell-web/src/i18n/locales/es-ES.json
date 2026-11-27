@@ -999,7 +999,10 @@
           "regenerateBtn": "Solicitar a AI que genere una nueva versión de remediación",
           "generatingStatus": "AI está generando un plan de rehabilitación...",
           "draftInChatBtn": "Refinar el borrador en chat",
-          "latestResultLabel": "Última ejecución de la rehabilitación"
+          "latestResultLabel": "Última ejecución de la rehabilitación",
+          "manualTerminalBtn": "Abrir terminal y pegar script",
+          "manualTerminalHint": "La reparación es manual: EasyShell abre un terminal en el host de destino y pega el script revisado sin pulsar Enter.",
+          "draftUnavailable": "No se pudo preparar el borrador del terminal. Comprueba el almacenamiento del navegador e inténtalo de nuevo."
         },
         "fields": {
           "coverage": {
@@ -1028,7 +1031,8 @@
           "sha256Label": "Marcado SHA-256 huella dactilar",
           "riskGateNote": "Confirmando bloquea esta versión SHA-256 y la envía a través de la puerta de riesgo de la plataforma. Los comandos de riesgo medio/alto requieren confirmación secundaria en el centro de aprobación antes de correr en el host.",
           "cancelBtn": "Cancelar",
-          "hashChangedConflict": "Versión de script cambiada (409). El previsual anterior caducó y la última versión fue recargada; por favor previsualizar de nuevo."
+          "hashChangedConflict": "Versión de script cambiada (409). El previsual anterior caducó y la última versión fue recargada; por favor previsualizar de nuevo.",
+          "manualRemediateNote": "EasyShell nunca ejecuta este script de reparación. Se pega en un terminal para que lo revises y lo ejecutes manualmente."
         },
         "aiGen": {
           "nonExecNotice": "La generación solo ahorra un plan de revisión y nunca se ejecuta automáticamente",
@@ -1080,7 +1084,14 @@
           "openChatBtn": "Abrir chat de AI",
           "unknownExecNotice": "Red o respuesta interrumpida; incapaz de confirmar si el servidor envió este script. Para preservar la ejecución más reciente, el cliente nunca reenvia; haga clic a continuación para volver a pedir intentos.",
           "reQueryAttemptBtn": "Estado del intento de requisición (no reenviar)",
-          "reQueryAttemptsBtn": "Re-query último intento (no reenviar)"
+          "reQueryAttemptsBtn": "Re-query último intento (no reenviar)",
+          "approveNow": "Aprobar y ejecutar",
+          "rejectNow": "Rechazar",
+          "approvedNow": "Aprobado. El script se ejecutará en el host de destino.",
+          "rejectedNow": "Rechazado. No se envió nada.",
+          "approveFailed": "Error al aprobar",
+          "rejectFailed": "Error al rechazar",
+          "resultMissing": "Falta el resultado estructurado"
         },
         "tech": {
           "title": "Detalles técnicos",
@@ -1101,7 +1112,15 @@
           "detailBtn": "Detalles de ejecución",
           "modalTitle": "Ejecución del script Attempt #{{id}}",
           "taskRef": "Tarea {{task}} · Trabajo {{job}}",
-          "close": "Cerrar"
+          "close": "Cerrar",
+          "stateLabel": "Estado de ejecución",
+          "resultSummaryLabel": "Resumen del resultado",
+          "timestampsLabel": "Marcas de tiempo",
+          "timestampsValue": "Creado {{created}} · Resultado {{received}}",
+          "inconclusiveTitle": "No se puede determinar el resultado",
+          "inconclusiveDesc": "La tarea terminó, pero no se devolvió un resultado estructurado fiable, por lo que el hallazgo no cambió. Revisa la salida de la tarea y vuelve a ejecutar la verificación si es necesario.",
+          "openTask": "Abrir tarea",
+          "noFindingChange": "Hallazgo sin cambios"
         },
         "manual": {
           "collapseTitle": "Avanzado: Escribe o importa manualmente una versión de script",
@@ -1133,6 +1152,17 @@
         },
         "sessionTitle": "Generación del plan de seguridad #{{id}}",
         "sessionCreateFailed": "No podía crear la sesión del plan"
+      },
+      "filters": {
+        "searchPlaceholder": "Buscar título, activo o ubicación",
+        "severity": "Gravedad",
+        "disposition": "Estado",
+        "sort": "Orden",
+        "sortLastSeenDesc": "Visto recientemente",
+        "sortLastSeenAsc": "Visto hace más tiempo",
+        "sortSeverityDesc": "Mayor gravedad",
+        "sortSeverityAsc": "Menor gravedad",
+        "sortTitleAsc": "Título A–Z"
       }
     },
     "schedUx": {
@@ -3692,6 +3722,33 @@
       "itemCount": "Elementos: {{count}}",
       "emptyHint": "Sube un archivo o crea una carpeta para empezar.",
       "go": "Ir"
+    },
+    "workspace": {
+      "title": "Espacio de trabajo de terminal",
+      "description": "Abre hasta 10 hosts en paralelo. Filtra los hosts y amplía una tarjeta para enfocarla.",
+      "filesTitle": "Espacio de trabajo de archivos",
+      "filesDescription": "Explora hasta 10 hosts en paralelo. Filtra los hosts y amplía una tarjeta para enfocarla.",
+      "searchPlaceholder": "Filtrar hosts por nombre, IP o ID de agente",
+      "selected": "Abierto",
+      "maxReached": "Puedes abrir como máximo 10 hosts a la vez.",
+      "emptyTitle": "Aún no hay hosts abiertos",
+      "terminalEmptyDesc": "Elige un host de la lista para abrir su tarjeta de terminal.",
+      "filesEmptyDesc": "Elige un host de la lista para abrir su tarjeta de archivos.",
+      "focus": "Enfocar",
+      "restore": "Restaurar cuadrícula",
+      "openFullPage": "Abrir página completa",
+      "close": "Cerrar",
+      "closeAll": "Cerrar todo",
+      "cardCount": "{{count}} / {{max}} abiertos",
+      "offline": "El host está desconectado",
+      "notFound": "Host no encontrado",
+      "addHost": "Añadir host"
+    },
+    "manualDraft": {
+      "title": "Script de reparación de IA pegado en el terminal",
+      "description": "Revisa el script a continuación. EasyShell no lo ha ejecutado; pulsa Enter solo cuando estés listo.",
+      "dismiss": "Descartar",
+      "pasted": "Script pegado sin ejecutar"
     }
   },
   "status": {

@@ -999,7 +999,10 @@
           "regenerateBtn": "Bitten Sie AI, eine neue Sanierungsversion zu generieren",
           "generatingStatus": "AI erstellt einen Sanierungsplan ...",
           "draftInChatBtn": "Verfeinern Sie den Entwurf im Chat",
-          "latestResultLabel": "Letzte Sanierungsdurchführung"
+          "latestResultLabel": "Letzte Sanierungsdurchführung",
+          "manualTerminalBtn": "Terminal öffnen und Skript einfügen",
+          "manualTerminalHint": "Reparaturen sind nur manuell: EasyShell öffnet ein Terminal auf dem Zielhost und fügt das geprüfte Skript ohne Enter ein.",
+          "draftUnavailable": "Der Terminal-Entwurf konnte nicht vorbereitet werden. Prüfen Sie den Browserspeicher und versuchen Sie es erneut."
         },
         "fields": {
           "coverage": {
@@ -1028,7 +1031,8 @@
           "sha256Label": "SHA-256 Fingerabdruck gepinnt",
           "riskGateNote": "Die Bestätigung sperrt diese SHA-256-Version und sendet sie über das Platform Risk Gate. Befehle mit mittlerem / hohem Risiko erfordern eine sekundäre Bestätigung in der Genehmigungszentrale, bevor sie auf dem Host ausgeführt werden.",
           "cancelBtn": "Stornierung",
-          "hashChangedConflict": "Die Skriptversion wurde geändert (409). Die vorherige Vorschau ist abgelaufen und die neueste Version wurde neu geladen; bitte Vorschau erneut."
+          "hashChangedConflict": "Die Skriptversion wurde geändert (409). Die vorherige Vorschau ist abgelaufen und die neueste Version wurde neu geladen; bitte Vorschau erneut.",
+          "manualRemediateNote": "Dieses Reparaturskript wird niemals von EasyShell ausgeführt. Es wird zur Prüfung und manuellen Ausführung in ein Terminal eingefügt."
         },
         "aiGen": {
           "nonExecNotice": "Generation speichert nur einen Plan zur Überprüfung und wird niemals automatisch ausgeführt",
@@ -1080,7 +1084,14 @@
           "openChatBtn": "Offener AI Chat",
           "unknownExecNotice": "Netzwerk oder Antwort unterbrochen; nicht in der Lage zu bestätigen, ob der Server dieses Skript gesendet hat. Um die maximal einmalige Ausführung zu erhalten, sendet der Client niemals erneut; Klicken Sie unten, um erneute Abfrageversuche durchzuführen.",
           "reQueryAttemptBtn": "Status des erneuten Abfrageversuchs (nicht erneut senden)",
-          "reQueryAttemptsBtn": "Letzte Versuche erneut abfragen (nicht erneut senden)"
+          "reQueryAttemptsBtn": "Letzte Versuche erneut abfragen (nicht erneut senden)",
+          "approveNow": "Genehmigen und ausführen",
+          "rejectNow": "Ablehnen",
+          "approvedNow": "Genehmigt. Das Skript wird auf dem Zielhost ausgeführt.",
+          "rejectedNow": "Abgelehnt. Es wurde nichts gesendet.",
+          "approveFailed": "Genehmigung fehlgeschlagen",
+          "rejectFailed": "Ablehnung fehlgeschlagen",
+          "resultMissing": "Strukturiertes Ergebnis fehlt"
         },
         "tech": {
           "title": "Technische Details",
@@ -1101,7 +1112,15 @@
           "detailBtn": "Einzelheiten zur Ausführung",
           "modalTitle": "Skriptausführungsversuch #{{id}}",
           "taskRef": "Aufgabe {{task}} · Job {{job}}",
-          "close": "Schließen"
+          "close": "Schließen",
+          "stateLabel": "Ausführungsstatus",
+          "resultSummaryLabel": "Ergebnisübersicht",
+          "timestampsLabel": "Zeitstempel",
+          "timestampsValue": "Erstellt {{created}} · Ergebnis {{received}}",
+          "inconclusiveTitle": "Ergebnis nicht bestimmbar",
+          "inconclusiveDesc": "Der Job wurde beendet, aber es wurde kein vertrauenswürdiges strukturiertes Ergebnis zurückgegeben; der Befund wurde daher nicht geändert. Prüfen Sie die Job-Ausgabe und führen Sie die Verifikation bei Bedarf erneut aus.",
+          "openTask": "Aufgabe öffnen",
+          "noFindingChange": "Befund unverändert"
         },
         "manual": {
           "collapseTitle": "Erweitert: Manuelles Schreiben oder Importieren einer Skriptversion",
@@ -1133,6 +1152,17 @@
         },
         "sessionTitle": "Sicherheitsplan Generation #{{id}}",
         "sessionCreateFailed": "Konnte die Plansitzung nicht erstellen"
+      },
+      "filters": {
+        "searchPlaceholder": "Titel, Asset oder Pfad suchen",
+        "severity": "Schweregrad",
+        "disposition": "Status",
+        "sort": "Sortierung",
+        "sortLastSeenDesc": "Zuletzt gesehen",
+        "sortLastSeenAsc": "Älteste zuerst",
+        "sortSeverityDesc": "Höchster Schweregrad",
+        "sortSeverityAsc": "Niedrigster Schweregrad",
+        "sortTitleAsc": "Titel A–Z"
       }
     },
     "schedUx": {
@@ -3692,6 +3722,33 @@
       "itemCount": "Elemente: {{count}}",
       "emptyHint": "Laden Sie eine Datei hoch oder erstellen Sie einen Ordner.",
       "go": "Los"
+    },
+    "workspace": {
+      "title": "Terminal-Arbeitsbereich",
+      "description": "Bis zu 10 Hosts nebeneinander öffnen. Hosts filtern und eine Karte zum Fokussieren vergrößern.",
+      "filesTitle": "Datei-Arbeitsbereich",
+      "filesDescription": "Bis zu 10 Hosts nebeneinander durchsuchen. Hosts filtern und eine Karte zum Fokussieren vergrößern.",
+      "searchPlaceholder": "Hosts nach Name, IP oder Agent-ID filtern",
+      "selected": "Offen",
+      "maxReached": "Es können höchstens 10 Hosts gleichzeitig geöffnet werden.",
+      "emptyTitle": "Noch kein Host geöffnet",
+      "terminalEmptyDesc": "Wählen Sie oben einen Host, um seine Terminal-Karte zu öffnen.",
+      "filesEmptyDesc": "Wählen Sie oben einen Host, um seine Datei-Karte zu öffnen.",
+      "focus": "Fokussieren",
+      "restore": "Raster wiederherstellen",
+      "openFullPage": "Ganze Seite öffnen",
+      "close": "Schließen",
+      "closeAll": "Alle schließen",
+      "cardCount": "{{count}} / {{max}} offen",
+      "offline": "Host ist offline",
+      "notFound": "Host nicht gefunden",
+      "addHost": "Host hinzufügen"
+    },
+    "manualDraft": {
+      "title": "KI-Reparaturskript in das Terminal eingefügt",
+      "description": "Prüfen Sie das Skript unten. EasyShell hat es nicht ausgeführt; drücken Sie Enter erst, wenn Sie bereit sind.",
+      "dismiss": "Ausblenden",
+      "pasted": "Skript ohne Ausführung eingefügt"
     }
   },
   "status": {

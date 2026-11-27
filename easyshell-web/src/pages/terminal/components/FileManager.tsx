@@ -20,7 +20,7 @@ interface FileManagerProps {
   visible: boolean;
   onClose?: () => void;
   /** The in-terminal panel keeps its compact width; the standalone page fills the content area. */
-  variant?: 'panel' | 'page';
+  variant?: 'panel' | 'page' | 'card';
   /** Hostname/IP shown above the file browser, when available. */
   hostLabel?: string;
 }
@@ -90,14 +90,22 @@ const FileManager: React.FC<FileManagerProps> = ({
   if (!visible) return null;
 
   const page = variant === 'page';
+  const card = variant === 'card';
   return (
     <div
-      className={`terminal-file-manager${page ? ' is-page' : ''}`}
+      className={`terminal-file-manager${page ? ' is-page' : ''}${card ? ' is-card' : ''}`}
       data-variant={variant}
       style={page ? {
         background: token.colorBgContainer,
         display: 'flex',
         flexDirection: 'column',
+        overflow: 'hidden',
+      } : card ? {
+        background: token.colorBgContainer,
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        minHeight: 0,
         overflow: 'hidden',
       } : {
         width: 360,
@@ -108,7 +116,7 @@ const FileManager: React.FC<FileManagerProps> = ({
         overflow: 'hidden',
       }}
     >
-      {!page && (
+      {!page && !card && (
         <div className="terminal-file-header">
           <div className="terminal-file-header-copy">
             <span className="terminal-file-header-icon"><FolderOpenOutlined /></span>

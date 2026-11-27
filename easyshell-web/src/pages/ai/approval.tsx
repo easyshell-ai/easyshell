@@ -45,6 +45,7 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [confirmable, setConfirmable] = useState<Record<string, boolean>>({});
   const [details, setDetails] = useState<Record<string, TaskDetail>>({});
+  const detailsRef = useRef<Record<string, TaskDetail>>({});
   const [accountId, setAccountId] = useState<number>();
   useEffect(() => { let active = true; getMe().then((res) => { if (active && res.code === 200) setAccountId(res.data.id); }).catch(() => {}); return () => { active = false; }; }, []);
   const generation = useRef(0);
@@ -58,25 +59,42 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
     const current = ++generation.current;
     setLoading(true);
     setLoadError(false);
-    setConfirmable({});
     getPendingApprovals(statusFilter)
       .then(async (res) => {
         if (current !== generation.current) return;
-        if (res.code === 200 && res.data) {
-          setTasks(res.data);
-          const entries = await Promise.all(res.data.map(async (task) => {
-            try {
-              const detail = await getTaskDetail(task.id);
-              return [task.id, detail.code === 200 ? detail.data : null] as const;
-            } catch { return [task.id, null] as const; }
-          }));
-          if (current === generation.current) {
-            setDetails(Object.fromEntries(entries.filter((entry): entry is readonly [string, TaskDetail] => entry[1] !== null)));
-            setConfirmable(Object.fromEntries(entries.map(([id, detail]) => [id, detail?.task.riskLevel !== 'BANNED' && detail?.confirmation?.confirmable === true])));
-          }
-        } else {
+        if (res.code !== 200 || !res.data) {
           setLoadError(true);
+          return;
         }
+        setTasks(res.data);
+        // Only actionable rows need the expensive per-task detail. History rows are
+        // intentionally rendered from the list projection (the N+1 detail fan-out
+        // was the main cause of the slow confirmations page).
+        const actionable = res.data.filter(task => task.approvalStatus === 'pending');
+        const missing = actionable.filter(task => !detailsRef.current[task.id]);
+        const fetched = await Promise.all(missing.map(async (task) => {
+          try {
+            const detail = await getTaskDetail(task.id);
+            return [task.id, detail.code === 200 ? detail.data : null] as const;
+          } catch {
+            return [task.id, null] as const;
+          }
+        }));
+        if (current !== generation.current) return;
+        const nextDetails = { ...detailsRef.current };
+        for (const [id, detail] of fetched) {
+          if (detail) nextDetails[id] = detail;
+          else delete nextDetails[id];
+        }
+        for (const id of Object.keys(nextDetails)) {
+          if (!actionable.some(task => task.id === id)) delete nextDetails[id];
+        }
+        detailsRef.current = nextDetails;
+        setDetails(nextDetails);
+        setConfirmable(Object.fromEntries(actionable.map(task => {
+          const detail = nextDetails[task.id];
+          return [task.id, detail?.task.riskLevel !== 'BANNED' && detail?.confirmation?.confirmable === true];
+        })));
       })
       .catch(() => { if (current === generation.current) { setTasks([]); setLoadError(true); message.error(t('approval.fetchError')); } })
       .finally(() => { if (current === generation.current) setLoading(false); });
@@ -84,9 +102,15 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
 
   useEffect(() => {
     fetchTasks();
-    const interval = setInterval(fetchTasks, 10000);
-    return () => { ++generation.current; clearInterval(interval); };
-  }, [fetchTasks, statusFilter]);
+    const interval = setInterval(() => {
+      if (document.visibilityState !== 'hidden') fetchTasks();
+    }, 15000);
+    return () => {
+      ++generation.current;
+      clearInterval(interval);
+      detailsRef.current = {};
+    };
+  }, [fetchTasks]);
 
   const handleApprove = async (taskId: string) => {
     try {
