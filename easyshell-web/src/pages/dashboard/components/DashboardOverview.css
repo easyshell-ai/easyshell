@@ -423,9 +423,13 @@
 }
 
 .dash-task-dot.is-running { background: var(--es-color-info); }
+.dash-task-dot.is-success { background: var(--es-color-success); }
 .dash-task-dot.is-failed { background: var(--es-color-error); }
-.dash-task-dot.is-partial { background: var(--es-color-warning); }
-.dash-task-dot.is-done { background: var(--es-color-success); }
+.dash-task-dot.is-partialFailed { background: var(--es-color-warning); }
+.dash-task-dot.is-pending,
+.dash-task-dot.is-confirmation { background: var(--es-color-warning); }
+.dash-task-dot.is-cancelled,
+.dash-task-dot.is-unknown { background: var(--es-color-text-quaternary); }
 
 .dash-task-name {
   flex: 1;
@@ -433,6 +437,14 @@
   overflow: hidden;
   font-size: 0.75rem;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash-task-time {
+  flex: none;
+  color: var(--es-color-text-tertiary);
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 

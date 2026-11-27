@@ -1102,7 +1102,8 @@
           "defaultContract": "默认约定：0=问题仍存在，1=未发现/通过，2=无法判断",
           "rawAiMaterial": "AI 原始建议 JSON",
           "historicalVersions": "历史版本（{{count}} 个已停用）",
-          "taskJob": "任务 / 作业"
+          "taskJob": "任务 / 作业",
+          "fullScript": "完整 Shell 脚本"
         },
         "attempts": {
           "title": "脚本执行记录",
@@ -1242,17 +1243,23 @@
       "hosts": "影响主机",
       "lastSeen": "最近发现",
       "openFinding": "打开发现",
-      "total": "CVE 总数",
-      "high": "高危 CVE",
+      "total": "跟踪项",
+      "high": "高风险",
       "affected": "影响范围",
-      "totalHint": "从现有调查发现的标题和参考资料中提取的 CVE 数。",
-      "highHint": "关联到 HIGH 级别发现的 CVE 数。",
-      "mediumHint": "关联到 MEDIUM 级别发现的 CVE 数。",
-      "search": "搜索 CVE 或标题",
-      "empty": "暂无 CVE 引用。AI 调查写入 CVE 后会自动出现在这里。",
+      "totalHint": "当前漏洞库视图中的风险数量。",
+      "highHint": "当前视图中的高风险项。",
+      "mediumHint": "当前视图中的中风险项。",
+      "search": "搜索标题、资产或 CVE",
+      "empty": "当前风险记录中没有 CVE 引用。切换到“风险发现”查看全部跟踪风险。",
       "fetchFailed": "漏洞库加载失败，请重试。",
       "hint": "这里按 CVE 聚合现有调查发现，并提供 NVD 链接；它不是外部漏洞库的全量同步。",
-      "sourceNote": "CVE 来自主机安全发现的标题/参考资料；外部链接只作为参考，不会自动执行任何操作。"
+      "sourceNote": "漏洞库包含配置、暴露和 CVE 相关风险；CVE 编号来自风险标题和引用。",
+      "viewFindings": "风险发现（{{count}}）",
+      "viewCves": "CVE（{{count}}）",
+      "findingsHint": "当前跟踪的全部风险，包括没有 CVE 的配置和暴露问题。",
+      "findingsEmpty": "当前筛选条件下没有风险记录。",
+      "typeColumn": "类型",
+      "host": "主机"
     },
     "console": {
       "summaryAria": "安全态势摘要",
@@ -3179,7 +3186,7 @@
     "serverUrlAdvisory": "设置中未保存服务地址，也可能由环境变量提供；部署预检将核对运行时实际配置。",
     "registeredAgents": "已注册 Agent",
     "connectionRecords": "连接记录",
-    "searchRecords": "搜索名称或地址",
+    "searchRecords": "搜索主机名、IP 或 Agent ID",
     "archiveRecord": "归档记录",
     "archived": "已归档",
     "attempt": "最近尝试",
@@ -3321,7 +3328,8 @@
     "pendingDeploy": "待部署",
     "provisionStatus": "部署状态",
     "deleteCredential": "删除",
-    "confirmDeleteCredential": "确认删除此待部署主机记录？"
+    "confirmDeleteCredential": "确认删除此待部署主机记录？",
+    "filterCluster": "按集群筛选"
   },
   "script": {
     "unsavedTitle": "放弃未保存的修改？",

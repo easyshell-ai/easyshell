@@ -3,9 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import MultiHostWorkspace from './MultiHostWorkspace';
 import { getHostList } from '../../../api/host';
-import type { Agent } from '../../../types';
+import { getClusterDetail, getClusterList } from '../../../api/cluster';
+import type { Agent, ClusterVO } from '../../../types';
 
 vi.mock('../../../api/host', () => ({ getHostList: vi.fn() }));
+vi.mock('../../../api/cluster', () => ({ getClusterList: vi.fn(), getClusterDetail: vi.fn() }));
 vi.mock('../components/TerminalInstance', () => ({
   default: ({ agentId }: { agentId: string }) => (
     <div data-testid={`terminal-instance-${agentId}`}>terminal {agentId}</div>
@@ -27,8 +29,9 @@ function Location() {
   return <output data-testid="workspace-location">{location.pathname}{location.search}</output>;
 }
 
-function renderWorkspace(hosts: Agent[]) {
+function renderWorkspace(hosts: Agent[], clusters: ClusterVO[] = []) {
   vi.mocked(getHostList).mockResolvedValue({ code: 200, data: hosts } as never);
+  vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: clusters } as never);
   return render(
     <MemoryRouter initialEntries={['/terminal']}>
       <MultiHostWorkspace mode="terminal" />
@@ -77,6 +80,30 @@ describe('multi-host workspace', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: 'terminal.workspace.close' })[0]);
     await waitFor(() => expect(screen.queryByTestId('host-workspace-card-agent-1')).toBeNull());
+  });
+
+  it('filters the host rail by cluster while keeping hostname and IP search', async () => {
+    vi.mocked(getClusterList).mockResolvedValue({
+      code: 200,
+      message: '',
+      data: [{ id: 7, name: 'Production', description: '', agentCount: 1, createdBy: 1, createdAt: '' }],
+    } as never);
+    vi.mocked(getClusterDetail).mockResolvedValue({
+      code: 200,
+      message: '',
+      data: { id: 7, name: 'Production', description: '', createdBy: 1, agents: [host(1)] },
+    } as never);
+    renderWorkspace([host(1), host(2)], [{ id: 7, name: 'Production', description: '', agentCount: 1, createdBy: 1, createdAt: '' }]);
+    await screen.findByTestId('host-workspace-chip-agent-1');
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'host.filterCluster' }));
+    fireEvent.click(await screen.findByText('Production', { selector: '.ant-select-item-option-content' }));
+    await waitFor(() => expect(screen.queryByTestId('host-workspace-chip-agent-2')).toBeNull());
+    expect(screen.getByTestId('host-workspace-chip-agent-1')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('terminal.workspace.searchPlaceholder'), {
+      target: { value: '10.0.0.1' },
+    });
+    expect(screen.getByTestId('host-workspace-chip-agent-1')).toBeTruthy();
   });
 
   it('caps the workspace at ten open hosts', async () => {

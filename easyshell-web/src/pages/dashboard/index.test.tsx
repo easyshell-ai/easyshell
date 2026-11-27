@@ -118,6 +118,30 @@ describe('office dashboard', () => {
     expect(screen.getByText('office.taskFailed')).toBeTruthy();
     expect(screen.getByText('office.taskFailed').closest('li')?.getAttribute('data-failed')).toBe('true');
   });
+  it('renders task activity statuses from the task enum and shows creation times', async () => {
+    window.localStorage.removeItem('easyshell.studio.view');
+    window.localStorage.removeItem('easyshell.studio.view.version');
+    const createdAt = '2026-11-27T09:15:00';
+    vi.mocked(getDashboardStats).mockResolvedValue(response({
+      tasksAvailable: true,
+      todayTasks: 4,
+      taskSuccessRate: 50,
+      recentTasks: [
+        { id: 'task-success', name: 'Successful task', status: 2, createdAt },
+        { id: 'task-failed', name: 'Failed task', status: 4, createdAt },
+        { id: 'task-partial', name: 'Partial task', status: 3, createdAt },
+        { id: 'task-unknown', name: 'Unknown task', status: 7, createdAt },
+      ],
+    }) as never);
+    mount();
+    const overview = await screen.findByTestId('dashboard-overview');
+    expect(within(overview).getByText('status.task.success')).toBeTruthy();
+    expect(within(overview).getByText('status.task.failed')).toBeTruthy();
+    expect(within(overview).getByText('status.task.partialFailed')).toBeTruthy();
+    expect(within(overview).getByText('status.task.unknown')).toBeTruthy();
+    expect(within(overview).getAllByText('11-27 09:15:00')).toHaveLength(4);
+  });
+
   it('retries task activity after a stats failure and renders the live mission feed', async () => {
     vi.mocked(getDashboardStats)
       .mockRejectedValueOnce(new Error('Stats unavailable'))

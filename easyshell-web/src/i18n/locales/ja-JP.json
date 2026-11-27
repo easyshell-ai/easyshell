@@ -1102,7 +1102,8 @@
           "defaultContract": "デフォルト契約: 0 = 存在、1 = 見つかりませんでした / 渡された、2 = 整形外",
           "rawAiMaterial": "生体AI材料 JSON",
           "historicalVersions": "履歴版({{count}}非アクティブ)",
-          "taskJob": "タスク/ジョブ"
+          "taskJob": "タスク/ジョブ",
+          "fullScript": "完全な Shell スクリプト"
         },
         "attempts": {
           "title": "スクリプト実行履歴",
@@ -1242,17 +1243,23 @@
       "hosts": "ホスト",
       "lastSeen": "最終検出",
       "openFinding": "検出を開く",
-      "total": "CVE 数",
-      "high": "高リスク CVE",
+      "total": "追跡項目",
+      "high": "高リスク",
       "affected": "感染したスコープ",
-      "totalHint": "既存の検索タイトルと参照から抽出されたCVE。",
-      "highHint": "高知県にリンクされているCVE。",
-      "mediumHint": "メディウムの調査結果にリンクしたCVE。",
-      "search": "CVE またはタイトルを検索",
-      "empty": "CVE 参照はまだありません。 人工知能の調査結果が記録された後、ここに現れます。",
+      "totalHint": "現在のライブラリ表示に含まれるリスク数です。",
+      "highHint": "現在の表示に含まれる高重大度の項目です。",
+      "mediumHint": "現在の表示に含まれる中重大度の項目です。",
+      "search": "タイトル・資産・CVE を検索",
+      "empty": "現在のリスクに CVE 参照はありません。「リスク検出」で全追跡リスクを確認できます。",
       "fetchFailed": "脆弱性ライブラリをロードできません。 リトライ。",
       "hint": "CVE は NVD のリンクで既存の検索結果から集計されます。これは完全な外部フィードの同期ではありません。",
-      "sourceNote": "CVEs は、タイトル/リファレンスの検索から来ています。 外部リンクは参照のみで、何も実行しません。"
+      "sourceNote": "設定・露出・CVE 関連のリスクを掲載します。CVE 番号はリスクのタイトルと参照から抽出します。",
+      "viewFindings": "リスク検出（{{count}}）",
+      "viewCves": "CVE（{{count}}）",
+      "findingsHint": "CVE のない設定・露出問題を含む、追跡中のすべてのリスクです。",
+      "findingsEmpty": "現在の条件に一致するリスクはありません。",
+      "typeColumn": "種類",
+      "host": "ホスト"
     },
     "console": {
       "summaryAria": "セキュリティの姿勢まとめ",
@@ -3179,7 +3186,7 @@
     "serverUrlAdvisory": "サーバ URL はこれらの設定に格納されません。 環境値が適用される場合があります。デプロイメントプレッライトは、有効なランタイム設定を確認できます。",
     "registeredAgents": "登録エージェント",
     "connectionRecords": "接続レコード",
-    "searchRecords": "お名前・住所検索",
+    "searchRecords": "ホスト名・IP・Agent ID を検索",
     "archiveRecord": "アーカイブレコード",
     "archived": "アーカイブ",
     "attempt": "最新の試み",
@@ -3321,7 +3328,8 @@
     "pendingDeploy": "Pending デプロイ",
     "provisionStatus": "展開状況",
     "deleteCredential": "削除",
-    "confirmDeleteCredential": "この保留中のホストレコードを削除するか?"
+    "confirmDeleteCredential": "この保留中のホストレコードを削除するか?",
+    "filterCluster": "クラスタで絞り込み"
   },
   "script": {
     "unsavedTitle": "未保存の変更を捨てる?",

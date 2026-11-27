@@ -1332,6 +1332,14 @@ describe('security scripts', () => {
     expect(screen.queryByTestId('security-script-preview')).toBeNull();
   });
 
+  it('shows the full shell in the expanded technical details', async () => {
+    await openScripts();
+    fireEvent.click(screen.getByText('security.findingUx.scripts.tech.title'));
+    const code = await screen.findByTestId('security-script-technical-verify');
+    expect(code.textContent).toContain('ss -lntp | grep 8080');
+    expect(previewSecurityScriptVersion).toHaveBeenCalledWith(2, verifyVersion.id);
+  });
+
   it('keeps manual authoring collapsed until explicitly opened', async () => {
     await openScripts();
     expect(screen.queryByLabelText('security.findingUx.scripts.manual.contentLabel')).toBeNull();

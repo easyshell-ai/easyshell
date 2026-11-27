@@ -143,6 +143,13 @@ interface RunSnapshotPayload {
   finished: boolean;
 }
 
+interface TechnicalScriptState {
+  versionId: number | null;
+  loading: boolean;
+  content: string | null;
+  error: string | null;
+}
+
 function extractMaterial(raw: unknown): ExtractedMaterial | null {
   if (raw == null) return null;
   if (typeof raw === 'string') {
@@ -264,6 +271,10 @@ export default function FindingScripts({
   const [decidingAttemptId, setDecidingAttemptId] = useState<number | null>(null);
   const [attemptDecisions, setAttemptDecisions] = useState<Record<number, 'approved' | 'rejected'>>({});
   const [manualTerminalLoadingId, setManualTerminalLoadingId] = useState<number | null>(null);
+  const [technicalByKind, setTechnicalByKind] = useState<Record<SecurityScriptKind, TechnicalScriptState>>({
+    VERIFY: { versionId: null, loading: false, content: null, error: null },
+    REMEDIATE: { versionId: null, loading: false, content: null, error: null },
+  });
   const executingRef = useRef(false);
   const pendingKeysRef = useRef<Record<number, string>>({});
 
@@ -687,6 +698,54 @@ export default function FindingScripts({
       );
     } finally {
       setDecidingAttemptId(null);
+    }
+  };
+
+  const loadTechnicalScript = async (
+    kind: SecurityScriptKind,
+    version: SecurityScriptVersion | null,
+  ) => {
+    if (!version) return;
+    const existing = technicalByKind[kind];
+    if (existing.versionId === version.id && (existing.loading || existing.content || existing.error)) {
+      return;
+    }
+    if (preview && preview.versionId === version.id && preview.sha256 === version.sha256) {
+      setTechnicalByKind((previous) => ({
+        ...previous,
+        [kind]: { versionId: version.id, loading: false, content: preview.content, error: null },
+      }));
+      return;
+    }
+    setTechnicalByKind((previous) => ({
+      ...previous,
+      [kind]: { versionId: version.id, loading: true, content: null, error: null },
+    }));
+    try {
+      const response = await previewSecurityScriptVersion(findingId, version.id);
+      setTechnicalByKind((previous) => previous[kind].versionId === version.id
+        ? {
+            ...previous,
+            [kind]: {
+              versionId: version.id,
+              loading: false,
+              content: response.code === 200 ? response.data?.content ?? null : null,
+              error: response.code === 200 ? null : response.message || t('security.findingUx.scripts.preview.failed'),
+            },
+          }
+        : previous);
+    } catch (error) {
+      setTechnicalByKind((previous) => previous[kind].versionId === version.id
+        ? {
+            ...previous,
+            [kind]: {
+              versionId: version.id,
+              loading: false,
+              content: null,
+              error: securityRequestError(error, t('security.findingUx.scripts.preview.failed')),
+            },
+          }
+        : previous);
     }
   };
 
@@ -1220,26 +1279,70 @@ export default function FindingScripts({
               ghost
               size="small"
               style={{ marginTop: 8 }}
+              onChange={(keys) => {
+                if (keys.length > 0) void loadTechnicalScript(kind, activeVersion);
+              }}
               items={[
                 {
                   key: 'tech',
                   label: t('security.findingUx.scripts.tech.title'),
                   children: (
-                    <Descriptions size="small" column={1}>
-                      <Descriptions.Item label={t('security.findingUx.scripts.tech.version')}>
-                        v{activeVersion.version} (#{activeVersion.id})
-                      </Descriptions.Item>
-                      <Descriptions.Item label={t('security.findingUx.scripts.tech.sha256')}>
-                        <Typography.Text code copyable={{ text: activeVersion.sha256 }} style={{ fontSize: 12 }}>
-                          {activeVersion.sha256}
-                        </Typography.Text>
-                      </Descriptions.Item>
-                      {lastAttempt && (
-                        <Descriptions.Item label={t('security.findingUx.scripts.tech.rawResultCode')}>
-                          {lastAttempt.resultCode ?? '—'}
+                    <Space orientation="vertical" size="small" style={{ width: '100%' }}>
+                      <Descriptions size="small" column={1}>
+                        <Descriptions.Item label={t('security.findingUx.scripts.tech.version')}>
+                          v{activeVersion.version} (#{activeVersion.id})
                         </Descriptions.Item>
-                      )}
-                    </Descriptions>
+                        <Descriptions.Item label={t('security.findingUx.scripts.tech.sha256')}>
+                          <Typography.Text code copyable={{ text: activeVersion.sha256 }} style={{ fontSize: 12 }}>
+                            {activeVersion.sha256}
+                          </Typography.Text>
+                        </Descriptions.Item>
+                        {lastAttempt && (
+                          <Descriptions.Item label={t('security.findingUx.scripts.tech.rawResultCode')}>
+                            {lastAttempt.resultCode ?? '—'}
+                          </Descriptions.Item>
+                        )}
+                      </Descriptions>
+                      <div>
+                        <Typography.Text strong>
+                          {t('security.findingUx.scripts.tech.fullScript')}
+                        </Typography.Text>
+                        {technicalByKind[kind].loading ? (
+                          <div style={{ padding: 12, textAlign: 'center' }}>
+                            <Spin size="small" />
+                          </div>
+                        ) : technicalByKind[kind].error ? (
+                          <Alert
+                            style={{ marginTop: 6 }}
+                            type="error"
+                            showIcon
+                            title={technicalByKind[kind].error}
+                            action={
+                              <Button
+                                size="small"
+                                onClick={() => {
+                                  setTechnicalByKind((previous) => ({
+                                    ...previous,
+                                    [kind]: { versionId: null, loading: false, content: null, error: null },
+                                  }));
+                                  void loadTechnicalScript(kind, activeVersion);
+                                }}
+                              >
+                                {t('common.retry')}
+                              </Button>
+                            }
+                          />
+                        ) : technicalByKind[kind].content ? (
+                          <pre
+                            className="finding-ux-code"
+                            data-testid={`security-script-technical-${kind.toLowerCase()}`}
+                            style={{ marginTop: 6, maxHeight: 360, overflow: 'auto' }}
+                          >
+                            {technicalByKind[kind].content}
+                          </pre>
+                        ) : null}
+                      </div>
+                    </Space>
                   ),
                 },
               ]}

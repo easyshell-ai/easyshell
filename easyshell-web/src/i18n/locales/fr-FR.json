@@ -1102,7 +1102,8 @@
           "defaultContract": "Contrat par défaut : 0 = présent, 1 = non trouvé / passé, 2 = non concluant",
           "rawAiMaterial": "Matières premières AI JSON",
           "historicalVersions": "Versions historiques ({{count}} inactive)",
-          "taskJob": "Tâche / travail"
+          "taskJob": "Tâche / travail",
+          "fullScript": "Script shell complet"
         },
         "attempts": {
           "title": "Historique de l'exécution du script",
@@ -1242,17 +1243,23 @@
       "hosts": "Hôtes",
       "lastSeen": "Dernière détection",
       "openFinding": "Ouvrir le constat",
-      "total": "CVE",
-      "high": "CVE critiques",
+      "total": "Éléments suivis",
+      "high": "Risque élevé",
       "affected": "Champ d'application affecté",
-      "totalHint": "CVE extraits des titres de recherche et des références existants.",
-      "highHint": "CVE liés à des résultats élevés.",
-      "mediumHint": "CVE liés aux résultats de MEDIUM.",
-      "search": "Rechercher une CVE ou un titre",
-      "empty": "Pas de références CVE pour l'instant. Ils apparaissent ici après les enquêtes d'IA en enregistrent un.",
+      "totalHint": "Risques dans la vue actuelle de la bibliothèque.",
+      "highHint": "Éléments de gravité élevée dans la vue actuelle.",
+      "mediumHint": "Éléments de gravité moyenne dans la vue actuelle.",
+      "search": "Rechercher un titre, un actif ou un CVE",
+      "empty": "Aucune référence CVE dans les constats actuels. Utilisez la vue Constats pour tout examiner.",
       "fetchFailed": "Impossible de charger la bibliothèque de vulnérabilité. Réessayez.",
       "hint": "Les CVE sont agrégés à partir des résultats existants avec des liens NVD; il ne s'agit pas d'une synchronisation de flux externe complète.",
-      "sourceNote": "Les CVE proviennent de la recherche de titres/références. Les liens externes ne sont que des références et n'exécutent jamais rien."
+      "sourceNote": "Les constats incluent les risques de configuration, d’exposition et liés aux CVE. Les identifiants CVE viennent des titres et références.",
+      "viewFindings": "Constats ({{count}})",
+      "viewCves": "CVE ({{count}})",
+      "findingsHint": "Tous les risques suivis, y compris les problèmes de configuration et d’exposition sans CVE.",
+      "findingsEmpty": "Aucun risque ne correspond aux filtres actuels.",
+      "typeColumn": "Type",
+      "host": "Hôte"
     },
     "console": {
       "summaryAria": "Résumé de la posture de sécurité",
@@ -3179,7 +3186,7 @@
     "serverUrlAdvisory": "Aucune URL du serveur n'est stockée dans ces paramètres. Une valeur d'environnement peut s'appliquer; le prévol de déploiement vérifie la configuration efficace du temps d'exécution.",
     "registeredAgents": "Agents enregistrés",
     "connectionRecords": "Enregistrements de connexion",
-    "searchRecords": "Nom ou adresse de la recherche",
+    "searchRecords": "Rechercher un nom d'hôte, une IP ou un Agent ID",
     "archiveRecord": "Enregistrement des archives",
     "archived": "Archivé",
     "attempt": "Dernière tentative",
@@ -3321,7 +3328,8 @@
     "pendingDeploy": "Déploiement en cours",
     "provisionStatus": "État du déploiement",
     "deleteCredential": "Supprimer",
-    "confirmDeleteCredential": "Confirmer la suppression de cet enregistrement hôte en attente?"
+    "confirmDeleteCredential": "Confirmer la suppression de cet enregistrement hôte en attente?",
+    "filterCluster": "Filtrer par cluster"
   },
   "script": {
     "unsavedTitle": "Éliminer les changements non enregistrés?",

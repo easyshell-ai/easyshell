@@ -1102,7 +1102,8 @@
           "defaultContract": "預設合同:0=在場,1=未找到/透過,2=未確定",
           "rawAiMaterial": "原始AI材料 JSON",
           "historicalVersions": "歷史版本( {{count}} 不活動)",
-          "taskJob": "任務/ 任務"
+          "taskJob": "任務/ 任務",
+          "fullScript": "完整 Shell 腳本"
         },
         "attempts": {
           "title": "指令碼執行歷史",
@@ -1242,17 +1243,23 @@
       "hosts": "主機",
       "lastSeen": "最近發現",
       "openFinding": "開啟發現",
-      "total": "CVE 總數",
-      "high": "高危 CVE",
+      "total": "追蹤項",
+      "high": "高風險",
       "affected": "受影響範圍",
-      "totalHint": "從現有的查詢標題和參考文獻中提取的CVES.",
-      "highHint": "與高階專員調查結果有關的CVEs。",
-      "mediumHint": "與中期研究結論有關的CVEs。",
-      "search": "搜尋 CVE 或標題",
-      "empty": "還沒有CVE的參考文獻。 他們出現在這裡,在AI調查記錄一。",
+      "totalHint": "目前漏洞庫檢視中的風險數量。",
+      "highHint": "目前檢視中的高風險項。",
+      "mediumHint": "目前檢視中的中風險項。",
+      "search": "搜尋標題、資產或 CVE",
+      "empty": "目前風險記錄中沒有 CVE 引用。切換到「風險發現」查看全部追蹤風險。",
       "fetchFailed": "無法裝入脆弱庫 。 重試.",
       "hint": "CVE是從現有的發現中與NVD連結彙總而成的;這不是一個完整的外部feed同步.",
-      "sourceNote": "CVES來自尋找標題/參考. 外部連結是隻引用的,從來不執行任何內容."
+      "sourceNote": "漏洞庫包含設定、暴露與 CVE 相關風險；CVE 編號來自風險標題與引用。",
+      "viewFindings": "風險發現（{{count}}）",
+      "viewCves": "CVE（{{count}}）",
+      "findingsHint": "目前追蹤的全部風險，包括沒有 CVE 的設定與暴露問題。",
+      "findingsEmpty": "目前篩選條件下沒有風險記錄。",
+      "typeColumn": "類型",
+      "host": "主機"
     },
     "console": {
       "summaryAria": "安全態勢摘要",
@@ -3179,7 +3186,7 @@
     "serverUrlAdvisory": "在這些設定中不儲存伺服器 URL 。 可能適用環境值;部署飛行前檢查有效的執行時間配置。",
     "registeredAgents": "註冊代理人",
     "connectionRecords": "連線記錄",
-    "searchRecords": "搜尋名稱或地址",
+    "searchRecords": "搜尋主機名稱、IP 或 Agent ID",
     "archiveRecord": "存檔記錄",
     "archived": "已存檔",
     "attempt": "最近嘗試",
@@ -3321,7 +3328,8 @@
     "pendingDeploy": "待部署",
     "provisionStatus": "部署狀況",
     "deleteCredential": "刪除",
-    "confirmDeleteCredential": "確認刪除此主機記錄嗎 ?"
+    "confirmDeleteCredential": "確認刪除此主機記錄嗎 ?",
+    "filterCluster": "依叢集篩選"
   },
   "script": {
     "unsavedTitle": "丟棄未儲存的更改 ?",

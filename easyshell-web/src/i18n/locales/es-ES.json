@@ -1102,7 +1102,8 @@
           "defaultContract": "Contrato por defecto: 0 = presente, 1 = no encontrado / pasado, 2 = inconclusivo",
           "rawAiMaterial": "Materias primas de AI JSON",
           "historicalVersions": "Versiones históricas ({{count}} inactive)",
-          "taskJob": "Trabajo / Trabajo"
+          "taskJob": "Trabajo / Trabajo",
+          "fullScript": "Script de shell completo"
         },
         "attempts": {
           "title": "Historia de la ejecución del script",
@@ -1242,17 +1243,23 @@
       "hosts": "Hosts",
       "lastSeen": "Última detección",
       "openFinding": "Abrir hallazgo",
-      "total": "CVE",
-      "high": "CVE críticas",
+      "total": "Elementos seguidos",
+      "high": "Riesgo alto",
       "affected": "Alcance afectado",
-      "totalHint": "CVEs extraído de los títulos y referencias existentes.",
-      "highHint": "CVEs vinculado a los hallazgos de alta calidad.",
-      "mediumHint": "CVEs vinculada a los hallazgos de MEDIUM.",
-      "search": "Buscar CVE o título",
-      "empty": "Aún no hay referencias de CVE. Aparecen aquí después de que las investigaciones de AI graben uno.",
+      "totalHint": "Riesgos en la vista actual de la biblioteca.",
+      "highHint": "Elementos de gravedad alta en la vista actual.",
+      "mediumHint": "Elementos de gravedad media en la vista actual.",
+      "search": "Buscar título, activo o CVE",
+      "empty": "No hay referencias CVE en los hallazgos actuales. Usa la vista Hallazgos para revisar todos los riesgos.",
       "fetchFailed": "Incapaz de cargar la biblioteca de vulnerabilidad. Retry.",
       "hint": "Los CVEs se agregan de los hallazgos existentes con enlaces NVD; esto no es una sincronización de alimentación externa completa.",
-      "sourceNote": "CVEs proviene de encontrar títulos/referencias. Los enlaces externos son sólo referencia y nunca ejecutan nada."
+      "sourceNote": "Los hallazgos incluyen riesgos de configuración, exposición y CVE. Los CVE proceden de títulos y referencias.",
+      "viewFindings": "Hallazgos ({{count}})",
+      "viewCves": "CVE ({{count}})",
+      "findingsHint": "Todos los riesgos seguidos, incluidos problemas de configuración y exposición sin CVE.",
+      "findingsEmpty": "Ningún riesgo coincide con los filtros actuales.",
+      "typeColumn": "Tipo",
+      "host": "Host"
     },
     "console": {
       "summaryAria": "Resumen de la postura de seguridad",
@@ -3179,7 +3186,7 @@
     "serverUrlAdvisory": "No se almacena URL del servidor en estas configuraciones. Se puede aplicar un valor del medio ambiente; el preluz de despliegue verifica la configuración eficaz del tiempo de ejecución.",
     "registeredAgents": "Agentes registrados",
     "connectionRecords": "Registros de conexión",
-    "searchRecords": "Nombre o dirección de la búsqueda",
+    "searchRecords": "Buscar nombre de host, IP o ID de agente",
     "archiveRecord": "Archivo récord",
     "archived": "Archivado",
     "attempt": "Último intento",
@@ -3321,7 +3328,8 @@
     "pendingDeploy": "Despliegue pendiente",
     "provisionStatus": "Situación de despliegue",
     "deleteCredential": "Eliminar",
-    "confirmDeleteCredential": "Confirme el borrador de este registro de host pendiente?"
+    "confirmDeleteCredential": "Confirme el borrador de este registro de host pendiente?",
+    "filterCluster": "Filtrar por clúster"
   },
   "script": {
     "unsavedTitle": "¿Discutir cambios sin salvar?",

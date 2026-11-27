@@ -1102,7 +1102,8 @@
           "defaultContract": "Default contract: 0 = present, 1 = not found / passed, 2 = inconclusive",
           "rawAiMaterial": "Raw AI material JSON",
           "historicalVersions": "Historical versions ({{count}} inactive)",
-          "taskJob": "Task / Job"
+          "taskJob": "Task / Job",
+          "fullScript": "Full shell script"
         },
         "attempts": {
           "title": "Script Execution History",
@@ -1242,17 +1243,23 @@
       "hosts": "Hosts",
       "lastSeen": "Last seen",
       "openFinding": "Open finding",
-      "total": "CVEs",
-      "high": "High-risk CVEs",
+      "total": "Tracked items",
+      "high": "High risk",
       "affected": "Affected scope",
-      "totalHint": "CVEs extracted from existing finding titles and references.",
-      "highHint": "CVEs linked to HIGH findings.",
-      "mediumHint": "CVEs linked to MEDIUM findings.",
-      "search": "Search CVE or title",
-      "empty": "No CVE references yet. They appear here after AI investigations record one.",
+      "totalHint": "Risk findings in the current library view.",
+      "highHint": "High-severity items in the current view.",
+      "mediumHint": "Medium-severity items in the current view.",
+      "search": "Search title, asset or CVE",
+      "empty": "No CVE references in the current findings. Use the Findings view to inspect every tracked risk.",
       "fetchFailed": "Unable to load the vulnerability library. Retry.",
       "hint": "CVEs are aggregated from existing findings with NVD links; this is not a full external feed sync.",
-      "sourceNote": "CVEs come from finding titles/references. External links are reference-only and never execute anything."
+      "sourceNote": "Findings include configuration, exposure and CVE-linked risks. CVE identifiers come from finding titles/references.",
+      "viewFindings": "Findings ({{count}})",
+      "viewCves": "CVEs ({{count}})",
+      "findingsHint": "Every tracked risk finding, including configuration and exposure issues without a CVE.",
+      "findingsEmpty": "No risk findings match the current filters.",
+      "typeColumn": "Type",
+      "host": "Host"
     },
     "console": {
       "summaryAria": "Security posture summary",
@@ -3179,7 +3186,7 @@
     "serverUrlAdvisory": "No server URL is stored in these settings. An environment value may apply; deployment preflight checks the effective runtime configuration.",
     "registeredAgents": "Registered Agents",
     "connectionRecords": "Connection records",
-    "searchRecords": "Search name or address",
+    "searchRecords": "Search hostname, IP or Agent ID",
     "archiveRecord": "Archive record",
     "archived": "Archived",
     "attempt": "Latest attempt",
@@ -3321,7 +3328,8 @@
     "pendingDeploy": "Pending Deploy",
     "provisionStatus": "Deploy Status",
     "deleteCredential": "Delete",
-    "confirmDeleteCredential": "Confirm delete this pending host record?"
+    "confirmDeleteCredential": "Confirm delete this pending host record?",
+    "filterCluster": "Filter by cluster"
   },
   "script": {
     "unsavedTitle": "Discard unsaved changes?",

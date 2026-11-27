@@ -27,6 +27,7 @@ import { hostStatusMap, provisionStatusMap, getResourceColor } from '../../utils
 import { formatBytes } from '../../utils/format';
 import type { TagVO, HostCredentialVO, MetricSnapshot } from '../../types';
 import { useVersion } from '../../hooks/useVersion';
+import { useClusterFilter } from '../../hooks/useClusterFilter';
 import { Sparkline } from '../../components/common/MiniCharts';
 import { buildFleetTrend, currentFleetAverage } from './hostTrend';
 import ConnectionActions from './ConnectionActions';
@@ -111,6 +112,8 @@ const Host: React.FC = () => {
   const [cardView, setCardView] = useState(true);
   const [hostSearch, setHostSearch] = useState('');
   const [hostFilter, setHostFilter] = useState<'all' | 'online' | 'offline' | 'attention'>('all');
+  const clusterFilter = useClusterFilter();
+  const clusterFilterReady = useRef(false);
   const recordsRef = useRef<HostCredentialVO[]>([]);
   const hostRequest = useRef(0);
   const recordRevisions = useRef(new Map<number, number>());
@@ -183,6 +186,7 @@ const Host: React.FC = () => {
     if (search && !`${record.hostname || record.hostName || ''} ${record.ip || ''} ${record.agentId || ''}`.toLowerCase().includes(search)) {
       return false;
     }
+    if (!clusterFilter.matches(record.agentId)) return false;
     if (hostFilter === 'all') return true;
     if (hostFilter === 'online') return record.agentStatus === 1;
     if (hostFilter === 'offline') return Boolean(record.agentId) && record.agentStatus !== 1;
@@ -190,7 +194,15 @@ const Host: React.FC = () => {
       record.agentStatus !== 1
       || (record.cpuUsage ?? 0) >= 85 || (record.memUsage ?? 0) >= 85 || (record.diskUsage ?? 0) >= 90
     );
-  }, [hostFilter, hostSearch]);
+  }, [clusterFilter.matches, hostFilter, hostSearch]);
+
+  useEffect(() => {
+    if (!clusterFilterReady.current) {
+      clusterFilterReady.current = true;
+      return;
+    }
+    actionRef.current?.reload();
+  }, [clusterFilter.clusterId, clusterFilter.memberIds]);
 
   // Provision states
   const [addModalVisible, setAddModalVisible] = useState(false);
@@ -793,7 +805,7 @@ const Host: React.FC = () => {
           }).catch(() => {});
         }
       });
-      const filtered = entries.filter(record => `${record.hostname || ''} ${record.ip}`.toLowerCase().includes(hostSearch.toLowerCase()));
+      const filtered = entries.filter(matchesHost);
       return {
         data: filtered.slice(((params.current || 1) - 1) * (params.pageSize || 20), (params.current || 1) * (params.pageSize || 20)),
         success: true,
@@ -805,7 +817,7 @@ const Host: React.FC = () => {
       if (request === hostRequest.current) setAgentState('error');
       return { data: [], success: false, total: 0 };
     }
-  }, [hostSearch]);
+  }, [matchesHost]);
 
   return (
     <PageShell
@@ -847,6 +859,22 @@ const Host: React.FC = () => {
                 { value: 'offline', label: t('host.filterOffline') },
                 { value: 'attention', label: t('host.filterAttention') },
               ]}
+            />
+            <Select<number>
+              allowClear
+              value={clusterFilter.clusterId}
+              onChange={(value) => {
+                clusterFilter.setClusterId(value);
+                actionRef.current?.reload();
+              }}
+              loading={clusterFilter.loading}
+              style={{ width: 190 }}
+              placeholder={t('host.filterCluster')}
+              aria-label={t('host.filterCluster')}
+              options={clusterFilter.clusters.map(cluster => ({
+                value: cluster.id,
+                label: cluster.name,
+              }))}
             />
             <Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')} options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} />
           </div>

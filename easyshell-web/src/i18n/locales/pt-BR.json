@@ -1102,7 +1102,8 @@
           "defaultContract": "Contrato padrão: 0 = presente, 1 = não encontrado / passado, 2 = inconclusivo",
           "rawAiMaterial": "Matérias primas de IA JSON",
           "historicalVersions": "Versões históricas ({{count}} inativo)",
-          "taskJob": "Tarefa / Tarefa"
+          "taskJob": "Tarefa / Tarefa",
+          "fullScript": "Script shell completo"
         },
         "attempts": {
           "title": "Histórico de Execução do Programa",
@@ -1242,17 +1243,23 @@
       "hosts": "Hosts",
       "lastSeen": "Última detecção",
       "openFinding": "Abrir achado",
-      "total": "CVEs",
-      "high": "CVEs críticas",
+      "total": "Itens acompanhados",
+      "high": "Risco alto",
       "affected": "Âmbito de aplicação afectado",
-      "totalHint": "CVEs extraídos dos títulos e referências existentes.",
-      "highHint": "VFCs ligados a resultados elevados.",
-      "mediumHint": "VCC ligados às conclusões do MEDIUM.",
-      "search": "Pesquisar CVE ou título",
-      "empty": "Ainda não há referências CVE. Aparecem aqui depois das investigações da IA gravarem uma.",
+      "totalHint": "Riscos na visualização atual da biblioteca.",
+      "highHint": "Itens de alta severidade na visualização atual.",
+      "mediumHint": "Itens de média severidade na visualização atual.",
+      "search": "Pesquisar título, ativo ou CVE",
+      "empty": "Não há referências CVE nos achados atuais. Use a visualização Achados para revisar todos os riscos.",
       "fetchFailed": "Não foi possível carregar a biblioteca de vulnerabilidade. Tenta outra vez.",
       "hint": "As CVEs são agregadas a partir das descobertas existentes com links NVD; esta não é uma sincronização de alimentação externa completa.",
-      "sourceNote": "Os CVEs vêm da busca de títulos/referências. Links externos são apenas referências e nunca executam nada."
+      "sourceNote": "Os achados incluem riscos de configuração, exposição e CVE. Os identificadores CVE vêm de títulos e referências.",
+      "viewFindings": "Achados ({{count}})",
+      "viewCves": "CVEs ({{count}})",
+      "findingsHint": "Todos os riscos acompanhados, incluindo problemas de configuração e exposição sem CVE.",
+      "findingsEmpty": "Nenhum risco corresponde aos filtros atuais.",
+      "typeColumn": "Tipo",
+      "host": "Host"
     },
     "console": {
       "summaryAria": "Resumo da postura de segurança",
@@ -3179,7 +3186,7 @@
     "serverUrlAdvisory": "Nenhuma URL do servidor é armazenada nestas configurações. Um valor de ambiente pode ser aplicado; o pré-voo de implantação verifica a configuração efetiva do tempo de execução.",
     "registeredAgents": "Agentes registados",
     "connectionRecords": "Registos de ligações",
-    "searchRecords": "Nome ou endereço da pesquisa",
+    "searchRecords": "Pesquisar nome do host, IP ou ID do agente",
     "archiveRecord": "Registo do arquivo",
     "archived": "Arquivado",
     "attempt": "Última tentativa",
@@ -3321,7 +3328,8 @@
     "pendingDeploy": "Emprego Pendente",
     "provisionStatus": "Implantar status",
     "deleteCredential": "Excluir",
-    "confirmDeleteCredential": "Confirmar a remoção deste registro da máquina pendente?"
+    "confirmDeleteCredential": "Confirmar a remoção deste registro da máquina pendente?",
+    "filterCluster": "Filtrar por cluster"
   },
   "script": {
     "unsavedTitle": "Descartar as alterações não salvas?",

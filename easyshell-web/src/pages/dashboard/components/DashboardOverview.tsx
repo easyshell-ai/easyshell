@@ -4,6 +4,7 @@ import {
   SafetyCertificateOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
+import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import type { SecurityOverview } from '../../../api/security';
 import type { Agent, ClusterDetailVO, ClusterVO, DashboardStats, Task } from '../../../types';
@@ -25,10 +26,25 @@ interface Props {
 }
 
 const taskState = (status: number) => {
-  if (status === 1) return 'running';
-  if (status === 3) return 'failed';
-  if (status === 4) return 'partial';
-  return 'done';
+  switch (status) {
+    case 0: return 'pending';
+    case 1: return 'running';
+    case 2: return 'success';
+    case 3: return 'partialFailed';
+    case 4: return 'failed';
+    case 5: return 'cancelled';
+    case 6: return 'confirmation';
+    default: return 'unknown';
+  }
+};
+
+const taskTone = (status: number) => {
+  if (status === 2) return 'success';
+  if (status === 3) return 'warning';
+  if (status === 4) return 'error';
+  if (status === 1) return 'processing';
+  if (status === 6) return 'gold';
+  return 'default';
 };
 
 const clampPercent = (value: number | null | undefined) => {
@@ -215,7 +231,10 @@ export default function DashboardOverview({
                 {recentTasks.slice(0, 6).map(task => <Link className="dash-task-row" key={task.id} to={`/task?taskId=${encodeURIComponent(task.id)}`}>
                   <span className={`dash-task-dot is-${taskState(task.status)}`} />
                   <span className="dash-task-name">{task.name || task.id}</span>
-                  <Tag color={task.status === 3 ? 'error' : task.status === 1 ? 'processing' : 'default'}>
+                  <span className="dash-task-time">
+                    {task.createdAt ? dayjs(task.createdAt).format('MM-DD HH:mm:ss') : '—'}
+                  </span>
+                  <Tag color={taskTone(task.status)}>
                     {t(`status.task.${taskState(task.status)}`, { defaultValue: t('common.unknown') })}
                   </Tag>
                 </Link>)}

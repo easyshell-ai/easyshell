@@ -1102,7 +1102,8 @@
           "defaultContract": "Standardvertrag: 0 = Gegenwart, 1 = nicht gefunden / bestanden, 2 = nicht schlüssig",
           "rawAiMaterial": "Rohes AI-Material JSON",
           "historicalVersions": "Historische Versionen ({{count}} inaktiv)",
-          "taskJob": "Aufgabe/Aufgabe"
+          "taskJob": "Aufgabe/Aufgabe",
+          "fullScript": "Vollständiges Shell-Skript"
         },
         "attempts": {
           "title": "Skript-Ausführungsverlauf",
@@ -1242,17 +1243,23 @@
       "hosts": "Hosts",
       "lastSeen": "Zuletzt gesehen",
       "openFinding": "Fund öffnen",
-      "total": "CVEs",
-      "high": "Kritische CVEs",
+      "total": "Verfolgte Einträge",
+      "high": "Hohes Risiko",
       "affected": "Betroffener Anwendungsbereich",
-      "totalHint": "CVEs, die aus vorhandenen Fundtiteln und Referenzen extrahiert wurden.",
-      "highHint": "CVEs im Zusammenhang mit HIGH-Ergebnissen.",
-      "mediumHint": "CVEs im Zusammenhang mit MEDIUM-Ergebnissen.",
-      "search": "CVE oder Titel suchen",
-      "empty": "Noch keine CVE-Referenzen. Sie tauchen hier auf, nachdem KI-Untersuchungen eine aufgezeichnet haben.",
+      "totalHint": "Risikobefunde in der aktuellen Bibliotheksansicht.",
+      "highHint": "Einträge mit hohem Schweregrad in der aktuellen Ansicht.",
+      "mediumHint": "Einträge mit mittlerem Schweregrad in der aktuellen Ansicht.",
+      "search": "Titel, Asset oder CVE suchen",
+      "empty": "Keine CVE-Referenzen in den aktuellen Befunden. In der Befundansicht alle Risiken prüfen.",
       "fetchFailed": "Kann die Vulnerability Library nicht laden. Wiederholung.",
       "hint": "CVEs werden aus vorhandenen Erkenntnissen mit NVD-Links aggregiert; dies ist keine vollständige externe Feed-Synchronisierung.",
-      "sourceNote": "CVEs kommen von der Suche nach Titeln / Referenzen. Externe Links sind nur Referenzen und führen niemals etwas aus."
+      "sourceNote": "Befunde umfassen Konfigurations-, Expositions- und CVE-Risiken. CVE-IDs stammen aus Titeln und Referenzen.",
+      "viewFindings": "Befunde ({{count}})",
+      "viewCves": "CVEs ({{count}})",
+      "findingsHint": "Alle verfolgten Risikobefunde, einschließlich Konfigurations- und Expositionsproblemen ohne CVE.",
+      "findingsEmpty": "Keine Risikobefunde für die aktuellen Filter.",
+      "typeColumn": "Typ",
+      "host": "Host"
     },
     "console": {
       "summaryAria": "Zusammenfassung der Sicherheitslage",
@@ -3179,7 +3186,7 @@
     "serverUrlAdvisory": "In diesen Einstellungen wird keine Server-URL gespeichert. Es kann ein Umgebungswert gelten; Deployment Preflight überprüft die effektive Laufzeitkonfiguration.",
     "registeredAgents": "Registrierte Agenten",
     "connectionRecords": "Verbindungsaufzeichnungen",
-    "searchRecords": "Suchname oder -adresse",
+    "searchRecords": "Hostname, IP oder Agent-ID suchen",
     "archiveRecord": "Archivdaten",
     "archived": "Archiviert",
     "attempt": "Letzter Versuch",
@@ -3321,7 +3328,8 @@
     "pendingDeploy": "Ausstehender Einsatz",
     "provisionStatus": "Status des Einsatzes",
     "deleteCredential": "Löschen",
-    "confirmDeleteCredential": "Bestätigen Sie das Löschen dieses ausstehenden Host-Records?"
+    "confirmDeleteCredential": "Bestätigen Sie das Löschen dieses ausstehenden Host-Records?",
+    "filterCluster": "Nach Cluster filtern"
   },
   "script": {
     "unsavedTitle": "Ungespeicherte Änderungen verwerfen?",

@@ -4,6 +4,7 @@ import {
   Button,
   Empty,
   Input,
+  Select,
   Space,
   Tag,
   Tooltip,
@@ -25,6 +26,7 @@ import {
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import PageShell from '../../../layouts/PageShell';
+import { useClusterFilter } from '../../../hooks/useClusterFilter';
 import { getHostList } from '../../../api/host';
 import type { Agent } from '../../../types';
 import TerminalInstance from '../components/TerminalInstance';
@@ -65,6 +67,7 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<Record<string, ConnectionStatus>>({});
   const [reloadToken, setReloadToken] = useState(0);
+  const clusterFilter = useClusterFilter();
 
   const isTerminal = mode === 'terminal';
   const title = isTerminal ? t('terminal.workspace.title') : t('terminal.workspace.filesTitle');
@@ -109,10 +112,11 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
   const filteredHosts = useMemo(() => {
     const query = search.trim().toLowerCase();
     return hosts.filter((host) => {
+      if (!clusterFilter.matches(host.id)) return false;
       if (!query) return true;
       return `${host.hostname || ''} ${host.ip || ''} ${host.id}`.toLowerCase().includes(query);
     });
-  }, [hosts, search]);
+  }, [clusterFilter.matches, hosts, search]);
 
   const hostById = useMemo(() => new Map(hosts.map((host) => [host.id, host])), [hosts]);
 
@@ -175,6 +179,19 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
             placeholder={t('terminal.workspace.searchPlaceholder')}
             aria-label={t('terminal.workspace.searchPlaceholder')}
             style={{ width: 320, maxWidth: '100%' }}
+          />
+          <Select<number>
+            allowClear
+            value={clusterFilter.clusterId}
+            onChange={clusterFilter.setClusterId}
+            loading={clusterFilter.loading}
+            placeholder={t('host.filterCluster')}
+            aria-label={t('host.filterCluster')}
+            style={{ width: 190, maxWidth: '100%' }}
+            options={clusterFilter.clusters.map(cluster => ({
+              value: cluster.id,
+              label: cluster.name,
+            }))}
           />
         </div>
       }
