@@ -46,3 +46,63 @@
 .task-center-panel .ant-tabs-tabpane > .ant-alert { flex-shrink: 0; }
 .task-center-panel .ant-tabs-tabpane .ant-spin-nested-loading,
 .task-center-panel .ant-tabs-tabpane .ant-spin-container { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* Keep the footer reachable and visually anchored even when the notification list scrolls. */
+.task-center-panel {
+  position: relative;
+  height: min(560px, calc(100dvh - 80px));
+  max-height: calc(100dvh - 80px);
+  padding: 12px 12px 56px;
+}
+
+.task-center-footer {
+  position: absolute;
+  inset-inline: 12px;
+  inset-block-end: 6px;
+  z-index: 3;
+  margin: 0;
+  padding: 8px 4px 2px;
+  border-top: 1px solid var(--es-color-border-secondary);
+  background: var(--es-color-bg-elevated);
+  box-shadow: 0 -8px 16px -14px rgba(20, 20, 19, 0.35);
+}
+
+.task-center-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding-inline: 6px;
+  border-radius: 6px;
+  color: var(--es-color-primary);
+  font-weight: 500;
+}
+
+.task-center-footer a:hover {
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-primary-text);
+}
+
+/* The notification panel is a viewport-anchored overlay, not a hover menu:
+   the footer links stay visible and clickable on every viewport width. */
+.task-center-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+}
+
+.task-center-panel {
+  position: fixed;
+  top: 56px;
+  right: 16px;
+  outline: none;
+}
+
+@media (max-width: 767px) {
+  .task-center-panel {
+    top: 56px;
+    right: 8px;
+    width: calc(100vw - 16px);
+    height: calc(100dvh - 72px);
+    max-height: calc(100dvh - 72px);
+  }
+}

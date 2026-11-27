@@ -252,3 +252,53 @@
 .ops-table .ant-table-cell .ant-space { flex-wrap: wrap; row-gap: 4px; }
 .ops-table .ant-table-cell .ant-btn,
 .ops-table .ant-table-cell a { max-width: 100%; white-space: normal; height: auto; min-height: 24px; text-align: start; }
+
+/* Sticky right/left cells must stay opaque over horizontally scrolled content.
+   The hover token is often translucent; layering it over the container background
+   prevents the fixed action column from becoming a see-through overlay. */
+.ops-table .ant-table-tbody > tr > td.ant-table-cell-fix-right,
+.ops-table .ant-table-tbody > tr > td.ant-table-cell-fix-left {
+  background: var(--es-color-bg-container);
+}
+
+.ops-table .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-right,
+.ops-table .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-left {
+  background-color: var(--es-color-bg-container);
+  background-image: linear-gradient(var(--es-color-primary-bg), var(--es-color-primary-bg));
+}
+
+.ops-table .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-right,
+.ops-table .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-left {
+  background-color: var(--es-color-bg-container);
+  background-image: linear-gradient(var(--es-color-primary-bg), var(--es-color-primary-bg));
+}
+
+.ops-table .ant-table-thead > tr > th.ant-table-cell-fix-right,
+.ops-table .ant-table-thead > tr > th.ant-table-cell-fix-left {
+  background-color: var(--es-color-bg-container);
+  background-image: linear-gradient(var(--es-color-fill-quaternary), var(--es-color-fill-quaternary));
+}
+
+/* AntD 6 names fixed columns fix-start / fix-end. Keep those sticky cells opaque too. */
+.ops-table .ant-table-tbody > tr > td.ant-table-cell-fix-end,
+.ops-table .ant-table-tbody > tr > td.ant-table-cell-fix-start {
+  background: var(--es-color-bg-container);
+}
+
+.ops-table .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-end,
+.ops-table .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-start {
+  background-color: var(--es-color-bg-container);
+  background-image: linear-gradient(var(--es-color-primary-bg), var(--es-color-primary-bg));
+}
+
+.ops-table .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-end,
+.ops-table .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-start {
+  background-color: var(--es-color-bg-container);
+  background-image: linear-gradient(var(--es-color-primary-bg), var(--es-color-primary-bg));
+}
+
+.ops-table .ant-table-thead > tr > th.ant-table-cell-fix-end,
+.ops-table .ant-table-thead > tr > th.ant-table-cell-fix-start {
+  background-color: var(--es-color-bg-container);
+  background-image: linear-gradient(var(--es-color-fill-quaternary), var(--es-color-fill-quaternary));
+}

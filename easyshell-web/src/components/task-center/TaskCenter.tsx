@@ -1,6 +1,7 @@
 import { BellOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, LoadingOutlined, MessageOutlined, ReloadOutlined, SafetyOutlined, SecurityScanOutlined, LineChartOutlined } from '@ant-design/icons';
 import { Alert, Badge, Button, Empty, Pagination, Segmented, Space, Spin, Tabs, Tag, Tooltip, theme } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import { getTaskPage } from '../../api/task';
@@ -9,7 +10,7 @@ import type { Task } from '../../types';
 import type { WorkflowRunControlSummary } from '../../pages/workflow/types';
 import { taskStatusMap } from '../../utils/status';
 import { Link, useLocation } from 'react-router-dom';
-import { Dropdown } from 'antd';
+
 import './TaskCenter.css';
 import { useChatNotifications } from '../../hooks/useChatNotifications';
 import { resolveSecurityNotificationPath, type ChatNotification } from '../../api/notifications';
@@ -102,6 +103,21 @@ export default function TaskCenter() {
     return () => { generation.current++; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); };
   }, [refresh]);
 
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    const timer = window.setTimeout(() => panelRef.current?.focus(), 0);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.clearTimeout(timer);
+    };
+  }, [open]);
+
   const notificationsPane = <div className="task-center-notifications">
     <div className="task-center-notifications-head">
       <span>{t('nav.taskCenter.notifications')}{notes.unread > 0 ? ` · ${notes.unread}` : ''}</span>
@@ -143,7 +159,15 @@ export default function TaskCenter() {
     </Spin>
   </>;
 
-  const content = <div className="task-center-panel" style={{ background: token.colorBgElevated, color: token.colorText }}>
+  const content = <div
+    ref={panelRef}
+    className="task-center-panel"
+    role="dialog"
+    aria-modal="false"
+    aria-label={t('nav.taskCenter.title')}
+    tabIndex={-1}
+    style={{ background: token.colorBgElevated, color: token.colorText }}
+  >
     <Tabs
       activeKey={mainView}
       onChange={key => setMainView(key as MainView)}
@@ -162,16 +186,34 @@ export default function TaskCenter() {
       <Link to="/approvals" onClick={() => setOpen(false)}>{t('nav.taskCenter.viewAll')}</Link>
     </div>
   </div>;
-  return <Dropdown trigger={['click']} open={open} onOpenChange={setOpen} popupRender={() => content} placement="bottomRight">
+  return <>
     <Badge
       count={notes.unread > 0 ? notes.unread : 0}
       dot={notes.unread === 0 && (hasActive || state.error)}
       size="small"
       offset={[-2, 2]}
     >
-      <Button className="es-header-control" type="text" icon={<BellOutlined />} aria-label={t('nav.taskCenter.title')} />
+      <Button
+        className="es-header-control"
+        type="text"
+        icon={<BellOutlined />}
+        aria-label={t('nav.taskCenter.title')}
+        aria-expanded={open}
+        onClick={() => setOpen(value => !value)}
+      />
     </Badge>
-  </Dropdown>;
+    {open && createPortal(
+      <div
+        className="task-center-overlay"
+        onMouseDown={event => {
+          if (event.target === event.currentTarget) setOpen(false);
+        }}
+      >
+        {content}
+      </div>,
+      document.body,
+    )}
+  </>;
 }
 
 
