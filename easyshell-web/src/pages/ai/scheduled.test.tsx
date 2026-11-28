@@ -248,8 +248,9 @@ describe('security scan policy form', () => {
     const row = name.closest('tr');
     expect(row).not.toBeNull();
     fireEvent.click(
-      within(row as HTMLElement).getByRole('button', { name: /common\.edit/ }),
+      within(row as HTMLElement).getByRole('button', { name: /common\.actions/ }),
     );
+    fireEvent.click(await screen.findByRole('menuitem', { name: /common\.edit/ }));
 
     const objective = (await screen.findByLabelText(
       'security.policy.objective',
