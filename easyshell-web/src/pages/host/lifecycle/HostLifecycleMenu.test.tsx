@@ -25,14 +25,14 @@ function host(overrides: Partial<LifecycleHost> = {}): LifecycleHost {
 
 async function openMenu() {
   fireEvent.click(screen.getByRole('button', { name: /Host actions/ }));
-  await screen.findByRole('menuitem', { name: /Reinstall Agent/ });
+  await screen.findByRole('menuitem', { name: /Reinstall\/update Agent/ });
 }
 
 describe('host lifecycle menu', () => {
   it('keeps command actions available but explains missing runtime capabilities', async () => {
     render(<HostLifecycleMenu host={host()} />);
     await openMenu();
-    expect(screen.getByRole('menuitem', { name: /Reinstall Agent/ }).getAttribute('aria-disabled')).not.toBe('true');
+    expect(screen.getByRole('menuitem', { name: /Reinstall\/update Agent/ }).getAttribute('aria-disabled')).not.toBe('true');
     expect(screen.getByRole('menuitem', { name: /Delete host/ }).getAttribute('aria-disabled')).not.toBe('true');
     const reboot = screen.getByRole('menuitem', { name: /Reboot host/ });
     expect(reboot.getAttribute('aria-disabled')).toBe('true');

@@ -5583,19 +5583,19 @@
     "actions": {
       "details": "详情",
       "terminal": "终端",
-      "reinstall": "重装 Agent",
-      "restartAgent": "重启 Agent 服务",
+      "reinstall": "重装/更新 Agent 程序",
+      "restartAgent": "仅重启 Agent 服务",
       "rebootHost": "重启主机",
       "shutdownHost": "关闭主机",
       "sendConfig": "下发配置",
       "updateServerUrl": "更新服务地址",
-      "switchMode": "切换 Agent 模式",
+      "switchMode": "切换 Agent 认证模式",
       "deleteHost": "删除主机"
     },
     "reasons": {
       "offline": "主机当前离线，此操作需要 Agent 保持实时连接。",
       "requiresOnline": "此操作要求主机在线。",
-      "requiresOffline": "此操作要求主机离线。",
+      "requiresOffline": "此操作要求主机离线。bound 主机请先在主机上停止 Agent，等待平台显示离线后再继续。",
       "upgrade": "当前 Agent 未上报此操作所需的能力，请先升级 Agent。",
       "capability": "Agent 必须上报 {{capability}} 能力。请升级 Agent 后再使用此操作。",
       "pending": "首次绑定尚未完成，请使用待安装会话完成绑定。"
@@ -5614,7 +5614,7 @@
       "CANCELLED": "已取消"
     },
     "actionNames": {
-      "RESTART_AGENT": "重启 Agent 服务",
+      "RESTART_AGENT": "仅重启 Agent 服务",
       "REBOOT_HOST": "重启主机",
       "SHUTDOWN_HOST": "关闭主机"
     },
@@ -5624,7 +5624,7 @@
     },
     "operations": {
       "INSTALL": "安装",
-      "REINSTALL": "重装",
+      "REINSTALL": "重装/更新",
       "SWITCH_MODE": "切换模式",
       "REBIND": "重新绑定",
       "MIGRATE_URL": "迁移地址"
@@ -5725,7 +5725,7 @@
       "generation": "代次",
       "restartRequiredTitle": "需要重启 Agent",
       "restartRequiredDescription": "部分已应用设置需要重启。方便时重启 Agent 服务；主机会短暂断连。",
-      "restartAgent": "重启 Agent 服务",
+      "restartAgent": "仅重启 Agent 服务",
       "restartSent": "重启请求已发送",
       "restartFailed": "无法发送重启请求",
       "restartUnavailable": "主机必须在线，且 Agent 必须支持 restart_agent。",
@@ -5744,8 +5744,8 @@
       "resourceBound": "资源绑定派发（AI 资源会话、按主机选择的资源）仅在 bound 模式下可用。",
       "boundEnables": "切换为 bound 并完成绑定后，将启用资源绑定派发。",
       "legacyLoses": "切换为 legacy 将停用资源绑定派发，并失去私钥保护。",
-      "offlineRequired": "bound 切换为 legacy 要求主机离线。离线轮换才能安全地使旧凭据立即失效。",
-      "offlineNow": "主机当前在线。请先停止 Agent，等待其离线后再准备切换。",
+      "offlineRequired": "为什么需要离线？bound 切换为 legacy 会立即轮换代次并删除私钥；在线 Agent 会立刻失去身份，无法自动恢复。",
+      "offlineNow": "主机当前在线。请先在主机上停止 easyshell-agent，等待列表显示离线后再生成切换命令。",
       "httpWarning": "当前连接使用 HTTP。身份绑定仍然有效，但传输未加密，首次绑定可能被中间人劫持。",
       "confirmNote": "我已了解旧凭据会立即失效，且必须在主机上执行该命令。",
       "prepare": "生成切换命令",
@@ -5774,7 +5774,7 @@
       "oldCredentials": "bound 重新绑定后，旧的服务端 pin 和密钥将失效。legacy 新地址必须指向同一后端并使用相同的签名密钥。"
     },
     "reinstall": {
-      "title": "重装 Agent",
+      "title": "重装/更新 Agent 程序",
       "description": "生成一次性命令，在保留主机身份和配置的前提下替换 Agent 二进制。SSH 托管主机请使用部署记录中的重装流程。",
       "warning": "重装会短暂停止 Agent。请在主机上以 root 身份执行命令。",
       "prepare": "生成重装命令",
@@ -5794,7 +5794,7 @@
       "deleted": "主机已删除"
     },
     "hostAction": {
-      "restartTitle": "重启 Agent 服务",
+      "restartTitle": "仅重启 Agent 服务",
       "restartDescription": "Agent 确认请求后退出，由 systemd 重新启动。主机会短暂断连。",
       "rebootTitle": "重启主机",
       "rebootDescription": "Agent 确认请求后主机会重启。运行中的任务可能被中断。",

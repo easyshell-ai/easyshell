@@ -87,7 +87,7 @@ describe('Agent configuration drawer', () => {
     render(<AgentConfigDrawer open host={host} onClose={vi.fn()} />);
 
     expect(await screen.findByText('Agent restart required')).toBeTruthy();
-    const restart = screen.getByRole('button', { name: 'Restart Agent service' });
+    const restart = screen.getByRole('button', { name: /Restart Agent service/ });
     expect((restart as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(restart);
     await waitFor(() => expect(performHostAction).toHaveBeenCalledWith('ag_config', { action: 'RESTART_AGENT', confirm: true }));

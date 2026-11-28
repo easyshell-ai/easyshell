@@ -58,7 +58,8 @@ describe('host lifecycle action availability', () => {
 
   it('requires an offline host to leave bound mode or rebind', () => {
     const onlineBound = host({ mode: 'bound' });
-    expect(getActionAvailability(onlineBound, 'switchMode')).toMatchObject({ enabled: false, reasonKey: 'hostLifecycle.reasons.requiresOffline' });
+    // The modal opens for bound online and explains the offline requirement; submit stays blocked.
+    expect(getActionAvailability(onlineBound, 'switchMode').enabled).toBe(true);
     expect(getActionAvailability(onlineBound, 'updateServerUrl').reasonKey).toBe('hostLifecycle.reasons.requiresOffline');
     expect(getActionAvailability(host({ mode: 'bound', status: 0 }), 'switchMode').enabled).toBe(true);
     expect(getActionAvailability(host({ mode: 'bound', status: 0 }), 'updateServerUrl').enabled).toBe(true);

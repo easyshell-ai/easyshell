@@ -126,8 +126,9 @@ export function getActionAvailability(host: LifecycleHost, action: LifecycleActi
       // Legacy migration is command-based and can be prepared while offline or online.
       return { enabled: true };
     case 'switchMode':
-      // bound->legacy rotates the identity and therefore requires an offline host.
-      return host.mode === 'bound' && isOnline ? requiresOffline() : { enabled: true };
+      // bound->legacy requires offline execution, but keep the action open so the modal
+      // can explain why and show the exact blocked state instead of a generic tooltip.
+      return { enabled: true };
     default:
       return { enabled: true };
   }

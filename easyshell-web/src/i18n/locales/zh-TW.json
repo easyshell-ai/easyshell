@@ -5583,19 +5583,19 @@
     "actions": {
       "details": "詳情",
       "terminal": "終端",
-      "reinstall": "重新安裝 Agent",
-      "restartAgent": "重新啟動 Agent 服務",
+      "reinstall": "重裝/更新 Agent 程式",
+      "restartAgent": "僅重新啟動 Agent 服務",
       "rebootHost": "重新啟動主機",
       "shutdownHost": "關閉主機",
       "sendConfig": "下發設定",
       "updateServerUrl": "更新服務位址",
-      "switchMode": "切換 Agent 模式",
+      "switchMode": "切換 Agent 認證模式",
       "deleteHost": "刪除主機"
     },
     "reasons": {
       "offline": "主機目前離線，此操作需要 Agent 保持即時連線。",
       "requiresOnline": "此操作要求主機在線。",
-      "requiresOffline": "此操作要求主機離線。",
+      "requiresOffline": "此操作要求主機離線。bound 主機請先在主機上停止 Agent，等待平台顯示離線後再繼續。",
       "upgrade": "目前 Agent 未回報此操作所需的能力，請先升級 Agent。",
       "capability": "Agent 必須回報 {{capability}} 能力。請升級 Agent 後再使用此操作。",
       "pending": "首次綁定尚未完成，請使用待安裝工作階段完成綁定。"
@@ -5614,7 +5614,7 @@
       "CANCELLED": "已取消"
     },
     "actionNames": {
-      "RESTART_AGENT": "重新啟動 Agent 服務",
+      "RESTART_AGENT": "僅重新啟動 Agent 服務",
       "REBOOT_HOST": "重新啟動主機",
       "SHUTDOWN_HOST": "關閉主機"
     },
@@ -5624,7 +5624,7 @@
     },
     "operations": {
       "INSTALL": "安裝",
-      "REINSTALL": "重新安裝",
+      "REINSTALL": "重裝/更新",
       "SWITCH_MODE": "切換模式",
       "REBIND": "重新綁定",
       "MIGRATE_URL": "移轉位址"
@@ -5725,7 +5725,7 @@
       "generation": "代次",
       "restartRequiredTitle": "需要重新啟動 Agent",
       "restartRequiredDescription": "部分已套用設定需要重新啟動。方便時重新啟動 Agent 服務；主機會短暫斷線。",
-      "restartAgent": "重新啟動 Agent 服務",
+      "restartAgent": "僅重新啟動 Agent 服務",
       "restartSent": "重新啟動請求已傳送",
       "restartFailed": "無法傳送重新啟動請求",
       "restartUnavailable": "主機必須在線，且 Agent 必須支援 restart_agent。",
@@ -5744,8 +5744,8 @@
       "resourceBound": "資源綁定派發（AI 資源工作階段、依主機選擇的資源）僅在 bound 模式下可用。",
       "boundEnables": "切換為 bound 並完成綁定後，將啟用資源綁定派發。",
       "legacyLoses": "切換為 legacy 將停用資源綁定派發，並失去私鑰保護。",
-      "offlineRequired": "bound 切換為 legacy 要求主機離線。離線輪換才能安全地使舊憑證立即失效。",
-      "offlineNow": "主機目前在線。請先停止 Agent，等待其離線後再準備切換。",
+      "offlineRequired": "為什麼需要離線？bound 切換為 legacy 會立即輪替世代並刪除私鑰；線上 Agent 會立刻失去身分，無法自動恢復。",
+      "offlineNow": "主機目前在線。請先在主機上停止 easyshell-agent，等待列表顯示離線後再產生切換命令。",
       "httpWarning": "目前連線使用 HTTP。身分綁定仍然有效，但傳輸未加密，首次綁定可能被中間人劫持。",
       "confirmNote": "我已了解舊憑證會立即失效，且必須在主機上執行該命令。",
       "prepare": "建立切換命令",
@@ -5774,7 +5774,7 @@
       "oldCredentials": "bound 重新綁定後，舊的伺服器 pin 和金鑰將失效。legacy 新位址必須指向同一後端並使用相同的簽章金鑰。"
     },
     "reinstall": {
-      "title": "重新安裝 Agent",
+      "title": "重裝/更新 Agent 程式",
       "description": "建立一次性命令，在保留主機身分和設定的前提下替換 Agent 二進位檔。SSH 託管主機請使用部署記錄中的重新安裝流程。",
       "warning": "重新安裝會短暫停止 Agent。請在主機上以 root 身分執行命令。",
       "prepare": "建立重新安裝命令",
@@ -5794,7 +5794,7 @@
       "deleted": "主機已刪除"
     },
     "hostAction": {
-      "restartTitle": "重新啟動 Agent 服務",
+      "restartTitle": "僅重新啟動 Agent 服務",
       "restartDescription": "Agent 確認請求後結束，由 systemd 重新啟動。主機會短暫斷線。",
       "rebootTitle": "重新啟動主機",
       "rebootDescription": "Agent 確認請求後主機會重新啟動。執行中的任務可能被中斷。",

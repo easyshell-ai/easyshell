@@ -68,7 +68,7 @@ describe('Agent mode switch', () => {
     render(<ModeSwitchModal open host={{ ...host, mode: 'bound' }} onClose={vi.fn()} />);
 
     expect(await screen.findByText('The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.')).toBeTruthy();
-    expect(screen.getByText('The host is online. Stop the Agent and wait for it to go offline before preparing this switch.')).toBeTruthy();
+    expect(screen.getByText(/The host is online\. Stop easyshell-agent.*offline/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText(/old credentials are invalidated immediately/));
     expect((screen.getByRole('button', { name: 'Generate switch command' }) as HTMLButtonElement).disabled).toBe(true);
   });

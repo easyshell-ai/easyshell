@@ -5583,19 +5583,19 @@
     "actions": {
       "details": "Details",
       "terminal": "Terminal",
-      "reinstall": "Reinstall Agent",
-      "restartAgent": "Restart Agent service",
+      "reinstall": "Переустановить/обновить программу Agent",
+      "restartAgent": "Перезапустить только службу Agent",
       "rebootHost": "Reboot host",
       "shutdownHost": "Shut down host",
       "sendConfig": "Apply configuration",
       "updateServerUrl": "Update server address",
-      "switchMode": "Switch Agent mode",
+      "switchMode": "Сменить режим аутентификации Agent",
       "deleteHost": "Delete host"
     },
     "reasons": {
       "offline": "The host is offline. This action requires a live Agent connection.",
       "requiresOnline": "This action requires the host to be online.",
-      "requiresOffline": "This action requires the host to be offline.",
+      "requiresOffline": "Для этого действия хост должен быть офлайн. В режиме bound остановите Agent на хосте и дождитесь статуса офлайн.",
       "upgrade": "The current Agent does not report the capability required by this action. Upgrade the Agent first.",
       "capability": "The Agent must report the {{capability}} capability. Upgrade the Agent to use this action.",
       "pending": "Первая привязка не завершена; используйте ожидающий сеанс установки."
@@ -5614,7 +5614,7 @@
       "CANCELLED": "Cancelled"
     },
     "actionNames": {
-      "RESTART_AGENT": "Restart Agent service",
+      "RESTART_AGENT": "Перезапустить только службу Agent",
       "REBOOT_HOST": "Reboot host",
       "SHUTDOWN_HOST": "Shut down host"
     },
@@ -5624,7 +5624,7 @@
     },
     "operations": {
       "INSTALL": "Install",
-      "REINSTALL": "Reinstall",
+      "REINSTALL": "Переустановить/обновить",
       "SWITCH_MODE": "Switch mode",
       "REBIND": "Rebind",
       "MIGRATE_URL": "Migrate address"
@@ -5725,7 +5725,7 @@
       "generation": "Generation",
       "restartRequiredTitle": "Agent restart required",
       "restartRequiredDescription": "Some applied settings need a restart. Restart the Agent service when convenient; the host may disconnect briefly.",
-      "restartAgent": "Restart Agent service",
+      "restartAgent": "Перезапустить только службу Agent",
       "restartSent": "Restart request sent",
       "restartFailed": "Could not send the restart request",
       "restartUnavailable": "The host must be online and the Agent must support restart_agent.",
@@ -5744,8 +5744,8 @@
       "resourceBound": "Resource-bound dispatch (AI resource sessions and host-selected resources) only works with bound mode.",
       "boundEnables": "Switching to bound enables resource-bound dispatch after binding.",
       "legacyLoses": "Switching to legacy disables resource-bound dispatch and removes private-key protection.",
-      "offlineRequired": "bound to legacy requires the host to be offline. Offline rotation is what makes invalidating the old credentials safe.",
-      "offlineNow": "The host is online. Stop the Agent and wait for it to go offline before preparing this switch.",
+      "offlineRequired": "Почему нужен офлайн? Переход bound → legacy сразу меняет поколение и удаляет приватный ключ; онлайн-Agent потеряет личность без автоматического восстановления.",
+      "offlineNow": "Хост онлайн. Остановите easyshell-agent на хосте, дождитесь статуса офлайн и затем создайте команду переключения.",
       "httpWarning": "The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.",
       "confirmNote": "I understand that the old credentials are invalidated immediately and the command must be run on the host.",
       "prepare": "Generate switch command",
@@ -5774,7 +5774,7 @@
       "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret."
     },
     "reinstall": {
-      "title": "Reinstall Agent",
+      "title": "Переустановить/обновить программу Agent",
       "description": "Generates a one-time command that replaces the Agent binary while keeping the host identity and configuration. For managed SSH hosts, use the deployment record reinstall flow.",
       "warning": "Reinstalling briefly stops the Agent. Run the command as root on the host.",
       "prepare": "Generate reinstall command",
@@ -5794,7 +5794,7 @@
       "deleted": "Host deleted"
     },
     "hostAction": {
-      "restartTitle": "Restart Agent service",
+      "restartTitle": "Перезапустить только службу Agent",
       "restartDescription": "The Agent acknowledges the request and exits; systemd restarts it. The host disconnects briefly.",
       "rebootTitle": "Reboot host",
       "rebootDescription": "The Agent acknowledges the request and the host reboots. Running tasks may be interrupted.",
