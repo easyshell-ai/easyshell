@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Button, Empty, Input, Modal, Spin, Tooltip, theme } from 'antd';
+import { Button, Checkbox, Empty, Input, Modal, Spin, Tooltip, theme } from 'antd';
 import {
   CheckOutlined,
   CloseOutlined,
@@ -25,6 +25,9 @@ interface FileTreeProps {
   onDownload: (path: string, fileName: string) => void;
   onDelete: (path: string) => void;
   onRename: (oldPath: string, newPath: string) => void;
+  selectable?: boolean;
+  selected?: Set<string>;
+  onToggleSelection?: (name: string) => void;
 }
 
 function modTimeMillis(value: number): number {
@@ -67,6 +70,9 @@ export const FileTree: React.FC<FileTreeProps> = ({
   onDownload,
   onDelete,
   onRename,
+  selectable = false,
+  selected = new Set<string>(),
+  onToggleSelection,
 }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
@@ -144,7 +150,21 @@ export const FileTree: React.FC<FileTreeProps> = ({
         const timeTitle = time ? time.format('YYYY-MM-DD HH:mm') : '—';
         const kind = fileKind(item);
         return (
-          <div className={`terminal-file-row is-${kind}`} key={item.name} role="listitem">
+          <div
+            className={`terminal-file-row is-${kind}${selected.has(item.name) ? ' is-selected' : ''}`}
+            key={item.name}
+            role="listitem"
+          >
+            {selectable && (
+              <span className="terminal-file-check">
+                <Checkbox
+                  checked={selected.has(item.name)}
+                  disabled={item.isDir}
+                  onChange={() => onToggleSelection?.(item.name)}
+                  aria-label={t('terminal.files.selectFile', { name: item.name })}
+                />
+              </span>
+            )}
             <span className="terminal-file-icon-tile">{fileIcon(kind)}</span>
             <div className="terminal-file-text">
               {isEditing ? (

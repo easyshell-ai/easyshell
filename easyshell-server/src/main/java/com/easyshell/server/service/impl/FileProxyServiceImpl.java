@@ -245,13 +245,28 @@ public class FileProxyServiceImpl implements FileProxyService {
 
     @Override
     public void uploadFile(String agentId, String path, MultipartFile file) {
+        try (java.io.InputStream input = file.getInputStream()) {
+            uploadStream(agentId, path, file.getOriginalFilename(), file.getSize(), input);
+        } catch (IOException e) {
+            throw new BusinessException("Upload failed: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public void uploadFile(String agentId, String path, String fileName, long size, java.io.InputStream input) {
+        uploadStream(agentId, path, fileName, size, input);
+    }
+
+    private void uploadStream(String agentId, String path, String fileName, long size, java.io.InputStream input) {
         validateProxyPath(path);
+        if (fileName == null || fileName.isBlank() || fileName.contains("/") || fileName.contains("\\")) {
+            throw new BusinessException(400, "invalid file name");
+        }
         String requestId = UUID.randomUUID().toString();
         try {
-            long size = file.getSize();
             CompletableFuture<String> startFuture = new CompletableFuture<>();
             pendingRequests.put(requestId, new PendingRequest(agentId, startFuture));
-            String destPath = path.endsWith("/") ? path + file.getOriginalFilename() : path + "/" + file.getOriginalFilename();
+            String destPath = path.endsWith("/") ? path + fileName : path + "/" + fileName;
             Map<String, Object> startMsg = new HashMap<>();
             startMsg.put("type", "file_upload_start");
             startMsg.put("requestId", requestId);
@@ -268,40 +283,38 @@ public class FileProxyServiceImpl implements FileProxyService {
             boolean protocol2 = supportsUploadProtocol2(startResponse);
             int totalChunks = size == 0 ? 1 : (int) ((size + CHUNK_SIZE - 1) / CHUNK_SIZE);
             MessageDigest fileDigest = MessageDigest.getInstance("SHA-256");
-            try (java.io.InputStream input = file.getInputStream()) {
-                int index = 0;
-                while (index < totalChunks) {
-                    int batchEnd = Math.min(index + UPLOAD_CONFIRM_WINDOW, totalChunks);
-                    List<UploadChunk> batch = new ArrayList<>();
-                    for (int i = index; i < batchEnd; i++) {
-                        int length = (int) Math.min(CHUNK_SIZE, size - (long) i * CHUNK_SIZE);
-                        byte[] chunk = new byte[Math.max(0, length)];
-                        int read = 0;
-                        while (read < chunk.length) {
-                            int next = input.read(chunk, read, chunk.length - read);
-                            if (next < 0) throw new IOException("Unexpected end of upload");
-                            read += next;
-                        }
-                        fileDigest.update(chunk);
-                        batch.add(new UploadChunk(chunk, hexDigest(chunk)));
+            int index = 0;
+            while (index < totalChunks) {
+                int batchEnd = Math.min(index + UPLOAD_CONFIRM_WINDOW, totalChunks);
+                List<UploadChunk> batch = new ArrayList<>();
+                for (int i = index; i < batchEnd; i++) {
+                    int length = (int) Math.min(CHUNK_SIZE, size - (long) i * CHUNK_SIZE);
+                    byte[] chunk = new byte[Math.max(0, length)];
+                    int read = 0;
+                    while (read < chunk.length) {
+                        int next = input.read(chunk, read, chunk.length - read);
+                        if (next < 0) throw new IOException("Unexpected end of upload");
+                        read += next;
                     }
-                    // The digest is final only once the last chunk of the file has been read.
-                    String fileSha256 = batchEnd == totalChunks
-                            ? HexFormat.of().formatHex(fileDigest.digest())
-                            : null;
-                    List<CompletableFuture<String>> futures = new ArrayList<>();
-                    for (int i = index; i < batchEnd; i++) {
-                        boolean last = i == totalChunks - 1;
-                        futures.add(sendUploadChunk(agentId, requestId, i, batch.get(i - index), last,
-                                last ? fileSha256 : null));
-                    }
-                    for (int i = index; i < batchEnd; i++) {
-                        boolean last = i == totalChunks - 1;
-                        awaitUploadChunk(agentId, requestId, i, batch.get(i - index), last,
-                                last ? fileSha256 : null, futures.get(i - index), protocol2);
-                    }
-                    index = batchEnd;
+                    fileDigest.update(chunk);
+                    batch.add(new UploadChunk(chunk, hexDigest(chunk)));
                 }
+                // The digest is final only once the last chunk of the file has been read.
+                String fileSha256 = batchEnd == totalChunks
+                        ? HexFormat.of().formatHex(fileDigest.digest())
+                        : null;
+                List<CompletableFuture<String>> futures = new ArrayList<>();
+                for (int i = index; i < batchEnd; i++) {
+                    boolean last = i == totalChunks - 1;
+                    futures.add(sendUploadChunk(agentId, requestId, i, batch.get(i - index), last,
+                            last ? fileSha256 : null));
+                }
+                for (int i = index; i < batchEnd; i++) {
+                    boolean last = i == totalChunks - 1;
+                    awaitUploadChunk(agentId, requestId, i, batch.get(i - index), last,
+                            last ? fileSha256 : null, futures.get(i - index), protocol2);
+                }
+                index = batchEnd;
             }
         } catch (TimeoutException e) {
             throw new BusinessException(504, "Upload timed out");

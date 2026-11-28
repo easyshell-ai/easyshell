@@ -2,13 +2,13 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Segmented, Empty, message, Tabs, Input, Alert,
+  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Segmented, Empty, message, Tabs, Input, Alert, Dropdown,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   ArrowLeftOutlined, DesktopOutlined, InfoCircleOutlined,
   HistoryOutlined, CodeOutlined, ReloadOutlined,
-  LineChartOutlined, SearchOutlined, CloudServerOutlined,
+  LineChartOutlined, SearchOutlined, CloudServerOutlined, ClusterOutlined, EditOutlined,
 } from '@ant-design/icons';
 import { Line } from '@ant-design/charts';
 import dayjs from 'dayjs';
@@ -16,9 +16,11 @@ import {
   getHostDetail, getAgentTags, getAgentJobs, getAgentMetrics,
   triggerDetection, parseDetection, getHostSoftware, getDockerContainers,
 } from '../../api/host';
-import type { Agent, TagVO, Job, MetricSnapshot, HostSoftwareInventory } from '../../types';
+import type { Agent, TagVO, Job, MetricSnapshot, HostSoftwareInventory, ClusterVO } from '../../types';
 import { jobStatusMap } from '../../utils/status';
+import { getAgentClusters } from '../../api/cluster';
 import PageShell from '../../layouts/PageShell';
+import ClusterFormModal from '../cluster/ClusterFormModal';
 import HostLifecycleMenu from './lifecycle/HostLifecycleMenu';
 import HostRecentActions from './lifecycle/HostRecentActions';
 import { lifecycleHostFromAgent } from './lifecycle/actionAvailability';
@@ -81,6 +83,9 @@ const HostDetail: React.FC = () => {
   const [metrics, setMetrics] = useState<MetricSnapshot[]>([]);
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [actionsRefresh, setActionsRefresh] = useState(0);
+  const [clusters, setClusters] = useState<ClusterVO[]>([]);
+  const [editingCluster, setEditingCluster] = useState<ClusterVO | null>(null);
+  const [clusterModalOpen, setClusterModalOpen] = useState(false);
 
   // Software inventory state
   const [software, setSoftware] = useState<HostSoftwareInventory[]>([]);
@@ -89,6 +94,7 @@ const HostDetail: React.FC = () => {
   const [detecting, setDetecting] = useState(false);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const hostRequestRef = useRef(0);
+  const clusterRequestRef = useRef(0);
 
   const fetchData = useCallback((manual = false) => {
     if (!agentId) return;
@@ -113,6 +119,20 @@ const HostDetail: React.FC = () => {
         if (manual) setRefreshing(false);
       });
   }, [agentId, t]);
+
+  const fetchClusters = useCallback(() => {
+    if (!agentId) return;
+    const requestId = ++clusterRequestRef.current;
+    getAgentClusters(agentId)
+      .then((response) => {
+        if (requestId === clusterRequestRef.current && response.code === 200) {
+          setClusters(response.data || []);
+        }
+      })
+      .catch(() => {
+        // Cluster membership is supplementary; keep the host page usable if it is unavailable.
+      });
+  }, [agentId]);
 
   const fetchMetrics = useCallback((range: string) => {
     if (!agentId) return;
@@ -185,9 +205,17 @@ const HostDetail: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-    const timer = setInterval(() => fetchData(), 10000);
-    return () => { ++hostRequestRef.current; clearInterval(timer); };
-  }, [fetchData]);
+    fetchClusters();
+    const timer = setInterval(() => {
+      fetchData();
+      fetchClusters();
+    }, 10000);
+    return () => {
+      ++hostRequestRef.current;
+      ++clusterRequestRef.current;
+      clearInterval(timer);
+    };
+  }, [fetchClusters, fetchData]);
 
 
   useEffect(() => {
@@ -306,6 +334,11 @@ const HostDetail: React.FC = () => {
     },
   ];
 
+  const openClusterEditor = (target: ClusterVO) => {
+    setEditingCluster(target);
+    setClusterModalOpen(true);
+  };
+
   return (
     <PageShell
       title={<>
@@ -316,6 +349,24 @@ const HostDetail: React.FC = () => {
       </>}
       description={agent.ip ? `${agent.ip}${agent.os ? ` · ${agent.os}` : ''}` : undefined}
       extra={<Space wrap>
+        {clusters.length === 1 && (
+          <Button icon={<EditOutlined />} onClick={() => openClusterEditor(clusters[0])}>
+            {t('hostDetail.editCluster')}
+          </Button>
+        )}
+        {clusters.length > 1 && (
+          <Dropdown
+            menu={{
+              items: clusters.map(cluster => ({ key: String(cluster.id), label: cluster.name })),
+              onClick: ({ key }) => {
+                const target = clusters.find(cluster => String(cluster.id) === key);
+                if (target) openClusterEditor(target);
+              },
+            }}
+          >
+            <Button icon={<EditOutlined />}>{t('hostDetail.editCluster')}</Button>
+          </Dropdown>
+        )}
         <HostLifecycleMenu
           host={lifecycleHostFromAgent(agent)}
           onChanged={() => {
@@ -392,6 +443,24 @@ const HostDetail: React.FC = () => {
         <Descriptions size="middle" column={{ xxl: 3, xl: 3, lg: 2, md: 2, sm: 1, xs: 1 }}>
           <Descriptions.Item label={t('host.hostname')}>{agent.hostname}</Descriptions.Item>
           <Descriptions.Item label={t('host.ipAddress')}>{agent.ip}</Descriptions.Item>
+          <Descriptions.Item label={t('hostDetail.cluster')}>
+            {clusters.length > 0 ? (
+              <Space wrap size={4}>
+                {clusters.map(cluster => (
+                  <Button
+                    key={cluster.id}
+                    type="link"
+                    size="small"
+                    icon={<ClusterOutlined />}
+                    style={{ padding: 0, height: 'auto' }}
+                    onClick={() => navigate(`/cluster/${cluster.id}`)}
+                  >
+                    {cluster.name}
+                  </Button>
+                ))}
+              </Space>
+            ) : <Typography.Text type="secondary">{t('hostDetail.noCluster')}</Typography.Text>}
+          </Descriptions.Item>
           <Descriptions.Item label={t('host.os')}>{agent.os}</Descriptions.Item>
           <Descriptions.Item label={t('host.arch')}>{agent.arch}</Descriptions.Item>
           <Descriptions.Item label={t('hostDetail.kernel')}>{agent.kernel || '-'}</Descriptions.Item>
@@ -539,6 +608,13 @@ const HostDetail: React.FC = () => {
           expandable={{ rowExpandable: job => !!job.output, expandedRowRender: job => <pre style={{ margin: 0, padding: 16, maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: token.colorFillTertiary, borderRadius: 8 }}>{job.output}</pre> }}
         />
       </Card>
+
+      <ClusterFormModal
+        open={clusterModalOpen}
+        cluster={editingCluster}
+        onClose={() => setClusterModalOpen(false)}
+        onSaved={fetchClusters}
+      />
     </PageShell>
   );
 };

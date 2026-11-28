@@ -22,6 +22,7 @@ import {
   FolderOpenOutlined,
   ReloadOutlined,
   SearchOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -30,8 +31,10 @@ import { useClusterFilter } from '../../../hooks/useClusterFilter';
 import { getHostList } from '../../../api/host';
 import type { Agent } from '../../../types';
 import TerminalInstance from '../components/TerminalInstance';
-import type { ConnectionStatus } from '../types';
+import type { ConnectionStatus, FileTransferSelection } from '../types';
 import FileManager from '../components/FileManager';
+import BatchUploadModal from '../components/BatchUploadModal';
+import TransferModal from '../components/TransferModal';
 import '../terminal.css';
 import './workspace.css';
 
@@ -67,6 +70,10 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<Record<string, ConnectionStatus>>({});
   const [reloadToken, setReloadToken] = useState(0);
+  const [pathsByAgent, setPathsByAgent] = useState<Record<string, string>>({});
+  const [refreshTokens, setRefreshTokens] = useState<Record<string, number>>({});
+  const [batchUploadOpen, setBatchUploadOpen] = useState(false);
+  const [transferSelection, setTransferSelection] = useState<FileTransferSelection | null>(null);
   const clusterFilter = useClusterFilter();
 
   const isTerminal = mode === 'terminal';
@@ -147,6 +154,55 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
     setStatuses((previous) => ({ ...previous, [agentId]: status }));
   }, []);
 
+  const handlePathChange = useCallback((agentId: string, path: string) => {
+    setPathsByAgent(previous => previous[agentId] === path ? previous : { ...previous, [agentId]: path });
+  }, []);
+
+  const refreshHosts = useCallback((agentIds: string[]) => {
+    setRefreshTokens(previous => {
+      const next = { ...previous };
+      for (const id of agentIds) next[id] = (next[id] ?? 0) + 1;
+      return next;
+    });
+  }, []);
+
+  const batchHosts = useMemo(
+    () => openIds.map(id => {
+      const host = hostById.get(id);
+      return {
+        id,
+        label: host ? hostLabel(host) : id,
+        online: host?.status === 1,
+      };
+    }),
+    [hostById, openIds],
+  );
+
+  const batchDefaultDir = useMemo(() => {
+    const preferred = focusedId && pathsByAgent[focusedId]
+      ? pathsByAgent[focusedId]
+      : openIds.map(id => pathsByAgent[id]).find(Boolean);
+    return preferred || '/';
+  }, [focusedId, openIds, pathsByAgent]);
+
+  const transferTargets = useMemo(() => {
+    if (!transferSelection) return [];
+    return openIds
+      .filter(id => id !== transferSelection.sourceAgentId)
+      .map(id => {
+        const host = hostById.get(id);
+        return {
+          id,
+          label: host ? hostLabel(host) : id,
+          path: pathsByAgent[id] || '/',
+          online: host?.status === 1,
+        };
+      })
+      .filter(target => target.online);
+  }, [hostById, openIds, pathsByAgent, transferSelection]);
+
+  const canTransfer = openIds.filter(id => hostById.get(id)?.status === 1).length > 1;
+
   return (
     <PageShell
       title={title}
@@ -157,6 +213,17 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
           <Tag color={openIds.length >= MAX_OPEN ? 'warning' : 'default'}>
             {t('terminal.workspace.cardCount', { count: openIds.length, max: MAX_OPEN })}
           </Tag>
+          {!isTerminal && (
+            <Tooltip title={batchHosts.some(host => host.online) ? undefined : t('terminal.files.batchNoHosts')}>
+              <Button
+                icon={<UploadOutlined />}
+                disabled={!batchHosts.some(host => host.online)}
+                onClick={() => setBatchUploadOpen(true)}
+              >
+                {t('terminal.files.batchUploadAction')}
+              </Button>
+            </Tooltip>
+          )}
           {openIds.length > 0 && (
             <Button onClick={closeAll}>{t('terminal.workspace.closeAll')}</Button>
           )}
@@ -356,6 +423,10 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
                           visible
                           variant="card"
                           hostLabel={host ? `${hostLabel(host)}${host.ip ? ` · ${host.ip}` : ''}` : undefined}
+                          canTransfer={canTransfer}
+                          onTransferRequest={setTransferSelection}
+                          onPathChange={handlePathChange}
+                          refreshToken={refreshTokens[agentId] ?? 0}
                         />
                       )}
                     </div>
@@ -366,6 +437,21 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
           )}
         </>
       )}
+
+      <BatchUploadModal
+        open={batchUploadOpen}
+        onClose={() => setBatchUploadOpen(false)}
+        hosts={batchHosts}
+        defaultDir={batchDefaultDir}
+        onCompleted={refreshHosts}
+      />
+      <TransferModal
+        open={transferSelection != null}
+        source={transferSelection}
+        targets={transferTargets}
+        onClose={() => setTransferSelection(null)}
+        onCompleted={(targetAgentId) => refreshHosts([targetAgentId])}
+      />
     </PageShell>
   );
 }

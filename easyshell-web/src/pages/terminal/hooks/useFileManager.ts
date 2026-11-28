@@ -3,14 +3,9 @@ import { getToken, sanitizeErrorMessage } from '../../../api/request';
 import { message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import request from '../../../api/request';
+import type { FileInfo } from '../../../api/files';
 
-export interface FileInfo {
-  name: string;
-  isDir: boolean;
-  size: number;
-  mode: string;
-  modTime: number;
-}
+export type { FileInfo } from '../../../api/files';
 
 interface UseFileManagerReturn {
   files: FileInfo[];
@@ -22,7 +17,11 @@ interface UseFileManagerReturn {
   downloadProgress: number | null;
   navigate: (path: string) => Promise<void>;
   upload: (file: File) => Promise<void>;
-  download: (path: string, fileName: string) => Promise<void>;
+  download: (
+    path: string,
+    fileName: string,
+    options?: { silent?: boolean },
+  ) => Promise<boolean>;
   mkdir: (name: string) => Promise<void>;
   remove: (path: string) => Promise<void>;
   rename: (oldPath: string, newPath: string) => Promise<void>;
@@ -109,8 +108,12 @@ export function useFileManager(agentId: string): UseFileManagerReturn {
     }
   }, [agentId, currentPath, navigate, t]);
 
-  const download = useCallback(async (path: string, fileName: string) => {
-    if (!agentId) return;
+  const download = useCallback(async (
+    path: string,
+    fileName: string,
+    options: { silent?: boolean } = {},
+  ): Promise<boolean> => {
+    if (!agentId) return false;
     setDownloadProgress(0);
     try {
       const token = getToken();
@@ -151,9 +154,13 @@ export function useFileManager(agentId: string): UseFileManagerReturn {
       a.click();
       document.body.removeChild(a);
       window.URL.revokeObjectURL(blobUrl);
-      message.success(t('terminal.files.downloadSuccess'));
+      if (!options.silent) message.success(t('terminal.files.downloadSuccess'));
+      return true;
     } catch (err) {
-      message.error(t('terminal.files.operationFailed', { error: getErrorMessage(err) }));
+      if (!options.silent) {
+        message.error(t('terminal.files.operationFailed', { error: getErrorMessage(err) }));
+      }
+      return false;
     } finally {
       setDownloadProgress(null);
     }

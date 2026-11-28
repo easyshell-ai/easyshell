@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Badge, Button, Modal, Space, Tooltip, Typography, theme } from 'antd';
+import { Alert, Button, Modal, Space, Tooltip, Typography, theme } from 'antd';
 import { WarningOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { getServerInfo, type ServerInfo } from '../api/system';
@@ -41,16 +41,14 @@ export default function TransportSecurityNotice() {
       : t('header.tlsWarningInsecure');
   return <>
     <Tooltip title={summary}>
-      <Badge dot status="warning" offset={[-2, 2]}>
-        <Button
-          type="text"
-          className="es-header-control"
-          icon={<WarningOutlined style={{ color: token.colorWarning }} />}
-          aria-label={t('header.tlsWarningAria')}
-          data-testid="transport-security-warning"
-          onClick={() => setOpen(true)}
-        />
-      </Badge>
+      <Button
+        type="text"
+        className="es-header-control"
+        icon={<WarningOutlined style={{ color: token.colorWarning }} />}
+        aria-label={t('header.tlsWarningAria')}
+        data-testid="transport-security-warning"
+        onClick={() => setOpen(true)}
+      />
     </Tooltip>
     <Modal
       open={open}

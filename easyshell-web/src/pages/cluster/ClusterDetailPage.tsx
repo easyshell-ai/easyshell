@@ -4,7 +4,7 @@ import {
 } from 'antd';
 import type { ColumnsType, TableRowSelection } from 'antd/es/table/interface';
 import {
-  ArrowLeftOutlined, ClusterOutlined, DeleteOutlined, PlusOutlined, SettingOutlined, TeamOutlined,
+  ArrowLeftOutlined, ClusterOutlined, DeleteOutlined, EditOutlined, PlusOutlined, SettingOutlined, TeamOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -12,11 +12,12 @@ import dayjs from 'dayjs';
 import {
   deleteCluster, getClusterDetail, removeClusterAgent, removeClusterAgents,
 } from '../../api/cluster';
-import type { Agent, ClusterDetailVO, ClusterFieldValue } from '../../types';
+import type { Agent, ClusterDetailVO, ClusterFieldValue, ClusterVO } from '../../types';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
 import { MiniBars, MiniDonut } from '../../components/common/MiniCharts';
 import ClusterAddHostsModal from './ClusterAddHostsModal';
+import ClusterFormModal from './ClusterFormModal';
 import ClusterFieldsUpdateModal from './ClusterFieldsUpdateModal';
 import './cluster.css';
 
@@ -41,6 +42,7 @@ export default function ClusterDetailPage() {
   const [selected, setSelected] = useState<string[]>([]);
   const [addMode, setAddMode] = useState<'single' | 'batch' | null>(null);
   const [fieldsOpen, setFieldsOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!Number.isInteger(clusterId) || clusterId <= 0) {
@@ -169,6 +171,16 @@ export default function ClusterDetailPage() {
     <Alert type="error" showIcon title={t('cluster.detailLoadFailed')} action={<Button onClick={() => void load()}>{t('common.refresh')}</Button>} />
   </PageShell>;
 
+  const editingCluster: ClusterVO | null = cluster ? {
+    id: cluster.id,
+    name: cluster.name,
+    description: cluster.description,
+    agentCount: cluster.agents.length,
+    createdBy: cluster.createdBy,
+    createdAt: cluster.createdAt ?? '',
+    customFields: cluster.customFields,
+  } : null;
+
   return <PageShell
     title={cluster?.name || t('cluster.detail.title')}
     icon={<ClusterOutlined />}
@@ -176,6 +188,7 @@ export default function ClusterDetailPage() {
     loading={loading}
     extra={<Space wrap>
       <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/cluster')}>{t('cluster.detail.back')}</Button>
+      <Button icon={<EditOutlined />} onClick={() => setEditOpen(true)} disabled={!cluster}>{t('cluster.edit')}</Button>
       <Button icon={<PlusOutlined />} onClick={() => setAddMode('single')} disabled={!cluster}>{t('cluster.detail.addOne')}</Button>
       <Button type="primary" icon={<TeamOutlined />} onClick={() => setAddMode('batch')} disabled={!cluster}>{t('cluster.addHosts.batchTitle')}</Button>
       <Button icon={<SettingOutlined />} disabled={!selected.length} onClick={() => setFieldsOpen(true)}>{t('cluster.fieldsUpdate.short')}</Button>
@@ -269,6 +282,12 @@ export default function ClusterDetailPage() {
         agentIds={selected}
         onClose={() => setFieldsOpen(false)}
         onChanged={load}
+      />
+      <ClusterFormModal
+        open={editOpen}
+        cluster={editingCluster}
+        onClose={() => setEditOpen(false)}
+        onSaved={() => void load()}
       />
     </>}
   </PageShell>;

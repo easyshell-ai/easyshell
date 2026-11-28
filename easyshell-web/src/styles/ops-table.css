@@ -81,7 +81,7 @@
   color: var(--es-color-text-tertiary);
   border-bottom: 1px solid var(--es-color-border-secondary);
   font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.01em;
   white-space: nowrap;
 }

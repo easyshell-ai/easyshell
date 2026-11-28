@@ -158,13 +158,22 @@ body {
   padding: 16px 0;
 }
 
+/* ─── Type scale ───
+   Body copy stays at 400. Controls, table headers and navigation use 500.
+   Page/card titles and explicit emphasis use 600, never the browser's 700. */
+strong,
+b {
+  font-weight: 600;
+}
+
 /* ─── Sidebar menu font weights ─── */
 .ant-menu-item,
 .ant-menu-submenu-title {
   font-weight: 500;
 }
+/* Selection is carried by colour, background and the inset bar, not extra weight. */
 .ant-menu-item-selected {
-  font-weight: 600;
+  font-weight: 500;
 }
 /* 分组标题（§4.6）：11px/500。字号由 Menu.groupTitleFontSize:11 提供，字重这里补——
    AntD 的 item-group-title 不设 font-weight（默认 400），与规范的 500 不符；

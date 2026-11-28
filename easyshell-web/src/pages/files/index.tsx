@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Space, theme } from 'antd';
-import { ArrowLeftOutlined, CodeOutlined, FolderOpenOutlined, ReloadOutlined } from '@ant-design/icons';
+import {
+  ArrowLeftOutlined,
+  CodeOutlined,
+  FolderOpenOutlined,
+  ReloadOutlined,
+  UploadOutlined,
+} from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import PageShell from '../../layouts/PageShell';
 import FileManager from '../terminal/components/FileManager';
+import BatchUploadModal from '../terminal/components/BatchUploadModal';
 import { getHostDetail } from '../../api/host';
 import type { Agent } from '../../types';
 import '../terminal/terminal.css';
@@ -19,6 +26,9 @@ export default function FileManagerPage() {
   const [error, setError] = useState(false);
   const [managerKey, setManagerKey] = useState(0);
   const [hostVersion, setHostVersion] = useState(0);
+  const [currentPath, setCurrentPath] = useState('/');
+  const [batchUploadOpen, setBatchUploadOpen] = useState(false);
+  const [refreshToken, setRefreshToken] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -53,6 +63,7 @@ export default function FileManagerPage() {
       description={hostLabel}
       extra={<Space wrap>
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/files')}>{t('commonTools.backToHosts')}</Button>
+        <Button icon={<UploadOutlined />} disabled={!online} onClick={() => setBatchUploadOpen(true)}>{t('terminal.files.batchUploadAction')}</Button>
         <Button icon={<CodeOutlined />} disabled={!online} onClick={() => navigate(`/terminal/${encodeURIComponent(agentId || '')}`)}>{t('host.terminal')}</Button>
         <Button icon={<ReloadOutlined />} loading={loading} onClick={() => { setHostVersion(value => value + 1); setManagerKey(key => key + 1); }}>{t('common.refresh')}</Button>
       </Space>}
@@ -81,9 +92,23 @@ export default function FileManagerPage() {
             visible
             variant="page"
             hostLabel={[hostTitle, host?.ip].filter(Boolean).join(' · ') || agentId}
+            onPathChange={(_agentId, path) => setCurrentPath(path)}
+            refreshToken={refreshToken}
           />
         </div>
       ) : null}
+
+      <BatchUploadModal
+        open={batchUploadOpen}
+        onClose={() => setBatchUploadOpen(false)}
+        hosts={agentId && host ? [{
+          id: agentId,
+          label: hostTitle || agentId,
+          online: online === true,
+        }] : []}
+        defaultDir={currentPath}
+        onCompleted={() => setRefreshToken(value => value + 1)}
+      />
     </PageShell>
   );
 }

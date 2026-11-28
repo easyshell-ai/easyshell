@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createInstance } from 'i18next';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import en from '../../i18n/locales/en-US.json';
 import ClusterDetailPage from './ClusterDetailPage';
-import { deleteCluster, getClusterDetail, removeClusterAgents } from '../../api/cluster';
+import { deleteCluster, getClusterDetail, removeClusterAgents, updateCluster } from '../../api/cluster';
 
 vi.mock('../../api/cluster', () => ({
   getClusterDetail: vi.fn(),
+  createCluster: vi.fn(),
+  updateCluster: vi.fn(),
   deleteCluster: vi.fn(),
   removeClusterAgent: vi.fn(),
   removeClusterAgents: vi.fn(),
@@ -41,6 +43,7 @@ beforeEach(() => {
   vi.mocked(getClusterDetail).mockResolvedValue(detail as never);
   vi.mocked(removeClusterAgents).mockResolvedValue({ code: 200 } as never);
   vi.mocked(deleteCluster).mockResolvedValue({ code: 200 } as never);
+  vi.mocked(updateCluster).mockResolvedValue({ code: 200 } as never);
 });
 afterEach(cleanup);
 
@@ -60,6 +63,15 @@ it('shows cluster statistics, summary, custom fields and per-host resource bars'
   expect(screen.getAllByText('CPU').length).toBeGreaterThan(0);
   expect(screen.getByText('host-a')).toBeTruthy();
   expect(screen.getByText('host-b')).toBeTruthy();
+});
+
+it('edits the cluster from its detail page', async () => {
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(en.cluster.edit) }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText(en.cluster.field.name), { target: { value: 'Renamed cluster' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: en.common.confirm }));
+  await waitFor(() => expect(updateCluster).toHaveBeenCalledWith(3, expect.objectContaining({ name: 'Renamed cluster' })));
 });
 
 it('batch-removes selected hosts and deletes the cluster from the detail page', async () => {

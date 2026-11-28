@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Card, Table, Button, Modal, Form, Input, Popconfirm, Tag, Space, message,
+  Card, Table, Button, Input, Popconfirm, Tag, Space, message,
   Empty, Typography, theme, Alert, Segmented, Row, Col,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
@@ -11,17 +11,13 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
-import {
-  getClusterList, createCluster, updateCluster, deleteCluster,
-} from '../../api/cluster';
+import { getClusterList, deleteCluster } from '../../api/cluster';
 import ClusterCard from './ClusterCard';
-import ClusterCustomFieldDefinitionList from './ClusterCustomFieldDefinitionList';
+import ClusterFormModal from './ClusterFormModal';
 import PageShell from '../../layouts/PageShell';
 import { MiniBars } from '../../components/common/MiniCharts';
-import type { ClusterVO, ClusterRequest } from '../../types';
+import type { ClusterVO } from '../../types';
 import './cluster.css';
-
-const { TextArea } = Input;
 
 const ClusterPage: React.FC = () => {
   const { token } = theme.useToken();
@@ -31,10 +27,7 @@ const ClusterPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCluster, setEditingCluster] = useState<ClusterVO | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const mutationPending = useRef(false);
   const deleting = useRef(new Set<number>());
-  const [form] = Form.useForm<ClusterRequest>();
 
   const [listError, setListError] = useState(false);
   const [view, setView] = useState<'table' | 'cards'>('cards');
@@ -61,27 +54,12 @@ const ClusterPage: React.FC = () => {
   }, [fetchClusters]);
 
   const handleCreate = () => {
-    if (mutationPending.current) return;
     setEditingCluster(null);
-    form.resetFields();
     setModalOpen(true);
   };
 
   const handleEdit = (record: ClusterVO) => {
-    if (mutationPending.current) return;
     setEditingCluster(record);
-    form.setFieldsValue({
-      name: record.name,
-      description: record.description,
-      customFields: (record.customFields ?? []).map(field => ({
-        id: field.id,
-        label: field.label,
-        type: field.type,
-        options: field.options ?? [],
-        required: field.required,
-        sortOrder: field.sortOrder,
-      })),
-    });
     setModalOpen(true);
   };
 
@@ -96,32 +74,6 @@ const ClusterPage: React.FC = () => {
         message.error(res.message || t('common.deleteFailed'));
       }
     }).catch(() => message.error(t('common.deleteFailed'))).finally(() => deleting.current.delete(id));
-  };
-
-  const handleSubmit = () => {
-    if (mutationPending.current) return;
-    mutationPending.current = true;
-    setSubmitting(true);
-    form.validateFields().then((values) => {
-      const action = editingCluster
-        ? updateCluster(editingCluster.id, values)
-        : createCluster(values);
-
-      return action
-        .then((res) => {
-          if (res.code === 200) {
-            message.success(editingCluster ? t('common.updateSuccess') : t('common.createSuccess'));
-            setModalOpen(false);
-            fetchClusters();
-          } else {
-            message.error(res.message || t('common.operationFailed'));
-          }
-        })
-        .catch(() => message.error(t('common.operationFailed')));
-    }).catch(() => { /* Field validation remains visible in the form. */ }).finally(() => {
-      mutationPending.current = false;
-      setSubmitting(false);
-    });
   };
 
   const handleViewDetail = (id: number) => {
@@ -206,31 +158,12 @@ const ClusterPage: React.FC = () => {
         />
       </Card>}
 
-      {/* Create/Edit Modal */}
-      <Modal
-        title={editingCluster ? t('cluster.editTitle') : t('cluster.createTitle')}
+      <ClusterFormModal
         open={modalOpen}
-        onOk={handleSubmit}
-        onCancel={() => { if (!mutationPending.current) setModalOpen(false); }}
-        closable={!submitting}
-        keyboard={!submitting}
-        mask={{ closable: !submitting }}
-        cancelButtonProps={{ disabled: submitting }}
-        confirmLoading={submitting}
-        okText={t('common.confirm')}
-        cancelText={t('common.cancel')}
-        destroyOnClose
-      >
-        <Form form={form} disabled={submitting} layout="vertical" style={{ marginTop: 16 }}>
-          <Form.Item name="name" label={t('cluster.field.name')} rules={[{ required: true, message: t('cluster.field.nameRequired') }]}>
-            <Input placeholder={t('cluster.field.namePlaceholder')} />
-          </Form.Item>
-          <Form.Item name="description" label={t('cluster.field.description')}>
-            <TextArea rows={3} placeholder={t('cluster.field.descriptionPlaceholder')} />
-          </Form.Item>
-          <ClusterCustomFieldDefinitionList />
-        </Form>
-      </Modal>
+        cluster={editingCluster}
+        onClose={() => setModalOpen(false)}
+        onSaved={fetchClusters}
+      />
 
     </PageShell>
   );

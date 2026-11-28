@@ -7,6 +7,18 @@ export interface TerminalTab {
   status: ConnectionStatus;
 }
 
+export interface FileSelectionItem {
+  path: string;
+  name: string;
+  size: number;
+}
+
+export interface FileTransferSelection {
+  sourceAgentId: string;
+  sourceHostLabel?: string;
+  files: FileSelectionItem[];
+}
+
 export interface TerminalSettings {
   fontSize: number;
   fontFamily: string;

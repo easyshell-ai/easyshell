@@ -118,6 +118,27 @@ class ClusterControllerTest {
     }
 
     @Test
+    void byAgentReturnsOnlyThatHostsClusters() {
+        when(acl.canAccess(1L, "a")).thenReturn(true);
+        ClusterAgent membership = member("a");
+        membership.setClusterId(9L);
+        when(members.findByAgentId("a")).thenReturn(List.of(membership));
+        when(clusters.findAll()).thenReturn(List.of(
+                ClusterVO.builder().id(9L).name("nine").build(),
+                ClusterVO.builder().id(10L).name("ten").build()));
+
+        assertEquals(List.of(9L), controller.byAgent("a", user).getData().stream()
+                .map(ClusterVO::getId).toList());
+    }
+
+    @Test
+    void byAgentRequiresHostAccess() {
+        assertEquals(403, assertThrows(BusinessException.class,
+                () -> controller.byAgent("a", user)).getCode());
+        verifyNoInteractions(members);
+    }
+
+    @Test
     void updateReturnsFilteredCount() {
         when(members.findByClusterId(9L)).thenReturn(List.of(member("a")));
         when(clusters.getDetail(9L)).thenReturn(ClusterDetailVO.builder().id(9L).agents(List.of(agent("a"))).build());

@@ -140,6 +140,12 @@ easyshell:
       font: ${EASYSHELL_SECURITY_REPORT_FONT:/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc}
     # Immutable report PDFs. In the container this must be a writable volume, not the rootfs.
     report-dir: ${EASYSHELL_SECURITY_REPORT_DIR:/var/lib/easyshell/security-reports}
+  file:
+    transfer:
+      # One-file server-side relay for cross-host copy. Keep this on a dedicated volume
+      # with at least two times the largest allowed file.
+      temp-dir: ${EASYSHELL_TRANSFER_TEMP_DIR:}
+      max-concurrent: ${EASYSHELL_TRANSFER_MAX_CONCURRENT:1}
   agent:
     # Shared secret a brand new agent must present to obtain its first token.
     register-secret: ${AGENT_REGISTER_SECRET:}

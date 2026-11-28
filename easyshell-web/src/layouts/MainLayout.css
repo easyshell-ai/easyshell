@@ -38,7 +38,7 @@
 .workspace-menu .ant-menu-item, .workspace-menu .ant-menu-submenu-title { border-radius: 8px; margin-block: 2px; }
 .workspace-menu .ant-menu-item-selected::after { display: none; }
 .workspace-menu .ant-menu-item-selected {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--es-color-primary-text);
   background: color-mix(in srgb, var(--es-color-primary) 9%, transparent) !important;
   box-shadow: inset 3px 0 0 var(--es-color-primary);

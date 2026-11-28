@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import HostDetail from './detail';
 import * as host from '../../api/host';
+import { getAgentClusters } from '../../api/cluster';
 
 const route = vi.hoisted(() => ({ id: 'a', navigate: vi.fn() }));
 const translate = vi.hoisted(() => ({ t: (key: string) => key }));
@@ -13,6 +14,11 @@ vi.mock('../../api/host', () => ({
   getHostSoftware: vi.fn(), getDockerContainers: vi.fn(), triggerDetection: vi.fn(), parseDetection: vi.fn(),
 }));
 vi.mock('../../api/agentLifecycle', () => ({ listHostActions: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
+vi.mock('../../api/cluster', () => ({
+  getAgentClusters: vi.fn(),
+  createCluster: vi.fn(),
+  updateCluster: vi.fn(),
+}));
 
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', { writable: true, value: (media: string) => ({ matches: false, media, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false }) });
@@ -25,6 +31,7 @@ beforeEach(() => {
   for (const fn of [host.getAgentTags, host.getAgentJobs, host.getAgentMetrics, host.getHostSoftware, host.getDockerContainers]) {
     vi.mocked(fn).mockResolvedValue({ code: 200, data: [] } as never);
   }
+  vi.mocked(getAgentClusters).mockResolvedValue({ code: 200, data: [] } as never);
 });
 afterEach(() => cleanup());
 
@@ -63,6 +70,18 @@ describe('global host terminal', () => {
     await act(async () => resolveOld({ code: 200, data: { id: 'a', hostname: 'a', status: 1 } } as never));
     expect(screen.getByText('hostDetail.terminalOffline')).toBeTruthy();
     expect(button().disabled).toBe(true);
+  });
+
+  it('opens the owning cluster editor from the host detail header', async () => {
+    vi.mocked(getAgentClusters).mockResolvedValue({
+      code: 200,
+      data: [{ id: 3, name: 'Real cluster', agentCount: 1 }],
+    } as never);
+    render(<HostDetail />);
+    const edit = await screen.findByRole('button', { name: /hostDetail\.editCluster/ });
+    fireEvent.click(edit);
+    expect(await screen.findByText('cluster.editTitle')).toBeTruthy();
+    expect(await screen.findByDisplayValue('Real cluster')).toBeTruthy();
   });
 
   it('renders every job status with the shared job status map', async () => {

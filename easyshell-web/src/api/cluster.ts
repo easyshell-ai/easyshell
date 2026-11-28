@@ -5,6 +5,11 @@ export function getClusterList(): Promise<ApiResponse<ClusterVO[]>> {
   return request.get('/v1/cluster/list');
 }
 
+/** Clusters that currently contain one host. */
+export function getAgentClusters(agentId: string): Promise<ApiResponse<ClusterVO[]>> {
+  return request.get(`/v1/cluster/by-agent/${encodeURIComponent(agentId)}`);
+}
+
 export function getClusterDetail(id: number): Promise<ApiResponse<ClusterDetailVO>> {
   return request.get(`/v1/cluster/${id}`);
 }

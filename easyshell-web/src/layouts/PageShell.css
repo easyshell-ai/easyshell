@@ -34,7 +34,7 @@
 .es-page-title-text {
   margin: 0;
   font-size: var(--es-font-size-xl, 20px);
-  font-weight: 500;
+  font-weight: 600;
   line-height: var(--es-line-height-lg, 1.5);
   color: var(--es-color-text);
 }

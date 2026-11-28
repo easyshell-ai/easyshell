@@ -4,7 +4,7 @@ import { DensityScope } from './density';
 import './PageShell.css';
 
 export interface PageShellProps {
-  /** 页面标题（H3，20px/500） */
+  /** 页面标题（H3，20px/600） */
   title: ReactNode;
   /** 标题前的 16px colorPrimary 图标，可省略 */
   icon?: ReactNode;
@@ -23,7 +23,7 @@ export interface PageShellProps {
  * 页面骨架模板（设计文档 frontend-redesign-design-v3.md §4.10.3）。
  *
  * ```
- * ┌ 标题区（icon + H3 20px/500） ────── 操作区 ┐
+ * ┌ 标题区（icon + H3 20px/600） ────── 操作区 ┐
  * ├ 说明 12px colorTextTertiary（可选）        │
  * ├ 筛选区（紧凑密度 Card，可选）              │  间距 16px
  * └ 内容区                                   ┘

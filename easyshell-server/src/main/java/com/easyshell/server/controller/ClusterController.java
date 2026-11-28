@@ -75,6 +75,22 @@ public class ClusterController {
         return R.ok(clusters);
     }
 
+    /** Clusters that currently contain this host, for the host-detail edit entry. */
+    @GetMapping("/by-agent/{agentId}")
+    public R<List<ClusterVO>> byAgent(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
+        Long userId = actor.id();
+        requireView(userId, agentId);
+        Set<Long> clusterIds = clusterAgentRepository.findByAgentId(agentId).stream()
+                .filter(member -> member != null && member.getClusterId() != null)
+                .map(ClusterAgent::getClusterId)
+                .collect(Collectors.toSet());
+        if (clusterIds.isEmpty()) return R.ok(List.of());
+        List<ClusterVO> clusters = clusterService.findAll().stream()
+                .filter(cluster -> clusterIds.contains(cluster.getId()))
+                .toList();
+        return R.ok(clusters);
+    }
+
     /** Derive list-card metrics from the same ACL-filtered member set as the count. */
     private void applyResourceSummary(ClusterVO cluster, List<Agent> agents) {
         cluster.setAgentCount(agents.size());
