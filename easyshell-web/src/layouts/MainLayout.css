@@ -30,15 +30,15 @@
 .sidebar-brand-name { font-size: 15px; font-weight: 600; color: var(--es-color-text); white-space: nowrap; }
 
 .workspace-menu { padding: 8px; }
-.workspace-menu .ant-menu-item-group-title { padding: 14px 12px 4px !important; margin: 0; color: var(--es-color-text-tertiary); font-size: 12px; font-weight: 500; }
+.workspace-menu .ant-menu-item-group-title { padding: 14px 12px 4px !important; margin: 0; color: var(--es-color-text-tertiary); font-size: 12px; font-weight: 400; }
 .workspace-menu .ant-menu-item-group:first-child > .ant-menu-item-group-title { padding-top: 4px !important; }
 .workspace-menu .ant-menu-item-group-list .ant-menu-item { padding-inline: 12px !important; }
-.workspace-menu .ant-menu-submenu-title { font-weight: 500; color: var(--es-color-text-secondary); }
+.workspace-menu .ant-menu-submenu-title { font-weight: 400; color: var(--es-color-text-secondary); }
 .workspace-menu .ant-menu-sub.ant-menu-inline { background: transparent !important; }
 .workspace-menu .ant-menu-item, .workspace-menu .ant-menu-submenu-title { border-radius: 8px; margin-block: 2px; }
 .workspace-menu .ant-menu-item-selected::after { display: none; }
 .workspace-menu .ant-menu-item-selected {
-  font-weight: 500;
+  font-weight: 400;
   color: var(--es-color-primary-text);
   background: color-mix(in srgb, var(--es-color-primary) 9%, transparent) !important;
   box-shadow: inset 3px 0 0 var(--es-color-primary);

@@ -43,6 +43,35 @@
 [data-theme='dark'] { color-scheme: dark; }
 [data-theme='light'] { color-scheme: light; }
 
+/* CJK locales: use one family for Han and Latin so 400/600 resolve through the
+   same face. The default Inter-first stack lets Latin use a different weight
+   table than Han, which made Chinese labels look heavier than their English
+   neighbours. Disable synthetic weight as a final guard: if a host only has
+   Regular installed, 600 must not be smeared into a fake uneven bold. */
+html[lang^='zh'],
+html[lang^='zh'] .es {
+  --es-font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Source Han Sans SC', sans-serif;
+  font-synthesis-weight: none;
+}
+html[lang='zh-TW'],
+html[lang='zh-TW'] .es {
+  --es-font-family: 'Noto Sans CJK TC', 'PingFang TC', 'Microsoft JhengHei',
+    'Source Han Sans TC', sans-serif;
+}
+html[lang^='ja'],
+html[lang^='ja'] .es {
+  --es-font-family: 'Noto Sans CJK JP', 'Hiragino Sans', 'Yu Gothic UI',
+    Meiryo, sans-serif;
+  font-synthesis-weight: none;
+}
+html[lang^='ko'],
+html[lang^='ko'] .es {
+  --es-font-family: 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic',
+    sans-serif;
+  font-synthesis-weight: none;
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -121,7 +150,7 @@ body {
 /* ─── Segmented：实体滑块而不是 3% 透明层 ─── */
 .ant-segmented-item-selected {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10);
-  font-weight: 500;
+  font-weight: 400;
 }
 [data-theme='dark'] .ant-segmented-item-selected {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
@@ -130,7 +159,12 @@ body {
 /* ─── Table refinement ─── */
 /* 表头圆角由 Table.headerBorderRadius:10 提供（§4.10.1 :146，原 important 声明已删） */
 .ant-table-wrapper .ant-table-thead > tr > th {
-  font-weight: 500;
+  font-weight: 400;
+}
+
+/* Buttons are controls, not headings; filled/bordered states carry prominence. */
+.ant-btn {
+  font-weight: 400;
 }
 
 /* ─── Better tag styling ─── */
@@ -159,8 +193,10 @@ body {
 }
 
 /* ─── Type scale ───
-   Body copy stays at 400. Controls, table headers and navigation use 500.
-   Page/card titles and explicit emphasis use 600, never the browser's 700. */
+   Stable two-weight UI: body, navigation, tabs, table headers and buttons stay
+   at 400; only page/card titles and explicit emphasis use 600. This avoids the
+   platform-dependent 500 (Regular on Noto CJK, Medium on PingFang) that made
+   identical labels look bold in one place and normal in another. */
 strong,
 b {
   font-weight: 600;
@@ -169,18 +205,18 @@ b {
 /* ─── Sidebar menu font weights ─── */
 .ant-menu-item,
 .ant-menu-submenu-title {
-  font-weight: 500;
+  font-weight: 400;
 }
 /* Selection is carried by colour, background and the inset bar, not extra weight. */
 .ant-menu-item-selected {
-  font-weight: 500;
+  font-weight: 400;
 }
-/* 分组标题（§4.6）：11px/500。字号由 Menu.groupTitleFontSize:11 提供，字重这里补——
-   AntD 的 item-group-title 不设 font-weight（默认 400），与规范的 500 不符；
-   颜色在 MainLayout 里读 colorTextTertiary：W1 锁定的 Menu.darkGroupTitleColor 落在
-   ash 档，而 §4.9.2-5 要求 11px 文字必须用 mute 档（7.30 / 4.95）。 */
+/* 分组标题（§4.6）：12px/400。字号由 Menu.groupTitleFontSize 提供；字重沿用
+   正文层级，避免中文侧栏出现“同一列表里个别标签更粗”的观感。
+   颜色在 MainLayout 里读 colorTextTertiary：W1 锁定的 Menu.darkGroupTitleColor
+   落在 ash 档，而 §4.9.2-5 要求 12px 文字使用 mute 档（7.30 / 4.95）。 */
 .ant-menu-item-group-title {
-  font-weight: 500;
+  font-weight: 400;
   padding-block: 10px 2px !important;
   margin-top: 2px;
 }
