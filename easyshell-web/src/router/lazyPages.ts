@@ -8,6 +8,7 @@ const Script = lazy(() => import('../pages/script'));
 const ScriptWorkbench = lazy(() => import('../pages/script/ScriptWorkbench'));
 const Task = lazy(() => import('../pages/task'));
 const Cluster = lazy(() => import('../pages/cluster'));
+const ClusterDetail = lazy(() => import('../pages/cluster/ClusterDetailPage'));
 const Audit = lazy(() => import('../pages/audit'));
 const TerminalPage = lazy(() => import('../pages/terminal'));
 const TerminalLanding = lazy(() => import('../pages/tools/TerminalLanding'));
@@ -49,6 +50,7 @@ export {
   ScriptWorkbench,
   Task,
   Cluster,
+  ClusterDetail,
   Audit,
   TerminalPage,
   TerminalLanding,

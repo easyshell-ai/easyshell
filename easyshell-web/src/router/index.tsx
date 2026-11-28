@@ -13,6 +13,7 @@ import {
   ScriptWorkbench,
   Task,
   Cluster,
+  ClusterDetail,
   Audit,
   TerminalPage,
   TerminalLanding,
@@ -135,6 +136,10 @@ const router = createBrowserRouter([
           {
             path: 'cluster',
             element: <LazyLoad><Cluster /></LazyLoad>,
+          },
+          {
+            path: 'cluster/:id',
+            element: <LazyLoad><ClusterDetail /></LazyLoad>,
           },
           {
             path: 'ai/chat',

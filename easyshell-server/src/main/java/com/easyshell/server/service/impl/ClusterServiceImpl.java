@@ -126,6 +126,7 @@ public class ClusterServiceImpl implements ClusterService {
                 .name(cluster.getName())
                 .description(cluster.getDescription())
                 .createdBy(cluster.getCreatedBy())
+                .createdAt(cluster.getCreatedAt())
                 .agents(agents)
                 .customFields(customFields == null ? List.of() : customFields.listFields(id))
                 .memberFieldValues(customFields == null ? Map.of() : customFields.valuesByAgent(id))
@@ -168,6 +169,32 @@ public class ClusterServiceImpl implements ClusterService {
     public void removeAgent(Long clusterId, String agentId) {
         membershipService.removeAgent(clusterId, agentId);
         if (customFields != null) customFields.deleteMember(clusterId, agentId);
+    }
+
+    @Override
+    @Transactional
+    public void removeAgents(Long clusterId, List<String> agentIds) {
+        if (agentIds == null || agentIds.isEmpty()) return;
+        for (String agentId : agentIds.stream().distinct().sorted().toList()) {
+            removeAgent(clusterId, agentId);
+        }
+    }
+
+    @Override
+    @Transactional
+    public void updateAgentFieldValues(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues) {
+        if (customFields == null || fieldValues == null || fieldValues.isEmpty()) return;
+        membershipService.requireParent(clusterId);
+        Map<Long, Object> normalized = customFields.validateUpdateValues(clusterId, fieldValues);
+        if (normalized.isEmpty()) return;
+        Set<String> current = clusterAgentRepository.findByClusterId(clusterId).stream()
+                .map(com.easyshell.server.model.entity.ClusterAgent::getAgentId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        List<String> targets = agentIds.stream().distinct().sorted().toList();
+        for (String target : targets) {
+            if (!current.contains(target)) throw new BusinessException(409, "Host is not a cluster member");
+        }
+        customFields.saveValues(clusterId, targets, normalized);
     }
 
     @Override

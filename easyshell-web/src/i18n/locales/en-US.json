@@ -3481,7 +3481,24 @@
     "edit": "Edit Cluster",
     "fetchError": "Failed to fetch cluster list",
     "manage": "Manage",
-    "detail": "Cluster Details",
+    "detail": {
+      "title": "Cluster Details",
+      "description": "Cluster details",
+      "back": "Back to clusters",
+      "addOne": "Add host",
+      "delete": "Delete cluster",
+      "summary": "Cluster summary",
+      "version": "Agent version",
+      "resources": "Resource levels",
+      "total": "Hosts",
+      "selected": "{{count}} selected",
+      "removeSelected": "Remove selected",
+      "removeFailed": "Failed to remove host",
+      "removedOne": "Removed {{host}} from the cluster",
+      "removedMany": "Removed {{count}} hosts",
+      "confirmRemoveOne": "Remove {{host}} from this cluster?",
+      "confirmRemoveMany": "Remove the selected {{count}} hosts?"
+    },
     "createTitle": "Create Cluster",
     "editTitle": "Edit Cluster",
     "confirmDelete": "Confirm delete this cluster?",
@@ -3539,6 +3556,27 @@
       "valuePlaceholder": "Enter a value",
       "selectPlaceholder": "Select",
       "requiredMissing": "Fill required fields: {{fields}}"
+    },
+    "addHosts": {
+      "singleTitle": "Add host to cluster",
+      "batchTitle": "Batch add hosts",
+      "singleHint": "Select one host that is not yet in this cluster.",
+      "batchHint": "Select multiple hosts; the custom field values below apply to every newly added host.",
+      "search": "Search hostname, address or ID",
+      "selected": "{{count}} selected",
+      "empty": "No hosts available to add",
+      "loadFailed": "Failed to load hosts",
+      "success": "Added {{count}} hosts",
+      "failed": "Failed to add hosts",
+      "submit": "Add"
+    },
+    "fieldsUpdate": {
+      "short": "Batch set fields",
+      "title": "Set custom fields for {{count}} hosts",
+      "hint": "Fill only the fields to change; blank fields keep their current values.",
+      "empty": "Fill at least one field",
+      "success": "Updated fields for {{count}} hosts",
+      "failed": "Failed to update fields"
     }
   },
   "monitor": {

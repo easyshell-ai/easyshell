@@ -32,3 +32,15 @@ export function addClusterAgents(
 export function removeClusterAgent(clusterId: number, agentId: string): Promise<ApiResponse<void>> {
   return request.delete(`/v1/cluster/${clusterId}/agents/${agentId}`);
 }
+
+export function removeClusterAgents(clusterId: number, agentIds: string[]): Promise<ApiResponse<void>> {
+  return request.post(`/v1/cluster/${clusterId}/agents/batch-remove`, { agentIds });
+}
+
+export function updateClusterAgentFields(
+  clusterId: number,
+  agentIds: string[],
+  fieldValues: Record<string, ClusterFieldValue>,
+): Promise<ApiResponse<void>> {
+  return request.put(`/v1/cluster/${clusterId}/agents/field-values`, { agentIds, fieldValues });
+}

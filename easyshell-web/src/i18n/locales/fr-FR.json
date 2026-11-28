@@ -3481,7 +3481,24 @@
     "edit": "Éditer le groupe",
     "fetchError": "Impossible de récupérer la liste des clusters",
     "manage": "Gérer",
-    "detail": "Détails des grappes",
+    "detail": {
+      "title": "Détails du cluster",
+      "description": "Détails du cluster",
+      "back": "Retour aux clusters",
+      "addOne": "Ajouter un hôte",
+      "delete": "Supprimer le cluster",
+      "summary": "Résumé du cluster",
+      "version": "Version Agent",
+      "resources": "Niveaux de ressources",
+      "total": "Hôtes",
+      "selected": "{{count}} sélectionnés",
+      "removeSelected": "Retirer la sélection",
+      "removeFailed": "Échec du retrait de l’hôte",
+      "removedOne": "{{host}} retiré du cluster",
+      "removedMany": "{{count}} hôtes retirés",
+      "confirmRemoveOne": "Retirer {{host}} de ce cluster ?",
+      "confirmRemoveMany": "Retirer les {{count}} hôtes sélectionnés ?"
+    },
     "createTitle": "Créer un groupe",
     "editTitle": "Éditer le groupe",
     "confirmDelete": "Confirmer la suppression de ce cluster ?",
@@ -3539,6 +3556,27 @@
       "valuePlaceholder": "Saisir une valeur",
       "selectPlaceholder": "Sélectionner",
       "requiredMissing": "Renseignez les champs requis : {{fields}}"
+    },
+    "addHosts": {
+      "singleTitle": "Ajouter un hôte au cluster",
+      "batchTitle": "Ajouter des hôtes par lot",
+      "singleHint": "Sélectionnez un hôte qui n’est pas encore dans ce cluster.",
+      "batchHint": "Sélectionnez plusieurs hôtes ; les valeurs ci-dessous s’appliquent à tous les nouveaux hôtes.",
+      "search": "Rechercher un nom, une adresse ou un ID",
+      "selected": "{{count}} sélectionnés",
+      "empty": "Aucun hôte à ajouter",
+      "loadFailed": "Échec du chargement des hôtes",
+      "success": "{{count}} hôtes ajoutés",
+      "failed": "Échec de l’ajout des hôtes",
+      "submit": "Ajouter"
+    },
+    "fieldsUpdate": {
+      "short": "Définir les champs",
+      "title": "Définir les champs de {{count}} hôtes",
+      "hint": "Remplissez uniquement les champs à modifier ; les champs vides gardent leur valeur.",
+      "empty": "Remplissez au moins un champ",
+      "success": "Champs mis à jour pour {{count}} hôtes",
+      "failed": "Échec de la mise à jour des champs"
     }
   },
   "monitor": {

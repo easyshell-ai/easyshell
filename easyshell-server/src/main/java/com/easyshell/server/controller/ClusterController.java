@@ -139,6 +139,36 @@ public class ClusterController {
         return R.ok();
     }
 
+    @PutMapping("/{id}/agents/field-values")
+    public R<Void> updateAgentFieldValues(@PathVariable Long id, @Valid @RequestBody ClusterAgentRequest request,
+                                          @CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {
+        Long userId = actor.id();
+        if (request.getAgentIds() == null || request.getAgentIds().isEmpty()) {
+            throw new BusinessException(400, "Agent IDs required");
+        }
+        if (request.getFieldValues() == null || request.getFieldValues().isEmpty()) {
+            throw new BusinessException(400, "Field values required");
+        }
+        for (String agentId : request.getAgentIds()) requireView(userId, agentId);
+        clusterService.updateAgentFieldValues(id, request.getAgentIds(), request.getFieldValues());
+        auditLogService.log(userId, actor.username(), "UPDATE_CLUSTER_AGENT_FIELDS", "cluster",
+                String.valueOf(id), String.join(",", request.getAgentIds()), httpRequest.getRemoteAddr(), "success");
+        return R.ok();
+    }
+
+    @PostMapping("/{id}/agents/batch-remove")
+    public R<Void> removeAgents(@PathVariable Long id, @Valid @RequestBody ClusterAgentRequest request,
+                                @CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {
+        Long userId = actor.id();
+        if (request.getAgentIds() == null || request.getAgentIds().isEmpty()) {
+            throw new BusinessException(400, "Agent IDs required");
+        }
+        clusterService.removeAgents(id, request.getAgentIds());
+        auditLogService.log(userId, actor.username(), "REMOVE_CLUSTER_AGENTS", "cluster",
+                String.valueOf(id), String.join(",", request.getAgentIds()), httpRequest.getRemoteAddr(), "success");
+        return R.ok();
+    }
+
     @DeleteMapping("/{id}/agents/{agentId}")
     public R<Void> removeAgent(@PathVariable Long id, @PathVariable String agentId,
                                @CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {

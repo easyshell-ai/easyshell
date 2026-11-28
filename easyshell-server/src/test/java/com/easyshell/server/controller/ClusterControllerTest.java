@@ -151,4 +151,19 @@ class ClusterControllerTest {
         var detail = controller.detail(9L, user).getData();
         assertEquals(java.util.Map.of("a", java.util.Map.of("10", "prod")), detail.getMemberFieldValues());
     }
+
+    @Test
+    void batchFieldUpdateAndBatchRemoveForwardAuthorizedIntent() {
+        when(acl.canAccess(1L, "a")).thenReturn(true);
+        var update = new ClusterAgentRequest();
+        update.setAgentIds(List.of("a"));
+        update.setFieldValues(java.util.Map.of("10", "prod"));
+        controller.updateAgentFieldValues(9L, update, user, http);
+        verify(clusters).updateAgentFieldValues(9L, List.of("a"), java.util.Map.of("10", "prod"));
+
+        var remove = new ClusterAgentRequest();
+        remove.setAgentIds(List.of("a", "b"));
+        controller.removeAgents(9L, remove, user, http);
+        verify(clusters).removeAgents(9L, List.of("a", "b"));
+    }
 }

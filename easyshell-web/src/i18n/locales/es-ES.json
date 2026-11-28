@@ -3481,7 +3481,24 @@
     "edit": "Editar la lista",
     "fetchError": "Failed to etch cluster list",
     "manage": "Gestionaje",
-    "detail": "Detalles del grupo",
+    "detail": {
+      "title": "Detalles del clúster",
+      "description": "Detalles del clúster",
+      "back": "Volver a clústeres",
+      "addOne": "Añadir host",
+      "delete": "Eliminar clúster",
+      "summary": "Resumen del clúster",
+      "version": "Versión del Agent",
+      "resources": "Niveles de recursos",
+      "total": "Hosts",
+      "selected": "{{count}} seleccionados",
+      "removeSelected": "Quitar seleccionados",
+      "removeFailed": "No se pudo quitar el host",
+      "removedOne": "{{host}} eliminado del clúster",
+      "removedMany": "{{count}} hosts eliminados",
+      "confirmRemoveOne": "¿Quitar {{host}} de este clúster?",
+      "confirmRemoveMany": "¿Quitar los {{count}} hosts seleccionados?"
+    },
     "createTitle": "Crear Cluster",
     "editTitle": "Editar la lista",
     "confirmDelete": "Confirme el borrador de este clúster?",
@@ -3539,6 +3556,27 @@
       "valuePlaceholder": "Introduzca un valor",
       "selectPlaceholder": "Seleccione",
       "requiredMissing": "Complete los campos obligatorios: {{fields}}"
+    },
+    "addHosts": {
+      "singleTitle": "Añadir host al clúster",
+      "batchTitle": "Añadir hosts en lote",
+      "singleHint": "Seleccione un host que aún no esté en este clúster.",
+      "batchHint": "Seleccione varios hosts; los valores de abajo se aplican a todos los nuevos hosts.",
+      "search": "Buscar nombre, dirección o ID",
+      "selected": "{{count}} seleccionados",
+      "empty": "No hay hosts para añadir",
+      "loadFailed": "No se pudieron cargar los hosts",
+      "success": "{{count}} hosts añadidos",
+      "failed": "No se pudieron añadir los hosts",
+      "submit": "Añadir"
+    },
+    "fieldsUpdate": {
+      "short": "Definir campos",
+      "title": "Definir campos de {{count}} hosts",
+      "hint": "Rellene solo los campos que desee cambiar; los campos vacíos conservan su valor.",
+      "empty": "Rellene al menos un campo",
+      "success": "Campos actualizados para {{count}} hosts",
+      "failed": "No se pudieron actualizar los campos"
     }
   },
   "monitor": {

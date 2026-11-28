@@ -109,6 +109,16 @@ public class ClusterCustomFieldService {
      */
     @Transactional(readOnly = true)
     public Map<Long, Object> validateValues(long clusterId, Map<String, Object> raw) {
+        return validateValues(clusterId, raw, true);
+    }
+
+    /** Existing members may update only selected fields; required fields not supplied keep their value. */
+    @Transactional(readOnly = true)
+    public Map<Long, Object> validateUpdateValues(long clusterId, Map<String, Object> raw) {
+        return validateValues(clusterId, raw, false);
+    }
+
+    private Map<Long, Object> validateValues(long clusterId, Map<String, Object> raw, boolean requireMissing) {
         List<FieldRow> fields = loadFields(clusterId);
         Map<Long, FieldRow> byId = new LinkedHashMap<>();
         for (FieldRow field : fields) byId.put(field.id(), field);
@@ -129,7 +139,7 @@ public class ClusterCustomFieldService {
                     || value instanceof String text && text.isBlank()
                     || value instanceof Collection<?> collection && collection.isEmpty();
             if (empty) {
-                if (field.required()) throw new BusinessException(400,
+                if (requireMissing && field.required()) throw new BusinessException(400,
                         "Cluster custom field is required: " + field.label());
                 continue;
             }

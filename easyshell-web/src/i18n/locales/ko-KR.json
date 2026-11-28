@@ -3481,7 +3481,24 @@
     "edit": "Cluster를 편집",
     "fetchError": "fetch 클러스터 리스트에 실패",
     "manage": "의 특징",
-    "detail": "Cluster 세부사항",
+    "detail": {
+      "title": "클러스터 상세",
+      "description": "클러스터 상세",
+      "back": "클러스터 목록으로",
+      "addOne": "호스트 추가",
+      "delete": "클러스터 삭제",
+      "summary": "클러스터 요약",
+      "version": "Agent 버전",
+      "resources": "리소스 사용량",
+      "total": "호스트 수",
+      "selected": "{{count}}대 선택",
+      "removeSelected": "선택 제거",
+      "removeFailed": "호스트 제거 실패",
+      "removedOne": "{{host}}을(를) 클러스터에서 제거했습니다",
+      "removedMany": "{{count}}대의 호스트를 제거했습니다",
+      "confirmRemoveOne": "{{host}}을(를) 클러스터에서 제거할까요?",
+      "confirmRemoveMany": "선택한 {{count}}대의 호스트를 제거할까요?"
+    },
     "createTitle": "Cluster 만들기",
     "editTitle": "Cluster를 편집",
     "confirmDelete": "이 클러스터를 삭제하시겠습니까?",
@@ -3539,6 +3556,27 @@
       "valuePlaceholder": "값을 입력하세요",
       "selectPlaceholder": "선택하세요",
       "requiredMissing": "필수 필드를 입력하세요: {{fields}}"
+    },
+    "addHosts": {
+      "singleTitle": "클러스터에 호스트 추가",
+      "batchTitle": "호스트 일괄 추가",
+      "singleHint": "아직 클러스터에 없는 호스트를 하나 선택하세요.",
+      "batchHint": "여러 호스트를 선택할 수 있습니다. 아래 사용자 정의 필드 값은 새로 추가되는 모든 호스트에 적용됩니다.",
+      "search": "호스트 이름, 주소 또는 ID 검색",
+      "selected": "{{count}}대 선택",
+      "empty": "추가할 호스트가 없습니다",
+      "loadFailed": "호스트 목록을 불러오지 못했습니다",
+      "success": "{{count}}대의 호스트를 추가했습니다",
+      "failed": "호스트 추가 실패",
+      "submit": "추가"
+    },
+    "fieldsUpdate": {
+      "short": "필드 일괄 설정",
+      "title": "{{count}}대 호스트의 사용자 정의 필드 설정",
+      "hint": "변경할 필드만 입력하세요. 비워 두면 기존 값을 유지합니다.",
+      "empty": "필드를 하나 이상 입력하세요",
+      "success": "{{count}}대 호스트의 필드를 업데이트했습니다",
+      "failed": "필드 업데이트 실패"
     }
   },
   "monitor": {

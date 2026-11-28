@@ -29,6 +29,12 @@ public interface ClusterService {
 
     void removeAgent(Long clusterId, String agentId);
 
+    /** Batch remove in one transaction; revisions advance for actual removals. */
+    void removeAgents(Long clusterId, List<String> agentIds);
+
+    /** Update selected custom-field values for existing members without touching other fields. */
+    void updateAgentFieldValues(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues);
+
     List<Agent> getClusterAgents(Long clusterId);
 
     List<String> getAgentIdsByClusterIds(List<Long> clusterIds);

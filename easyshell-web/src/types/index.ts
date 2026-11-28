@@ -350,6 +350,7 @@ export interface ClusterDetailVO {
   name: string;
   description: string;
   createdBy: number;
+  createdAt?: string;
   agents: Agent[];
   customFields?: ClusterCustomField[];
   memberFieldValues?: Record<string, Record<string, ClusterFieldValue>>;

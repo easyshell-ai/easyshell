@@ -3481,7 +3481,24 @@
     "edit": "Bearbeiten Cluster",
     "fetchError": "Clusterliste nicht abrufen",
     "manage": "Verwalten",
-    "detail": "Angaben zum Cluster",
+    "detail": {
+      "title": "Cluster-Details",
+      "description": "Cluster-Details",
+      "back": "Zurück zu Clustern",
+      "addOne": "Host hinzufügen",
+      "delete": "Cluster löschen",
+      "summary": "Cluster-Übersicht",
+      "version": "Agent-Version",
+      "resources": "Ressourcenauslastung",
+      "total": "Hosts",
+      "selected": "{{count}} ausgewählt",
+      "removeSelected": "Ausgewählte entfernen",
+      "removeFailed": "Host konnte nicht entfernt werden",
+      "removedOne": "{{host}} aus dem Cluster entfernt",
+      "removedMany": "{{count}} Hosts entfernt",
+      "confirmRemoveOne": "{{host}} aus diesem Cluster entfernen?",
+      "confirmRemoveMany": "Die ausgewählten {{count}} Hosts entfernen?"
+    },
     "createTitle": "Cluster erstellen",
     "editTitle": "Bearbeiten Cluster",
     "confirmDelete": "Bestätigen Sie das Löschen dieses Clusters?",
@@ -3539,6 +3556,27 @@
       "valuePlaceholder": "Wert eingeben",
       "selectPlaceholder": "Auswählen",
       "requiredMissing": "Pflichtfelder ausfüllen: {{fields}}"
+    },
+    "addHosts": {
+      "singleTitle": "Host zum Cluster hinzufügen",
+      "batchTitle": "Hosts sammeln hinzufügen",
+      "singleHint": "Wählen Sie einen Host, der noch nicht im Cluster ist.",
+      "batchHint": "Mehrere Hosts auswählbar; die benutzerdefinierten Werte unten gelten für alle neuen Hosts.",
+      "search": "Hostname, Adresse oder ID suchen",
+      "selected": "{{count}} ausgewählt",
+      "empty": "Keine Hosts zum Hinzufügen",
+      "loadFailed": "Hosts konnten nicht geladen werden",
+      "success": "{{count}} Hosts hinzugefügt",
+      "failed": "Hosts konnten nicht hinzugefügt werden",
+      "submit": "Hinzufügen"
+    },
+    "fieldsUpdate": {
+      "short": "Felder sammeln setzen",
+      "title": "Benutzerdefinierte Felder für {{count}} Hosts setzen",
+      "hint": "Nur zu ändernde Felder ausfüllen; leere Felder behalten ihren Wert.",
+      "empty": "Mindestens ein Feld ausfüllen",
+      "success": "Felder für {{count}} Hosts aktualisiert",
+      "failed": "Felder konnten nicht aktualisiert werden"
     }
   },
   "monitor": {

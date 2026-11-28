@@ -3481,7 +3481,24 @@
     "edit": "编辑集群",
     "fetchError": "获取集群列表失败",
     "manage": "管理",
-    "detail": "集群详情",
+    "detail": {
+      "title": "集群详情",
+      "description": "集群详情",
+      "back": "返回集群列表",
+      "addOne": "添加主机",
+      "delete": "删除集群",
+      "summary": "集群概要",
+      "version": "Agent 版本",
+      "resources": "资源水位",
+      "total": "主机总数",
+      "selected": "已选择 {{count}} 台",
+      "removeSelected": "批量移除",
+      "removeFailed": "移除主机失败",
+      "removedOne": "已将 {{host}} 从集群移除",
+      "removedMany": "已移除 {{count}} 台主机",
+      "confirmRemoveOne": "确认从集群移除 {{host}}？",
+      "confirmRemoveMany": "确认移除选中的 {{count}} 台主机？"
+    },
     "createTitle": "创建集群",
     "editTitle": "编辑集群",
     "confirmDelete": "确认删除此集群？",
@@ -3539,6 +3556,27 @@
       "valuePlaceholder": "请输入",
       "selectPlaceholder": "请选择",
       "requiredMissing": "请填写必填字段：{{fields}}"
+    },
+    "addHosts": {
+      "singleTitle": "添加主机到集群",
+      "batchTitle": "批量添加主机",
+      "singleHint": "选择一台尚未加入该集群的主机。",
+      "batchHint": "可一次选择多台主机；下面的自定义字段值将统一应用到本次新增的主机。",
+      "search": "搜索主机名、地址或 ID",
+      "selected": "已选择 {{count}} 台",
+      "empty": "没有可添加的主机",
+      "loadFailed": "主机列表加载失败",
+      "success": "已添加 {{count}} 台主机",
+      "failed": "添加主机失败",
+      "submit": "添加"
+    },
+    "fieldsUpdate": {
+      "short": "批量设置字段",
+      "title": "批量设置 {{count}} 台主机的自定义字段",
+      "hint": "只填写需要修改的字段；留空表示保留原值。",
+      "empty": "请至少填写一个字段",
+      "success": "已更新 {{count}} 台主机的字段",
+      "failed": "更新字段失败"
     }
   },
   "monitor": {

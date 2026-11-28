@@ -2,9 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createInstance } from 'i18next';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import en from '../../i18n/locales/en-US.json';
 import ClusterPage from './index';
-import { createCluster, getClusterDetail, getClusterList } from '../../api/cluster';
+import { createCluster, getClusterList } from '../../api/cluster';
 vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn(), getClusterDetail: vi.fn(), createCluster: vi.fn(), updateCluster: vi.fn(), deleteCluster: vi.fn(), addClusterAgents: vi.fn(), removeClusterAgent: vi.fn() }));
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -12,7 +13,7 @@ const i18n = createInstance();
 await i18n.init({ lng: 'en-US', resources: { 'en-US': { translation: en } } });
 beforeEach(() => { vi.resetAllMocks(); vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 1, name: 'First', agentCount: 7 }, { id: 2, name: 'Second', agentCount: 3 }] } as never); });
 afterEach(cleanup);
-function show() { render(<I18nextProvider i18n={i18n}><ClusterPage /></I18nextProvider>); }
+function show() { render(<I18nextProvider i18n={i18n}><MemoryRouter initialEntries={['/cluster']}><Routes><Route path="/cluster" element={<ClusterPage />} /><Route path="/cluster/:id" element={<div>detail-page</div>} /></Routes></MemoryRouter></I18nextProvider>); }
 it('locks create against duplicate submit and close/reopen until failure is visible', async () => {
   let reject!: (error: Error) => void;
   vi.mocked(createCluster).mockReturnValue(new Promise((_, fail) => { reject = fail; }));
@@ -37,19 +38,10 @@ it('uses authoritative card counts without inferred health', async () => {
   expect(screen.getByText('Host members (7)')).toBeTruthy();
   expect(screen.queryByText(/healthy/i)).toBeNull();
 });
-it('ignores stale details and never renders a failed detail as an empty cluster', async () => {
-  let resolve!: (value: never) => void;
-  vi.mocked(getClusterDetail).mockReturnValueOnce(new Promise(done => { resolve = done; })).mockResolvedValueOnce({ code: 500 } as never);
+it('opens the dedicated detail page from the cluster name', async () => {
   show();
   fireEvent.click(await screen.findByRole('button', { name: /First$/ }));
-  const drawer = screen.getByRole('dialog');
-  fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
-  fireEvent.click(screen.getByRole('button', { name: /Second$/ }));
-  await screen.findByText(en.cluster.detailLoadFailed);
-  await act(async () => resolve({ code: 200, data: { id: 1, name: 'Wrong old cluster', agents: [] } } as never));
-  expect(screen.queryByText('Wrong old cluster')).toBeNull();
-  expect(screen.queryByText(en.cluster.noAgentsAssign)).toBeNull();
-  expect((screen.getByRole('button', { name: /Assign Hosts/ }) as HTMLButtonElement).disabled).toBe(true);
+  expect(await screen.findByText('detail-page')).toBeTruthy();
 });
 it('submits cluster custom field definitions from the create form', async () => {
   vi.mocked(createCluster).mockResolvedValue({ code: 200, data: { id: 1 } } as never);
@@ -64,15 +56,4 @@ it('submits cluster custom field definitions from the create form', async () => 
     name: 'Fields cluster',
     customFields: [expect.objectContaining({ label: 'Environment', type: 'text' })],
   })));
-});
-it('renders cluster field definitions and member values in the detail drawer', async () => {
-  vi.mocked(getClusterDetail).mockResolvedValue({ code: 200, data: {
-    id: 1, name: 'First', agents: [{ id: 'a', hostname: 'Alpha', ip: '1', status: 1 }],
-    customFields: [{ id: 10, label: 'Environment', type: 'text', options: [], required: true, sortOrder: 0 }],
-    memberFieldValues: { a: { '10': 'production' } },
-  } } as never);
-  show();
-  fireEvent.click(await screen.findByRole('button', { name: /First$/ }));
-  expect(await screen.findByText('Environment')).toBeTruthy();
-  expect(await screen.findByText('production')).toBeTruthy();
 });

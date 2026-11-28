@@ -3481,7 +3481,24 @@
     "edit": "Editar o Aglomerado",
     "fetchError": "Falha ao obter a lista de clusters",
     "manage": "Gerenciar",
-    "detail": "Detalhes do Agregado",
+    "detail": {
+      "title": "Detalhes do cluster",
+      "description": "Detalhes do cluster",
+      "back": "Voltar aos clusters",
+      "addOne": "Adicionar host",
+      "delete": "Excluir cluster",
+      "summary": "Resumo do cluster",
+      "version": "Versão do Agent",
+      "resources": "Níveis de recursos",
+      "total": "Hosts",
+      "selected": "{{count}} selecionados",
+      "removeSelected": "Remover selecionados",
+      "removeFailed": "Falha ao remover o host",
+      "removedOne": "{{host}} removido do cluster",
+      "removedMany": "{{count}} hosts removidos",
+      "confirmRemoveOne": "Remover {{host}} deste cluster?",
+      "confirmRemoveMany": "Remover os {{count}} hosts selecionados?"
+    },
     "createTitle": "Criar um Aglomerado",
     "editTitle": "Editar o Aglomerado",
     "confirmDelete": "Confirmar a remoção deste cluster?",
@@ -3539,6 +3556,27 @@
       "valuePlaceholder": "Digite um valor",
       "selectPlaceholder": "Selecione",
       "requiredMissing": "Preencha os campos obrigatórios: {{fields}}"
+    },
+    "addHosts": {
+      "singleTitle": "Adicionar host ao cluster",
+      "batchTitle": "Adicionar hosts em lote",
+      "singleHint": "Selecione um host que ainda não esteja neste cluster.",
+      "batchHint": "Selecione vários hosts; os valores abaixo se aplicam a todos os novos hosts.",
+      "search": "Pesquisar nome, endereço ou ID",
+      "selected": "{{count}} selecionados",
+      "empty": "Nenhum host para adicionar",
+      "loadFailed": "Falha ao carregar hosts",
+      "success": "{{count}} hosts adicionados",
+      "failed": "Falha ao adicionar hosts",
+      "submit": "Adicionar"
+    },
+    "fieldsUpdate": {
+      "short": "Definir campos",
+      "title": "Definir campos de {{count}} hosts",
+      "hint": "Preencha apenas os campos a alterar; campos vazios mantêm o valor atual.",
+      "empty": "Preencha ao menos um campo",
+      "success": "Campos atualizados para {{count}} hosts",
+      "failed": "Falha ao atualizar campos"
     }
   },
   "monitor": {

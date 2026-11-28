@@ -3481,7 +3481,24 @@
     "edit": "クラスタの編集",
     "fetchError": "クラスターリストを取得する失敗",
     "manage": "マネージング",
-    "detail": "クラスタの詳細",
+    "detail": {
+      "title": "クラスタ詳細",
+      "description": "クラスタ詳細",
+      "back": "クラスタ一覧へ戻る",
+      "addOne": "ホストを追加",
+      "delete": "クラスタを削除",
+      "summary": "クラスタ概要",
+      "version": "Agent バージョン",
+      "resources": "リソース使用率",
+      "total": "ホスト数",
+      "selected": "{{count}} 台選択",
+      "removeSelected": "選択したホストを削除",
+      "removeFailed": "ホストの削除に失敗しました",
+      "removedOne": "{{host}} をクラスタから削除しました",
+      "removedMany": "{{count}} 台のホストを削除しました",
+      "confirmRemoveOne": "{{host}} をクラスタから削除しますか？",
+      "confirmRemoveMany": "選択した {{count}} 台のホストを削除しますか？"
+    },
     "createTitle": "クラスターの作成",
     "editTitle": "クラスタの編集",
     "confirmDelete": "このクラスターを削除するか?",
@@ -3539,6 +3556,27 @@
       "valuePlaceholder": "入力してください",
       "selectPlaceholder": "選択してください",
       "requiredMissing": "必須フィールドを入力してください：{{fields}}"
+    },
+    "addHosts": {
+      "singleTitle": "クラスタにホストを追加",
+      "batchTitle": "ホストを一括追加",
+      "singleHint": "まだクラスタに参加していないホストを1台選択してください。",
+      "batchHint": "複数のホストを選択できます。以下のカスタムフィールド値は今回追加するすべてのホストに適用されます。",
+      "search": "ホスト名、アドレス、ID を検索",
+      "selected": "{{count}} 台選択",
+      "empty": "追加できるホストがありません",
+      "loadFailed": "ホスト一覧の読み込みに失敗しました",
+      "success": "{{count}} 台のホストを追加しました",
+      "failed": "ホストの追加に失敗しました",
+      "submit": "追加"
+    },
+    "fieldsUpdate": {
+      "short": "フィールド一括設定",
+      "title": "{{count}} 台のホストのカスタムフィールドを設定",
+      "hint": "変更するフィールドだけ入力してください。空欄は現在値を保持します。",
+      "empty": "少なくとも1つのフィールドを入力してください",
+      "success": "{{count}} 台のホストのフィールドを更新しました",
+      "failed": "フィールドの更新に失敗しました"
     }
   },
   "monitor": {
