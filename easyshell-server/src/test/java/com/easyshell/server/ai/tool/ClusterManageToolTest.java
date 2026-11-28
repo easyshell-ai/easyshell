@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.tool;
 
 import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.model.vo.ClusterCustomFieldVO;
 import com.easyshell.server.model.vo.ClusterDetailVO;
 import com.easyshell.server.model.vo.ClusterVO;
 import com.easyshell.server.service.ClusterService;
@@ -80,5 +81,31 @@ class ClusterManageToolTest {
         org.springframework.test.util.ReflectionTestUtils.setField(root,"users",mock(com.easyshell.server.security.LiteUserAccess.class));
         var tool = root.forUser(42L, "");
         assertThat(tool.getClusterDetail(1L)).contains("失败").doesNotContain("secret");
+    }
+
+    @Test
+    void customFieldDefinitionsAndMemberValuesAreVisibleToTheModel() {
+        ClusterService service = mock(ClusterService.class);
+        HostAclService acl = mock(HostAclService.class);
+        Agent agent = new Agent();
+        agent.setId("a"); agent.setHostname("visible"); agent.setIp("1.1.1.1"); agent.setStatus(1);
+        var environment = ClusterCustomFieldVO.builder().id(10L).label("Environment")
+                .type("text").options(List.of()).required(true).sortOrder(0).build();
+        var tier = ClusterCustomFieldVO.builder().id(11L).label("Tier")
+                .type("single_select").options(List.of("prod", "test")).required(false).sortOrder(1).build();
+        when(service.findAll()).thenReturn(List.of(ClusterVO.builder().id(1L).name("prod")
+                .agentCount(1).customFields(List.of(environment)).build()));
+        when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).name("prod")
+                .agents(List.of(agent)).customFields(List.of(environment, tier))
+                .memberFieldValues(java.util.Map.of("a", java.util.Map.of("10", "production", "11", "prod")))
+                .build());
+        when(acl.canAccess(1L, "a")).thenReturn(true);
+
+        var root = new ClusterManageTool(service, acl);
+        org.springframework.test.util.ReflectionTestUtils.setField(root, "users",
+                mock(com.easyshell.server.security.LiteUserAccess.class));
+        var tool = root.forUser(1L, "");
+        assertThat(tool.listClusters()).contains("Environment(text", "必填");
+        assertThat(tool.getClusterDetail(1L)).contains("Environment=production", "Tier=prod");
     }
 }

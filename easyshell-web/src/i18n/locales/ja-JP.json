@@ -3516,6 +3516,29 @@
       "status": "ステータス",
       "online": "オンライン",
       "offline": "オフライン"
+    },
+    "customFields": {
+      "title": "カスタムフィールド",
+      "definitionHint": "ホスト追加時に入力します。一括追加では同じ値を新しいホストに適用します",
+      "label": "フィールド名",
+      "labelPlaceholder": "例：環境、事業部",
+      "labelRequired": "フィールド名を入力してください",
+      "type": "フィールド種別",
+      "typeRequired": "フィールド種別を選択してください",
+      "typeText": "テキスト",
+      "typeSingle": "単一選択",
+      "typeMulti": "複数選択",
+      "options": "選択肢",
+      "optionsRequired": "選択肢を1つ以上追加してください",
+      "optionsPlaceholder": "入力して Enter で追加",
+      "required": "必須",
+      "removeField": "フィールドを削除",
+      "addField": "フィールドを追加",
+      "newHostValues": "追加ホストの値",
+      "batchHint": "この値は今回追加する {{count}} 台すべてに適用されます。",
+      "valuePlaceholder": "入力してください",
+      "selectPlaceholder": "選択してください",
+      "requiredMissing": "必須フィールドを入力してください：{{fields}}"
     }
   },
   "monitor": {

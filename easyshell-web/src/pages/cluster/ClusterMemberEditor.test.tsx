@@ -95,4 +95,26 @@ describe('authoritative member editor', () => {
     expect((screen.getByRole('checkbox', { name: 'Beta · 2' }) as HTMLInputElement).checked).toBe(true);
     expect(reconciled).toHaveBeenCalledTimes(1);
   });
+
+  it('shows a batch custom-field form, validates required values and sends shared values', async () => {
+    const fields = [
+      { id: 10, label: 'Environment', type: 'text', options: [], required: true, sortOrder: 0 },
+      { id: 11, label: 'Tier', type: 'single_select', options: ['prod', 'test'], required: false, sortOrder: 1 },
+      { id: 12, label: 'Tags', type: 'multi_select', options: ['a', 'b'], required: false, sortOrder: 2 },
+    ];
+    vi.mocked(getClusterDetail).mockResolvedValue({ code: 200, data: { id: 1, name: 'Cluster', agents: [hosts[0]], customFields: fields } } as never);
+    show();
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Beta · 2' }));
+    expect(await screen.findByText('Values for new hosts')).toBeTruthy();
+    expect(screen.getByText('These values apply to all 1 newly added hosts.')).toBeTruthy();
+    expect(screen.getByLabelText('Environment')).toBeTruthy();
+    expect(screen.getByLabelText('Tier')).toBeTruthy();
+    expect(screen.getByLabelText('Tags')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Save$/ }));
+    expect(await screen.findByText('Fill required fields: Environment')).toBeTruthy();
+    expect(addClusterAgents).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Environment'), { target: { value: 'prod' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save$/ }));
+    await waitFor(() => expect(addClusterAgents).toHaveBeenCalledWith(1, ['b'], { 10: 'prod' }));
+  });
 });

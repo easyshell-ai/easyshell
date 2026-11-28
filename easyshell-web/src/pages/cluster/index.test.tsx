@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createInstance } from 'i18next';
 import en from '../../i18n/locales/en-US.json';
@@ -50,4 +50,29 @@ it('ignores stale details and never renders a failed detail as an empty cluster'
   expect(screen.queryByText('Wrong old cluster')).toBeNull();
   expect(screen.queryByText(en.cluster.noAgentsAssign)).toBeNull();
   expect((screen.getByRole('button', { name: /Assign Hosts/ }) as HTMLButtonElement).disabled).toBe(true);
+});
+it('submits cluster custom field definitions from the create form', async () => {
+  vi.mocked(createCluster).mockResolvedValue({ code: 200, data: { id: 1 } } as never);
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(en.cluster.create + '$') }));
+  const dialog = screen.getByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText(en.cluster.field.name), { target: { value: 'Fields cluster' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: new RegExp(en.cluster.customFields.addField) }));
+  fireEvent.change(within(dialog).getByPlaceholderText(en.cluster.customFields.labelPlaceholder), { target: { value: 'Environment' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: en.common.confirm }));
+  await waitFor(() => expect(createCluster).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'Fields cluster',
+    customFields: [expect.objectContaining({ label: 'Environment', type: 'text' })],
+  })));
+});
+it('renders cluster field definitions and member values in the detail drawer', async () => {
+  vi.mocked(getClusterDetail).mockResolvedValue({ code: 200, data: {
+    id: 1, name: 'First', agents: [{ id: 'a', hostname: 'Alpha', ip: '1', status: 1 }],
+    customFields: [{ id: 10, label: 'Environment', type: 'text', options: [], required: true, sortOrder: 0 }],
+    memberFieldValues: { a: { '10': 'production' } },
+  } } as never);
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: /First$/ }));
+  expect(await screen.findByText('Environment')).toBeTruthy();
+  expect(await screen.findByText('production')).toBeTruthy();
 });

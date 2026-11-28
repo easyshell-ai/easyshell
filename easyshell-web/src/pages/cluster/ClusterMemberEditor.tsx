@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Empty, Input, Modal, Space, Spin, Typography } from 'antd';
+import { Alert, Button, Checkbox, Divider, Empty, Input, Modal, Space, Spin, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { addClusterAgents, getClusterDetail, removeClusterAgent } from '../../api/cluster';
 import { getHostList } from '../../api/host';
-import type { Agent, ClusterDetailVO } from '../../types';
+import type { Agent, ClusterCustomField, ClusterDetailVO, ClusterFieldValue } from '../../types';
+import ClusterCustomFieldInputs from './ClusterCustomFieldInputs';
+import { isEmptyClusterFieldValue, missingRequiredClusterFields } from './clusterCustomFields';
 
 interface Props { clusterId: number; onClose: () => void; onReconciled: (detail: ClusterDetailVO) => void }
 export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }: Props) {
@@ -15,6 +17,9 @@ export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }
   const [existing, setExisting] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [query, setQuery] = useState('');
+  const [customFields, setCustomFields] = useState<ClusterCustomField[]>([]);
+  const [fieldValues, setFieldValues] = useState<Record<string, ClusterFieldValue>>({});
+  const [fieldError, setFieldError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<'partial' | 'reconcileFailed' | null>(null);
   const [unresolved, setUnresolved] = useState<string[]>([]);
@@ -29,6 +34,10 @@ export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }
       const ids = detail.data.agents.map(agent => agent.id);
       const desired = desiredRef.current;
       setCatalog([...new Map([...hosts.data, ...detail.data.agents].map(agent => [agent.id, agent])).values()]);
+      const fields = Array.isArray(detail.data.customFields) ? detail.data.customFields : [];
+      setCustomFields(fields);
+      setFieldValues(current => Object.fromEntries(Object.entries(current)
+        .filter(([key]) => fields.some(field => String(field.id) === key))));
       setExisting(ids);
       setSelected(desired ?? ids);
       setUnresolved(desired ? [...new Set([...desired, ...ids])].filter(id => desired.includes(id) !== ids.includes(id)) : []);
@@ -51,7 +60,24 @@ export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }
     desiredRef.current = desired;
     const additions = desired.filter(id => !existing.includes(id));
     const removals = existing.filter(id => !desired.includes(id));
-    const calls = [...(additions.length ? [addClusterAgents(target, additions)] : []), ...removals.map(id => removeClusterAgent(target, id))];
+    if (additions.length > 0 && customFields.length > 0) {
+      const missing = missingRequiredClusterFields(customFields, fieldValues);
+      if (missing.length > 0) {
+        setFieldError(t('cluster.customFields.requiredMissing', { fields: missing.join(', ') }));
+        writing.current = false;
+        setSaving(false);
+        return;
+      }
+      setFieldError(null);
+    }
+    const supplied = Object.fromEntries(Object.entries(fieldValues)
+      .filter(([key, value]) => customFields.some(field => String(field.id) === key) && !isEmptyClusterFieldValue(value)));
+    const addCall = additions.length
+      ? (customFields.length > 0 && Object.keys(supplied).length > 0
+        ? addClusterAgents(target, additions, supplied)
+        : addClusterAgents(target, additions))
+      : null;
+    const calls = [...(addCall ? [addCall] : []), ...removals.map(id => removeClusterAgent(target, id))];
     const results = await Promise.allSettled(calls);
     if (request !== generation.current) return;
     const failed = results.some(result => result.status === 'rejected' || result.value.code !== 200);
@@ -96,6 +122,20 @@ export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }
             </Checkbox>)}
           </Space>
         </div>
+        {selected.filter(id => !existing.includes(id)).length > 0 && customFields.length > 0 && <>
+          <Divider />
+          <Typography.Title level={5}>{t('cluster.customFields.newHostValues')}</Typography.Title>
+          <Typography.Paragraph type="secondary" style={{ marginTop: -4 }}>
+            {t('cluster.customFields.batchHint', { count: selected.filter(id => !existing.includes(id)).length })}
+          </Typography.Paragraph>
+          {fieldError && <Alert type="error" showIcon title={fieldError} style={{ marginBottom: 12 }} />}
+          <ClusterCustomFieldInputs
+            fields={customFields}
+            values={fieldValues}
+            disabled={saving}
+            onChange={values => { setFieldError(null); setFieldValues(values); }}
+          />
+        </>}
       </>}
   </Modal>;
 }

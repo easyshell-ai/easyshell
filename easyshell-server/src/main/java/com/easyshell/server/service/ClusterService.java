@@ -6,6 +6,7 @@ import com.easyshell.server.model.vo.ClusterDetailVO;
 import com.easyshell.server.model.vo.ClusterVO;
 
 import java.util.List;
+import java.util.Map;
 
 public interface ClusterService {
 
@@ -22,6 +23,9 @@ public interface ClusterService {
     ClusterDetailVO getDetail(Long id);
 
     void addAgents(Long clusterId, List<String> agentIds);
+
+    /** Batch add with one custom-field value set applied to every newly added host. */
+    void addAgents(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues);
 
     void removeAgent(Long clusterId, String agentId);
 

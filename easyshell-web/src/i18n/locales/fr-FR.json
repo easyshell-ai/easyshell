@@ -3516,6 +3516,29 @@
       "status": "Statut",
       "online": "En ligne",
       "offline": "Hors ligne"
+    },
+    "customFields": {
+      "title": "Champs personnalisés",
+      "definitionHint": "Renseignés lors de l'ajout d'hôtes ; l'ajout par lot applique les mêmes valeurs à tous les nouveaux hôtes",
+      "label": "Nom du champ",
+      "labelPlaceholder": "ex. Environnement, Métier",
+      "labelRequired": "Le nom du champ est requis",
+      "type": "Type de champ",
+      "typeRequired": "Sélectionnez un type de champ",
+      "typeText": "Texte",
+      "typeSingle": "Sélection unique",
+      "typeMulti": "Sélection multiple",
+      "options": "Options",
+      "optionsRequired": "Ajoutez au moins une option",
+      "optionsPlaceholder": "Saisissez une option puis Entrée",
+      "required": "Requis",
+      "removeField": "Supprimer le champ",
+      "addField": "Ajouter un champ",
+      "newHostValues": "Valeurs des nouveaux hôtes",
+      "batchHint": "Ces valeurs s’appliquent aux {{count}} nouveaux hôtes.",
+      "valuePlaceholder": "Saisir une valeur",
+      "selectPlaceholder": "Sélectionner",
+      "requiredMissing": "Renseignez les champs requis : {{fields}}"
     }
   },
   "monitor": {

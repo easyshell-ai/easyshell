@@ -3516,6 +3516,29 @@
       "status": "Status",
       "online": "Online",
       "offline": "Offline"
+    },
+    "customFields": {
+      "title": "Custom fields",
+      "definitionHint": "Filled when adding hosts; batch adds apply one set to every new host",
+      "label": "Field label",
+      "labelPlaceholder": "e.g. Environment, Business unit",
+      "labelRequired": "Field label is required",
+      "type": "Field type",
+      "typeRequired": "Select a field type",
+      "typeText": "Text",
+      "typeSingle": "Single select",
+      "typeMulti": "Multi select",
+      "options": "Options",
+      "optionsRequired": "Add at least one option",
+      "optionsPlaceholder": "Type an option and press Enter",
+      "required": "Required",
+      "removeField": "Remove field",
+      "addField": "Add field",
+      "newHostValues": "Values for new hosts",
+      "batchHint": "These values apply to all {{count}} newly added hosts.",
+      "valuePlaceholder": "Enter a value",
+      "selectPlaceholder": "Select",
+      "requiredMissing": "Fill required fields: {{fields}}"
     }
   },
   "monitor": {

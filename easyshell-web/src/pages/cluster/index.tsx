@@ -16,9 +16,10 @@ import {
 } from '../../api/cluster';
 import ClusterCard from './ClusterCard';
 import ClusterMemberEditor from './ClusterMemberEditor';
+import ClusterCustomFieldDefinitionList from './ClusterCustomFieldDefinitionList';
 import PageShell from '../../layouts/PageShell';
 import { MiniBars, MiniDonut } from '../../components/common/MiniCharts';
-import type { ClusterVO, ClusterDetailVO, ClusterRequest, Agent } from '../../types';
+import type { ClusterVO, ClusterDetailVO, ClusterRequest, Agent, ClusterFieldValue } from '../../types';
 import './cluster.css';
 
 const { TextArea } = Input;
@@ -218,6 +219,15 @@ const ClusterPage: React.FC = () => {
     },
   ];
 
+  const customAgentColumns: ColumnsType<Agent> = (clusterDetail?.customFields ?? []).map(field => ({
+    title: field.label,
+    key: `custom-field-${field.id}`,
+    width: 150,
+    render: (_, agent) => renderClusterFieldValue(
+      clusterDetail?.memberFieldValues?.[agent.id]?.[String(field.id)],
+    ),
+  }));
+
   const agentColumns: ColumnsType<Agent> = [
     { title: t('cluster.agent.hostname'), dataIndex: 'hostname', key: 'hostname', width: 140 },
     { title: t('cluster.agent.ip'), dataIndex: 'ip', key: 'ip', width: 130 },
@@ -226,6 +236,7 @@ const ClusterPage: React.FC = () => {
       render: (s: number) => <Tag color={s === 1 ? 'green' : 'red'}>{s === 1 ? t('cluster.agent.online') : t('cluster.agent.offline')}</Tag>,
     },
     { title: t('cluster.agent.os'), dataIndex: 'os', key: 'os', width: 100 },
+    ...customAgentColumns,
   ];
 
   return (
@@ -274,6 +285,7 @@ const ClusterPage: React.FC = () => {
           <Form.Item name="description" label={t('cluster.field.description')}>
             <TextArea rows={3} placeholder={t('cluster.field.descriptionPlaceholder')} />
           </Form.Item>
+          <ClusterCustomFieldDefinitionList />
         </Form>
       </Modal>
 
@@ -295,6 +307,11 @@ const ClusterPage: React.FC = () => {
               <Descriptions.Item label={t('cluster.field.name')}>{clusterDetail.name}</Descriptions.Item>
               <Descriptions.Item label={t('cluster.col.agentCount')}>{clusterDetail.agents?.length || 0}</Descriptions.Item>
               <Descriptions.Item label={t('cluster.field.description')} span={2}>{clusterDetail.description || '-'}</Descriptions.Item>
+              {(clusterDetail.customFields?.length ?? 0) > 0 && <Descriptions.Item label={t('cluster.customFields.title')} span={2}>
+                <Space wrap>{clusterDetail.customFields!.map(field => <Tag key={field.id}>
+                  {field.label} · {field.type}{field.required ? ' *' : ''}
+                </Tag>)}</Space>
+              </Descriptions.Item>}
             </Descriptions>
             {detailMetrics.total > 0 && (
               <div className="cluster-detail-metrics" aria-label={t('hostDetail.resourceUsage')}>
@@ -338,5 +355,13 @@ const ClusterPage: React.FC = () => {
     </PageShell>
   );
 };
+
+function renderClusterFieldValue(value: ClusterFieldValue | undefined) {
+  if (value == null || value === '') return '-';
+  if (Array.isArray(value)) {
+    return value.length ? <Space wrap size={4}>{value.map(item => <Tag key={item}>{item}</Tag>)}</Space> : '-';
+  }
+  return value;
+}
 
 export default ClusterPage;

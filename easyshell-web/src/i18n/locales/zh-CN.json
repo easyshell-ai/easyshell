@@ -3516,6 +3516,29 @@
       "status": "状态",
       "online": "在线",
       "offline": "离线"
+    },
+    "customFields": {
+      "title": "自定义字段",
+      "definitionHint": "添加主机到集群时填写；批量添加会统一应用",
+      "label": "字段名称",
+      "labelPlaceholder": "例如：环境、业务线",
+      "labelRequired": "请输入字段名称",
+      "type": "字段类型",
+      "typeRequired": "请选择字段类型",
+      "typeText": "输入框",
+      "typeSingle": "单选",
+      "typeMulti": "多选",
+      "options": "选项",
+      "optionsRequired": "请至少添加一个选项",
+      "optionsPlaceholder": "输入后回车添加选项",
+      "required": "必填",
+      "removeField": "删除字段",
+      "addField": "添加字段",
+      "newHostValues": "新主机字段值",
+      "batchHint": "以下值将统一应用到本次新增的 {{count}} 台主机。",
+      "valuePlaceholder": "请输入",
+      "selectPlaceholder": "请选择",
+      "requiredMissing": "请填写必填字段：{{fields}}"
     }
   },
   "monitor": {

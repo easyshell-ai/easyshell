@@ -12,24 +12,45 @@ import com.easyshell.server.repository.ClusterAgentRepository;
 import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.ClusterMembershipService;
-import lombok.RequiredArgsConstructor;
+import com.easyshell.server.service.ClusterCustomFieldService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ClusterServiceImpl implements ClusterService {
 
     private final ClusterRepository clusterRepository;
     private final ClusterAgentRepository clusterAgentRepository;
     private final AgentRepository agentRepository;
     private final ClusterMembershipService membershipService;
+    private final ClusterCustomFieldService customFields;
+
+    @Autowired
+    public ClusterServiceImpl(ClusterRepository clusterRepository, ClusterAgentRepository clusterAgentRepository,
+                              AgentRepository agentRepository, ClusterMembershipService membershipService,
+                              ClusterCustomFieldService customFields) {
+        this.clusterRepository = clusterRepository;
+        this.clusterAgentRepository = clusterAgentRepository;
+        this.agentRepository = agentRepository;
+        this.membershipService = membershipService;
+        this.customFields = customFields;
+    }
+
+    /** Focused tests and legacy construction; the production constructor supplies the field service. */
+    public ClusterServiceImpl(ClusterRepository clusterRepository, ClusterAgentRepository clusterAgentRepository,
+                              AgentRepository agentRepository, ClusterMembershipService membershipService) {
+        this(clusterRepository, clusterAgentRepository, agentRepository, membershipService, null);
+    }
 
     @Override
     @Transactional
@@ -43,6 +64,7 @@ public class ClusterServiceImpl implements ClusterService {
         cluster.setDescription(request.getDescription());
         cluster.setCreatedBy(userId);
         cluster = clusterRepository.save(cluster);
+        if (customFields != null) customFields.reconcile(cluster.getId(), request.getCustomFields());
 
         return toVO(cluster, 0);
     }
@@ -61,6 +83,7 @@ public class ClusterServiceImpl implements ClusterService {
         cluster.setName(request.getName());
         cluster.setDescription(request.getDescription());
         cluster = clusterRepository.save(cluster);
+        if (customFields != null) customFields.reconcile(id, request.getCustomFields());
 
         int agentCount = (int) clusterAgentRepository.countByClusterId(id);
         return toVO(cluster, agentCount);
@@ -70,6 +93,7 @@ public class ClusterServiceImpl implements ClusterService {
     @Transactional
     public void delete(Long id) {
         lockCluster(id);
+        if (customFields != null) customFields.deleteCluster(id);
         membershipService.deleteMembers(id);
         clusterRepository.deleteById(id);
     }
@@ -103,19 +127,47 @@ public class ClusterServiceImpl implements ClusterService {
                 .description(cluster.getDescription())
                 .createdBy(cluster.getCreatedBy())
                 .agents(agents)
+                .customFields(customFields == null ? List.of() : customFields.listFields(id))
+                .memberFieldValues(customFields == null ? Map.of() : customFields.valuesByAgent(id))
                 .build();
     }
 
     @Override
     @Transactional
     public void addAgents(Long clusterId, List<String> agentIds) {
+        addAgents(clusterId, agentIds, Map.of());
+    }
+
+    @Override
+    @Transactional
+    public void addAgents(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues) {
+        if (customFields == null) {
+            membershipService.addAgents(clusterId, agentIds);
+            return;
+        }
+        // Lock the parent before reading field definitions or membership so a concurrent
+        // definition change cannot split the validation and the insert across revisions.
+        membershipService.requireParent(clusterId);
+        Map<Long, Object> normalized = customFields.validateValues(clusterId, fieldValues);
+        Set<String> before = clusterAgentRepository.findByClusterId(clusterId).stream()
+                .map(com.easyshell.server.model.entity.ClusterAgent::getAgentId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
         membershipService.addAgents(clusterId, agentIds);
+        if (normalized.isEmpty()) return;
+        Set<String> after = clusterAgentRepository.findByClusterId(clusterId).stream()
+                .map(com.easyshell.server.model.entity.ClusterAgent::getAgentId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        List<String> added = agentIds.stream().distinct()
+                .filter(id -> !before.contains(id) && after.contains(id))
+                .toList();
+        customFields.saveValues(clusterId, added, normalized);
     }
 
     @Override
     @Transactional
     public void removeAgent(Long clusterId, String agentId) {
         membershipService.removeAgent(clusterId, agentId);
+        if (customFields != null) customFields.deleteMember(clusterId, agentId);
     }
 
     @Override
@@ -148,6 +200,7 @@ public class ClusterServiceImpl implements ClusterService {
                 .agentCount(agentCount)
                 .createdBy(cluster.getCreatedBy())
                 .createdAt(cluster.getCreatedAt())
+                .customFields(customFields == null ? List.of() : customFields.listFields(cluster.getId()))
                 .build();
     }
 }

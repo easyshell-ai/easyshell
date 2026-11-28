@@ -44,6 +44,8 @@ ai_sop_template
 audit_log
 cluster
 cluster_agent
+cluster_agent_field
+cluster_custom_field
 dispatch_confirmation
 host_action
 host_credential

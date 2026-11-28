@@ -3516,6 +3516,29 @@
       "status": "Status",
       "online": "Online",
       "offline": "Desligado"
+    },
+    "customFields": {
+      "title": "Campos personalizados",
+      "definitionHint": "Preenchidos ao adicionar hosts; a adição em lote aplica os mesmos valores a todos os novos hosts",
+      "label": "Nome do campo",
+      "labelPlaceholder": "ex. Ambiente, Unidade de negócio",
+      "labelRequired": "O nome do campo é obrigatório",
+      "type": "Tipo do campo",
+      "typeRequired": "Selecione um tipo de campo",
+      "typeText": "Texto",
+      "typeSingle": "Seleção única",
+      "typeMulti": "Seleção múltipla",
+      "options": "Opções",
+      "optionsRequired": "Adicione pelo menos uma opção",
+      "optionsPlaceholder": "Digite uma opção e pressione Enter",
+      "required": "Obrigatório",
+      "removeField": "Remover campo",
+      "addField": "Adicionar campo",
+      "newHostValues": "Valores dos novos hosts",
+      "batchHint": "Estes valores se aplicam aos {{count}} novos hosts.",
+      "valuePlaceholder": "Digite um valor",
+      "selectPlaceholder": "Selecione",
+      "requiredMissing": "Preencha os campos obrigatórios: {{fields}}"
     }
   },
   "monitor": {

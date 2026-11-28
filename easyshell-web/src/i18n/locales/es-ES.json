@@ -3516,6 +3516,29 @@
       "status": "Estado",
       "online": "Online",
       "offline": "Sin conexión"
+    },
+    "customFields": {
+      "title": "Campos personalizados",
+      "definitionHint": "Se completan al añadir hosts; la adición masiva aplica los mismos valores a todos los nuevos hosts",
+      "label": "Nombre del campo",
+      "labelPlaceholder": "p. ej. Entorno, Unidad de negocio",
+      "labelRequired": "El nombre del campo es obligatorio",
+      "type": "Tipo de campo",
+      "typeRequired": "Seleccione un tipo de campo",
+      "typeText": "Texto",
+      "typeSingle": "Selección única",
+      "typeMulti": "Selección múltiple",
+      "options": "Opciones",
+      "optionsRequired": "Añada al menos una opción",
+      "optionsPlaceholder": "Escriba una opción y pulse Enter",
+      "required": "Obligatorio",
+      "removeField": "Eliminar campo",
+      "addField": "Añadir campo",
+      "newHostValues": "Valores para nuevos hosts",
+      "batchHint": "Estos valores se aplican a los {{count}} hosts nuevos.",
+      "valuePlaceholder": "Introduzca un valor",
+      "selectPlaceholder": "Seleccione",
+      "requiredMissing": "Complete los campos obligatorios: {{fields}}"
     }
   },
   "monitor": {

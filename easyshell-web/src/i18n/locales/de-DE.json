@@ -3516,6 +3516,29 @@
       "status": "Status",
       "online": "Online",
       "offline": "Offline"
+    },
+    "customFields": {
+      "title": "Benutzerdefinierte Felder",
+      "definitionHint": "Wird beim Hinzufügen von Hosts ausgefüllt; Sammelhinzufügen wendet einen Satz auf alle neuen Hosts an",
+      "label": "Feldname",
+      "labelPlaceholder": "z. B. Umgebung, Geschäftsbereich",
+      "labelRequired": "Feldname ist erforderlich",
+      "type": "Feldtyp",
+      "typeRequired": "Feldtyp auswählen",
+      "typeText": "Text",
+      "typeSingle": "Einzelauswahl",
+      "typeMulti": "Mehrfachauswahl",
+      "options": "Optionen",
+      "optionsRequired": "Mindestens eine Option hinzufügen",
+      "optionsPlaceholder": "Option eingeben und Enter drücken",
+      "required": "Erforderlich",
+      "removeField": "Feld entfernen",
+      "addField": "Feld hinzufügen",
+      "newHostValues": "Werte für neue Hosts",
+      "batchHint": "Diese Werte gelten für alle {{count}} neu hinzugefügten Hosts.",
+      "valuePlaceholder": "Wert eingeben",
+      "selectPlaceholder": "Auswählen",
+      "requiredMissing": "Pflichtfelder ausfüllen: {{fields}}"
     }
   },
   "monitor": {

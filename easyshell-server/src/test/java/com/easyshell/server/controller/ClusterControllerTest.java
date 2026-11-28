@@ -128,4 +128,27 @@ class ClusterControllerTest {
 
     private Agent agent(String id) { Agent agent = new Agent(); agent.setId(id); return agent; }
     private ClusterAgent member(String id) { ClusterAgent member = new ClusterAgent(); member.setAgentId(id); return member; }
+
+    @Test
+    void batchCustomFieldValuesAreForwardedAndDetailValuesAreAclFiltered() {
+        when(acl.canAccess(1L, "a")).thenReturn(true);
+        ClusterAgentRequest request = new ClusterAgentRequest();
+        request.setAgentIds(List.of("a"));
+        request.setFieldValues(java.util.Map.of("10", "prod"));
+        controller.addAgents(9L, request, user, http);
+        verify(clusters).addAgents(9L, List.of("a"), java.util.Map.of("10", "prod"));
+
+        Agent visible = agent("a");
+        Agent hidden = agent("b");
+        when(members.findByClusterId(9L)).thenReturn(List.of(member("a"), member("b")));
+        when(acl.canAccess(1L, "a")).thenReturn(true);
+        when(clusters.getDetail(9L)).thenReturn(ClusterDetailVO.builder().id(9L)
+                .agents(List.of(visible, hidden))
+                .memberFieldValues(java.util.Map.of(
+                        "a", java.util.Map.of("10", "prod"),
+                        "b", java.util.Map.of("10", "secret")))
+                .build());
+        var detail = controller.detail(9L, user).getData();
+        assertEquals(java.util.Map.of("a", java.util.Map.of("10", "prod")), detail.getMemberFieldValues());
+    }
 }

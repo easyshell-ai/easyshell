@@ -107,7 +107,15 @@ public class ClusterController {
     public R<ClusterDetailVO> detail(@PathVariable Long id, @CurrentUser ActiveUser actor) {
         Long userId = actor.id();
         ClusterDetailVO detail = clusterService.getDetail(id);
-        detail.setAgents(visibleAgents(id, userId, detail));
+        List<Agent> visible = visibleAgents(id, userId, detail);
+        detail.setAgents(visible);
+        if (detail.getMemberFieldValues() != null) {
+            Set<String> visibleIds = visible.stream().map(Agent::getId).collect(Collectors.toSet());
+            detail.setMemberFieldValues(detail.getMemberFieldValues().entrySet().stream()
+                    .filter(entry -> visibleIds.contains(entry.getKey()))
+                    .collect(Collectors.toMap(java.util.Map.Entry::getKey, java.util.Map.Entry::getValue,
+                            (left, right) -> left, java.util.LinkedHashMap::new)));
+        }
         return R.ok(detail);
     }
 
@@ -121,7 +129,11 @@ public class ClusterController {
         for (String agentId : request.getAgentIds()) {
             requireView(userId, agentId);
         }
-        clusterService.addAgents(id, request.getAgentIds());
+        if (request.getFieldValues() == null || request.getFieldValues().isEmpty()) {
+            clusterService.addAgents(id, request.getAgentIds());
+        } else {
+            clusterService.addAgents(id, request.getAgentIds(), request.getFieldValues());
+        }
         auditLogService.log(userId, actor.username(), "ADD_CLUSTER_AGENTS", "cluster",
                 String.valueOf(id), String.join(",", request.getAgentIds()), httpRequest.getRemoteAddr(), "success");
         return R.ok();

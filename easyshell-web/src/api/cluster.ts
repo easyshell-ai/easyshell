@@ -1,5 +1,5 @@
 import request from './request';
-import type { ApiResponse, ClusterVO, ClusterDetailVO, ClusterRequest } from '../types';
+import type { ApiResponse, ClusterVO, ClusterDetailVO, ClusterRequest, ClusterFieldValue } from '../types';
 
 export function getClusterList(): Promise<ApiResponse<ClusterVO[]>> {
   return request.get('/v1/cluster/list');
@@ -21,8 +21,12 @@ export function deleteCluster(id: number): Promise<ApiResponse<void>> {
   return request.delete(`/v1/cluster/${id}`);
 }
 
-export function addClusterAgents(clusterId: number, agentIds: string[]): Promise<ApiResponse<void>> {
-  return request.post(`/v1/cluster/${clusterId}/agents`, { agentIds });
+export function addClusterAgents(
+  clusterId: number,
+  agentIds: string[],
+  fieldValues?: Record<string, ClusterFieldValue>,
+): Promise<ApiResponse<void>> {
+  return request.post(`/v1/cluster/${clusterId}/agents`, { agentIds, fieldValues });
 }
 
 export function removeClusterAgent(clusterId: number, agentId: string): Promise<ApiResponse<void>> {

@@ -60,7 +60,7 @@ public class ClusterManageTool {
         return agents.stream().filter(a -> hostAclService.canAccess(currentUserId, a.getId())).toList();
     }
 
-    @Tool(description = "查询所有集群列表，包括集群名称、描述、包含的主机数量")
+    @Tool(description = "查询所有集群列表，包括集群名称、描述、包含的主机数量和自定义字段定义")
     public String listClusters() {
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝查询。";
         try {
@@ -77,6 +77,9 @@ public class ClusterManageTool {
                         c.getName(),
                         c.getAgentCount(),
                         c.getDescription() != null ? c.getDescription() : "无"));
+                if (c.getCustomFields() != null && !c.getCustomFields().isEmpty()) {
+                    sb.append("  自定义字段: ").append(formatDefinitions(c.getCustomFields())).append("\n");
+                }
             }
             return sb.toString();
         } catch (Exception e) {
@@ -84,7 +87,7 @@ public class ClusterManageTool {
         }
     }
 
-    @Tool(description = "查询指定集群的详细信息，包括集群内的所有主机")
+    @Tool(description = "查询指定集群的详细信息，包括集群自定义字段定义、所有主机及其自定义字段值")
     public String getClusterDetail(@ToolParam(description = "集群 ID") Long id) {
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝查询。";
         try {
@@ -92,16 +95,34 @@ public class ClusterManageTool {
             ClusterDetailVO detail = clusterService.getDetail(id);
             List<Agent> agents = visibleAgents(detail.getAgents());
             StringBuilder sb = new StringBuilder();
-            sb.append(String.format("集群: %s\nID: %d\n描述: %s\n\n",
+            sb.append(String.format("集群: %s\nID: %d\n描述: %s\n",
                     detail.getName(), detail.getId(),
                     detail.getDescription() != null ? detail.getDescription() : "无"));
+            if (detail.getCustomFields() != null && !detail.getCustomFields().isEmpty()) {
+                sb.append("自定义字段: ").append(formatDefinitions(detail.getCustomFields())).append("\n");
+            }
+            sb.append("\n");
 
             if (!agents.isEmpty()) {
                 sb.append("包含主机:\n");
+                var values = detail.getMemberFieldValues() == null ? java.util.Map.<String, java.util.Map<String,Object>>of()
+                        : detail.getMemberFieldValues();
                 for (var agent : agents) {
-                    sb.append(String.format("  - %s (%s) | 状态: %s\n",
-                            agent.getHostname(), agent.getIp(),
+                    sb.append(String.format("  - %s (%s) ID: %s | 状态: %s\n",
+                            agent.getHostname(), agent.getIp(), agent.getId(),
                             agent.getStatus() == 1 ? "在线" : "离线"));
+                    var memberValues = values.get(agent.getId());
+                    if (detail.getCustomFields() != null && !detail.getCustomFields().isEmpty()) {
+                        sb.append("    自定义字段: ");
+                        if (memberValues == null || memberValues.isEmpty()) {
+                            sb.append("未填写");
+                        } else {
+                            sb.append(detail.getCustomFields().stream()
+                                    .map(field -> field.getLabel() + "=" + formatValue(memberValues.get(String.valueOf(field.getId()))))
+                                    .collect(java.util.stream.Collectors.joining("; ")));
+                        }
+                        sb.append("\n");
+                    }
                 }
             } else {
                 sb.append("集群内暂无主机\n");
@@ -204,6 +225,22 @@ public class ClusterManageTool {
             return requestConfirmation(intent, "删除集群",
                     "将永久删除集群及其成员关系，不会卸载主机。该操作不可撤销，请确认目标集群。");
         } catch (Exception error) { return "无法准备删除集群：" + safe(error); }
+    }
+
+    private String formatDefinitions(java.util.List<com.easyshell.server.model.vo.ClusterCustomFieldVO> fields) {
+        return fields.stream().map(field -> {
+            String options = field.getOptions() == null || field.getOptions().isEmpty()
+                    ? "" : "[" + String.join(",", field.getOptions()) + "]";
+            return field.getLabel() + "(" + field.getType() + options + (field.isRequired() ? ",必填" : "") + ")";
+        }).collect(java.util.stream.Collectors.joining("; "));
+    }
+
+    private String formatValue(Object value) {
+        if (value == null) return "未填写";
+        if (value instanceof java.util.Collection<?> collection) {
+            return collection.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+        }
+        return String.valueOf(value);
     }
 
     private boolean active() {

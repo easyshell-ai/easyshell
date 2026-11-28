@@ -15,7 +15,7 @@ public final class ScopedHostReadTool {
         this.output = output;
     }
 
-    @Tool(description = "List current host inventory only inside the bound resource scope.")
+    @Tool(description = "List current host inventory only inside the bound resource scope, including cluster custom field values.")
     public String listHosts() {
         return output.encode(reader.listHosts(context));
     }

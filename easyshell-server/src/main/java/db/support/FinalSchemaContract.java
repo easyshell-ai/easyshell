@@ -39,6 +39,8 @@ public final class FinalSchemaContract {
                 Map.entry("ai_chat_compaction",Set.of("id","session_id","status","reason","summary","keep_from_message_id","covered_from_message_id","covered_to_message_id","provider","model","native_payload","tokens_before","tokens_after","error","version","created_at","updated_at")),
                 Map.entry("ai_chat_turn",Set.of("id","session_id","user_id","status","active_run_id","approval_task_id","question_id","authorization_digest","runtime_digest","last_error","created_at","updated_at","finished_at","version")),
                 Map.entry("ai_chat_run_attempt",Set.of("run_id","turn_id","session_id","attempt_no","status","assistant_message_id","last_error","started_at","finished_at")),
+                Map.entry("cluster_custom_field",Set.of("id","cluster_id","label","field_type","options_json","required","sort_order","created_at")),
+                Map.entry("cluster_agent_field",Set.of("cluster_id","agent_id","field_id","value_json","updated_at")),
                 Map.entry("agent_bootstrap_session",Set.of("id","token_hash","agent_id","mode","operation","from_mode","generation","server_url","hostname","status","initiated_by","secret_encrypted","expires_at","consumed_at","created_at","completed_at","error")),
                 Map.entry("agent_config_override",Set.of("agent_id","config_json","updated_by","updated_at")),
                 Map.entry("host_action",Set.of("id","agent_id","generation","action","status","requested_by","reason","created_at","sent_at","completed_at","error")),

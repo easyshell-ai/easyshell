@@ -7,6 +7,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.util.List;
+import java.util.Map;
 
 @Data
 @Builder
@@ -19,4 +20,7 @@ public class ClusterDetailVO {
     private String description;
     private Long createdBy;
     private List<Agent> agents;
+    private List<ClusterCustomFieldVO> customFields;
+    /** Agent id -> field id (as a string) -> stored value. */
+    private Map<String, Map<String, Object>> memberFieldValues;
 }

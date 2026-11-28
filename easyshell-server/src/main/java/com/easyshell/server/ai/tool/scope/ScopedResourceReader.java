@@ -7,6 +7,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.repository.TagRepository;
+import com.easyshell.server.service.ClusterCustomFieldService;
 
 import java.util.List;
 import java.util.Objects;
@@ -20,14 +21,22 @@ public final class ScopedResourceReader {
     private final AgentTagRepository hostTags;
     private final TagRepository tags;
     private final ClusterRepository clusters;
+    private final ClusterCustomFieldService customFields;
 
     public ScopedResourceReader(ScopedToolAccess access, AgentRepository hosts, AgentTagRepository hostTags,
                                 TagRepository tags, ClusterRepository clusters) {
+        this(access, hosts, hostTags, tags, clusters, null);
+    }
+
+    public ScopedResourceReader(ScopedToolAccess access, AgentRepository hosts, AgentTagRepository hostTags,
+                                TagRepository tags, ClusterRepository clusters,
+                                ClusterCustomFieldService customFields) {
         this.access = Objects.requireNonNull(access);
         this.hosts = Objects.requireNonNull(hosts);
         this.hostTags = Objects.requireNonNull(hostTags);
         this.tags = Objects.requireNonNull(tags);
         this.clusters = Objects.requireNonNull(clusters);
+        this.customFields = customFields;
     }
 
     public List<HostView> listHosts(AiToolContext context) {
@@ -80,7 +89,7 @@ public final class ScopedResourceReader {
             Agent host = loadHost(target.hostId());
             return new HostView(host.getId(), target.generation(), host.getHostname(), host.getIp(),
                     host.getOs(), host.getArch(), host.getStatus(), finite(host.getCpuUsage()),
-                    finite(host.getMemUsage()), finite(host.getDiskUsage()));
+                    finite(host.getMemUsage()), finite(host.getDiskUsage()), customFieldsFor(host.getId()));
         }).toList();
     }
 
@@ -95,8 +104,13 @@ public final class ScopedResourceReader {
         var cluster = clusters.findById(id).orElseThrow(() -> new BusinessException(409, "Scoped cluster unavailable"));
         if (!id.equals(cluster.getId())) throw new BusinessException(409, "Scoped cluster identity mismatch");
         var selected = ResourceScopes.selectedHosts(context.scope());
+        var fields = customFields == null ? java.util.List.<com.easyshell.server.model.vo.ClusterCustomFieldVO>of()
+                : customFields.listFields(id);
+        var values = customFields == null ? java.util.Map.<String, java.util.Map<String, Object>>of()
+                : customFields.valuesByAgent(id);
         return new ClusterView(cluster.getId(), cluster.getName(), cluster.getDescription(), selected.size(),
-                selected.stream().map(host -> new MemberView(host.hostId(), host.generation())).toList());
+                selected.stream().map(host -> new MemberView(host.hostId(), host.generation(),
+                        values.getOrDefault(host.hostId(), java.util.Map.of()))).toList(), fields);
     }
 
     private long count(List<HostView> inventory, int status) {
@@ -112,11 +126,29 @@ public final class ScopedResourceReader {
         return average.isPresent() ? average.getAsDouble() : null;
     }
 
+    private List<HostCustomFieldView> customFieldsFor(String hostId) {
+        if (customFields == null) return List.of();
+        return customFields.forAgent(hostId).stream()
+                .map(value -> new HostCustomFieldView(value.clusterId(), value.clusterName(), value.fieldId(),
+                        value.label(), value.type(), value.value()))
+                .toList();
+    }
+
     public record HostView(String id, long generation, String hostname, String ip, String os, String arch,
-                           Integer status, Double cpuUsage, Double memUsage, Double diskUsage) { }
+                           Integer status, Double cpuUsage, Double memUsage, Double diskUsage,
+                           List<HostCustomFieldView> customFields) { }
+    public record HostCustomFieldView(long clusterId, String clusterName, long fieldId, String label,
+                                      String type, Object value) { }
     public record HostTagsView(String hostId, List<String> tags) { }
     public record StatsView(int total, long online, long offline, long unstable,
                             Double averageCpu, Double averageMemory, Double averageDisk) { }
-    public record MemberView(String hostId, long generation) { }
-    public record ClusterView(Long id, String name, String description, int hostCount, List<MemberView> hosts) { }
+    public record MemberView(String hostId, long generation, java.util.Map<String, Object> customFields) {
+        public MemberView(String hostId, long generation) { this(hostId, generation, java.util.Map.of()); }
+    }
+    public record ClusterView(Long id, String name, String description, int hostCount, List<MemberView> hosts,
+                              List<com.easyshell.server.model.vo.ClusterCustomFieldVO> customFields) {
+        public ClusterView(Long id, String name, String description, int hostCount, List<MemberView> hosts) {
+            this(id, name, description, hostCount, hosts, java.util.List.of());
+        }
+    }
 }

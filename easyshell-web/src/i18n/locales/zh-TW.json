@@ -3516,6 +3516,29 @@
       "status": "狀態",
       "online": "線上",
       "offline": "離線"
+    },
+    "customFields": {
+      "title": "自訂欄位",
+      "definitionHint": "新增主機到叢集時填寫；批次新增會統一套用",
+      "label": "欄位名稱",
+      "labelPlaceholder": "例如：環境、業務線",
+      "labelRequired": "請輸入欄位名稱",
+      "type": "欄位類型",
+      "typeRequired": "請選擇欄位類型",
+      "typeText": "輸入框",
+      "typeSingle": "單選",
+      "typeMulti": "多選",
+      "options": "選項",
+      "optionsRequired": "請至少新增一個選項",
+      "optionsPlaceholder": "輸入後按 Enter 新增選項",
+      "required": "必填",
+      "removeField": "刪除欄位",
+      "addField": "新增欄位",
+      "newHostValues": "新主機欄位值",
+      "batchHint": "以下值將統一套用到本次新增的 {{count}} 台主機。",
+      "valuePlaceholder": "請輸入",
+      "selectPlaceholder": "請選擇",
+      "requiredMissing": "請填寫必填欄位：{{fields}}"
     }
   },
   "monitor": {

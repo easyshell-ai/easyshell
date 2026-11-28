@@ -19,7 +19,7 @@ public final class ScopedClusterReadTool {
         return output.encode(reader.listClusters(context));
     }
 
-    @Tool(description = "Read only the bound cluster and its exact scoped host identities. Other clusters are rejected.")
+    @Tool(description = "Read only the bound cluster, its custom field definitions, and exact scoped host identities and values. Other clusters are rejected.")
     public String getClusterDetail(@ToolParam(description = "Exact bound cluster ID") Long id) {
         return output.encode(reader.getClusterDetail(context, id));
     }

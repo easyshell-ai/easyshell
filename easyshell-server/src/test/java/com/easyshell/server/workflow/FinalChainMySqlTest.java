@@ -136,6 +136,14 @@ class FinalChainMySqlTest {
                     + "AND table_name='host_action' AND column_name IN "
                     + "('id','agent_id','generation','action','status','requested_by','reason',"
                     + "'created_at','sent_at','completed_at','error')")).isEqualTo(11);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                    + "AND table_name IN ('cluster_custom_field','cluster_agent_field')")).isEqualTo(2);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='cluster_custom_field' AND column_name IN "
+                    + "('id','cluster_id','label','field_type','options_json','required','sort_order','created_at')")).isEqualTo(8);
+            assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    + "AND table_name='cluster_agent_field' AND column_name IN "
+                    + "('cluster_id','agent_id','field_id','value_json','updated_at')")).isEqualTo(5);
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() "
                     + "AND table_name='ai_chat_subagent_notification' AND index_name='uk_subagent_notif_child_run' "
                     + "AND non_unique=0")).isEqualTo(1);

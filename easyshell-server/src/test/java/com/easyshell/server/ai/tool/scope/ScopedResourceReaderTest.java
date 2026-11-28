@@ -9,6 +9,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.repository.TagRepository;
+import com.easyshell.server.service.ClusterCustomFieldService;
 import com.easyshell.server.security.LiteUserAccess;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -191,5 +192,32 @@ class ScopedResourceReaderTest {
 
     private AiToolContext context(ResourceScope scope) {
         return new AiToolContext(scope.userId(), scope.sourceIp(), "session", new AiToolContext.Resource(scope));
+    }
+
+    @Test
+    void customFieldDefinitionsAndValuesStayInsideTheSelectedScope() {
+        var scope = scope(List.of(new ResourceScope.HostTarget("h1", 3)));
+        var fields = mock(ClusterCustomFieldService.class);
+        var customReader = new ScopedResourceReader(new ScopedToolAccess(users, revalidator),
+                hosts, hostTags, tags, clusters, fields);
+        when(hosts.findById("h1")).thenReturn(Optional.of(host("h1", 1, 20.0)));
+        when(fields.forAgent("h1")).thenReturn(List.of(
+                new ClusterCustomFieldService.HostCustomFieldValue(12L, "bound", 10L, "Environment",
+                        "text", "prod")));
+        Cluster cluster = new Cluster(); cluster.setId(12L); cluster.setName("bound");
+        when(clusters.findById(12L)).thenReturn(Optional.of(cluster));
+        when(fields.listFields(12L)).thenReturn(List.of(
+                com.easyshell.server.model.vo.ClusterCustomFieldVO.builder().id(10L).label("Environment")
+                        .type("text").options(List.of()).required(false).sortOrder(0).build()));
+        when(fields.valuesByAgent(12L)).thenReturn(java.util.Map.of(
+                "h1", java.util.Map.of("10", "prod"),
+                "outside", java.util.Map.of("10", "secret")));
+
+        var inventory = customReader.listHosts(context(scope));
+        assertEquals("prod", inventory.get(0).customFields().get(0).value());
+        var detail = customReader.getClusterDetail(context(scope), 12L);
+        assertEquals("Environment", detail.customFields().get(0).getLabel());
+        assertEquals(java.util.Map.of("10", "prod"), detail.hosts().get(0).customFields());
+        assertFalse(detail.hosts().stream().anyMatch(host -> host.hostId().equals("outside")));
     }
 }

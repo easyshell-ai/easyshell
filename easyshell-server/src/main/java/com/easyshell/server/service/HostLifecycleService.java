@@ -7,6 +7,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import db.support.JdbcSchemaSupport;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.ConnectionCallback;
@@ -31,6 +32,8 @@ public class HostLifecycleService {
     private final UserRepository users;
     private final AuditLogService audit;
     private final JdbcTemplate jdbc;
+    @Autowired(required = false) private ClusterMembershipService clusterMemberships;
+    @Autowired(required = false) private ClusterCustomFieldService clusterCustomFields;
 
     @Transactional
     public Agent removeHost(String agentId, Long actorId, String actorName) {
@@ -46,6 +49,26 @@ public class HostLifecycleService {
         var user = users.findById(actorId)
                 .filter(candidate -> Integer.valueOf(1).equals(candidate.getStatus()))
                 .orElseThrow(() -> new BusinessException(403, "Active user required"));
+        // Remove cluster memberships before the identity lock. Cluster membership writes lock
+        // the cluster parent and then the host ledger; taking the same order here prevents a
+        // lock inversion with concurrent add/remove operations.
+        if (agents.findById(agentId).isEmpty()) {
+            throw new BusinessException(404, "Agent not found: " + agentId);
+        }
+        java.util.List<Long> clusterIds;
+        try {
+            clusterIds = jdbc.query("SELECT cluster_id FROM cluster_agent WHERE agent_id=? ORDER BY cluster_id",
+                    (rs, row) -> rs.getLong(1), agentId);
+        } catch (RuntimeException unavailable) {
+            // Older/test schemas may not include cluster tables; retirement must still work.
+            clusterIds = java.util.List.of();
+        }
+        if (clusterIds != null && clusterMemberships != null) {
+            for (Long clusterId : clusterIds) clusterMemberships.removeAgent(clusterId, agentId);
+        }
+        if (clusterIds != null && clusterCustomFields != null) {
+            for (Long clusterId : clusterIds) clusterCustomFields.deleteMember(clusterId, agentId);
+        }
         var identity = identities.lock(agentId);
         Agent agent = agents.findById(agentId)
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + agentId));

@@ -8,6 +8,7 @@ import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.ClusterCustomFieldService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
@@ -27,17 +28,26 @@ public final class ScopedReadToolFactory {
     private final AgentTagRepository hostTags;
     private final TagRepository tags;
     private final ClusterRepository clusters;
+    private final ClusterCustomFieldService customFields;
     private final ScopedToolOutput output;
 
     public ScopedReadToolFactory(ScopedToolAccess access, AgentRepository hosts, AgentTagRepository hostTags,
                                  TagRepository tags, ClusterRepository clusters,
                                  ObjectMapper mapper, SensitiveDataFilter filter) {
+        this(access, hosts, hostTags, tags, clusters, mapper, filter, null);
+    }
+
+    public ScopedReadToolFactory(ScopedToolAccess access, AgentRepository hosts, AgentTagRepository hostTags,
+                                 TagRepository tags, ClusterRepository clusters,
+                                 ObjectMapper mapper, SensitiveDataFilter filter,
+                                 ClusterCustomFieldService customFields) {
         this.access = Objects.requireNonNull(access);
-        this.reader = new ScopedResourceReader(access, hosts, hostTags, tags, clusters);
+        this.reader = new ScopedResourceReader(access, hosts, hostTags, tags, clusters, customFields);
         this.hosts = hosts;
         this.hostTags = hostTags;
         this.tags = tags;
         this.clusters = clusters;
+        this.customFields = customFields;
         this.output = new ScopedToolOutput(mapper, filter);
     }
 
@@ -45,7 +55,7 @@ public final class ScopedReadToolFactory {
     public ScopedResourceReader transactionalReader(LiteUserAccess users, ResourceAgentService resources) {
         Objects.requireNonNull(resources);
         var transactionalAccess = new ScopedToolAccess(users, resources::requireExactReadScopeInCurrentTransaction);
-        return new ScopedResourceReader(transactionalAccess, hosts, hostTags, tags, clusters);
+        return new ScopedResourceReader(transactionalAccess, hosts, hostTags, tags, clusters, customFields);
     }
 
     public ToolCallback[] createBound(AiToolContext context) {

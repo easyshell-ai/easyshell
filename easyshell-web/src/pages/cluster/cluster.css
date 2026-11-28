@@ -50,3 +50,47 @@
   background: var(--es-color-fill-quaternary);
 }
 .cluster-table-resources { min-width: 170px; }
+
+.cluster-custom-field-definition-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 0 8px;
+  flex-wrap: wrap;
+}
+
+.cluster-custom-field-definition {
+  border-color: var(--es-color-border);
+}
+
+.cluster-custom-field-definition-grid {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) minmax(120px, 1fr) auto auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.cluster-custom-field-definition-grid .ant-form-item {
+  margin-bottom: 0;
+}
+
+.cluster-custom-field-inputs {
+  display: grid;
+  gap: 12px;
+}
+
+.cluster-custom-field-input-row {
+  display: grid;
+  gap: 6px;
+}
+
+.cluster-custom-field-required {
+  color: var(--es-color-error);
+}
+
+@media (max-width: 640px) {
+  .cluster-custom-field-definition-grid {
+    grid-template-columns: 1fr;
+  }
+}

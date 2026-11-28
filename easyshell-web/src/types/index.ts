@@ -307,6 +307,28 @@ export interface MetricSnapshot {
   recordedAt: string;
 }
 
+export type ClusterCustomFieldType = 'text' | 'single_select' | 'multi_select';
+
+export interface ClusterCustomField {
+  id: number;
+  label: string;
+  type: ClusterCustomFieldType;
+  options: string[];
+  required: boolean;
+  sortOrder: number;
+}
+
+export interface ClusterCustomFieldRequest {
+  id?: number;
+  label: string;
+  type: ClusterCustomFieldType;
+  options?: string[];
+  required?: boolean;
+  sortOrder?: number;
+}
+
+export type ClusterFieldValue = string | string[] | null;
+
 export interface ClusterVO {
   id: number;
   name: string;
@@ -320,6 +342,7 @@ export interface ClusterVO {
   avgDiskUsage?: number | null;
   createdBy: number;
   createdAt: string;
+  customFields?: ClusterCustomField[];
 }
 
 export interface ClusterDetailVO {
@@ -328,11 +351,14 @@ export interface ClusterDetailVO {
   description: string;
   createdBy: number;
   agents: Agent[];
+  customFields?: ClusterCustomField[];
+  memberFieldValues?: Record<string, Record<string, ClusterFieldValue>>;
 }
 
 export interface ClusterRequest {
   name: string;
   description?: string;
+  customFields?: ClusterCustomFieldRequest[];
 }
 
 export interface TagVO {

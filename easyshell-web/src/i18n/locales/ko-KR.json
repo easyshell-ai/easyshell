@@ -3516,6 +3516,29 @@
       "status": "상태",
       "online": "Online",
       "offline": "Offline"
+    },
+    "customFields": {
+      "title": "사용자 정의 필드",
+      "definitionHint": "호스트 추가 시 입력합니다. 일괄 추가 시 같은 값을 새 호스트에 적용합니다",
+      "label": "필드 이름",
+      "labelPlaceholder": "예: 환경, 사업부",
+      "labelRequired": "필드 이름을 입력하세요",
+      "type": "필드 유형",
+      "typeRequired": "필드 유형을 선택하세요",
+      "typeText": "텍스트",
+      "typeSingle": "단일 선택",
+      "typeMulti": "다중 선택",
+      "options": "옵션",
+      "optionsRequired": "옵션을 하나 이상 추가하세요",
+      "optionsPlaceholder": "입력 후 Enter로 옵션 추가",
+      "required": "필수",
+      "removeField": "필드 삭제",
+      "addField": "필드 추가",
+      "newHostValues": "새 호스트 값",
+      "batchHint": "이 값은 이번에 추가되는 {{count}}대 호스트 모두에 적용됩니다.",
+      "valuePlaceholder": "값을 입력하세요",
+      "selectPlaceholder": "선택하세요",
+      "requiredMissing": "필수 필드를 입력하세요: {{fields}}"
     }
   },
   "monitor": {

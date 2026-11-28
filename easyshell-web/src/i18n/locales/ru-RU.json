@@ -3516,6 +3516,29 @@
       "status": "Статус",
       "online": "Онлайн",
       "offline": "Оффлайн"
+    },
+    "customFields": {
+      "title": "Пользовательские поля",
+      "definitionHint": "Заполняются при добавлении хостов; пакетное добавление применяет один набор ко всем новым хостам",
+      "label": "Имя поля",
+      "labelPlaceholder": "например, Среда, Подразделение",
+      "labelRequired": "Укажите имя поля",
+      "type": "Тип поля",
+      "typeRequired": "Выберите тип поля",
+      "typeText": "Текст",
+      "typeSingle": "Один вариант",
+      "typeMulti": "Несколько вариантов",
+      "options": "Варианты",
+      "optionsRequired": "Добавьте хотя бы один вариант",
+      "optionsPlaceholder": "Введите вариант и нажмите Enter",
+      "required": "Обязательно",
+      "removeField": "Удалить поле",
+      "addField": "Добавить поле",
+      "newHostValues": "Значения новых хостов",
+      "batchHint": "Эти значения применяются ко всем {{count}} новым хостам.",
+      "valuePlaceholder": "Введите значение",
+      "selectPlaceholder": "Выберите",
+      "requiredMissing": "Заполните обязательные поля: {{fields}}"
     }
   },
   "monitor": {
