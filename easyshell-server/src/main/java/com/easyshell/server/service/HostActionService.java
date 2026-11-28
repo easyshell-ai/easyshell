@@ -135,21 +135,25 @@ public class HostActionService {
         int changed;
         String status;
         String result;
+        // created_at is written from LocalDateTime.now(); every later timestamp must use the
+        // same clock. Mixing SQL CURRENT_TIMESTAMP made sent_at appear eight hours earlier
+        // on a non-UTC database and broke the timeout sweep's comparison.
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         if (outcome == AgentWebSocketHandler.HostActionSendOutcome.SENT) {
             status = "SENT";
             result = "success";
-            changed = jdbc.update("UPDATE host_action SET status='SENT',sent_at=CURRENT_TIMESTAMP(6) "
-                    + "WHERE id=? AND status='QUEUED'", queued.id());
+            changed = jdbc.update("UPDATE host_action SET status='SENT',sent_at=? "
+                    + "WHERE id=? AND status='QUEUED'", now, queued.id());
         } else if (outcome == AgentWebSocketHandler.HostActionSendOutcome.NOT_SENT) {
             status = "FAILED";
             result = "failed";
-            changed = jdbc.update("UPDATE host_action SET status='FAILED',completed_at=CURRENT_TIMESTAMP(6),"
-                    + "error='SEND_FAILED' WHERE id=? AND status='QUEUED'", queued.id());
+            changed = jdbc.update("UPDATE host_action SET status='FAILED',completed_at=?,"
+                    + "error='SEND_FAILED' WHERE id=? AND status='QUEUED'", now, queued.id());
         } else {
             status = "UNKNOWN";
             result = "failed";
-            changed = jdbc.update("UPDATE host_action SET status='UNKNOWN',sent_at=CURRENT_TIMESTAMP(6),"
-                    + "error='SEND_OUTCOME_UNKNOWN' WHERE id=? AND status='QUEUED'", queued.id());
+            changed = jdbc.update("UPDATE host_action SET status='UNKNOWN',sent_at=?,"
+                    + "error='SEND_OUTCOME_UNKNOWN' WHERE id=? AND status='QUEUED'", now, queued.id());
         }
         if (changed > 0) {
             // The frame may already be on the wire. An audit outage must not roll back the
@@ -167,13 +171,50 @@ public class HostActionService {
     @Scheduled(fixedDelay = 60000)
     public void expireUnresolvedActions() {
         try {
+            LocalDateTime now = LocalDateTime.now();
             jdbc.update("UPDATE host_action SET status='UNKNOWN', "
-                    + "completed_at=COALESCE(completed_at,CURRENT_TIMESTAMP(6)), "
+                    + "completed_at=COALESCE(completed_at,?), "
                     + "error=COALESCE(error,'RESULT_TIMEOUT') "
                     + "WHERE status IN ('QUEUED','SENT','ACCEPTED') "
-                    + "AND created_at < TIMESTAMPADD(MINUTE,-10,CURRENT_TIMESTAMP(6))");
+                    + "AND created_at < ?",
+                    Timestamp.valueOf(now), Timestamp.valueOf(now.minusMinutes(10)));
         } catch (RuntimeException unavailable) {
             log.warn("Host action timeout sweep deferred");
+        }
+    }
+
+    /**
+     * A successful RESTART_AGENT or REBOOT_HOST is proven by the Agent reconnecting with the
+     * same identity. The acknowledgement frame can be lost when the Agent exits to restart;
+     * the reconnect is the authoritative success signal. SHUTDOWN_HOST never reconnects.
+     */
+    public void agentReconnected(String agentId, long generation) {
+        if (agentId == null || agentId.isBlank() || agentId.length() > 64 || generation <= 0) return;
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        Timestamp cutoff = Timestamp.valueOf(now.toLocalDateTime().minusMinutes(15));
+        try {
+            tx.executeWithoutResult(status -> {
+                var rows = jdbc.query("SELECT id,action,requested_by FROM host_action "
+                                + "WHERE agent_id=? AND generation=? AND action IN ('RESTART_AGENT','REBOOT_HOST') "
+                                + "AND status IN ('SENT','ACCEPTED') AND created_at >= ?",
+                        (rs, row) -> new ReconcileRow(rs.getString("id"), rs.getString("action"),
+                                rs.getLong("requested_by")), agentId, generation, cutoff);
+                for (ReconcileRow row : rows) {
+                    int changed = jdbc.update("UPDATE host_action SET status='COMPLETED',completed_at=?,error=NULL "
+                                    + "WHERE id=? AND agent_id=? AND generation=? AND status IN ('SENT','ACCEPTED')",
+                            now, row.id(), agentId, generation);
+                    if (changed == 0) continue;
+                    try {
+                        audit.logSync(row.requestedBy(), username(row.requestedBy()),
+                                "HOST_ACTION_RESULT", "host_action", row.id(),
+                                "action=" + row.action() + ",status=COMPLETED", null, "success");
+                    } catch (RuntimeException auditFailure) {
+                        log.warn("Host action reconnect audit deferred for {}", row.id());
+                    }
+                }
+            });
+        } catch (RuntimeException unavailable) {
+            log.warn("Host action reconnect reconciliation deferred for {}", agentId);
         }
     }
 
@@ -246,16 +287,15 @@ public class HostActionService {
 
     private void requireCapability(Agent agent, String action) {
         String raw = agent.getRuntimeJson();
-        if (raw == null || raw.isBlank()) {
-            // Older Agents do not report runtime metadata. Online is the only fact available;
-            // the Agent itself still validates actionId/action before executing anything.
-            return;
-        }
+        // Fail closed: without runtime metadata there is no proof that the Agent understands
+        // host_action at all. Accepting it only creates a row that can never reach a terminal
+        // state. The UI already hides these actions for the same reason.
+        if (raw == null || raw.isBlank()) throw upgradeRequired(action);
         AgentRuntimeReport runtime;
         try {
             runtime = json.readValue(raw, AgentRuntimeReport.class);
         } catch (Exception unreadable) {
-            return;
+            throw upgradeRequired(action);
         }
         if (runtime == null) throw upgradeRequired(action);
         Integer protocol = runtime.getProtocolVersion();
@@ -330,4 +370,5 @@ public class HostActionService {
     }
 
     private record ResultRow(String action, String status, long requestedBy) { }
+    private record ReconcileRow(String id, String action, long requestedBy) { }
 }

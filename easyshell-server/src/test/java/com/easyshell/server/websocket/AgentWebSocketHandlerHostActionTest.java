@@ -101,6 +101,17 @@ class AgentWebSocketHandlerHostActionTest {
     }
 
     @Test
+    void reconnectingAgentReconcilesPendingRestartActions() {
+        handler.afterConnectionClosed(session, CloseStatus.NORMAL);
+        var actions = mock(HostActionService.class);
+        handler.setHostActionService(actions);
+
+        handler.afterConnectionEstablished(connection(3));
+
+        verify(actions).agentReconnected("host", 3);
+    }
+
+    @Test
     void resultFrameIsForwardedWithTheFencedGenerationAndValidatedByTheService() {
         var actions = mock(HostActionService.class);
         handler.setHostActionService(actions);

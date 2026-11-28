@@ -114,6 +114,21 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         } catch (Exception failure) {
             log.warn("Agent {} connection rejected: {}", agentId, failure.getClass().getSimpleName());
             closeRejected(session);
+            return;
+        }
+        // A restart/reboot acknowledgement can be lost when the Agent exits. Reconnection with
+        // the same generation is the durable success signal. Keep this outside the connection
+        // fence so an audit/database hiccup can never reject an otherwise valid Agent.
+        HostActionService actions = hostActionService;
+        Object generation = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_AGENT_GENERATION);
+        if (actions != null && generation instanceof Long value && session.isOpen()
+                && agentSessions.get(agentId) == session) {
+            try {
+                actions.agentReconnected(agentId, value);
+            } catch (RuntimeException reconciliationFailure) {
+                log.warn("Agent {} reconnect reconciliation deferred: {}", agentId,
+                        reconciliationFailure.getClass().getSimpleName());
+            }
         }
     }
 

@@ -124,17 +124,59 @@ class HostActionServiceTest {
     }
 
     @Test
-    void missingCapabilityRequiresAnAgentUpgradeButUnknownRuntimeIsOnlineGatedOnly() {
+    void missingOrUnreadableRuntimeRequiresAnAgentUpgrade() {
         agent.setRuntimeJson("{\"protocolVersion\":1,\"capabilities\":[\"terminal\"]}");
-        assertThatThrownBy(() -> service.request("a", request("REBOOT_HOST", false), ACTOR))
+        assertUpgradeRequired("REBOOT_HOST");
+
+        agent.setRuntimeJson(null);
+        assertUpgradeRequired("RESTART_AGENT");
+
+        agent.setRuntimeJson("not-json");
+        assertUpgradeRequired("RESTART_AGENT");
+
+        agent.setRuntimeJson("{\"protocolVersion\":1,\"capabilities\":[]}");
+        assertUpgradeRequired("REBOOT_HOST");
+    }
+
+    @Test
+    void reconnectingAgentCompletesRestartAndRebootButNotShutdown() {
+        var restart = service.request("a", request("RESTART_AGENT", false), ACTOR);
+        var reboot = service.request("a", request("REBOOT_HOST", false), ACTOR);
+        var shutdown = service.request("a", request("SHUTDOWN_HOST", false), ACTOR);
+
+        service.agentReconnected("a", 3);
+
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
+                String.class, restart.id())).isEqualTo("COMPLETED");
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
+                String.class, reboot.id())).isEqualTo("COMPLETED");
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
+                String.class, shutdown.id())).isEqualTo("SENT");
+        assertThat(jdbc.queryForObject("SELECT completed_at FROM host_action WHERE id=?",
+                java.sql.Timestamp.class, restart.id())).isNotNull();
+        // A reconnect for another generation can never complete the old identity's actions.
+        var nextRestart = service.request("a", request("RESTART_AGENT", false), ACTOR);
+        service.agentReconnected("a", 4);
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
+                String.class, nextRestart.id())).isEqualTo("SENT");
+    }
+
+    @Test
+    void sendTimestampUsesTheSameClockAsCreation() {
+        var result = service.request("a", request("RESTART_AGENT", false), ACTOR);
+
+        assertThat(result.sentAt()).isNotNull();
+        assertThat(java.time.Duration.between(result.createdAt(), result.sentAt()).abs())
+                .isLessThan(java.time.Duration.ofMinutes(1));
+    }
+
+    private void assertUpgradeRequired(String action) {
+        assertThatThrownBy(() -> service.request("a", request(action, false), ACTOR))
                 .isInstanceOfSatisfying(BusinessException.class, failure -> {
                     assertThat(failure.getCode()).isEqualTo(409);
                     assertThat(failure.getErrorCode()).isEqualTo("AGENT_UPGRADE_REQUIRED");
                 });
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_action", Integer.class)).isZero();
-
-        agent.setRuntimeJson(null);
-        assertThat(service.request("a", request("RESTART_AGENT", false), ACTOR).status()).isEqualTo("SENT");
     }
 
     @Test
