@@ -5747,13 +5747,15 @@
       "offlineRequired": "Why offline? Switching bound to legacy immediately rotates the generation and deletes the private key, so an online Agent would lose its identity with no automatic recovery.",
       "offlineNow": "The host is online. Stop easyshell-agent on the host, wait for the list to show offline, then generate the switch command.",
       "httpWarning": "The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.",
-      "confirmNote": "I understand that the old credentials are invalidated immediately and the command must be run on the host.",
+      "confirmNote": "I understand the old credentials are invalidated immediately, the Agent will briefly disconnect, and the command must be run on the host.",
       "prepare": "Generate switch command",
       "failed": "Could not prepare the mode switch",
       "commandTitle": "Mode switch command",
-      "oldCredentials": "After this session is consumed, the old Agent credentials are invalid. If the command fails, use the host console to recover it.",
+      "oldCredentials": "Old credentials are invalid immediately after the command is generated, and the Agent briefly disconnects. Run the command on the host promptly; if it fails, recover through SSH or the host console.",
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
-      "completed": "Mode switch completed."
+      "completed": "Mode switch completed.",
+      "boundSwitchWarning": "After the command is generated, the old bound private key and generation are invalid immediately, and the Agent will briefly disconnect. Run the command on the host promptly.",
+      "boundSwitchOnline": "The host is online. Before generating the command, make sure you can log in through SSH or the host console; if the command is not run promptly, the old Agent connection cannot recover it."
     },
     "migration": {
       "title": "Update Agent server address",

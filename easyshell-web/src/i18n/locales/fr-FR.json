@@ -5747,13 +5747,15 @@
       "offlineRequired": "Pourquoi hors ligne ? Le passage de bound à legacy fait immédiatement tourner la génération et supprime la clé privée ; un Agent en ligne perdrait son identité sans récupération automatique.",
       "offlineNow": "L'hôte est en ligne. Arrêtez easyshell-agent sur l'hôte, attendez que la liste affiche hors ligne, puis générez la commande de bascule.",
       "httpWarning": "The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.",
-      "confirmNote": "I understand that the old credentials are invalidated immediately and the command must be run on the host.",
+      "confirmNote": "Je comprends que les anciens identifiants seront immédiatement invalidés, que l'Agent sera brièvement déconnecté et que la commande doit être exécutée sur l'hôte.",
       "prepare": "Generate switch command",
       "failed": "Could not prepare the mode switch",
       "commandTitle": "Mode switch command",
-      "oldCredentials": "After this session is consumed, the old Agent credentials are invalid. If the command fails, use the host console to recover it.",
+      "oldCredentials": "Les anciens identifiants sont invalidés dès la génération de la commande et l'Agent sera brièvement déconnecté. Exécutez-la rapidement ; en cas d'échec, récupérez via SSH ou la console de l'hôte.",
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
-      "completed": "Mode switch completed."
+      "completed": "Mode switch completed.",
+      "boundSwitchWarning": "Après la génération, l'ancienne clé privée bound et la génération sont immédiatement invalidées ; l'Agent sera brièvement déconnecté. Exécutez la commande rapidement sur l'hôte.",
+      "boundSwitchOnline": "L'hôte est en ligne. Avant de générer la commande, vérifiez que vous pouvez vous connecter en SSH ou via la console de l'hôte ; si la commande n'est pas exécutée rapidement, l'ancienne connexion Agent ne pourra pas rétablir."
     },
     "migration": {
       "title": "Update Agent server address",

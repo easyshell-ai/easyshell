@@ -169,11 +169,11 @@ class AgentBootstrapServiceTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_enrollment_token WHERE agent_id='ag_bound' AND consumed_at IS NULL", Integer.class));
 
         seedHost("ag_online", 4, true, 1, java.time.LocalDateTime.now());
-        BusinessException offline = assertThrows(BusinessException.class,
-                () -> tx.execute(status -> bootstrap.createModeSwitch("ag_online", "legacy", true, 7L, "tester")));
-        assertEquals(409, offline.getCode());
-        assertEquals(4L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_online'", Long.class));
-        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_online'", Integer.class));
+        var online = tx.execute(status -> bootstrap.createModeSwitch("ag_online", "legacy", true, 7L, "tester"));
+        assertEquals("legacy", online.mode());
+        assertEquals(5L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_online'", Long.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_online'", Integer.class));
+        assertTrue(online.warnings().stream().anyMatch(w -> w.startsWith("BOUND_IDENTITY_REMOVED")));
 
         seedHost("ag_legacy", 2, false, 0, null);
         var up = tx.execute(status -> bootstrap.createModeSwitch("ag_legacy", "bound", true, 7L, "tester"));

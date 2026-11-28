@@ -156,7 +156,10 @@ public class AgentBootstrapService {
         String secretEncrypted = null;
 
         if ("legacy".equals(target)) {
-            requireOffline(agent);
+            // Online conversion is allowed with an explicit operator warning: the command
+            // itself stops the Agent. Rotation invalidates the old bound identity immediately,
+            // so the UI must tell the operator that the Agent will briefly disconnect and that
+            // an out-of-band SSH/console path is required if the command is not run promptly.
             var rotated = identities.rotate(identity);
             generation = rotated.generation();
             deleteBoundMaterial(agentId);

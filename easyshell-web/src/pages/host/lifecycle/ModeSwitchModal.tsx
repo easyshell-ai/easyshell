@@ -36,9 +36,9 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
 
   const pageSecure = typeof window === 'undefined' || window.location.protocol === 'https:';
   const insecure = serverInfo?.effectiveUrl ? !serverInfo.effectiveUrlSecure : !pageSecure;
-  const requiresOffline = currentMode === 'bound' && targetMode === 'legacy';
-  const blockedByOnline = requiresOffline && host.status === 1;
-  const canSubmit = targetMode !== currentMode && !blockedByOnline && acknowledged && !busy;
+  const boundToLegacy = currentMode === 'bound' && targetMode === 'legacy';
+  const onlineWarning = boundToLegacy && host.status === 1;
+  const canSubmit = targetMode !== currentMode && acknowledged && !busy;
 
   const refreshStatus = async () => {
     if (!session || refreshing) return;
@@ -141,11 +141,11 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
           title={t('hostLifecycle.mode.resourceBound')}
           description={targetMode === 'bound' ? t('hostLifecycle.mode.boundEnables') : t('hostLifecycle.mode.legacyLoses')}
         />
-        {requiresOffline && <Alert
-          type={blockedByOnline ? 'error' : 'warning'}
+        {boundToLegacy && <Alert
+          type={onlineWarning ? 'warning' : 'info'}
           showIcon
-          title={t('hostLifecycle.mode.offlineRequired')}
-          description={blockedByOnline ? t('hostLifecycle.mode.offlineNow') : undefined}
+          title={t('hostLifecycle.mode.boundSwitchWarning')}
+          description={onlineWarning ? t('hostLifecycle.mode.boundSwitchOnline') : undefined}
         />}
         {insecure && <Alert type="error" showIcon title={t('hostLifecycle.mode.httpWarning')} />}
         <Checkbox checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)}>

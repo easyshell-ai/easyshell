@@ -5747,13 +5747,15 @@
       "offlineRequired": "為什麼需要離線？bound 切換為 legacy 會立即輪替世代並刪除私鑰；線上 Agent 會立刻失去身分，無法自動恢復。",
       "offlineNow": "主機目前在線。請先在主機上停止 easyshell-agent，等待列表顯示離線後再產生切換命令。",
       "httpWarning": "目前連線使用 HTTP。身分綁定仍然有效，但傳輸未加密，首次綁定可能被中間人劫持。",
-      "confirmNote": "我已了解舊憑證會立即失效，且必須在主機上執行該命令。",
+      "confirmNote": "我已了解舊憑證會立即失效、Agent 會短暫離線，且必須在主機上執行該命令。",
       "prepare": "建立切換命令",
       "failed": "無法準備模式切換",
       "commandTitle": "模式切換命令",
-      "oldCredentials": "工作階段被消費後，舊 Agent 憑證立即失效。如果命令執行失敗，請透過主機主控台恢復。",
+      "oldCredentials": "產生命令後舊憑證立即失效，Agent 會短暫離線。請立即在主機上執行命令；若命令執行失敗，請透過 SSH 或主機控制台恢復。",
       "waiting": "等待 Agent 切換模式。此視窗會自動重新整理工作階段狀態。",
-      "completed": "模式切換已完成。"
+      "completed": "模式切換已完成。",
+      "boundSwitchWarning": "產生命令後，舊 bound 私鑰與世代立即失效，Agent 會短暫離線。請立即在主機上執行命令。",
+      "boundSwitchOnline": "目前主機在線。產生命令前請確認可透過 SSH 或主機控制台登入；若命令未及時執行，平台將無法再透過舊 Agent 連線恢復。"
     },
     "migration": {
       "title": "更新 Agent 服務位址",

@@ -5747,13 +5747,15 @@
       "offlineRequired": "なぜオフラインが必要ですか？bound から legacy への切り替えは世代を直ちに更新して秘密鍵を削除するため、オンラインの Agent は身元を失い自動復旧できません。",
       "offlineNow": "ホストはオンラインです。ホスト上で easyshell-agent を停止し、一覧がオフラインになってから切り替えコマンドを生成してください。",
       "httpWarning": "The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.",
-      "confirmNote": "I understand that the old credentials are invalidated immediately and the command must be run on the host.",
+      "confirmNote": "旧認証情報が直ちに無効になり、Agent が短時間切断され、コマンドをホスト上で実行する必要があることを理解しました。",
       "prepare": "Generate switch command",
       "failed": "Could not prepare the mode switch",
       "commandTitle": "Mode switch command",
-      "oldCredentials": "After this session is consumed, the old Agent credentials are invalid. If the command fails, use the host console to recover it.",
+      "oldCredentials": "コマンド生成後、旧認証情報は直ちに無効になり、Agent は短時間切断されます。ホスト上で速やかに実行してください。失敗した場合は SSH またはホストコンソールで復旧してください。",
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
-      "completed": "Mode switch completed."
+      "completed": "Mode switch completed.",
+      "boundSwitchWarning": "コマンド生成後、旧 bound 秘密鍵と世代は直ちに無効になり、Agent は短時間切断されます。ホスト上で速やかに実行してください。",
+      "boundSwitchOnline": "ホストはオンラインです。コマンド生成前に SSH またはホストコンソールでログインできることを確認してください。実行が遅れると旧 Agent 接続では復旧できません。"
     },
     "migration": {
       "title": "Update Agent server address",

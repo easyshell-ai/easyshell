@@ -5747,13 +5747,15 @@
       "offlineRequired": "Por que offline? Alterar de bound para legacy gira imediatamente a geração e exclui a chave privada; um Agent online perderia a identidade sem recuperação automática.",
       "offlineNow": "O host está online. Pare o easyshell-agent no host, aguarde a lista mostrar offline e então gere o comando de troca.",
       "httpWarning": "The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.",
-      "confirmNote": "I understand that the old credentials are invalidated immediately and the command must be run on the host.",
+      "confirmNote": "Entendo que as credenciais antigas são invalidadas imediatamente, que o Agent ficará brevemente desconectado e que o comando deve ser executado no host.",
       "prepare": "Generate switch command",
       "failed": "Could not prepare the mode switch",
       "commandTitle": "Mode switch command",
-      "oldCredentials": "After this session is consumed, the old Agent credentials are invalid. If the command fails, use the host console to recover it.",
+      "oldCredentials": "As credenciais antigas são invalidadas ao gerar o comando e o Agent fica brevemente desconectado. Execute o comando logo; se falhar, recupere por SSH ou pelo console do host.",
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
-      "completed": "Mode switch completed."
+      "completed": "Mode switch completed.",
+      "boundSwitchWarning": "Após gerar o comando, a chave privada bound e a geração antigas são invalidadas imediatamente, e o Agent ficará brevemente desconectado. Execute o comando no host o quanto antes.",
+      "boundSwitchOnline": "O host está online. Antes de gerar o comando, confirme que consegue entrar por SSH ou pelo console do host; se o comando não for executado a tempo, a conexão antiga do Agent não poderá recuperá-lo."
     },
     "migration": {
       "title": "Update Agent server address",

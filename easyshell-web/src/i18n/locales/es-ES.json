@@ -5747,13 +5747,15 @@
       "offlineRequired": "¿Por qué sin conexión? Cambiar de bound a legacy rota inmediatamente la generación y elimina la clave privada; un Agent en línea perdería su identidad sin recuperación automática.",
       "offlineNow": "El host está en línea. Detenga easyshell-agent en el host, espere a que la lista muestre sin conexión y luego genere el comando de cambio.",
       "httpWarning": "The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.",
-      "confirmNote": "I understand that the old credentials are invalidated immediately and the command must be run on the host.",
+      "confirmNote": "Entiendo que las credenciales anteriores se invalidan de inmediato, que el Agent se desconectará brevemente y que el comando debe ejecutarse en el host.",
       "prepare": "Generate switch command",
       "failed": "Could not prepare the mode switch",
       "commandTitle": "Mode switch command",
-      "oldCredentials": "After this session is consumed, the old Agent credentials are invalid. If the command fails, use the host console to recover it.",
+      "oldCredentials": "Las credenciales anteriores se invalidan al generar el comando y el Agent se desconecta brevemente. Ejecute el comando cuanto antes; si falla, recupere por SSH o la consola del host.",
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
-      "completed": "Mode switch completed."
+      "completed": "Mode switch completed.",
+      "boundSwitchWarning": "Tras generar el comando, la clave privada bound y la generación anteriores quedan invalidadas de inmediato y el Agent se desconectará brevemente. Ejecute el comando en el host cuanto antes.",
+      "boundSwitchOnline": "El host está en línea. Antes de generar el comando, asegúrese de poder entrar por SSH o por la consola del host; si no se ejecuta a tiempo, la conexión anterior del Agent no podrá recuperarlo."
     },
     "migration": {
       "title": "Update Agent server address",

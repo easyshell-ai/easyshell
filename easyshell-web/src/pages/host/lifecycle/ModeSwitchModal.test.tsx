@@ -60,16 +60,29 @@ describe('Agent mode switch', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalled());
   });
 
-  it('warns about HTTP and blocks bound to legacy while the host is online', async () => {
+  it('warns about HTTP and allows bound to legacy while online with a disconnect warning', async () => {
     vi.mocked(getServerInfo).mockResolvedValue({
       code: 200,
       data: { configuredUrl: 'http://shell.example.com', effectiveUrl: 'http://shell.example.com', source: 'CONFIG', effectiveUrlSecure: false },
     } as never);
+    vi.mocked(prepareModeSwitch).mockResolvedValue({
+      code: 200,
+      data: {
+        id: 'switch-online', agentId: 'ag_mode', mode: 'legacy', operation: 'SWITCH_MODE', fromMode: 'bound',
+        status: 'WAITING', command: 'curl -fsSL -H \'X-EasyShell-Bootstrap: T\' https://shell.example.com/install.sh | sudo bash',
+        expiresAt: '2026-11-27T22:00:00Z', serverUrl: 'https://shell.example.com', warnings: ['The Agent will briefly disconnect.'],
+      },
+    } as never);
     render(<ModeSwitchModal open host={{ ...host, mode: 'bound' }} onClose={vi.fn()} />);
 
     expect(await screen.findByText('The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.')).toBeTruthy();
-    expect(screen.getByText(/The host is online\. Stop easyshell-agent.*offline/)).toBeTruthy();
+    expect(screen.getByText(/old bound private key and generation are invalid immediately/)).toBeTruthy();
+    expect(screen.getByText(/make sure you can log in through SSH or the host console/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText(/old credentials are invalidated immediately/));
-    expect((screen.getByRole('button', { name: 'Generate switch command' }) as HTMLButtonElement).disabled).toBe(true);
+    const prepare = screen.getByRole('button', { name: 'Generate switch command' }) as HTMLButtonElement;
+    expect(prepare.disabled).toBe(false);
+    fireEvent.click(prepare);
+    await waitFor(() => expect(prepareModeSwitch).toHaveBeenCalledWith('ag_mode', { targetMode: 'legacy', confirm: true }));
   });
+
 });

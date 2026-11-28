@@ -5747,13 +5747,15 @@
       "offlineRequired": "Warum offline? Der Wechsel von bound zu legacy rotiert sofort die Generation und löscht den privaten Schlüssel; ein Online-Agent verliert seine Identität ohne automatische Wiederherstellung.",
       "offlineNow": "Der Host ist online. Stoppen Sie easyshell-agent auf dem Host, warten Sie, bis die Liste offline zeigt, und erzeugen Sie dann den Wechselbefehl.",
       "httpWarning": "The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.",
-      "confirmNote": "I understand that the old credentials are invalidated immediately and the command must be run on the host.",
+      "confirmNote": "Ich verstehe, dass alte Anmeldedaten sofort ungültig werden, der Agent kurz getrennt wird und der Befehl auf dem Host ausgeführt werden muss.",
       "prepare": "Generate switch command",
       "failed": "Could not prepare the mode switch",
       "commandTitle": "Mode switch command",
-      "oldCredentials": "After this session is consumed, the old Agent credentials are invalid. If the command fails, use the host console to recover it.",
+      "oldCredentials": "Alte Anmeldedaten werden nach dem Erzeugen des Befehls sofort ungültig und der Agent wird kurz getrennt. Führen Sie den Befehl zeitnah aus; bei einem Fehler über SSH oder Host-Konsole wiederherstellen.",
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
-      "completed": "Mode switch completed."
+      "completed": "Mode switch completed.",
+      "boundSwitchWarning": "Nach dem Erzeugen des Befehls sind der alte bound-Schlüssel und die Generation sofort ungültig; der Agent wird kurz getrennt. Führen Sie den Befehl zeitnah auf dem Host aus.",
+      "boundSwitchOnline": "Der Host ist online. Stellen Sie vor dem Erzeugen sicher, dass Sie sich per SSH oder Host-Konsole anmelden können; bei verzögerter Ausführung kann die alte Agent-Verbindung nicht wiederherstellen."
     },
     "migration": {
       "title": "Update Agent server address",

@@ -5747,13 +5747,15 @@
       "offlineRequired": "왜 오프라인이 필요한가요? bound에서 legacy로 전환하면 세대가 즉시 회전하고 개인 키가 삭제되어 온라인 Agent는 자동 복구 없이 신원을 잃습니다.",
       "offlineNow": "호스트가 온라인입니다. 호스트에서 easyshell-agent를 중지하고 목록이 오프라인으로 표시된 뒤 전환 명령을 생성하세요.",
       "httpWarning": "The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.",
-      "confirmNote": "I understand that the old credentials are invalidated immediately and the command must be run on the host.",
+      "confirmNote": "기존 자격 증명이 즉시 무효화되고 Agent가 잠시 연결이 끊기며, 명령을 호스트에서 실행해야 함을 이해했습니다.",
       "prepare": "Generate switch command",
       "failed": "Could not prepare the mode switch",
       "commandTitle": "Mode switch command",
-      "oldCredentials": "After this session is consumed, the old Agent credentials are invalid. If the command fails, use the host console to recover it.",
+      "oldCredentials": "명령을 생성하면 기존 자격 증명이 즉시 무효화되고 Agent가 잠시 연결이 끊깁니다. 호스트에서 즉시 실행하세요. 실패하면 SSH 또는 호스트 콘솔로 복구하세요.",
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
-      "completed": "Mode switch completed."
+      "completed": "Mode switch completed.",
+      "boundSwitchWarning": "명령을 생성하면 기존 bound 개인 키와 세대가 즉시 무효화되고 Agent가 잠시 연결이 끊깁니다. 호스트에서 즉시 명령을 실행하세요.",
+      "boundSwitchOnline": "호스트가 온라인입니다. 명령 생성 전에 SSH 또는 호스트 콘솔로 로그인할 수 있는지 확인하세요. 명령을 제때 실행하지 않으면 기존 Agent 연결로 복구할 수 없습니다."
     },
     "migration": {
       "title": "Update Agent server address",
