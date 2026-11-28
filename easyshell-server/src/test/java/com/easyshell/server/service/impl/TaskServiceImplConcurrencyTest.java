@@ -266,6 +266,21 @@ class TaskServiceImplConcurrencyTest {
     }
 
     @Test
+    @DisplayName("终态结果之后迟到的日志不能追加，避免 bound 任务输出重复")
+    void appendJobLog_afterTerminalResultIsDropped() {
+        Task task = newTask("log-after-terminal", 1);
+        Job job = newJob(task.getId(), "agent-terminal-log");
+        job.setStatus(2);
+        job.setOutput("final-result");
+        jobRepository.save(job);
+
+        taskService.appendJobLog(job.getId(), "late-duplicate-log", "agent-terminal-log");
+
+        Job reloaded = jobRepository.findById(job.getId()).orElseThrow();
+        assertThat(reloaded.getOutput()).isEqualTo("final-result");
+    }
+
+    @Test
     @DisplayName("日志顺序追加：首行无换行前缀，后续按序换行拼接")
     void appendJobLog_appendsInOrderWithNewlineSeparator() {
         Task task = newTask("log-order", 1);

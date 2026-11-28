@@ -83,13 +83,13 @@ public interface JobRepository extends JpaRepository<Job, String> {
      *
      * @param newline            换行符（首行输出为空时不会拼接它）
      * @param maxOutputLength     output 列保留的最大字符数
-     * @return 1 = 已追加；0 = job 不存在
+     * @return 1 = 已追加；0 = job 不存在或已经终态
      */
     @Modifying
     @Query("update Job j set j.output = function('right', " +
             "concat(concat(coalesce(j.output, ''), " +
             "case when j.output is null or j.output = '' then '' else :newline end), :line), " +
-            ":maxOutputLength) where j.id = :id")
+            ":maxOutputLength) where j.id = :id and j.status in (0, 1, 6)")
     int appendOutputAtomically(@Param("id") String jobId,
                                @Param("line") String logLine,
                                @Param("newline") String newline,
