@@ -107,8 +107,9 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
       title: t('reports.col.taskName'),
       dataIndex: 'taskName',
       key: 'taskName',
-      width: 200,
-      render: (text: string) => <span style={{ fontWeight: 500 }}>{text}</span>,
+      width: 220,
+      ellipsis: true,
+      render: (text: string) => <span title={text} style={{ fontWeight: 500 }}>{text}</span>,
     },
     {
       title: t('reports.col.taskType'),
@@ -160,7 +161,7 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
     {
       title: t('reports.col.actions'),
       key: 'action',
-      width: 132,
+      width: 152,
       fixed: 'right' as const,
       render: (_: unknown, record: AiInspectReport) => (
         <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record.id)}>
@@ -178,12 +179,12 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
 
   return (
     <div>
-      <div style={{ marginBottom: embedded ? 12 : 16, display: 'flex', justifyContent: embedded ? 'flex-end' : 'space-between', alignItems: 'center' }}>
+      <div style={{ marginBottom: embedded ? 12 : 16, display: 'flex', justifyContent: embedded ? 'flex-end' : 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         {!embedded && <Title level={4} style={{ margin: 0, color: token.colorText }}>
           {t('reports.title')}
         </Title>}
-        <Space>
-          <Input allowClear placeholder={t('reports.search')} value={query} onChange={event => setQuery(event.target.value)} style={{ width: 220 }} aria-label={t('reports.search')} />
+        <Space wrap>
+          <Input allowClear placeholder={t('reports.search')} value={query} onChange={event => setQuery(event.target.value)} style={{ width: 220, maxWidth: '100%' }} aria-label={t('reports.search')} />
           <Button icon={<ReloadOutlined />} onClick={fetchReports}>
             {t('common.refresh')}
           </Button>

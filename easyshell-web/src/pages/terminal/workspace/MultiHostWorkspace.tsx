@@ -202,6 +202,22 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
   }, [hostById, openIds, pathsByAgent, transferSelection]);
 
   const canTransfer = openIds.filter(id => hostById.get(id)?.status === 1).length > 1;
+  const unopenedFilteredOnline = useMemo(
+    () => filteredHosts.filter(host => host.status === 1 && !openIds.includes(host.id)),
+    [filteredHosts, openIds],
+  );
+
+  const openFilteredOnline = () => {
+    const slots = MAX_OPEN - openIds.length;
+    if (slots <= 0) {
+      void message.warning(t('terminal.workspace.maxReached'));
+      return;
+    }
+    const toAdd = unopenedFilteredOnline.slice(0, slots).map(host => host.id);
+    if (toAdd.length > 0) {
+      setOpenIds(previous => [...previous, ...toAdd]);
+    }
+  };
 
   return (
     <PageShell
@@ -260,6 +276,13 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
               label: cluster.name,
             }))}
           />
+          {unopenedFilteredOnline.length > 1 && openIds.length < MAX_OPEN && (
+            <Button size="small" onClick={openFilteredOnline}>
+              {t('terminal.workspace.openFiltered', {
+                count: Math.min(unopenedFilteredOnline.length, MAX_OPEN - openIds.length),
+              })}
+            </Button>
+          )}
         </div>
       }
     >

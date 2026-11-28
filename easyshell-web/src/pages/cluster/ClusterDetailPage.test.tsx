@@ -88,3 +88,12 @@ it('batch-removes selected hosts and deletes the cluster from the detail page', 
   await waitFor(() => expect(deleteCluster).toHaveBeenCalledWith(3));
   expect(await screen.findByText('cluster-list')).toBeTruthy();
 });
+
+it('filters cluster member hosts by hostname query', async () => {
+  show();
+  await screen.findByText('host-a');
+  const search = screen.getByLabelText(en.cluster.addHosts.search);
+  fireEvent.change(search, { target: { value: 'host-b' } });
+  expect(screen.queryByText('host-a')).toBeNull();
+  expect(screen.getByText('host-b')).toBeTruthy();
+});

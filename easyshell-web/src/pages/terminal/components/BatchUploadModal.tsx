@@ -361,7 +361,7 @@ export default function BatchUploadModal({
       title={t('terminal.files.batchUploadTitle')}
       onCancel={handleClose}
       footer={footer}
-      width={720}
+      width="min(720px, calc(100vw - 24px))"
       destroyOnHidden
       className="batch-upload-modal"
       styles={{ footer: { display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' } }}

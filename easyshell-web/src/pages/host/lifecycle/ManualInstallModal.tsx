@@ -150,7 +150,7 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
   const columns: ColumnsType<HostBootstrapSession> = [
     { title: t('hostLifecycle.common.status'), dataIndex: 'status', key: 'status', render: (value: string) => <LifecycleStatusTag status={value} /> },
     { title: t('hostLifecycle.common.mode'), dataIndex: 'mode', key: 'mode', render: (value: AgentAuthMode) => <Tag color={value === 'bound' ? 'green' : 'default'}>{t(`hostLifecycle.modes.${value}`)}</Tag> },
-    { title: t('hostLifecycle.common.hostname'), dataIndex: 'hostname', key: 'hostname', render: (value: string | null | undefined, record) => value || record.agentId },
+    { title: t('hostLifecycle.common.hostname'), dataIndex: 'hostname', key: 'hostname', ellipsis: true, render: (value: string | null | undefined, record) => value || record.agentId },
     { title: t('hostLifecycle.common.expiresAt'), dataIndex: 'expiresAt', key: 'expiresAt', render: (value: string) => value ? dayjs(value).format('MM-DD HH:mm:ss') : '-' },
     {
       title: t('hostLifecycle.common.actions'),
@@ -173,7 +173,7 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
     open={open}
     title={t('hostLifecycle.manualInstall.title')}
     onCancel={onClose}
-    width={840}
+    width="min(840px, calc(100vw - 24px))"
     mask={{ closable: !creating }}
     closable={!creating}
     footer={[<Button key="close" type="primary" onClick={onClose} disabled={creating}>{t('hostLifecycle.common.close')}</Button>]}
@@ -194,7 +194,7 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
           <Radio.Group
             value={mode}
             onChange={event => setMode(event.target.value as AgentAuthMode)}
-            style={{ display: 'flex', marginTop: 8 }}
+            style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}
             options={[
               { value: 'legacy', label: t('hostLifecycle.manualInstall.modeLegacy') },
               { value: 'bound', label: t('hostLifecycle.manualInstall.modeBound') },

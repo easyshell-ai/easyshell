@@ -28,9 +28,17 @@
 
 .host-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 12px;
+  gap: 10px 12px;
   margin-bottom: 14px;
+  min-width: 0;
+}
+
+.host-card-head .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
 }
 
 .host-card-icon {
@@ -90,10 +98,31 @@
 .host-card-footer {
   padding-top: 14px;
   border-top: 1px solid var(--es-color-border-secondary);
+  min-width: 0;
 }
 
 .host-card-footer .ant-space {
   row-gap: 6px;
+  max-width: 100%;
+}
+
+.host-card-footer .ant-btn {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 24px;
+}
+
+@media (max-width: 767px) {
+  .host-page-toolbar-main,
+  .host-page-toolbar-side {
+    width: 100%;
+  }
+  .host-page-toolbar-main > .ant-input-affix-wrapper,
+  .host-page-toolbar-main > .ant-select {
+    flex: 1 1 100%;
+    width: 100% !important;
+  }
 }
 
 .host-quick-filter {

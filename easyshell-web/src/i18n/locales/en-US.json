@@ -3497,7 +3497,12 @@
       "removedOne": "Removed {{host}} from the cluster",
       "removedMany": "Removed {{count}} hosts",
       "confirmRemoveOne": "Remove {{host}} from this cluster?",
-      "confirmRemoveMany": "Remove the selected {{count}} hosts?"
+      "confirmRemoveMany": "Remove the selected {{count}} hosts?",
+      "addHosts": "Add Hosts",
+      "openTerminals": "Multi-Host Terminal",
+      "openFiles": "File Workspace",
+      "clearSelection": "Clear selection",
+      "noCustomFieldsHint": "No custom fields defined yet — click Edit Cluster to add fields first"
     },
     "createTitle": "Create Cluster",
     "editTitle": "Edit Cluster",
@@ -3577,6 +3582,14 @@
       "empty": "Fill at least one field",
       "success": "Updated fields for {{count}} hosts",
       "failed": "Failed to update fields"
+    },
+    "viewDetail": "View Details",
+    "emptyHint": "No hosts assigned yet — add hosts or open details",
+    "stats": {
+      "totalClusters": "Total Clusters",
+      "managedHosts": "Assigned Hosts",
+      "onlineHosts": "Online Hosts",
+      "emptyClusters": "Empty Clusters"
     }
   },
   "monitor": {
@@ -3918,7 +3931,8 @@
       "cardCount": "{{count}} / {{max}} open",
       "offline": "Host is offline",
       "notFound": "Host was not found",
-      "addHost": "Add host"
+      "addHost": "Add host",
+      "openFiltered": "Open online ({{count}})"
     },
     "manualDraft": {
       "title": "AI remediation pasted into the terminal",

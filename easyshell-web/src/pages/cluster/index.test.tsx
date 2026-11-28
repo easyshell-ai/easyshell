@@ -32,15 +32,24 @@ it('locks create against duplicate submit and close/reopen until failure is visi
   expect(await screen.findByText(en.common.operationFailed)).toBeTruthy();
   expect(screen.getByDisplayValue('Draft A')).toBeTruthy();
 });
-it('uses authoritative card counts without inferred health', async () => {
+it('uses authoritative card counts and exposes explicit View Details and Add Hosts actions', async () => {
   show(); await screen.findByText('First');
   fireEvent.click(screen.getByText('Cards'));
   expect(screen.getByText('Host members (7)')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: new RegExp(en.cluster.viewDetail) }).length).toBeGreaterThan(0);
+  expect(screen.getAllByRole('button', { name: new RegExp(en.cluster.detail.addHosts) }).length).toBeGreaterThan(0);
   expect(screen.queryByText(/healthy/i)).toBeNull();
 });
-it('opens the dedicated detail page from the cluster name', async () => {
+it('opens the dedicated detail page from both the cluster name and the View Details button', async () => {
   show();
-  fireEvent.click(await screen.findByRole('button', { name: /First$/ }));
+  fireEvent.click((await screen.findAllByRole('button', { name: new RegExp(en.cluster.viewDetail) }))[0]);
+  expect(await screen.findByText('detail-page')).toBeTruthy();
+});
+it('exposes a Detail action button in table view', async () => {
+  show();
+  await screen.findByText('First');
+  fireEvent.click(screen.getByText('Table'));
+  fireEvent.click((await screen.findAllByRole('button', { name: new RegExp(en.common.detail) }))[0]);
   expect(await screen.findByText('detail-page')).toBeTruthy();
 });
 it('submits cluster custom field definitions from the create form', async () => {

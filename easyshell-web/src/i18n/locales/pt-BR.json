@@ -3497,7 +3497,12 @@
       "removedOne": "{{host}} removido do cluster",
       "removedMany": "{{count}} hosts removidos",
       "confirmRemoveOne": "Remover {{host}} deste cluster?",
-      "confirmRemoveMany": "Remover os {{count}} hosts selecionados?"
+      "confirmRemoveMany": "Remover os {{count}} hosts selecionados?",
+      "addHosts": "Adicionar hosts",
+      "openTerminals": "Terminal multihost",
+      "openFiles": "Espaço de arquivos",
+      "clearSelection": "Limpar seleção",
+      "noCustomFieldsHint": "Nenhum campo personalizado definido — edite o cluster primeiro para adicionar"
     },
     "createTitle": "Criar um Aglomerado",
     "editTitle": "Editar o Aglomerado",
@@ -3577,6 +3582,14 @@
       "empty": "Preencha ao menos um campo",
       "success": "Campos atualizados para {{count}} hosts",
       "failed": "Falha ao atualizar campos"
+    },
+    "viewDetail": "Ver detalhes",
+    "emptyHint": "Nenhum host atribuído — adicione hosts ou abra detalhes",
+    "stats": {
+      "totalClusters": "Total de clusters",
+      "managedHosts": "Hosts atribuídos",
+      "onlineHosts": "Hosts online",
+      "emptyClusters": "Clusters vazios"
     }
   },
   "monitor": {
@@ -3918,7 +3931,8 @@
       "cardCount": "{{count}} / {{max}} abertos",
       "offline": "O host está offline",
       "notFound": "Host não encontrado",
-      "addHost": "Adicionar host"
+      "addHost": "Adicionar host",
+      "openFiltered": "Abrir online ({{count}})"
     },
     "manualDraft": {
       "title": "Script de correção da IA colado no terminal",

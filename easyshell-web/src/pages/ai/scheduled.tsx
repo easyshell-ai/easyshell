@@ -652,8 +652,11 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
       title: t('scheduled.col.name'),
       dataIndex: 'name',
       key: 'name',
-      width: 180,
-      render: (text: string) => <span style={{ fontWeight: 500 }}>{text}</span>,
+      width: 200,
+      ellipsis: true,
+      render: (text: string) => (
+        <span title={text} style={{ fontWeight: 500 }}>{text}</span>
+      ),
     },
     {
       title: t('scheduled.col.taskType'),
@@ -731,17 +734,17 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     {
       title: t('scheduled.col.actions'),
       key: 'action',
-      width: 170,
+      width: 206,
+      fixed: 'right' as const,
+      align: 'right' as const,
       render: (_: unknown, record: AiScheduledTask) => (
-        <Space size={4}>
+        <Space size={4} wrap={false} className="es-row-actions">
           <Button type="link" size="small" icon={<PlayCircleOutlined />} loading={runningIds.has(record.id)}
             onClick={() => void handleRun(record.id)}>
             {t('scheduled.runNow')}
           </Button>
-          <Button type="link" size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)}>
-            {t('common.edit')}
-          </Button>
           <Dropdown trigger={['click']} menu={{ items: [
+            { key: 'edit', icon: <EditOutlined />, label: t('common.edit'), onClick: () => handleEdit(record) },
             { key: 'history', icon: <HistoryOutlined />, label: t('scheduled.occurrence.title'), onClick: () => openOccurrences(record) },
             { type: 'divider' as const },
             { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'), onClick: () => handleDelete(record.id) },
@@ -776,6 +779,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
           columns={columns}
           rowKey="id"
           loading={loading}
+          scroll={{ x: 1080 }}
           pagination={{ pageSize: 20, showSizeChanger: true }}
           locale={{ emptyText: t('scheduled.noTasks') }}
         />
@@ -836,8 +840,8 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
             ]} />
           </Form.Item>
 
-          <div style={{ display: 'flex', gap: 16 }}>
-            <Form.Item name="targetType" label={t('scheduled.field.targetType')} rules={[{ required: true, message: t('scheduled.field.targetTypeRequired') }]} style={{ flex: 1 }}>
+          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+            <Form.Item name="targetType" label={t('scheduled.field.targetType')} rules={[{ required: true, message: t('scheduled.field.targetTypeRequired') }]} style={{ flex: '1 1 160px', minWidth: 140 }}>
               <Select onChange={() => form.setFieldsValue({ targetIds: [] })}>
                 <Select.Option value="agent">{t('scheduled.targetType.agent')}</Select.Option>
                 <Select.Option value="cluster">{t('scheduled.targetType.cluster')}</Select.Option>
@@ -845,7 +849,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
               </Select>
             </Form.Item>
 
-            <Form.Item name="targetIds" label={t('scheduled.field.targetIds')} rules={[{ required: true, message: t('scheduled.field.targetIdsRequired') }]} style={{ flex: 2 }}>
+            <Form.Item name="targetIds" label={t('scheduled.field.targetIds')} rules={[{ required: true, message: t('scheduled.field.targetIdsRequired') }]} style={{ flex: '2 1 240px', minWidth: 200 }}>
               <Select
                 aria-label={t('scheduled.field.targetIds')}
                 mode="multiple"

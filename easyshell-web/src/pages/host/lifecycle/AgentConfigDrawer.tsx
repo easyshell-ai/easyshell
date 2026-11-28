@@ -127,7 +127,7 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
     title={t('hostLifecycle.config.title')}
     open={open}
     onClose={onClose}
-    width={760}
+    width="min(760px, 100vw)"
     extra={<Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>{t('hostLifecycle.common.refresh')}</Button>}
   >
     <Spin spinning={loading}>

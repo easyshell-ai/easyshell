@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, Button, Card, Descriptions, Empty, Popconfirm, Space, Table, Tag, Typography, message,
+  Alert, Button, Card, Descriptions, Empty, Input, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography, message,
 } from 'antd';
 import type { ColumnsType, TableRowSelection } from 'antd/es/table/interface';
 import {
-  ArrowLeftOutlined, ClusterOutlined, DeleteOutlined, EditOutlined, PlusOutlined, SettingOutlined, TeamOutlined,
+  ArrowLeftOutlined,
+  ClusterOutlined,
+  CodeOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  FolderOpenOutlined,
+  PlusOutlined,
+  SearchOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import {
@@ -19,6 +27,7 @@ import { MiniBars, MiniDonut } from '../../components/common/MiniCharts';
 import ClusterAddHostsModal from './ClusterAddHostsModal';
 import ClusterFormModal from './ClusterFormModal';
 import ClusterFieldsUpdateModal from './ClusterFieldsUpdateModal';
+import '../../styles/ops-table.css';
 import './cluster.css';
 
 function fieldValue(value: ClusterFieldValue | undefined) {
@@ -33,6 +42,7 @@ function fieldValue(value: ClusterFieldValue | undefined) {
 
 export default function ClusterDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { t } = useTranslation();
   const clusterId = Number(id);
@@ -40,9 +50,11 @@ export default function ClusterDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
-  const [addMode, setAddMode] = useState<'single' | 'batch' | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
   const [fieldsOpen, setFieldsOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [memberQuery, setMemberQuery] = useState('');
+  const [memberStatus, setMemberStatus] = useState<'all' | 'online' | 'offline'>('all');
 
   const load = useCallback(async () => {
     if (!Number.isInteger(clusterId) || clusterId <= 0) {
@@ -66,20 +78,49 @@ export default function ClusterDetailPage() {
 
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    if (cluster && searchParams.get('action') === 'add') {
+      setAddOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('action');
+      setSearchParams(next, { replace: true });
+    }
+  }, [cluster, searchParams, setSearchParams]);
+
   const agents = cluster?.agents ?? [];
-  const online = agents.filter(agent => agent.status === 1);
-  const average = (key: 'cpuUsage' | 'memUsage' | 'diskUsage') => {
-    const values = online.map(agent => agent[key]).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-    return values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length * 10) / 10 : null;
-  };
-  const stats = useMemo(() => ({
-    total: agents.length,
-    online: online.length,
-    offline: agents.length - online.length,
-    cpu: average('cpuUsage'),
-    mem: average('memUsage'),
-    disk: average('diskUsage'),
-  }), [agents, online]);
+  const online = useMemo(() => agents.filter(agent => agent.status === 1), [agents]);
+
+  const stats = useMemo(() => {
+    const average = (key: 'cpuUsage' | 'memUsage' | 'diskUsage') => {
+      const values = online.map(agent => agent[key]).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      return values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length * 10) / 10 : null;
+    };
+    return {
+      total: agents.length,
+      online: online.length,
+      offline: agents.length - online.length,
+      cpu: average('cpuUsage'),
+      mem: average('memUsage'),
+      disk: average('diskUsage'),
+    };
+  }, [agents, online]);
+
+  const filteredAgents = useMemo(() => {
+    const term = memberQuery.trim().toLowerCase();
+    return agents.filter(agent => {
+      if (memberStatus === 'online' && agent.status !== 1) return false;
+      if (memberStatus === 'offline' && agent.status === 1) return false;
+      if (!term) return true;
+      return `${agent.hostname || ''} ${agent.ip || ''} ${agent.os || ''} ${agent.agentVersion || ''} ${agent.id}`.toLowerCase().includes(term);
+    });
+  }, [agents, memberQuery, memberStatus]);
+
+  const workspaceHostIds = useMemo(() => {
+    const targetPool = selected.length > 0
+      ? agents.filter(agent => selected.includes(agent.id) && agent.status === 1)
+      : online;
+    return targetPool.slice(0, 10).map(agent => agent.id);
+  }, [agents, online, selected]);
 
   const removeOne = async (agent: Agent) => {
     try {
@@ -120,56 +161,104 @@ export default function ClusterDetailPage() {
     title: field.label,
     key: `custom-${field.id}`,
     width: 150,
+    ellipsis: true,
     render: (_, agent) => fieldValue(cluster?.memberFieldValues?.[agent.id]?.[String(field.id)]),
   }));
 
   const columns: ColumnsType<Agent> = [
     {
-      title: t('cluster.agent.hostname'), dataIndex: 'hostname', key: 'hostname', width: 190,
-      render: (hostname: string, agent) => <Button type="link" onClick={() => navigate(`/host/${agent.id}`)}>
-        {hostname || agent.id}
-      </Button>,
+      title: t('cluster.agent.hostname'),
+      dataIndex: 'hostname',
+      key: 'hostname',
+      width: 220,
+      ellipsis: true,
+      render: (hostname: string, agent) => {
+        const label = hostname || agent.id;
+        return (
+          <Tooltip title={label}>
+            <Button type="link" className="es-table-cell-link" onClick={() => navigate(`/host/${agent.id}`)}>
+              <span>{label}</span>
+            </Button>
+          </Tooltip>
+        );
+      },
     },
-    { title: t('cluster.agent.ip'), dataIndex: 'ip', key: 'ip', width: 145 },
+    { title: t('cluster.agent.ip'), dataIndex: 'ip', key: 'ip', width: 145, ellipsis: true },
     {
-      title: t('cluster.agent.status'), dataIndex: 'status', key: 'status', width: 90,
-      render: (status: number) => <Tag color={status === 1 ? 'green' : 'red'}>
-        {status === 1 ? t('cluster.agent.online') : t('cluster.agent.offline')}
-      </Tag>,
+      title: t('cluster.agent.status'),
+      dataIndex: 'status',
+      key: 'status',
+      width: 96,
+      render: (status: number) => (
+        <Tag color={status === 1 ? 'green' : 'red'}>
+          {status === 1 ? t('cluster.agent.online') : t('cluster.agent.offline')}
+        </Tag>
+      ),
     },
-    { title: t('cluster.detail.version'), dataIndex: 'agentVersion', key: 'agentVersion', width: 150, ellipsis: true },
-    { title: t('cluster.agent.os'), dataIndex: 'os', key: 'os', width: 100 },
+    { title: t('cluster.detail.version'), dataIndex: 'agentVersion', key: 'agentVersion', width: 140, ellipsis: true },
+    { title: t('cluster.agent.os'), dataIndex: 'os', key: 'os', width: 110, ellipsis: true },
     {
-      title: t('cluster.detail.resources'), key: 'resources', width: 230,
-      render: (_, agent) => <MiniBars compact items={[
-        { key: 'cpu', label: 'CPU', value: agent.cpuUsage, color: 'var(--es-color-primary)' },
-        { key: 'mem', label: t('host.memory'), value: agent.memUsage, color: 'var(--es-color-success)' },
-        { key: 'disk', label: t('host.disk'), value: agent.diskUsage, color: 'var(--es-color-warning)' },
-      ]} />,
+      title: t('cluster.detail.resources'),
+      key: 'resources',
+      width: 220,
+      render: (_, agent) => (
+        <MiniBars
+          compact
+          items={[
+            { key: 'cpu', label: 'CPU', value: agent.cpuUsage, color: 'var(--es-color-primary)' },
+            { key: 'mem', label: t('host.memory'), value: agent.memUsage, color: 'var(--es-color-success)' },
+            { key: 'disk', label: t('host.disk'), value: agent.diskUsage, color: 'var(--es-color-warning)' },
+          ]}
+        />
+      ),
     },
     ...customColumns,
     {
-      title: t('cluster.col.actions'), key: 'actions', width: 110, fixed: 'right',
-      render: (_, agent) => <Popconfirm
-        title={t('cluster.detail.confirmRemoveOne', { host: agent.hostname || agent.id })}
-        onConfirm={() => void removeOne(agent)}
-        okText={t('common.confirm')}
-        cancelText={t('common.cancel')}
-        okButtonProps={{ danger: true }}
-      >
-        <Button danger type="link" size="small" icon={<DeleteOutlined />}>{t('cluster.remove')}</Button>
-      </Popconfirm>,
+      title: t('cluster.col.actions'),
+      key: 'actions',
+      width: 206,
+      fixed: 'right',
+      align: 'right',
+      render: (_, agent) => (
+        <Space size={4} wrap={false} className="es-row-actions">
+          <Button
+            type="link"
+            size="small"
+            icon={<CodeOutlined />}
+            disabled={agent.status !== 1}
+            onClick={() => navigate(`/terminal/${agent.id}`)}
+          >
+            {t('host.terminal')}
+          </Button>
+          <Popconfirm
+            title={t('cluster.detail.confirmRemoveOne', { host: agent.hostname || agent.id })}
+            onConfirm={() => void removeOne(agent)}
+            okText={t('common.confirm')}
+            cancelText={t('common.cancel')}
+            okButtonProps={{ danger: true }}
+          >
+            <Button danger type="link" size="small" icon={<DeleteOutlined />}>
+              {t('cluster.remove')}
+            </Button>
+          </Popconfirm>
+        </Space>
+      ),
     },
   ];
 
   const rowSelection: TableRowSelection<Agent> = {
     selectedRowKeys: selected,
+    preserveSelectedRowKeys: true,
     onChange: keys => setSelected(keys.map(String)),
   };
 
-  if (error) return <PageShell title={t('cluster.detail.title')} icon={<ClusterOutlined />}>
-    <Alert type="error" showIcon title={t('cluster.detailLoadFailed')} action={<Button onClick={() => void load()}>{t('common.refresh')}</Button>} />
-  </PageShell>;
+  if (error) {
+    return (
+      <PageShell title={t('cluster.detail.title')} icon={<ClusterOutlined />}>
+        <Alert type="error" showIcon title={t('cluster.detailLoadFailed')} action={<Button onClick={() => void load()}>{t('common.refresh')}</Button>} />
+      </PageShell>
+    );
+  }
 
   const editingCluster: ClusterVO | null = cluster ? {
     id: cluster.id,
@@ -181,114 +270,222 @@ export default function ClusterDetailPage() {
     customFields: cluster.customFields,
   } : null;
 
-  return <PageShell
-    title={cluster?.name || t('cluster.detail.title')}
-    icon={<ClusterOutlined />}
-    description={cluster ? `${t('cluster.detail.description')} · ID ${cluster.id}` : undefined}
-    loading={loading}
-    extra={<Space wrap>
-      <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/cluster')}>{t('cluster.detail.back')}</Button>
-      <Button icon={<EditOutlined />} onClick={() => setEditOpen(true)} disabled={!cluster}>{t('cluster.edit')}</Button>
-      <Button icon={<PlusOutlined />} onClick={() => setAddMode('single')} disabled={!cluster}>{t('cluster.detail.addOne')}</Button>
-      <Button type="primary" icon={<TeamOutlined />} onClick={() => setAddMode('batch')} disabled={!cluster}>{t('cluster.addHosts.batchTitle')}</Button>
-      <Button icon={<SettingOutlined />} disabled={!selected.length} onClick={() => setFieldsOpen(true)}>{t('cluster.fieldsUpdate.short')}</Button>
-      <Popconfirm
-        title={t('cluster.detail.confirmRemoveMany', { count: selected.length })}
-        onConfirm={() => void removeSelected()}
-        okText={t('common.confirm')}
-        cancelText={t('common.cancel')}
-        okButtonProps={{ danger: true }}
-        disabled={!selected.length}
-      >
-        <Button danger icon={<DeleteOutlined />} disabled={!selected.length}>{t('cluster.detail.removeSelected')}</Button>
-      </Popconfirm>
-      <Popconfirm
-        title={t('cluster.confirmDelete')}
-        onConfirm={() => void deleteClusterNow()}
-        okText={t('common.confirm')}
-        cancelText={t('common.cancel')}
-        okButtonProps={{ danger: true }}
-      >
-        <Button danger icon={<DeleteOutlined />}>{t('cluster.detail.delete')}</Button>
-      </Popconfirm>
-    </Space>}
-  >
-    {cluster && <>
-      <PageStats columns={6} items={[
-        { key: 'total', label: t('cluster.detail.total'), value: stats.total, icon: <ClusterOutlined /> },
-        { key: 'online', label: t('cluster.agent.online'), value: stats.online, tone: 'success' },
-        { key: 'offline', label: t('cluster.agent.offline'), value: stats.offline, tone: stats.offline ? 'error' : 'default' },
-        { key: 'cpu', label: 'CPU', value: stats.cpu == null ? '—' : `${stats.cpu}%` },
-        { key: 'mem', label: t('host.memory'), value: stats.mem == null ? '—' : `${stats.mem}%` },
-        { key: 'disk', label: t('host.disk'), value: stats.disk == null ? '—' : `${stats.disk}%` },
-      ]} />
+  const hasCustomFields = (cluster?.customFields?.length ?? 0) > 0;
 
-      <Card className="cluster-detail-summary" styles={{ body: { padding: 18 } }}>
-        <div className="cluster-detail-summary-grid">
-          <div>
-            <Typography.Title level={5}>{t('cluster.detail.summary')}</Typography.Title>
-            <Descriptions size="small" column={1}>
-              <Descriptions.Item label={t('cluster.field.name')}>{cluster.name}</Descriptions.Item>
-              <Descriptions.Item label={t('cluster.field.description')}>{cluster.description || '-'}</Descriptions.Item>
-              <Descriptions.Item label={t('cluster.col.createdAt')}>
-                {cluster.createdAt ? dayjs(cluster.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-'}
-              </Descriptions.Item>
-            </Descriptions>
-            <Space wrap size={6} style={{ marginTop: 6 }}>
-              {(cluster.customFields ?? []).map(field => <Tag key={field.id}>
-                {field.label} · {field.type}{field.required ? ' *' : ''}
-              </Tag>)}
-            </Space>
+  return (
+    <PageShell
+      title={<>
+        <Button
+          type="text"
+          size="small"
+          icon={<ArrowLeftOutlined />}
+          aria-label={t('cluster.detail.back')}
+          onClick={() => navigate('/cluster')}
+          style={{ marginInlineEnd: 6 }}
+        />
+        <ClusterOutlined style={{ marginRight: 8, color: 'var(--es-color-primary)' }} />
+        <span>{cluster?.name || t('cluster.detail.title')}</span>
+      </>}
+      description={cluster ? `${t('cluster.detail.description')} · ID ${cluster.id}` : undefined}
+      loading={loading}
+      extra={<Space wrap>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)} disabled={!cluster}>
+          {t('cluster.detail.addHosts')}
+        </Button>
+        <Button icon={<EditOutlined />} onClick={() => setEditOpen(true)} disabled={!cluster}>
+          {t('cluster.edit')}
+        </Button>
+        <Popconfirm
+          title={t('cluster.confirmDelete')}
+          onConfirm={() => void deleteClusterNow()}
+          okText={t('common.confirm')}
+          cancelText={t('common.cancel')}
+          okButtonProps={{ danger: true }}
+        >
+          <Button danger icon={<DeleteOutlined />}>{t('cluster.detail.delete')}</Button>
+        </Popconfirm>
+      </Space>}
+    >
+      {cluster && <>
+        <PageStats columns={6} items={[
+          { key: 'total', label: t('cluster.detail.total'), value: stats.total, icon: <ClusterOutlined /> },
+          { key: 'online', label: t('cluster.agent.online'), value: stats.online, tone: 'success' },
+          { key: 'offline', label: t('cluster.agent.offline'), value: stats.offline, tone: stats.offline ? 'error' : 'default' },
+          { key: 'cpu', label: 'CPU', value: stats.cpu == null ? '—' : `${stats.cpu}%` },
+          { key: 'mem', label: t('host.memory'), value: stats.mem == null ? '—' : `${stats.mem}%` },
+          { key: 'disk', label: t('host.disk'), value: stats.disk == null ? '—' : `${stats.disk}%` },
+        ]} />
+
+        <Card className="cluster-detail-summary" styles={{ body: { padding: 18 } }}>
+          <div className="cluster-detail-summary-grid">
+            <div>
+              <Typography.Title level={5}>{t('cluster.detail.summary')}</Typography.Title>
+              <Descriptions size="small" column={1}>
+                <Descriptions.Item label={t('cluster.field.name')}>{cluster.name}</Descriptions.Item>
+                <Descriptions.Item label={t('cluster.field.description')}>{cluster.description || '-'}</Descriptions.Item>
+                <Descriptions.Item label={t('cluster.col.createdAt')}>
+                  {cluster.createdAt ? dayjs(cluster.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-'}
+                </Descriptions.Item>
+              </Descriptions>
+              {(cluster.customFields?.length ?? 0) > 0 && (
+                <Space wrap size={6} style={{ marginTop: 6 }}>
+                  {(cluster.customFields ?? []).map(field => (
+                    <Tag key={field.id}>
+                      {field.label} · {field.type}{field.required ? ' *' : ''}
+                    </Tag>
+                  ))}
+                </Space>
+              )}
+            </div>
+            <div className="cluster-detail-health">
+              <MiniDonut
+                percent={stats.total ? stats.online / stats.total * 100 : 0}
+                label={`${stats.online}/${stats.total}`}
+                sublabel={t('cluster.agent.online')}
+                size={78}
+              />
+              <MiniBars items={[
+                { key: 'cpu', label: 'CPU', value: stats.cpu, color: 'var(--es-color-primary)' },
+                { key: 'mem', label: t('host.memory'), value: stats.mem, color: 'var(--es-color-success)' },
+                { key: 'disk', label: t('host.disk'), value: stats.disk, color: 'var(--es-color-warning)' },
+              ]} />
+            </div>
           </div>
-          <div className="cluster-detail-health">
-            <MiniDonut percent={stats.total ? stats.online / stats.total * 100 : 0}
-              label={`${stats.online}/${stats.total}`} sublabel={t('cluster.agent.online')} size={78} />
-            <MiniBars items={[
-              { key: 'cpu', label: 'CPU', value: stats.cpu, color: 'var(--es-color-primary)' },
-              { key: 'mem', label: t('host.memory'), value: stats.mem, color: 'var(--es-color-success)' },
-              { key: 'disk', label: t('host.disk'), value: stats.disk, color: 'var(--es-color-warning)' },
-            ]} />
+        </Card>
+
+        <Card className="ops-table-shell cluster-detail-hosts" styles={{ body: { padding: 0 } }}>
+          <div className="cluster-detail-hosts-head">
+            <div className="cluster-detail-hosts-title">
+              <Typography.Title level={5}>{t('cluster.clusterAgents')}</Typography.Title>
+              <span className="ops-count">{agents.length}</span>
+            </div>
+            <div className="cluster-detail-hosts-tools">
+              {agents.length > 0 && (
+                <>
+                  <Input
+                    allowClear
+                    size="small"
+                    className="cluster-detail-hosts-search"
+                    prefix={<SearchOutlined />}
+                    value={memberQuery}
+                    onChange={event => setMemberQuery(event.target.value)}
+                    placeholder={t('cluster.addHosts.search')}
+                    aria-label={t('cluster.addHosts.search')}
+                  />
+                  <Select<'all' | 'online' | 'offline'>
+                    size="small"
+                    value={memberStatus}
+                    onChange={setMemberStatus}
+                    style={{ minWidth: 112 }}
+                    popupMatchSelectWidth={false}
+                    options={[
+                      { value: 'all', label: t('host.filterAll') },
+                      { value: 'online', label: t('cluster.agent.online') },
+                      { value: 'offline', label: t('cluster.agent.offline') },
+                    ]}
+                  />
+                </>
+              )}
+              {workspaceHostIds.length > 0 && (
+                <>
+                  <Button
+                    size="small"
+                    icon={<CodeOutlined />}
+                    onClick={() => navigate(`/terminal?hosts=${workspaceHostIds.join(',')}`)}
+                  >
+                    {t('cluster.detail.openTerminals')}
+                  </Button>
+                  <Button
+                    size="small"
+                    icon={<FolderOpenOutlined />}
+                    onClick={() => navigate(`/files?hosts=${workspaceHostIds.join(',')}`)}
+                  >
+                    {t('cluster.detail.openFiles')}
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
-        </div>
-      </Card>
 
-      <Card className="cluster-detail-hosts" styles={{ body: { padding: 0 } }}>
-        <div className="cluster-detail-hosts-head">
-          <Typography.Title level={5}>{t('cluster.clusterAgents')}</Typography.Title>
-          <Typography.Text type="secondary">{t('cluster.detail.selected', { count: selected.length })}</Typography.Text>
-        </div>
-        {agents.length ? <Table<Agent>
-          className="ops-table"
-          rowKey="id"
-          columns={columns}
-          dataSource={agents}
-          rowSelection={rowSelection}
-          pagination={{ pageSize: 20 }}
-          scroll={{ x: 1280 }}
-          size="middle"
-        /> : <Empty description={t('cluster.noAgentsAssign')} />}
-      </Card>
+          {selected.length > 0 && (
+            <div className="cluster-detail-selection-bar">
+              <Typography.Text strong>
+                {t('cluster.detail.selected', { count: selected.length })}
+              </Typography.Text>
+              <div className="cluster-detail-selection-actions">
+                <Tooltip title={hasCustomFields ? undefined : t('cluster.detail.noCustomFieldsHint')}>
+                  <span>
+                    <Button
+                      size="small"
+                      icon={<SettingOutlined />}
+                      disabled={!hasCustomFields}
+                      onClick={() => setFieldsOpen(true)}
+                    >
+                      {t('cluster.fieldsUpdate.short')}
+                    </Button>
+                  </span>
+                </Tooltip>
+                <Popconfirm
+                  title={t('cluster.detail.confirmRemoveMany', { count: selected.length })}
+                  onConfirm={() => void removeSelected()}
+                  okText={t('common.confirm')}
+                  cancelText={t('common.cancel')}
+                  okButtonProps={{ danger: true }}
+                >
+                  <Button size="small" danger icon={<DeleteOutlined />}>
+                    {t('cluster.detail.removeSelected')}
+                  </Button>
+                </Popconfirm>
+                <Button size="small" type="link" onClick={() => setSelected([])}>
+                  {t('cluster.detail.clearSelection')}
+                </Button>
+              </div>
+            </div>
+          )}
 
-      {addMode && <ClusterAddHostsModal
-        open
-        cluster={cluster}
-        single={addMode === 'single'}
-        onClose={() => setAddMode(null)}
-        onChanged={load}
-      />}
-      <ClusterFieldsUpdateModal
-        open={fieldsOpen}
-        cluster={cluster}
-        agentIds={selected}
-        onClose={() => setFieldsOpen(false)}
-        onChanged={load}
-      />
-      <ClusterFormModal
-        open={editOpen}
-        cluster={editingCluster}
-        onClose={() => setEditOpen(false)}
-        onSaved={() => void load()}
-      />
-    </>}
-  </PageShell>;
+          {agents.length ? (
+            <Table<Agent>
+              className="ops-table"
+              rowKey="id"
+              columns={columns}
+              dataSource={filteredAgents}
+              rowSelection={rowSelection}
+              pagination={{ pageSize: 20 }}
+              scroll={{ x: 1260 }}
+              size="middle"
+              locale={{ emptyText: t('host.noMatchingRecords') }}
+            />
+          ) : (
+            <Empty description={t('cluster.noAgentsAssign')} style={{ padding: '32px 16px' }}>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>
+                {t('cluster.detail.addHosts')}
+              </Button>
+            </Empty>
+          )}
+        </Card>
+
+        {addOpen && (
+          <ClusterAddHostsModal
+            open
+            cluster={cluster}
+            onClose={() => setAddOpen(false)}
+            onChanged={load}
+          />
+        )}
+        <ClusterFieldsUpdateModal
+          open={fieldsOpen}
+          cluster={cluster}
+          agentIds={selected}
+          onClose={() => setFieldsOpen(false)}
+          onChanged={load}
+        />
+        <ClusterFormModal
+          open={editOpen}
+          cluster={editingCluster}
+          onClose={() => setEditOpen(false)}
+          onSaved={() => void load()}
+        />
+      </>}
+    </PageShell>
+  );
 }

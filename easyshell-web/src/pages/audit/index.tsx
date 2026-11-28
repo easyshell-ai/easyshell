@@ -204,13 +204,14 @@ const AuditPage: React.FC = () => {
       dataIndex: 'username',
       key: 'username',
       width: 170,
+      ellipsis: true,
       render: (username: string, record) => (
-        <Space size={8}>
-          <Avatar size={24} style={{ background: token.colorFillSecondary, color: token.colorTextSecondary }}>
+        <Space size={8} style={{ maxWidth: '100%' }}>
+          <Avatar size={24} style={{ flexShrink: 0, background: token.colorFillSecondary, color: token.colorTextSecondary }}>
             {(username || '?').slice(0, 1).toUpperCase()}
           </Avatar>
-          <span>
-            <Typography.Text>{username || '—'}</Typography.Text>
+          <span style={{ minWidth: 0, overflow: 'hidden' }}>
+            <Typography.Text ellipsis={{ tooltip: username || undefined }} style={{ display: 'block' }}>{username || '—'}</Typography.Text>
             {record.userId != null && <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
               ID {record.userId}
             </Typography.Text>}
@@ -223,31 +224,36 @@ const AuditPage: React.FC = () => {
       dataIndex: 'action',
       key: 'action',
       width: 190,
-      render: (action: string) => (
-        <Tag className="ops-chip" color={actionColorMap[action] || 'default'}>
-          {actionLabel(action)}
-        </Tag>
-      ),
+      ellipsis: true,
+      render: (action: string) => {
+        const label = actionLabel(action);
+        return (
+          <Tag className="ops-chip" color={actionColorMap[action] || 'default'} title={label}>
+            {label}
+          </Tag>
+        );
+      },
     },
     {
       title: t('audit.col.resource'),
       key: 'resource',
       width: 210,
+      ellipsis: true,
       render: (_, record) => {
         const type = record.resourceType
           ? (resourceTypeLabelMap[record.resourceType] ? t(resourceTypeLabelMap[record.resourceType]) : record.resourceType)
           : '—';
-        return <Space direction="vertical" size={2}>
-          <Tag className="ops-chip">{type}</Tag>
+        return <Space direction="vertical" size={2} style={{ maxWidth: '100%' }}>
+          <Tag className="ops-chip" title={type}>{type}</Tag>
           {record.resourceId && (record.resourceType === 'task'
-            ? <Link to={`/task?taskId=${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
+            ? <Link className="es-table-anchor-link" title={record.resourceId} to={`/task?taskId=${encodeURIComponent(record.resourceId)}`}><span>{record.resourceId}</span></Link>
             : record.resourceType === 'workflow_run'
-              ? <Link to={`/workflow/run/${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
+              ? <Link className="es-table-anchor-link" title={record.resourceId} to={`/workflow/run/${encodeURIComponent(record.resourceId)}`}><span>{record.resourceId}</span></Link>
               : record.resourceType === 'host_security_scan'
-                ? <Link to={`/security/scans/${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
+                ? <Link className="es-table-anchor-link" title={record.resourceId} to={`/security/scans/${encodeURIComponent(record.resourceId)}`}><span>{record.resourceId}</span></Link>
                 : record.resourceType === 'agent'
-                  ? <Link to={`/host/${encodeURIComponent(record.resourceId)}`}>{record.resourceId}</Link>
-                  : <Typography.Text type="secondary">{record.resourceId}</Typography.Text>)}
+                  ? <Link className="es-table-anchor-link" title={record.resourceId} to={`/host/${encodeURIComponent(record.resourceId)}`}><span>{record.resourceId}</span></Link>
+                  : <Typography.Text type="secondary" ellipsis={{ tooltip: record.resourceId }} style={{ maxWidth: '100%' }}>{record.resourceId}</Typography.Text>)}
         </Space>;
       },
     },
@@ -257,7 +263,7 @@ const AuditPage: React.FC = () => {
       key: 'detail',
       ellipsis: true,
       render: (detail: string) => detail
-        ? <Typography.Text ellipsis={{ tooltip: detail }} style={{ maxWidth: 360 }}>{detail}</Typography.Text>
+        ? <Typography.Text ellipsis={{ tooltip: detail }} style={{ maxWidth: '100%', display: 'block' }}>{detail}</Typography.Text>
         : <Typography.Text type="secondary">—</Typography.Text>,
     },
     {

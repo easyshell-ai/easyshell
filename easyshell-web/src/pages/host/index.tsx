@@ -548,22 +548,29 @@ const Host: React.FC = () => {
       title: t('host.hostname'),
       dataIndex: 'hostname',
       key: 'hostname',
-      width: 150,
+      width: 200,
       fixed: 'left',
+      ellipsis: true,
       sorter: (a, b) => (a.hostname || a.hostName || '').localeCompare(b.hostname || b.hostName || ''),
       render: (_, record) => {
-        const displayName = record.hostName || record.hostname || record.ip;
+        const displayName = record.hostName || record.hostname || record.ip || '—';
         if (record.agentId) {
           return (
-            <a onClick={() => navigate(`/host/${record.agentId}`)} style={{ fontWeight: 500 }}>
-              <DesktopOutlined style={{ marginRight: 6 }} />{displayName}
-            </a>
+            <Tooltip title={displayName}>
+              <a className="es-table-anchor-link" onClick={() => navigate(`/host/${record.agentId}`)} style={{ fontWeight: 500 }}>
+                <DesktopOutlined style={{ flexShrink: 0 }} />
+                <span>{displayName}</span>
+              </a>
+            </Tooltip>
           );
         }
         return (
-          <span style={{ fontWeight: 500 }}>
-            <DesktopOutlined style={{ marginRight: 6 }} />{displayName}
-          </span>
+          <Tooltip title={displayName}>
+            <span className="es-table-anchor-link" style={{ fontWeight: 500 }}>
+              <DesktopOutlined style={{ flexShrink: 0 }} />
+              <span>{displayName}</span>
+            </span>
+          </Tooltip>
         );
       },
     },
@@ -571,7 +578,8 @@ const Host: React.FC = () => {
       title: t('host.ipAddress'),
       dataIndex: 'ip',
       key: 'ip',
-      width: 140,
+      width: 145,
+      ellipsis: true,
       sorter: (a, b) => (a.ip || '').localeCompare(b.ip || ''),
     },
     {
@@ -988,11 +996,14 @@ const Host: React.FC = () => {
              </> : <><div style={{ marginBottom: 12 }}><Checkbox disabled={!canDeployProvision(record)} checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div><p style={{ overflowWrap: 'anywhere' }}>{t('host.attempt')}: {record.latestAttemptId || '—'}</p><p>{record.attemptSummary || '—'}</p></>}
              <div className="host-card-footer">{actions(record)}</div>
            </Card></Col>)}</Row>
-            : <Table rowKey="id" rowSelection={{ selectedRowKeys: selectedCredentials, onChange: setSelectedCredentials, getCheckboxProps: record => ({ disabled: !canDeployProvision(record) }) }} dataSource={records} loading={historyState === 'loading'} scroll={{ x: 760 }} columns={[
-              { title: t('host.hostname'), render: (_, record) => record.hostName || '—' }, { title: t('host.ipAddress'), dataIndex: 'ip' },
-              { title: t('host.status'), render: (_, record) => status(record) }, { title: t('host.attempt'), render: (_, record) => record.latestAttemptId || '—' },
-              { title: t('host.attemptSummary'), render: (_, record) => record.attemptSummary || '—' }, { title: t('common.actions'), render: (_, record) => actions(record) },
-            ]} />;
+             : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}><Table className="ops-table" rowKey="id" rowSelection={{ selectedRowKeys: selectedCredentials, onChange: setSelectedCredentials, getCheckboxProps: record => ({ disabled: !canDeployProvision(record) }) }} dataSource={records} loading={historyState === 'loading'} scroll={{ x: 960 }} columns={[
+               { title: t('host.hostname'), width: 190, ellipsis: true, render: (_, record) => record.hostName || '—' },
+               { title: t('host.ipAddress'), dataIndex: 'ip', width: 145, ellipsis: true },
+               { title: t('host.status'), width: 150, render: (_, record) => status(record) },
+               { title: t('host.attempt'), width: 150, ellipsis: true, render: (_, record) => record.latestAttemptId || '—' },
+               { title: t('host.attemptSummary'), ellipsis: true, render: (_, record) => record.attemptSummary || '—' },
+               { title: t('common.actions'), width: 360, render: (_, record) => actions(record) },
+             ]} /></Card>;
         })()}
       </>}
 
@@ -1137,7 +1148,7 @@ const Host: React.FC = () => {
         title={t('host.deployHistory')}
         open={historyDrawerVisible}
         onClose={() => setHistoryDrawerVisible(false)}
-        width={640}
+        width="min(640px, 100vw)"
         extra={
           <Button
             icon={<ReloadOutlined />}

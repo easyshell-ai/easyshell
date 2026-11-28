@@ -3497,7 +3497,12 @@
       "removedOne": "已將 {{host}} 從叢集移除",
       "removedMany": "已移除 {{count}} 台主機",
       "confirmRemoveOne": "確認從叢集移除 {{host}}？",
-      "confirmRemoveMany": "確認移除選取的 {{count}} 台主機？"
+      "confirmRemoveMany": "確認移除選取的 {{count}} 台主機？",
+      "addHosts": "新增主機",
+      "openTerminals": "多主機終端",
+      "openFiles": "檔案工作台",
+      "clearSelection": "取消選擇",
+      "noCustomFieldsHint": "目前叢集未定義自訂欄位，可先點擊「編輯叢集」新增欄位"
     },
     "createTitle": "建立叢集",
     "editTitle": "編輯叢集",
@@ -3577,6 +3582,14 @@
       "empty": "請至少填寫一個欄位",
       "success": "已更新 {{count}} 台主機的欄位",
       "failed": "更新欄位失敗"
+    },
+    "viewDetail": "檢視詳情",
+    "emptyHint": "暫未新增主機，點擊「新增主機」或進入詳情管理成員",
+    "stats": {
+      "totalClusters": "叢集總數",
+      "managedHosts": "納管主機",
+      "onlineHosts": "在線主機",
+      "emptyClusters": "待分配叢集"
     }
   },
   "monitor": {
@@ -3918,7 +3931,8 @@
       "cardCount": "已開啟 {{count}} / {{max}}",
       "offline": "主機離線",
       "notFound": "找不到主機",
-      "addHost": "新增主機"
+      "addHost": "新增主機",
+      "openFiltered": "開啟在線主機 ({{count}})"
     },
     "manualDraft": {
       "title": "AI 修復腳本已貼到終端",

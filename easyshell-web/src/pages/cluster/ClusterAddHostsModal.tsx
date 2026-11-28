@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Checkbox, Empty, Input, Modal, Space, Spin, Typography, message } from 'antd';
+import { Alert, Checkbox, Empty, Input, Modal, Spin, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { addClusterAgents } from '../../api/cluster';
 import { getHostList } from '../../api/host';
@@ -98,7 +98,7 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, on
     keyboard={!saving}
     okText={t('cluster.addHosts.submit')}
     cancelText={t('common.cancel')}
-    width={680}
+    width="min(680px, calc(100vw - 24px))"
   >
     <Typography.Paragraph type="secondary">
       {single ? t('cluster.addHosts.singleHint') : t('cluster.addHosts.batchHint')}
@@ -118,18 +118,33 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, on
       </Typography.Paragraph>
       <div className="cluster-add-host-list">
         {!visible.length && <Empty description={t('cluster.addHosts.empty')} />}
-        <Space orientation="vertical" style={{ width: '100%' }}>
-          {visible.map(host => <Checkbox
-            key={host.id}
-            checked={selected.includes(host.id)}
-            disabled={saving}
-            onChange={event => toggle(host.id, event.target.checked)}
-          >
-            <span className="cluster-add-host-label">{host.hostname || host.id} · {host.ip}
-              {host.status === 1 ? <span className="cluster-add-host-online">{t('cluster.agent.online')}</span> : null}
-            </span>
-          </Checkbox>)}
-        </Space>
+        {visible.map(host => {
+          const isChecked = selected.includes(host.id);
+          return (
+            <label
+              key={host.id}
+              className={`cluster-add-host-item${isChecked ? ' is-selected' : ''}`}
+            >
+              <Checkbox
+                checked={isChecked}
+                disabled={saving}
+                onChange={event => toggle(host.id, event.target.checked)}
+              >
+                <span className="cluster-add-host-label">
+                  <strong>{host.hostname || host.id}</strong>
+                  {host.ip ? ` · ${host.ip}` : ''}
+                </span>
+              </Checkbox>
+              {host.status === 1 ? (
+                <span className="cluster-add-host-online">{t('cluster.agent.online')}</span>
+              ) : (
+                <Typography.Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
+                  {t('cluster.agent.offline')}
+                </Typography.Text>
+              )}
+            </label>
+          );
+        })}
       </div>
       {selected.length > 0 && fields.length > 0 && <div className="cluster-add-host-fields">
         <Typography.Title level={5}>{t('cluster.customFields.newHostValues')}</Typography.Title>

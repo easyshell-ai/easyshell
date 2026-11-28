@@ -3497,7 +3497,12 @@
       "removedOne": "{{host}} eliminado del clúster",
       "removedMany": "{{count}} hosts eliminados",
       "confirmRemoveOne": "¿Quitar {{host}} de este clúster?",
-      "confirmRemoveMany": "¿Quitar los {{count}} hosts seleccionados?"
+      "confirmRemoveMany": "¿Quitar los {{count}} hosts seleccionados?",
+      "addHosts": "Añadir hosts",
+      "openTerminals": "Terminal multihost",
+      "openFiles": "Espacio de archivos",
+      "clearSelection": "Limpiar selección",
+      "noCustomFieldsHint": "Sin campos personalizados — edite primero el clúster para añadirlos"
     },
     "createTitle": "Crear Cluster",
     "editTitle": "Editar la lista",
@@ -3577,6 +3582,14 @@
       "empty": "Rellene al menos un campo",
       "success": "Campos actualizados para {{count}} hosts",
       "failed": "No se pudieron actualizar los campos"
+    },
+    "viewDetail": "Ver detalles",
+    "emptyHint": "Sin hosts asignados — añada hosts o abra detalles",
+    "stats": {
+      "totalClusters": "Clústeres totales",
+      "managedHosts": "Hosts asignados",
+      "onlineHosts": "Hosts en línea",
+      "emptyClusters": "Clústeres vacíos"
     }
   },
   "monitor": {
@@ -3918,7 +3931,8 @@
       "cardCount": "{{count}} / {{max}} abiertos",
       "offline": "El host está desconectado",
       "notFound": "Host no encontrado",
-      "addHost": "Añadir host"
+      "addHost": "Añadir host",
+      "openFiltered": "Abrir en línea ({{count}})"
     },
     "manualDraft": {
       "title": "Script de reparación de IA pegado en el terminal",

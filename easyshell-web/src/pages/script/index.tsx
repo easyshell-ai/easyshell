@@ -89,11 +89,11 @@ const ScriptPage: React.FC = () => {
 
   const getColumns = (isTemplate: boolean): ColumnsType<Script> => [
     {
-      title: t('script.name'), dataIndex: 'name', key: 'name', width: 200,
+      title: t('script.name'), dataIndex: 'name', key: 'name', width: 220, ellipsis: true,
       render: (name: string, record) => (
-        <Space>
-          {record.isTemplate && <Tag color="gold"><BookOutlined /> {t('script.template')}</Tag>}
-          {name}
+        <Space size={6} style={{ maxWidth: '100%', overflow: 'hidden' }}>
+          {record.isTemplate && <Tag color="gold" style={{ flexShrink: 0 }}><BookOutlined /> {t('script.template')}</Tag>}
+          <span title={name} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
         </Space>
       ),
     },

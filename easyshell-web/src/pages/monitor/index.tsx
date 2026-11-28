@@ -294,10 +294,10 @@ export default function MonitorPage() {
 
   const columns: ColumnsType<MonitorProbe> = [
     {
-      title: t('monitor.name'), dataIndex: 'name', key: 'name',
-      render: (name: string, probe) => <Space direction="vertical" size={2}>
-        <Typography.Text strong>{name}</Typography.Text>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>{probe.target}</Typography.Text>
+      title: t('monitor.name'), dataIndex: 'name', key: 'name', ellipsis: true,
+      render: (name: string, probe) => <Space direction="vertical" size={2} style={{ maxWidth: '100%' }}>
+        <Typography.Text strong ellipsis={{ tooltip: name }} style={{ maxWidth: '100%', display: 'block' }}>{name}</Typography.Text>
+        <Typography.Text type="secondary" ellipsis={{ tooltip: probe.target }} style={{ fontSize: 12, maxWidth: '100%', display: 'block' }}>{probe.target}</Typography.Text>
       </Space>,
     },
     {
@@ -393,7 +393,7 @@ export default function MonitorPage() {
     </Card>
 
     <Modal open={modalOpen} title={editing ? t('monitor.edit') : t('monitor.create')}
-      onCancel={() => setModalOpen(false)} onOk={() => void submit()} confirmLoading={saving} destroyOnHidden width={640}>
+      onCancel={() => setModalOpen(false)} onOk={() => void submit()} confirmLoading={saving} destroyOnHidden width="min(640px, calc(100vw - 24px))">
       <Form form={form} layout="vertical" initialValues={{ kind: 'PING', enabled: true, intervalSeconds: 60, timeoutSeconds: 10, count: 4, port: 443, attempts: 3, expectedStatus: 200, maxBytesMb: 10 }}>
         <Form.Item name="name" label={t('monitor.name')} rules={[{ required: true }]}><Input maxLength={128} /></Form.Item>
         <div className="monitor-form-grid">
@@ -447,7 +447,7 @@ export default function MonitorPage() {
       </Form>
     </Modal>
 
-    <Drawer open={Boolean(detail)} onClose={() => setDetail(null)} width={760}
+    <Drawer open={Boolean(detail)} onClose={() => setDetail(null)} width="min(760px, 100vw)"
       title={detail ? `${detail.name} · ${detail.target}` : ''}>
       {detail && <>
         <Space wrap style={{ marginBottom: 12 }}>

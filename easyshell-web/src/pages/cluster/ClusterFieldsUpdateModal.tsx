@@ -63,7 +63,7 @@ export default function ClusterFieldsUpdateModal({ open, cluster, agentIds, onCl
     keyboard={!saving}
     okText={t('common.save')}
     cancelText={t('common.cancel')}
-    width={640}
+    width="min(640px, calc(100vw - 24px))"
   >
     <Typography.Paragraph type="secondary">{t('cluster.fieldsUpdate.hint')}</Typography.Paragraph>
     {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 12 }} />}

@@ -279,7 +279,7 @@ const HostDetail: React.FC = () => {
       render: (val: string) => <Typography.Text strong>{val}</Typography.Text>,
     },
     {
-      title: t('hostDetail.version'), dataIndex: 'softwareVersion', key: 'softwareVersion', width: 160,
+      title: t('hostDetail.version'), dataIndex: 'softwareVersion', key: 'softwareVersion', width: 160, ellipsis: true,
       render: (val: string | null) => val || '-',
     },
     {
@@ -309,12 +309,12 @@ const HostDetail: React.FC = () => {
 
   const containerColumns: ColumnsType<HostSoftwareInventory> = [
     {
-      title: t('hostDetail.containerName'), dataIndex: 'dockerContainerName', key: 'dockerContainerName', width: 180,
-      render: (val: string | null) => <Typography.Text strong>{val || '-'}</Typography.Text>,
+      title: t('hostDetail.containerName'), dataIndex: 'dockerContainerName', key: 'dockerContainerName', width: 180, ellipsis: true,
+      render: (val: string | null) => <Typography.Text strong ellipsis={{ tooltip: val || undefined }}>{val || '-'}</Typography.Text>,
     },
     {
-      title: t('hostDetail.image'), dataIndex: 'dockerImage', key: 'dockerImage', width: 240,
-      render: (val: string | null) => <Typography.Text code>{val || '-'}</Typography.Text>,
+      title: t('hostDetail.image'), dataIndex: 'dockerImage', key: 'dockerImage', width: 240, ellipsis: true,
+      render: (val: string | null) => <Typography.Text code ellipsis={{ tooltip: val || undefined }}>{val || '-'}</Typography.Text>,
     },
     {
       title: t('hostDetail.portMapping'), dataIndex: 'dockerPorts', key: 'dockerPorts', ellipsis: true,
@@ -344,8 +344,19 @@ const HostDetail: React.FC = () => {
       title={<>
         <Button type="text" size="small" icon={<ArrowLeftOutlined />} aria-label={t('common.back')} onClick={() => navigate('/host')} style={{ marginInlineEnd: 6 }} />
         <DesktopOutlined style={{ marginRight: 8, color: token.colorPrimary }} />
-        {agent.hostname}
+        <span style={{ overflowWrap: 'anywhere' }}>{agent.hostname}</span>
         <Tag color={s.color} style={{ marginLeft: 10 }}>{t(`host.${s.text}`)}</Tag>
+        {clusters.map(cluster => (
+          <Tag
+            key={cluster.id}
+            icon={<ClusterOutlined />}
+            color="blue"
+            style={{ marginLeft: 4, cursor: 'pointer' }}
+            onClick={() => navigate(`/cluster/${cluster.id}`)}
+          >
+            {cluster.name}
+          </Tag>
+        ))}
       </>}
       description={agent.ip ? `${agent.ip}${agent.os ? ` · ${agent.os}` : ''}` : undefined}
       extra={<Space wrap>

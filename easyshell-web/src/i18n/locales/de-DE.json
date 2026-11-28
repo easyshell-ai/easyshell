@@ -3478,7 +3478,7 @@
     "reconcileFailed": "Änderungen wurden möglicherweise vorgenommen, aber die aktuelle Mitgliedschaft konnte nicht überprüft werden. Reload vor erneutem Einreichen.",
     "title": "Clustermanagement",
     "create": "Neuer Cluster",
-    "edit": "Bearbeiten Cluster",
+    "edit": "Cluster bearbeiten",
     "fetchError": "Clusterliste nicht abrufen",
     "manage": "Verwalten",
     "detail": {
@@ -3497,10 +3497,15 @@
       "removedOne": "{{host}} aus dem Cluster entfernt",
       "removedMany": "{{count}} Hosts entfernt",
       "confirmRemoveOne": "{{host}} aus diesem Cluster entfernen?",
-      "confirmRemoveMany": "Die ausgewählten {{count}} Hosts entfernen?"
+      "confirmRemoveMany": "Die ausgewählten {{count}} Hosts entfernen?",
+      "addHosts": "Hosts hinzufügen",
+      "openTerminals": "Multi-Host-Terminal",
+      "openFiles": "Datei-Arbeitsbereich",
+      "clearSelection": "Auswahl aufheben",
+      "noCustomFieldsHint": "Keine benutzerdefinierten Felder definiert — zuerst über Cluster bearbeiten hinzufügen"
     },
     "createTitle": "Cluster erstellen",
-    "editTitle": "Bearbeiten Cluster",
+    "editTitle": "Cluster bearbeiten",
     "confirmDelete": "Bestätigen Sie das Löschen dieses Clusters?",
     "col": {
       "name": "Clustername",
@@ -3516,8 +3521,8 @@
       "description": "Beschreibung",
       "descriptionPlaceholder": "Beschreibung des Clusters eingeben (fakultativ)"
     },
-    "clusterAgents": "Cluster-Gastgeber",
-    "assignedAgents": "Zugeordnete Gastgeber",
+    "clusterAgents": "Cluster-Hosts",
+    "assignedAgents": "Zugewiesene Hosts",
     "availableAgents": "Verfügbare Hosts",
     "assignAgents": "Hosts zuweisen",
     "assignAgentsTitle": "Hosts zu Cluster zuweisen",
@@ -3577,6 +3582,14 @@
       "empty": "Mindestens ein Feld ausfüllen",
       "success": "Felder für {{count}} Hosts aktualisiert",
       "failed": "Felder konnten nicht aktualisiert werden"
+    },
+    "viewDetail": "Details",
+    "emptyHint": "Noch keine Hosts zugewiesen — Hosts hinzufügen oder Details öffnen",
+    "stats": {
+      "totalClusters": "Cluster gesamt",
+      "managedHosts": "Zugewiesene Hosts",
+      "onlineHosts": "Online-Hosts",
+      "emptyClusters": "Leere Cluster"
     }
   },
   "monitor": {
@@ -3918,7 +3931,8 @@
       "cardCount": "{{count}} / {{max}} offen",
       "offline": "Host ist offline",
       "notFound": "Host nicht gefunden",
-      "addHost": "Host hinzufügen"
+      "addHost": "Host hinzufügen",
+      "openFiltered": "Online öffnen ({{count}})"
     },
     "manualDraft": {
       "title": "KI-Reparaturskript in das Terminal eingefügt",

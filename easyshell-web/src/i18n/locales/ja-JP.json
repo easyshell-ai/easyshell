@@ -3497,7 +3497,12 @@
       "removedOne": "{{host}} をクラスタから削除しました",
       "removedMany": "{{count}} 台のホストを削除しました",
       "confirmRemoveOne": "{{host}} をクラスタから削除しますか？",
-      "confirmRemoveMany": "選択した {{count}} 台のホストを削除しますか？"
+      "confirmRemoveMany": "選択した {{count}} 台のホストを削除しますか？",
+      "addHosts": "ホストを追加",
+      "openTerminals": "マルチホスト端末",
+      "openFiles": "ファイル作業領域",
+      "clearSelection": "選択解除",
+      "noCustomFieldsHint": "カスタムフィールド未定義 — 先に「クラスターを編集」から追加してください"
     },
     "createTitle": "クラスターの作成",
     "editTitle": "クラスタの編集",
@@ -3577,6 +3582,14 @@
       "empty": "少なくとも1つのフィールドを入力してください",
       "success": "{{count}} 台のホストのフィールドを更新しました",
       "failed": "フィールドの更新に失敗しました"
+    },
+    "viewDetail": "詳細を表示",
+    "emptyHint": "ホスト未割当 — ホストを追加するか詳細を開いて管理",
+    "stats": {
+      "totalClusters": "クラスター総数",
+      "managedHosts": "所属ホスト",
+      "onlineHosts": "オンラインホスト",
+      "emptyClusters": "未割当クラスター"
     }
   },
   "monitor": {
@@ -3918,7 +3931,8 @@
       "cardCount": "{{count}} / {{max}} 開いています",
       "offline": "ホストはオフラインです",
       "notFound": "ホストが見つかりません",
-      "addHost": "ホストを追加"
+      "addHost": "ホストを追加",
+      "openFiltered": "オンラインを開く ({{count}})"
     },
     "manualDraft": {
       "title": "AI 修復スクリプトをターミナルに貼り付けました",

@@ -3497,7 +3497,12 @@
       "removedOne": "{{host}} retiré du cluster",
       "removedMany": "{{count}} hôtes retirés",
       "confirmRemoveOne": "Retirer {{host}} de ce cluster ?",
-      "confirmRemoveMany": "Retirer les {{count}} hôtes sélectionnés ?"
+      "confirmRemoveMany": "Retirer les {{count}} hôtes sélectionnés ?",
+      "addHosts": "Ajouter des hôtes",
+      "openTerminals": "Terminal multi-hôtes",
+      "openFiles": "Espace fichiers",
+      "clearSelection": "Effacer la sélection",
+      "noCustomFieldsHint": "Aucun champ personnalisé défini — modifiez d'abord le cluster pour en ajouter"
     },
     "createTitle": "Créer un groupe",
     "editTitle": "Éditer le groupe",
@@ -3577,6 +3582,14 @@
       "empty": "Remplissez au moins un champ",
       "success": "Champs mis à jour pour {{count}} hôtes",
       "failed": "Échec de la mise à jour des champs"
+    },
+    "viewDetail": "Voir détails",
+    "emptyHint": "Aucun hôte assigné — ajoutez des hôtes ou ouvrez les détails",
+    "stats": {
+      "totalClusters": "Clusters totaux",
+      "managedHosts": "Hôtes assignés",
+      "onlineHosts": "Hôtes en ligne",
+      "emptyClusters": "Clusters vides"
     }
   },
   "monitor": {
@@ -3918,7 +3931,8 @@
       "cardCount": "{{count}} / {{max}} ouverts",
       "offline": "L'hôte est hors ligne",
       "notFound": "Hôte introuvable",
-      "addHost": "Ajouter un hôte"
+      "addHost": "Ajouter un hôte",
+      "openFiltered": "Ouvrir en ligne ({{count}})"
     },
     "manualDraft": {
       "title": "Script de réparation IA collé dans le terminal",

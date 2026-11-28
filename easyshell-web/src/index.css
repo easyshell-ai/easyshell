@@ -162,6 +162,96 @@ body {
   font-weight: 400;
 }
 
+/* Hard cell boundary clipping: prevent long unbroken hostnames, tags, or link buttons
+   from bleeding into or occluding adjacent columns at rest or on row hover. */
+.ant-table-wrapper .ant-table-tbody > tr > td.ant-table-cell,
+.ant-table-wrapper .ant-table-thead > tr > th.ant-table-cell {
+  min-width: 0;
+}
+
+.ant-table-wrapper .ant-table-tbody > tr > td.ant-table-cell:not(.ant-table-selection-column) {
+  overflow: hidden;
+}
+
+.ant-table-wrapper .ant-table-cell .ant-space {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.ant-table-wrapper .ant-table-cell .ant-space-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ant-table-wrapper .ant-table-cell .ant-btn {
+  max-width: 100%;
+}
+
+.ant-table-wrapper .ant-table-cell .ant-btn > span:not(.ant-btn-icon) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ant-table-wrapper .ant-table-cell .ant-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
+.es-table-cell-link.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  padding-inline: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.es-table-anchor-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.es-table-anchor-link > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Keep sticky left/right columns opaque across all tables (including ProTable) so
+   horizontally scrolled text never shows through on idle, hover, or selected states. */
+.ant-pro-table .ant-table-tbody > tr > td.ant-table-cell-fix-left,
+.ant-pro-table .ant-table-tbody > tr > td.ant-table-cell-fix-right,
+.ant-pro-table .ant-table-tbody > tr > td.ant-table-cell-fix-start,
+.ant-pro-table .ant-table-tbody > tr > td.ant-table-cell-fix-end {
+  background: var(--es-color-bg-container);
+}
+
+.ant-pro-table .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-left,
+.ant-pro-table .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-right,
+.ant-pro-table .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-start,
+.ant-pro-table .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-end,
+.ant-pro-table .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-left,
+.ant-pro-table .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-right,
+.ant-pro-table .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-start,
+.ant-pro-table .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-end {
+  background-color: var(--es-color-bg-container);
+  background-image: linear-gradient(var(--es-color-primary-bg), var(--es-color-primary-bg));
+}
+
 /* Buttons are controls, not headings; filled/bordered states carry prominence. */
 .ant-btn {
   font-weight: 400;

@@ -37,19 +37,20 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
   };
   const available = !record.archived && !isActiveProvision(record) && typeof record.targetRevision === 'number' && record.targetRevision > 0;
   const managedReviewAvailable = available && Boolean(record.inspectedAt);
-  return <Space wrap>
-    <Button disabled={!record.id || busy || !available} onClick={() => void action('INSPECT')}>{t('host.inspectTarget')}</Button>
-    <Button disabled={!record.id || busy || !canDeployProvision(record)} onClick={() => { if (record.id) onDeploy(record.id); }}>{t('host.deploy')}</Button>
-    <Button disabled={!record.id} onClick={() => setHistory(true)}>{t('host.attemptHistory')}</Button>
-    <Button disabled={!managedReviewAvailable || busy} onClick={() => void action('REINSTALL')}>{t('host.reviewReinstall')}</Button>
-    <Button disabled={!managedReviewAvailable || busy} onClick={() => void action('UNINSTALL')}>{t('host.reviewUninstall')}</Button>
+  return <Space size={[6, 6]} wrap>
+    <Button size="small" disabled={!record.id || busy || !available} onClick={() => void action('INSPECT')}>{t('host.inspectTarget')}</Button>
+    <Button size="small" disabled={!record.id || busy || !canDeployProvision(record)} onClick={() => { if (record.id) onDeploy(record.id); }}>{t('host.deploy')}</Button>
+    <Button size="small" disabled={!record.id} onClick={() => setHistory(true)}>{t('host.attemptHistory')}</Button>
+    <Button size="small" disabled={!managedReviewAvailable || busy} onClick={() => void action('REINSTALL')}>{t('host.reviewReinstall')}</Button>
+    <Button size="small" disabled={!managedReviewAvailable || busy} onClick={() => void action('UNINSTALL')}>{t('host.reviewUninstall')}</Button>
     <Popconfirm title={t('host.archiveRecord')} onConfirm={() => { if (record.id) onArchive(record.id); }}>
-      <Button disabled={!record.id || record.archived || isActiveProvision(record) || busy}>{t('host.archiveRecord')}</Button>
+      <Button size="small" disabled={!record.id || record.archived || isActiveProvision(record) || busy}>{t('host.archiveRecord')}</Button>
     </Popconfirm>
-    {!available && <span style={{ maxWidth: 260, whiteSpace: 'normal' }}>{t('host.eligibilityUnavailable')}</span>}
+    {!available && <span style={{ maxWidth: '100%', fontSize: 12, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{t('host.eligibilityUnavailable')}</span>}
     {error && <Alert type="warning" title={error} />}
     {history && record.id && <ProvisionHistory credentialId={record.id} onClose={() => setHistory(false)} />}
     <Modal open={!!confirmation} title={t('host.managedReview')} onCancel={() => { if (!busy) setConfirmation(null); }} onOk={() => void action('EXECUTE')} confirmLoading={busy}
+      width="min(560px, calc(100vw - 24px))"
       okButtonProps={{ disabled: !confirmation || busy }}>
       {confirmation && <Descriptions column={1} items={Object.entries(confirmation).filter(([key]) => key !== 'id').map(([key, value]) => ({ key, label: key, children: String(value) }))} />}
     </Modal>

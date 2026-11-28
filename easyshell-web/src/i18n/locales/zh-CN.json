@@ -3497,7 +3497,12 @@
       "removedOne": "已将 {{host}} 从集群移除",
       "removedMany": "已移除 {{count}} 台主机",
       "confirmRemoveOne": "确认从集群移除 {{host}}？",
-      "confirmRemoveMany": "确认移除选中的 {{count}} 台主机？"
+      "confirmRemoveMany": "确认移除选中的 {{count}} 台主机？",
+      "addHosts": "添加主机",
+      "openTerminals": "多主机终端",
+      "openFiles": "文件工作台",
+      "clearSelection": "取消选择",
+      "noCustomFieldsHint": "当前集群未定义自定义字段，可先点击「编辑集群」添加字段"
     },
     "createTitle": "创建集群",
     "editTitle": "编辑集群",
@@ -3577,6 +3582,14 @@
       "empty": "请至少填写一个字段",
       "success": "已更新 {{count}} 台主机的字段",
       "failed": "更新字段失败"
+    },
+    "viewDetail": "查看详情",
+    "emptyHint": "暂未添加主机，点击「添加主机」或进入详情管理成员",
+    "stats": {
+      "totalClusters": "集群总数",
+      "managedHosts": "纳管主机",
+      "onlineHosts": "在线主机",
+      "emptyClusters": "待分配集群"
     }
   },
   "monitor": {
@@ -3918,7 +3931,8 @@
       "cardCount": "已打开 {{count}} / {{max}}",
       "offline": "主机离线",
       "notFound": "未找到主机",
-      "addHost": "添加主机"
+      "addHost": "添加主机",
+      "openFiltered": "打开在线主机 ({{count}})"
     },
     "manualDraft": {
       "title": "AI 修复脚本已粘贴到终端",

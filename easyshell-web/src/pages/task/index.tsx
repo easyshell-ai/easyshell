@@ -337,7 +337,7 @@ const TaskPage: React.FC = () => {
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
     {
-      title: t('task.col.actions'), key: 'action', width: 96, fixed: 'right',
+      title: t('task.col.actions'), key: 'action', width: 126, fixed: 'right',
       render: (_, record) => (
         <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record.id)}>
           {t('task.detail')}
@@ -372,7 +372,7 @@ const TaskPage: React.FC = () => {
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
     {
-      title: t('task.col.actions'), key: 'action', width: 96, fixed: 'right',
+      title: t('task.col.actions'), key: 'action', width: 126, fixed: 'right',
       render: (_, run) => (
         <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/workflow/run/${run.id}`)}>
           {t('common.view')}

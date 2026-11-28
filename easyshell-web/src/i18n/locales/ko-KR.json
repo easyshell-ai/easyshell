@@ -3497,7 +3497,12 @@
       "removedOne": "{{host}}을(를) 클러스터에서 제거했습니다",
       "removedMany": "{{count}}대의 호스트를 제거했습니다",
       "confirmRemoveOne": "{{host}}을(를) 클러스터에서 제거할까요?",
-      "confirmRemoveMany": "선택한 {{count}}대의 호스트를 제거할까요?"
+      "confirmRemoveMany": "선택한 {{count}}대의 호스트를 제거할까요?",
+      "addHosts": "호스트 추가",
+      "openTerminals": "다중 호스트 터미널",
+      "openFiles": "파일 작업 공간",
+      "clearSelection": "선택 해제",
+      "noCustomFieldsHint": "사용자 정의 필드가 없습니다 — 먼저 클러스터 편집에서 필드를 추가하세요"
     },
     "createTitle": "Cluster 만들기",
     "editTitle": "Cluster를 편집",
@@ -3577,6 +3582,14 @@
       "empty": "필드를 하나 이상 입력하세요",
       "success": "{{count}}대 호스트의 필드를 업데이트했습니다",
       "failed": "필드 업데이트 실패"
+    },
+    "viewDetail": "상세 보기",
+    "emptyHint": "할당된 호스트 없음 — 호스트를 추가하거나 상세에서 관리하세요",
+    "stats": {
+      "totalClusters": "전체 클러스터",
+      "managedHosts": "할당 호스트",
+      "onlineHosts": "온라인 호스트",
+      "emptyClusters": "빈 클러스터"
     }
   },
   "monitor": {
@@ -3918,7 +3931,8 @@
       "cardCount": "{{count}} / {{max}} 열림",
       "offline": "호스트가 오프라인입니다",
       "notFound": "호스트를 찾을 수 없습니다",
-      "addHost": "호스트 추가"
+      "addHost": "호스트 추가",
+      "openFiltered": "온라인 열기 ({{count}})"
     },
     "manualDraft": {
       "title": "AI 복구 스크립트가 터미널에 붙여넣어졌습니다",
