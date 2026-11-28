@@ -5755,7 +5755,9 @@
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
       "completed": "Mode switch completed.",
       "boundSwitchWarning": "После создания команды старый bound-ключ и поколение сразу становятся недействительными, а Agent кратковременно отключится. Выполните команду на хосте как можно скорее.",
-      "boundSwitchOnline": "Хост онлайн. Перед созданием команды убедитесь, что можете войти по SSH или через консоль хоста; если команда не будет выполнена вовремя, старое подключение Agent не поможет восстановить доступ."
+      "boundSwitchOnline": "Хост онлайн. Перед созданием команды убедитесь, что можете войти по SSH или через консоль хоста; если команда не будет выполнена вовремя, старое подключение Agent не поможет восстановить доступ.",
+      "autoTitle": "Управляемое переключение режима выполнено",
+      "autoDescription": "Выполнено через управляемый SSH. Agent кратковременно отключится и восстановится автоматически; копировать команду не нужно."
     },
     "migration": {
       "title": "Update Agent server address",
@@ -5773,7 +5775,11 @@
       "conflictTitle": "Address migration rejected",
       "conflictExplain": "The server reported that this host cannot migrate right now. For bound hosts, the host must be offline and the identity is rotated. Refresh the host state before retrying.",
       "commandTitle": "Address migration command",
-      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret."
+      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret.",
+      "autoTitle": "Управляемая миграция адреса выполнена",
+      "autoDescription": "Выполнено через управляемый SSH. Agent кратковременно переподключится к новому адресу; копировать команду не нужно.",
+      "boundOnlineTitle": "Онлайн-хост bound сразу меняет идентичность",
+      "boundOnlineDescription": "Создание команды миграции сразу делает старый ключ и поколение недействительными; Agent кратковременно отключается. Убедитесь в доступе по SSH или через консоль и выполните команду своевременно."
     },
     "reinstall": {
       "title": "Переустановить/обновить программу Agent",
@@ -5782,7 +5788,9 @@
       "prepare": "Generate reinstall command",
       "failed": "Could not prepare the reinstall command",
       "commandTitle": "Reinstall command",
-      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes."
+      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes.",
+      "autoTitle": "Управляемая переустановка выполнена",
+      "autoDescription": "Выполнено через управляемые SSH-учётные данные. Agent кратковременно перезапустится; копировать команду не нужно."
     },
     "delete": {
       "title": "Delete host",

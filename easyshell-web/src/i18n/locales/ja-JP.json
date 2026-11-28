@@ -5755,7 +5755,9 @@
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
       "completed": "Mode switch completed.",
       "boundSwitchWarning": "コマンド生成後、旧 bound 秘密鍵と世代は直ちに無効になり、Agent は短時間切断されます。ホスト上で速やかに実行してください。",
-      "boundSwitchOnline": "ホストはオンラインです。コマンド生成前に SSH またはホストコンソールでログインできることを確認してください。実行が遅れると旧 Agent 接続では復旧できません。"
+      "boundSwitchOnline": "ホストはオンラインです。コマンド生成前に SSH またはホストコンソールでログインできることを確認してください。実行が遅れると旧 Agent 接続では復旧できません。",
+      "autoTitle": "マネージドモード切替を実行しました",
+      "autoDescription": "管理 SSH で実行しました。Agent は短時間切断後に自動復旧します。コマンドのコピーは不要です。"
     },
     "migration": {
       "title": "Update Agent server address",
@@ -5773,7 +5775,11 @@
       "conflictTitle": "Address migration rejected",
       "conflictExplain": "The server reported that this host cannot migrate right now. For bound hosts, the host must be offline and the identity is rotated. Refresh the host state before retrying.",
       "commandTitle": "Address migration command",
-      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret."
+      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret.",
+      "autoTitle": "マネージドアドレス移行を実行しました",
+      "autoDescription": "管理 SSH で実行しました。Agent は新しいアドレスへ短時間で再接続します。コマンドのコピーは不要です。",
+      "boundOnlineTitle": "オンラインの bound ホストは直ちに身元を更新します",
+      "boundOnlineDescription": "移行コマンドの生成後、旧秘密鍵と世代は直ちに無効になり、Agent は短時間切断されます。SSH またはホストコンソールで復旧できることを確認してから実行してください。"
     },
     "reinstall": {
       "title": "Agent プログラムを再インストール/更新",
@@ -5782,7 +5788,9 @@
       "prepare": "Generate reinstall command",
       "failed": "Could not prepare the reinstall command",
       "commandTitle": "Reinstall command",
-      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes."
+      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes.",
+      "autoTitle": "マネージド再インストールを実行しました",
+      "autoDescription": "管理 SSH 認証情報で実行しました。Agent は短時間再起動します。コマンドのコピーは不要です。"
     },
     "delete": {
       "title": "Delete host",

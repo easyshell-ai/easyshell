@@ -5755,7 +5755,9 @@
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
       "completed": "Mode switch completed.",
       "boundSwitchWarning": "명령을 생성하면 기존 bound 개인 키와 세대가 즉시 무효화되고 Agent가 잠시 연결이 끊깁니다. 호스트에서 즉시 명령을 실행하세요.",
-      "boundSwitchOnline": "호스트가 온라인입니다. 명령 생성 전에 SSH 또는 호스트 콘솔로 로그인할 수 있는지 확인하세요. 명령을 제때 실행하지 않으면 기존 Agent 연결로 복구할 수 없습니다."
+      "boundSwitchOnline": "호스트가 온라인입니다. 명령 생성 전에 SSH 또는 호스트 콘솔로 로그인할 수 있는지 확인하세요. 명령을 제때 실행하지 않으면 기존 Agent 연결로 복구할 수 없습니다.",
+      "autoTitle": "관리형 모드 전환을 실행했습니다",
+      "autoDescription": "관리 SSH로 실행했습니다. Agent가 잠시 연결이 끊겼다가 자동 복구되며 명령을 복사할 필요가 없습니다."
     },
     "migration": {
       "title": "Update Agent server address",
@@ -5773,7 +5775,11 @@
       "conflictTitle": "Address migration rejected",
       "conflictExplain": "The server reported that this host cannot migrate right now. For bound hosts, the host must be offline and the identity is rotated. Refresh the host state before retrying.",
       "commandTitle": "Address migration command",
-      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret."
+      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret.",
+      "autoTitle": "관리형 주소 마이그레이션을 실행했습니다",
+      "autoDescription": "관리 SSH로 실행했습니다. Agent가 새 주소로 잠시 재연결되며 명령을 복사할 필요가 없습니다.",
+      "boundOnlineTitle": "온라인 bound 호스트는 즉시 신원을 회전합니다",
+      "boundOnlineDescription": "마이그레이션 명령을 생성하면 기존 개인 키와 세대가 즉시 무효화되고 Agent가 잠시 연결이 끊깁니다. SSH 또는 호스트 콘솔 복구가 가능한지 확인한 후 실행하세요."
     },
     "reinstall": {
       "title": "Agent 프로그램 재설치/업데이트",
@@ -5782,7 +5788,9 @@
       "prepare": "Generate reinstall command",
       "failed": "Could not prepare the reinstall command",
       "commandTitle": "Reinstall command",
-      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes."
+      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes.",
+      "autoTitle": "관리형 재설치를 실행했습니다",
+      "autoDescription": "관리 SSH 자격 증명으로 실행했습니다. Agent가 잠시 재시작되며 명령을 복사할 필요가 없습니다."
     },
     "delete": {
       "title": "Delete host",

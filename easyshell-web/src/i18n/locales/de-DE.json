@@ -5755,7 +5755,9 @@
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
       "completed": "Mode switch completed.",
       "boundSwitchWarning": "Nach dem Erzeugen des Befehls sind der alte bound-Schlüssel und die Generation sofort ungültig; der Agent wird kurz getrennt. Führen Sie den Befehl zeitnah auf dem Host aus.",
-      "boundSwitchOnline": "Der Host ist online. Stellen Sie vor dem Erzeugen sicher, dass Sie sich per SSH oder Host-Konsole anmelden können; bei verzögerter Ausführung kann die alte Agent-Verbindung nicht wiederherstellen."
+      "boundSwitchOnline": "Der Host ist online. Stellen Sie vor dem Erzeugen sicher, dass Sie sich per SSH oder Host-Konsole anmelden können; bei verzögerter Ausführung kann die alte Agent-Verbindung nicht wiederherstellen.",
+      "autoTitle": "Verwalteter Moduswechsel ausgeführt",
+      "autoDescription": "Über verwaltetes SSH ausgeführt. Der Agent wird kurz getrennt und erholt sich automatisch; kein Kopieren eines Befehls nötig."
     },
     "migration": {
       "title": "Update Agent server address",
@@ -5773,7 +5775,11 @@
       "conflictTitle": "Address migration rejected",
       "conflictExplain": "The server reported that this host cannot migrate right now. For bound hosts, the host must be offline and the identity is rotated. Refresh the host state before retrying.",
       "commandTitle": "Address migration command",
-      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret."
+      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret.",
+      "autoTitle": "Verwaltete Adressmigration ausgeführt",
+      "autoDescription": "Über verwaltetes SSH ausgeführt. Der Agent verbindet sich kurz mit der neuen Adresse; kein Kopieren eines Befehls nötig.",
+      "boundOnlineTitle": "Online-bound-Host rotiert Identität sofort",
+      "boundOnlineDescription": "Das Erzeugen des Migrationsbefehls macht den alten Schlüssel und die Generation sofort ungültig; der Agent wird kurz getrennt. Stellen Sie SSH-/Konsolenzugriff sicher und führen Sie ihn zeitnah aus."
     },
     "reinstall": {
       "title": "Agent-Programm neu installieren/aktualisieren",
@@ -5782,7 +5788,9 @@
       "prepare": "Generate reinstall command",
       "failed": "Could not prepare the reinstall command",
       "commandTitle": "Reinstall command",
-      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes."
+      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes.",
+      "autoTitle": "Verwaltete Neuinstallation ausgeführt",
+      "autoDescription": "Über die verwaltete SSH-Anmeldung ausgeführt. Der Agent startet kurz neu; kein Kopieren eines Befehls nötig."
     },
     "delete": {
       "title": "Delete host",

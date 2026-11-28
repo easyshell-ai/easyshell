@@ -7,6 +7,7 @@ import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.service.AgentBootstrapService;
 import com.easyshell.server.service.AgentConfigService;
 import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.ManagedHostLifecycleService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -27,6 +28,7 @@ public class HostAgentLifecycleController {
     private final AgentBootstrapService bootstrap;
     private final AgentConfigService agentConfig;
     private final HostAclService hostAcl;
+    private final ManagedHostLifecycleService managedLifecycle;
 
     @PostMapping("/install-sessions")
     @PreAuthorize("hasRole('USER')")
@@ -57,10 +59,8 @@ public class HostAgentLifecycleController {
             HttpServletResponse response) {
         noStore(response);
         requireHost(actor.id(), agentId);
-        if (bootstrap.hasManagedSshInstall(agentId)) {
-            throw new BusinessException(409, "MANAGED_SSH_REINSTALL_REQUIRES_CONFIRMATION");
-        }
-        return R.ok(bootstrap.createReinstall(agentId, actor.id(), actor.username()));
+        AgentBootstrapService.Created automatic = managedLifecycle.reinstall(agentId, actor.id(), actor.username());
+        return R.ok(automatic != null ? automatic : bootstrap.createReinstall(agentId, actor.id(), actor.username()));
     }
 
     @PostMapping("/{agentId}/mode-switch")
@@ -71,7 +71,9 @@ public class HostAgentLifecycleController {
         noStore(response);
         if (request == null) throw new BusinessException(400, "TARGET_MODE_REQUIRED");
         requireHost(actor.id(), agentId);
-        return R.ok(bootstrap.createModeSwitch(agentId, request.targetMode(),
+        AgentBootstrapService.Created automatic = managedLifecycle.switchMode(agentId, request.targetMode(),
+                Boolean.TRUE.equals(request.confirm()), actor.id(), actor.username());
+        return R.ok(automatic != null ? automatic : bootstrap.createModeSwitch(agentId, request.targetMode(),
                 Boolean.TRUE.equals(request.confirm()), actor.id(), actor.username()));
     }
 
@@ -91,7 +93,9 @@ public class HostAgentLifecycleController {
         noStore(response);
         if (request == null) throw new BusinessException(400, "TARGET_URL_REQUIRED");
         requireHost(actor.id(), agentId);
-        return R.ok(bootstrap.createConnectionMigration(agentId, request.targetUrl(),
+        AgentBootstrapService.Created automatic = managedLifecycle.migrate(agentId, request.targetUrl(),
+                Boolean.TRUE.equals(request.confirm()), actor.id(), actor.username());
+        return R.ok(automatic != null ? automatic : bootstrap.createConnectionMigration(agentId, request.targetUrl(),
                 Boolean.TRUE.equals(request.confirm()), actor.id(), actor.username()));
     }
 

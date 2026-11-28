@@ -5755,7 +5755,9 @@
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
       "completed": "Mode switch completed.",
       "boundSwitchWarning": "After the command is generated, the old bound private key and generation are invalid immediately, and the Agent will briefly disconnect. Run the command on the host promptly.",
-      "boundSwitchOnline": "The host is online. Before generating the command, make sure you can log in through SSH or the host console; if the command is not run promptly, the old Agent connection cannot recover it."
+      "boundSwitchOnline": "The host is online. Before generating the command, make sure you can log in through SSH or the host console; if the command is not run promptly, the old Agent connection cannot recover it.",
+      "autoTitle": "Managed mode switch executed",
+      "autoDescription": "The control plane ran it over managed SSH. The Agent briefly disconnects and recovers automatically; no command copy is needed."
     },
     "migration": {
       "title": "Update Agent server address",
@@ -5773,7 +5775,11 @@
       "conflictTitle": "Address migration rejected",
       "conflictExplain": "The server reported that this host cannot migrate right now. For bound hosts, the host must be offline and the identity is rotated. Refresh the host state before retrying.",
       "commandTitle": "Address migration command",
-      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret."
+      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret.",
+      "autoTitle": "Managed address migration executed",
+      "autoDescription": "The control plane ran it over managed SSH. The Agent reconnects to the new address briefly; no command copy is needed.",
+      "boundOnlineTitle": "Online bound host rotates identity immediately",
+      "boundOnlineDescription": "Generating the migration command invalidates the old private key and generation immediately, and the Agent briefly disconnects. Ensure SSH or host-console recovery is available, then run it promptly."
     },
     "reinstall": {
       "title": "Reinstall/update Agent program",
@@ -5782,7 +5788,9 @@
       "prepare": "Generate reinstall command",
       "failed": "Could not prepare the reinstall command",
       "commandTitle": "Reinstall command",
-      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes."
+      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes.",
+      "autoTitle": "Managed reinstall executed",
+      "autoDescription": "The control plane ran it over the managed SSH credential. The Agent restarts briefly; no command copy is needed."
     },
     "delete": {
       "title": "Delete host",

@@ -32,6 +32,25 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         this.crypto=crypto;this.artifacts=artifacts;this.settings=settings;this.jdbc=jdbc;this.json=json;this.connections=connections;
     }
 
+    /**
+     * Executes a server-generated lifecycle command over the already trusted managed SSH
+     * channel. This is used only for managed hosts with an installed credential; output is
+     * bounded and never contains credentials.
+     */
+    public String runShell(AttemptContext context, String command, int timeoutMillis) throws Exception {
+        if (command == null || command.isBlank()) throw new IllegalArgumentException("COMMAND_REQUIRED");
+        HostProvisionSettings.validate(context.settings, false);
+        try (ProvisionSshConnection session = connections.apply(context)) {
+            context.registerCloser(session::close);
+            context.step("CONNECTING");
+            session.connect(context.budget(20000));
+            context.step("INSTALLING");
+            var reply = session.command(command, context.budget(timeoutMillis), context);
+            if (reply.exit() != 0) throw new IllegalStateException("MANAGED_COMMAND_FAILED");
+            return reply.output();
+        }
+    }
+
     @Override public Result execute(AttemptContext context) throws Exception {
         context.step("PREFLIGHT");
         boolean inspect=context.operation.equals("INSPECT");

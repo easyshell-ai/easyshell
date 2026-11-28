@@ -53,10 +53,18 @@ describe('Agent server address migration', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalled());
   });
 
-  it('blocks bound migration while online', async () => {
+  it('allows managed bound migration while online and shows the automatic result', async () => {
+    vi.mocked(migrateConnection).mockResolvedValue({
+      code: 200,
+      data: { id: 'migrate-auto', autoExecuted: true, executionStatus: 'COMPLETED' },
+    } as never);
     render(<ConnectionMigrationModal open host={{ ...host, mode: 'bound' }} onClose={vi.fn()} />);
-    expect(await screen.findByText('This bound host is online. Stop the Agent and wait for it to go offline before preparing a rebind.')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Generate migration command' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(await screen.findByText('Online bound host rotates identity immediately')).toBeTruthy();
+    const input = await screen.findByLabelText('New address');
+    fireEvent.change(input, { target: { value: 'https://new.example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate migration command' }));
+    await waitFor(() => expect(migrateConnection).toHaveBeenCalledWith('ag_url', { targetUrl: 'https://new.example.com', confirm: true }));
+    expect(await screen.findByText('Managed address migration executed')).toBeTruthy();
   });
 
   it('explains a 409 conflict for an offline bound rebind', async () => {

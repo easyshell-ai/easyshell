@@ -121,6 +121,9 @@ export interface HostBootstrapSession {
   consumedAt?: string | null;
   completedAt?: string | null;
   error?: string | null;
+  /** True when the control plane executed the managed SSH command itself. */
+  autoExecuted?: boolean;
+  executionStatus?: string | null;
 }
 
 /** A host power or Agent restart request; status is authoritative and UNKNOWN is never retried. */

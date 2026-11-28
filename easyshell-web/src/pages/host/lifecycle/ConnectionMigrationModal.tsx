@@ -48,10 +48,10 @@ export default function ConnectionMigrationModal({ open, host, onClose, onChange
   }, []);
 
   const bound = host.mode === 'bound';
-  const blockedByOnline = bound && host.status === 1;
+  const boundOnline = bound && host.status === 1;
   const invalid = targetUrl.length > 0 && !validTarget(targetUrl);
   const insecure = targetUrl.startsWith('http://') || (!targetUrl && serverInfo?.effectiveUrl ? !serverInfo.effectiveUrlSecure : false);
-  const canSubmit = validTarget(targetUrl) && !blockedByOnline && !busy;
+  const canSubmit = validTarget(targetUrl) && !busy;
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -90,11 +90,13 @@ export default function ConnectionMigrationModal({ open, host, onClose, onChange
         </Button>,
       ]}
   >
-    {session ? <CommandResult
-      session={session}
-      commandTitleKey="hostLifecycle.migration.commandTitle"
-      oldCredentialsKey="hostLifecycle.migration.oldCredentials"
-    /> : <Spin spinning={busy}>
+    {session ? session.autoExecuted
+      ? <Alert type="success" showIcon title={t('hostLifecycle.migration.autoTitle')} description={t('hostLifecycle.migration.autoDescription')} />
+      : <CommandResult
+        session={session}
+        commandTitleKey="hostLifecycle.migration.commandTitle"
+        oldCredentialsKey="hostLifecycle.migration.oldCredentials"
+      /> : <Spin spinning={busy}>
       <Space direction="vertical" size={14} style={{ width: '100%' }}>
         <Typography.Paragraph type="secondary" style={{ margin: 0 }}>{t('hostLifecycle.migration.description')}</Typography.Paragraph>
         <Descriptions size="small" column={{ xs: 1, sm: 2 }} items={[
@@ -118,7 +120,7 @@ export default function ConnectionMigrationModal({ open, host, onClose, onChange
           </Typography.Text>}
         </div>
         <Alert type="info" showIcon title={bound ? t('hostLifecycle.migration.boundNote') : t('hostLifecycle.migration.legacyNote')} />
-        {blockedByOnline && <Alert type="error" showIcon title={t('hostLifecycle.migration.boundOffline')} />}
+        {boundOnline && <Alert type="warning" showIcon title={t('hostLifecycle.migration.boundOnlineTitle')} description={t('hostLifecycle.migration.boundOnlineDescription')} />}
         {insecure && <Alert type="error" showIcon title={t('hostLifecycle.migration.httpWarning')} />}
         {conflict && <Alert type="error" showIcon title={t('hostLifecycle.migration.conflictTitle')} description={<>
           {t('hostLifecycle.migration.conflictExplain')}

@@ -136,7 +136,6 @@ public class AgentBootstrapService {
         String target = requireMode(targetMode);
         Agent agent = requireAgent(agentId);
         requireRegistered(agent);
-        requireNoManagedSshLifecycle(agentId);
         requireNoWaitingLifecycleSession(agentId);
         var identity = identities.lock(agentId);
         if (!identity.active() || identity.generation() <= 0) {
@@ -188,7 +187,6 @@ public class AgentBootstrapService {
     public Created createReinstall(String agentId, long actorId, String actorName) {
         Agent agent = requireAgent(agentId);
         requireRegistered(agent);
-        requireNoManagedSshLifecycle(agentId);
         requireNoWaitingLifecycleSession(agentId);
         var identity = identities.lock(agentId);
         if (!identity.active() || identity.generation() <= 0) {
@@ -218,7 +216,6 @@ public class AgentBootstrapService {
         AgentServerUrlService.validateOrigin(target);
         Agent agent = requireAgent(agentId);
         requireRegistered(agent);
-        requireNoManagedSshLifecycle(agentId);
         requireNoWaitingLifecycleSession(agentId);
         var identity = identities.lock(agentId);
         if (!identity.active() || identity.generation() <= 0) {
@@ -235,7 +232,8 @@ public class AgentBootstrapService {
         String secretEncrypted = null;
 
         if (bound) {
-            requireOffline(agent);
+            // Managed SSH execution can perform this online; the command stops the Agent
+            // and the old key/generation become invalid immediately.
             generation = identities.rotate(identity).generation();
             deleteBoundMaterial(agentId);
             String enrollment = enrollmentTokens.issue(agentId, generation, actorId, Instant.now().plus(ENROLLMENT_TTL));
@@ -509,12 +507,6 @@ public class AgentBootstrapService {
         }
     }
 
-    private void requireNoManagedSshLifecycle(String agentId) {
-        if (hasManagedSshInstall(agentId)) {
-            throw new BusinessException(409, "MANAGED_SSH_LIFECYCLE_REQUIRES_SSH_FLOW");
-        }
-    }
-
     private static void requireRegistered(Agent agent) {
         // Do not reject upgraded hosts whose historical registered_at is null but which
         // have a heartbeat/version. Only a never-connected pending allocation is blocked.
@@ -685,10 +677,18 @@ public class AgentBootstrapService {
 
     public record Created(String id, @JsonIgnore String token, String agentId, String mode, String operation,
                           String fromMode, Long generation, String serverUrl, String hostname,
-                          String command, List<String> warnings) {
+                          String command, List<String> warnings, boolean autoExecuted, String executionStatus) {
+        /** Backward-compatible constructor for command-only results. */
+        public Created(String id, String token, String agentId, String mode, String operation,
+                       String fromMode, Long generation, String serverUrl, String hostname,
+                       String command, List<String> warnings) {
+            this(id, token, agentId, mode, operation, fromMode, generation, serverUrl, hostname,
+                    command, warnings, false, null);
+        }
+
         @Override public String toString() {
             return "Created[id=" + id + ", agentId=" + agentId + ", mode=" + mode
-                    + ", operation=" + operation + "]";
+                    + ", operation=" + operation + ", autoExecuted=" + autoExecuted + "]";
         }
     }
 

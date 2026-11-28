@@ -5755,7 +5755,9 @@
       "waiting": "Waiting for the Agent to switch mode. This dialog refreshes the session status automatically.",
       "completed": "Mode switch completed.",
       "boundSwitchWarning": "Après la génération, l'ancienne clé privée bound et la génération sont immédiatement invalidées ; l'Agent sera brièvement déconnecté. Exécutez la commande rapidement sur l'hôte.",
-      "boundSwitchOnline": "L'hôte est en ligne. Avant de générer la commande, vérifiez que vous pouvez vous connecter en SSH ou via la console de l'hôte ; si la commande n'est pas exécutée rapidement, l'ancienne connexion Agent ne pourra pas rétablir."
+      "boundSwitchOnline": "L'hôte est en ligne. Avant de générer la commande, vérifiez que vous pouvez vous connecter en SSH ou via la console de l'hôte ; si la commande n'est pas exécutée rapidement, l'ancienne connexion Agent ne pourra pas rétablir.",
+      "autoTitle": "Changement de mode géré exécuté",
+      "autoDescription": "Exécuté via SSH géré. L’Agent se déconnecte brièvement puis récupère automatiquement ; aucune copie de commande nécessaire."
     },
     "migration": {
       "title": "Update Agent server address",
@@ -5773,7 +5775,11 @@
       "conflictTitle": "Address migration rejected",
       "conflictExplain": "The server reported that this host cannot migrate right now. For bound hosts, the host must be offline and the identity is rotated. Refresh the host state before retrying.",
       "commandTitle": "Address migration command",
-      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret."
+      "oldCredentials": "After a bound rebind, the old server pin and key no longer work. For legacy, the new address must reach the same backend with the same signing secret.",
+      "autoTitle": "Migration d’adresse gérée exécutée",
+      "autoDescription": "Exécutée via SSH géré. L’Agent se reconnecte brièvement à la nouvelle adresse ; aucune copie de commande nécessaire.",
+      "boundOnlineTitle": "L'hôte bound en ligne renouvelle immédiatement son identité",
+      "boundOnlineDescription": "Générer la commande invalide immédiatement l'ancienne clé privée et la génération ; l'Agent sera brièvement déconnecté. Vérifiez l'accès SSH/console avant de l'exécuter rapidement."
     },
     "reinstall": {
       "title": "Réinstaller/mettre à jour le programme Agent",
@@ -5782,7 +5788,9 @@
       "prepare": "Generate reinstall command",
       "failed": "Could not prepare the reinstall command",
       "commandTitle": "Reinstall command",
-      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes."
+      "oldCredential": "The command contains a one-time token and expires soon. Current credentials remain valid until the reinstall completes.",
+      "autoTitle": "Réinstallation gérée exécutée",
+      "autoDescription": "Exécutée via les identifiants SSH gérés. L’Agent redémarre brièvement ; aucune copie de commande nécessaire."
     },
     "delete": {
       "title": "Delete host",

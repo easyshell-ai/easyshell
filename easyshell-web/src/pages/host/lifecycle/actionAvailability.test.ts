@@ -56,11 +56,11 @@ describe('host lifecycle action availability', () => {
     });
   });
 
-  it('requires an offline host to leave bound mode or rebind', () => {
+  it('allows bound mode switch and rebind to open online with disconnect warnings', () => {
     const onlineBound = host({ mode: 'bound' });
     // Online bound->legacy is allowed with an explicit disconnect/recovery warning.
     expect(getActionAvailability(onlineBound, 'switchMode').enabled).toBe(true);
-    expect(getActionAvailability(onlineBound, 'updateServerUrl').reasonKey).toBe('hostLifecycle.reasons.requiresOffline');
+    expect(getActionAvailability(onlineBound, 'updateServerUrl').enabled).toBe(true);
     expect(getActionAvailability(host({ mode: 'bound', status: 0 }), 'switchMode').enabled).toBe(true);
     expect(getActionAvailability(host({ mode: 'bound', status: 0 }), 'updateServerUrl').enabled).toBe(true);
   });

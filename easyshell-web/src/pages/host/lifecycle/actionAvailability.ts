@@ -74,10 +74,6 @@ function offline(): ActionAvailability {
   return { enabled: false, reasonKey: 'hostLifecycle.reasons.offline' };
 }
 
-function requiresOffline(): ActionAvailability {
-  return { enabled: false, reasonKey: 'hostLifecycle.reasons.requiresOffline' };
-}
-
 function capability(host: LifecycleHost, name: string): ActionAvailability {
   if (!host.runtime) {
     return { enabled: false, reasonKey: 'hostLifecycle.reasons.upgrade' };
@@ -120,10 +116,8 @@ export function getActionAvailability(host: LifecycleHost, action: LifecycleActi
       // Configuration can be written while offline and applies on the next contact.
       return capability(host, 'config_v2');
     case 'updateServerUrl':
-      if (host.mode === 'bound') {
-        return isOnline ? requiresOffline() : { enabled: true };
-      }
-      // Legacy migration is command-based and can be prepared while offline or online.
+      // Both modes can prepare the migration; bound online rotates immediately and the
+      // modal requires the operator to acknowledge the brief disconnect.
       return { enabled: true };
     case 'switchMode':
       // bound->legacy rotates the identity and briefly disconnects the Agent. Keep the

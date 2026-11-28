@@ -5755,7 +5755,9 @@
       "waiting": "等待 Agent 切換模式。此視窗會自動重新整理工作階段狀態。",
       "completed": "模式切換已完成。",
       "boundSwitchWarning": "產生命令後，舊 bound 私鑰與世代立即失效，Agent 會短暫離線。請立即在主機上執行命令。",
-      "boundSwitchOnline": "目前主機在線。產生命令前請確認可透過 SSH 或主機控制台登入；若命令未及時執行，平台將無法再透過舊 Agent 連線恢復。"
+      "boundSwitchOnline": "目前主機在線。產生命令前請確認可透過 SSH 或主機控制台登入；若命令未及時執行，平台將無法再透過舊 Agent 連線恢復。",
+      "autoTitle": "主控端已自動執行切換",
+      "autoDescription": "已透過託管 SSH 憑證執行，Agent 會短暫離線並自動恢復，無需再執行命令。"
     },
     "migration": {
       "title": "更新 Agent 服務位址",
@@ -5773,7 +5775,11 @@
       "conflictTitle": "位址移轉被拒絕",
       "conflictExplain": "伺服器回報此主機目前無法移轉。bound 主機必須離線並輪換代次和身分。請重新整理主機狀態後再試。",
       "commandTitle": "位址移轉命令",
-      "oldCredentials": "bound 重新綁定後，舊的伺服器 pin 和金鑰將失效。legacy 新位址必須指向同一後端並使用相同的簽章金鑰。"
+      "oldCredentials": "bound 重新綁定後，舊的伺服器 pin 和金鑰將失效。legacy 新位址必須指向同一後端並使用相同的簽章金鑰。",
+      "autoTitle": "主控端已自動執行位址遷移",
+      "autoDescription": "已透過託管 SSH 憑證執行，Agent 會短暫重新連線到新位址，無需再執行命令。",
+      "boundOnlineTitle": "線上 bound 主機將立即輪替身分",
+      "boundOnlineDescription": "產生遷移命令後舊私鑰與世代立即失效，Agent 會短暫離線。請確認可透過 SSH 或主機控制台恢復，再立即執行命令。"
     },
     "reinstall": {
       "title": "重裝/更新 Agent 程式",
@@ -5782,7 +5788,9 @@
       "prepare": "建立重新安裝命令",
       "failed": "無法準備重新安裝命令",
       "commandTitle": "重新安裝命令",
-      "oldCredential": "命令包含一次性權杖，很快過期。重新安裝完成前目前憑證仍然有效。"
+      "oldCredential": "命令包含一次性權杖，很快過期。重新安裝完成前目前憑證仍然有效。",
+      "autoTitle": "主控端已自動執行重裝",
+      "autoDescription": "已透過託管 SSH 憑證在主機上執行，Agent 會短暫重新啟動，無需再複製命令。"
     },
     "delete": {
       "title": "刪除主機",

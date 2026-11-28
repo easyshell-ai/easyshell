@@ -5755,7 +5755,9 @@
       "waiting": "等待 Agent 切换模式。此窗口会自动刷新会话状态。",
       "completed": "模式切换已完成。",
       "boundSwitchWarning": "生成命令后，旧 bound 私钥和代次立即失效，Agent 会短暂掉线。请立即在主机上执行命令。",
-      "boundSwitchOnline": "当前主机在线。生成命令前请确认可以通过 SSH 或主机控制台登录；如果命令未及时执行，平台将无法再通过旧 Agent 连接恢复。"
+      "boundSwitchOnline": "当前主机在线。生成命令前请确认可以通过 SSH 或主机控制台登录；如果命令未及时执行，平台将无法再通过旧 Agent 连接恢复。",
+      "autoTitle": "主控端已自动执行切换",
+      "autoDescription": "已通过托管 SSH 凭据执行，Agent 会短暂掉线并自动恢复，无需再执行命令。"
     },
     "migration": {
       "title": "更新 Agent 服务地址",
@@ -5773,7 +5775,11 @@
       "conflictTitle": "地址迁移被拒绝",
       "conflictExplain": "服务端报告此主机当前无法迁移。bound 主机必须离线并轮换代次和身份。请刷新主机状态后重试。",
       "commandTitle": "地址迁移命令",
-      "oldCredentials": "bound 重新绑定后，旧的服务端 pin 和密钥将失效。legacy 新地址必须指向同一后端并使用相同的签名密钥。"
+      "oldCredentials": "bound 重新绑定后，旧的服务端 pin 和密钥将失效。legacy 新地址必须指向同一后端并使用相同的签名密钥。",
+      "autoTitle": "主控端已自动执行地址迁移",
+      "autoDescription": "已通过托管 SSH 凭据执行，Agent 会短暂重连到新地址，无需再执行命令。",
+      "boundOnlineTitle": "在线 bound 主机将立即轮换身份",
+      "boundOnlineDescription": "生成迁移命令后旧私钥和代次立即失效，Agent 会短暂掉线。请确认可通过 SSH 或主机控制台恢复，再立即执行命令。"
     },
     "reinstall": {
       "title": "重装/更新 Agent 程序",
@@ -5782,7 +5788,9 @@
       "prepare": "生成重装命令",
       "failed": "无法准备重装命令",
       "commandTitle": "重装命令",
-      "oldCredential": "命令包含一次性令牌，很快过期。重装完成前当前凭据仍然有效。"
+      "oldCredential": "命令包含一次性令牌，很快过期。重装完成前当前凭据仍然有效。",
+      "autoTitle": "主控端已自动执行重装",
+      "autoDescription": "已通过托管 SSH 凭据在主机上执行，Agent 会短暂重启，无需再复制命令。"
     },
     "delete": {
       "title": "删除主机",

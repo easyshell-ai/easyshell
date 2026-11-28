@@ -107,7 +107,9 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
         </Button>,
       ]}
   >
-    {session ? <Space direction="vertical" size={12} style={{ width: '100%' }}>
+    {session ? session.autoExecuted
+      ? <Alert type="success" showIcon title={t('hostLifecycle.mode.autoTitle')} description={t('hostLifecycle.mode.autoDescription')} />
+      : <Space direction="vertical" size={12} style={{ width: '100%' }}>
       {session.status === 'COMPLETED' && <Alert type="success" showIcon title={t('hostLifecycle.mode.completed')} />}
       {session.status === 'WAITING' && <Alert type="info" showIcon title={t('hostLifecycle.mode.waiting')} />}
       <CommandResult
