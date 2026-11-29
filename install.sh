@@ -443,7 +443,9 @@ backup_112() {
   local dump_size free_kb
   printf 'incomplete\n' > "$backup_dir/INCOMPLETE"
   cp -a "$ROOT/.env" "$backup_dir/dotenv"
-  cp -a "$ROOT/docker-compose.yml" "$backup_dir/docker-compose.yml"
+  old_compose="$ROOT/docker-compose.yml"
+  [[ -f "$ROOT/docker-compose.pre-upgrade.yml" ]] && old_compose="$ROOT/docker-compose.pre-upgrade.yml"
+  cp -a "$old_compose" "$backup_dir/docker-compose.yml"
   [[ -f "$ROOT/docker-compose.build.yml" ]] && cp -a "$ROOT/docker-compose.build.yml" "$backup_dir/docker-compose.build.yml" || true
   chmod 700 "$backup_dir"; chmod 600 "$backup_dir/dotenv"
   OLD_MYSQL_IMAGE=$(image_of "$mysql")
@@ -688,6 +690,10 @@ remote_bundle() {
       rc=$?
       rm -rf "$probe"
       exit "$rc"
+    fi
+    if [[ ! -f "$dir/docker-compose.pre-upgrade.yml" ]]; then
+      cp -a "$dir/docker-compose.yml" "$dir/docker-compose.pre-upgrade.yml.tmp.$$"
+      mv -f "$dir/docker-compose.pre-upgrade.yml.tmp.$$" "$dir/docker-compose.pre-upgrade.yml"
     fi
     cp -a "$tmp/out/install.sh" "$dir/install.sh.tmp.$$"
     mv -f "$dir/install.sh.tmp.$$" "$dir/install.sh"
