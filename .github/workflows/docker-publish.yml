@@ -23,7 +23,7 @@ permissions:
 jobs:
   verify:
     name: Verify server/web/agent
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -132,7 +132,7 @@ jobs:
 
   verify-code-worker:
     name: Verify Lite Sandbox and Docker delivery (no runtime provisioning)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -176,7 +176,7 @@ jobs:
 
   build-and-push:
     needs: [verify, verify-code-worker]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
@@ -362,7 +362,7 @@ jobs:
   deploy-bundle:
     name: Package deployment bundle
     needs: [build-and-push]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
