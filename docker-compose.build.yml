@@ -100,6 +100,7 @@ services:
     restart: "no"
 
   easyshell-code-sandbox:
+    container_name: easyshell-code-sandbox
     build:
       context: ./easyshell-code-worker
       dockerfile: lite/Dockerfile
@@ -138,6 +139,15 @@ services:
       args:
         VERSION: ${VERSION:-2.0.0}
     container_name: easyshell-server
+    healthcheck:
+      # A small host can need more than a minute for Flyway, JPA and Tomcat.
+      # Keep the image probe but allow a slow first boot before Compose's
+      # service_healthy dependency marks the server unhealthy.
+      test: ["CMD-SHELL", "curl -sf http://localhost:18080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 180s
+      retries: 5
     ports:
       # Loopback by default. Remote agents should use the web entry (WEB_PORT/18880).
       # Only publish on all interfaces when an agent must connect directly, and then also

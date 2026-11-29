@@ -503,7 +503,14 @@ rollback_112() {
       "==> upgrade failed; restoring 1.1.2 MySQL, application, .env and secrets"
   compose logs --no-color --tail=200 easyshell-mysql > "$backup_dir/new-mysql.log" 2>&1 || true
   compose logs --no-color --tail=100 easyshell-secrets > "$backup_dir/new-secrets.log" 2>&1 || true
+  compose logs --no-color --tail=500 easyshell-server > "$backup_dir/new-server.log" 2>&1 || true
+  compose logs --no-color --tail=150 easyshell-web > "$backup_dir/new-web.log" 2>&1 || true
+  compose logs --no-color --tail=150 easyshell-db-user > "$backup_dir/new-db-user.log" 2>&1 || true
+  compose logs --no-color --tail=150 easyshell-code-sandbox > "$backup_dir/new-sandbox.log" 2>&1 || true
   compose stop easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis >/dev/null 2>&1 || true
+  # The 2.0 sandbox is project-scoped (no fixed container_name in older builds);
+  # remove it by service so a rollback leaves no 2.0 container behind.
+  compose rm -sf easyshell-code-sandbox >/dev/null 2>&1 || true
   for name in easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis easyshell-mysql easyshell-secrets easyshell-db-user; do
     docker rm -f "$name" >/dev/null 2>&1 || true
   done
