@@ -41,7 +41,8 @@ COPY --from=cjk-fonts /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc \
     /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
 WORKDIR /build
 COPY easyshell-server/ .
-RUN ./gradlew --no-daemon --max-workers=1 test bootJar
+# Tests run in the release verify job; the image build only packages.
+RUN ./gradlew --no-daemon --max-workers=1 bootJar
 
 # ---- Stage 4: Production runtime ----
 FROM eclipse-temurin:17-jre-jammy@sha256:3f74baa2b963bc81b87c9d394a25566b62b621e1b9855f70702352b8a44b344b
@@ -49,7 +50,8 @@ FROM eclipse-temurin:17-jre-jammy@sha256:3f74baa2b963bc81b87c9d394a25566b62b621e
 # fonts-noto-cjk is the documented CJK baseline. PDFBox 2.0 cannot embed its CFF/OpenType
 # collection, so fonts-wqy-zenhei (TrueType outlines) is installed for report rendering and
 # selected through EASYSHELL_SECURITY_REPORT_FONT below.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         curl tzdata util-linux passwd fonts-noto-cjk fonts-wqy-zenhei && \
     rm -rf /var/lib/apt/lists/* && \
     ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \

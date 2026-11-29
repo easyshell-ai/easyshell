@@ -107,6 +107,7 @@ class SecurityWorkflowTests(unittest.TestCase):
         self.assertIs(job["strategy"]["fail-fast"], False)
 
         archive = named_step(steps, "Build image archive for scanning")
+        prepare = named_step(steps, "Prepare OCI layout for scanning")
         scan = named_step(steps, "Scan image before publishing")
         evidence = named_step(steps, "Generate image SBOM and digest-bound evidence")
         push = named_step(steps, "Push image")
@@ -116,6 +117,10 @@ class SecurityWorkflowTests(unittest.TestCase):
         archive_with = archive["with"]
         self.assertIs(archive_with["push"], False)
         self.assertIn("type=oci", archive_with["outputs"])
+        self.assertIn(".tar", archive_with["outputs"])
+        self.assertIn("tar -xf", prepare["run"])
+        self.assertIn("easyshell-${{ matrix.component }}-layout", prepare["run"])
+        self.assertIn("index.json", prepare["run"])
         self.assertIs(archive_with["provenance"], False)
         self.assertIs(archive_with["sbom"], False)
         self.assertIn("SOURCE_DATE_EPOCH=", archive_with["build-args"])
@@ -125,15 +130,14 @@ class SecurityWorkflowTests(unittest.TestCase):
 
         scan_run = scan["run"]
         self.assertIn("trivy image", scan_run)
-        self.assertIn('--input "$RUNNER_TEMP/easyshell-${{ matrix.component }}"', scan_run)
-        self.assertNotIn('.tar', scan_run)
+        self.assertIn('--input "$RUNNER_TEMP/easyshell-${{ matrix.component }}-layout"', scan_run)
         self.assertIn("--format json", scan_run)
         self.assertIn("--exit-code 1", scan_run)
         self.assertIn("security-scan-${{ matrix.component }}.json", scan_run)
 
         evidence_run = evidence["run"]
         self.assertIn("scripts/image-security-evidence.py", evidence_run)
-        self.assertIn('--archive "$RUNNER_TEMP/easyshell-${{ matrix.component }}"', evidence_run)
+        self.assertIn('--archive "$RUNNER_TEMP/easyshell-${{ matrix.component }}-layout"', evidence_run)
         self.assertIn("generate", evidence_run)
         self.assertIn("--archive", evidence_run)
         self.assertIn("--platforms", evidence_run)

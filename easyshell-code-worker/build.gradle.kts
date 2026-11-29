@@ -6,7 +6,7 @@ dependencies {
     implementation("org.graalvm.polyglot:polyglot:25.2.4")
     runtimeOnly("org.graalvm.polyglot:js-community:25.2.4")
     runtimeOnly("org.graalvm.polyglot:python-community:25.2.4")
-    implementation("com.fasterxml.jackson.core:jackson-databind:2.18.1")
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.18.11")
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

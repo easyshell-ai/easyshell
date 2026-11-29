@@ -123,7 +123,10 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(build["platforms"], "${{ matrix.platforms }}")
         self.assertFalse(build["push"])
         self.assertIn("type=oci", build["outputs"])
-        self.assertNotIn(".tar", build["outputs"])
+        self.assertIn(".tar", build["outputs"])
+        prepare = next(s for s in job["steps"] if s.get("name") == "Prepare OCI layout for scanning")
+        self.assertIn("tar -xf", prepare["run"])
+        self.assertIn("index.json", prepare["run"])
         # The scanned archive is rebuilt for publishing, then the registry
         # digest must match the digest recorded by the scan/SBOM evidence.
         push = next(s for s in job["steps"] if s.get("name") == "Push image")

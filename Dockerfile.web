@@ -9,6 +9,10 @@ RUN npm run build
 
 FROM nginx:1.31.9-alpine@sha256:fb4658584bd9a916ffb6f6e365f97c25cfdb2923801f551ea08356e695f14ff7
 
+# The pinned Alpine base can lag its security repository (for example libxml2).
+# Upgrade only the base packages; the application build stays reproducible.
+RUN apk update && apk upgrade --no-cache && rm -rf /var/cache/apk/*
+
 RUN rm /etc/nginx/conf.d/default.conf
 COPY easyshell-web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /build/dist /usr/share/nginx/html

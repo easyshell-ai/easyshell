@@ -19,7 +19,8 @@ RUN printf '%s' "$CODE_JDK_IMAGE" | grep -Eq '^eclipse-temurin:21\.[0-9]+\.[0-9]
 FROM ${CODE_JRE_IMAGE}
 ARG CODE_JRE_IMAGE
 RUN printf '%s' "$CODE_JRE_IMAGE" | grep -Eq '^eclipse-temurin:21\.[0-9]+\.[0-9]+_[0-9]+-jre-[a-z]+@sha256:[a-f0-9]{64}$' \
-    && apt-get update && apt-get install -y --no-install-recommends python3 \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/lib/easyshell-code \
     && chown 65532:65532 /var/lib/easyshell-code && chmod 0700 /var/lib/easyshell-code

@@ -257,7 +257,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.build_only != true) }}
             type=raw,value=${{ github.event.inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
 
       - name: Build image archive for scanning
@@ -268,10 +268,8 @@ jobs:
           file: ${{ matrix.dockerfile }}
           platforms: ${{ matrix.platforms }}
           push: false
-          # Trivy reads an OCI layout directory, not an OCI tar. Keep the
-          # build output as a directory so the scan and evidence steps use the
-          # same artifact the build action produced.
-          outputs: type=oci,dest=${{ runner.temp }}/easyshell-${{ matrix.component }}
+          outputs: type=oci,dest=${{ runner.temp }}/easyshell-${{ matrix.component }}.tar
+
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
@@ -287,6 +285,15 @@ jobs:
             VERSION=${{ steps.release-version.outputs.version }}
             SOURCE_DATE_EPOCH=${{ steps.build-timestamp.outputs.source-date-epoch }}
 
+      - name: Prepare OCI layout for scanning
+        run: |
+          set -euo pipefail
+          layout="$RUNNER_TEMP/easyshell-${{ matrix.component }}-layout"
+          rm -rf "$layout"
+          mkdir -p "$layout"
+          tar -xf "$RUNNER_TEMP/easyshell-${{ matrix.component }}.tar" -C "$layout"
+          test -f "$layout/index.json"
+
       - name: Install Trivy
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
@@ -297,7 +304,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/security-evidence"
           trivy image \
-            --input "$RUNNER_TEMP/easyshell-${{ matrix.component }}" \
+            --input "$RUNNER_TEMP/easyshell-${{ matrix.component }}-layout" \
             --platform linux/amd64 \
             --scanners vuln \
             --severity CRITICAL,HIGH \
@@ -311,7 +318,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/image-security-evidence.py generate \
-            --archive "$RUNNER_TEMP/easyshell-${{ matrix.component }}" \
+            --archive "$RUNNER_TEMP/easyshell-${{ matrix.component }}-layout" \
             --component "${{ matrix.component }}" \
             --platforms "${{ matrix.platforms }}" \
             --image-digest "${{ steps.build-archive.outputs.digest }}" \
