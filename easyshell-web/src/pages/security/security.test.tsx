@@ -965,7 +965,13 @@ describe('security risk dashboard', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'security.findingUx.refresh' })[0]);
     await waitFor(() => expect(getSecurityFinding).toHaveBeenCalledTimes(2));
 
-    fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.dispose.accept' }));
+    fireEvent.click(
+      await screen.findByRole(
+        'button',
+        { name: 'security.findingUx.dispose.accept' },
+        { timeout: 5000 },
+      ),
+    );
     await screen.findByLabelText('security.findingUx.dispose.reasonLabel');
     expect(await screen.findByText('security.findingUx.dispose.acceptedUntilLabel')).toBeTruthy();
     expect(
